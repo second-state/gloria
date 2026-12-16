@@ -864,8 +864,9 @@
     get outerText() { return $.innerText(this); },
     // HTML, 3.2.7: the text goes into the place of the element, and it joins the text nodes next to it.
     set outerText(v) {
-      const parent = parentOf(node(this));
+      node(this);
       v = v === null ? '' : str(v);
+      const parent = parentOf(this);
       if (parent === null) fail('NoModificationAllowedError', 'The element has no parent');
       const next = nextOf(this), previous = previousOf(this), f = textFragment(v);
       if (firstOf(f) === null) $.insert(f, doc.createTextNode(''), null);
@@ -906,7 +907,7 @@
   // Tables.
   const indexIn = (list, el) => [...list].indexOf(el);
   const insertAt = (parent, list, index, make) => {
-    const i = index === undefined ? -1 : Math.trunc(num(index)) || 0;
+    const i = index === undefined ? -1 : num(index) | 0;
     if (i < -1 || i > list.length) fail('IndexSizeError', 'The index is not in the range of the rows or the cells');
     const el = make();
     $.insert(parent, el, i === -1 || i === list.length ? null : list[i]);
@@ -914,7 +915,7 @@
   };
   const removeChildNamed = (el, name) => { const c = childNamed(el, name); if (c !== null) $.remove(c); };
   const deleteAt = (list, index) => {
-    let i = Math.trunc(num(index)) || 0;
+    let i = num(index) | 0;
     if (i < -1 || i >= list.length) fail('IndexSizeError', 'The index is not in the range of the rows or the cells');
     if (i === -1) i = list.length - 1;
     if (i >= 0) $.remove(list[i]);
@@ -962,7 +963,7 @@
     deleteTHead() { removeChildNamed(this, 'thead'); },
     deleteTFoot() { removeChildNamed(this, 'tfoot'); },
     insertRow(index = undefined) {
-      const i = index === undefined ? -1 : Math.trunc(num(index)) || 0;
+      const i = index === undefined ? -1 : num(index) | 0;
       const rows = $.collection(this, 'tableRows');
       if (i < -1 || i > rows.length) fail('IndexSizeError', 'The index is not in the range of the rows');
       const row = doc.createElement('tr');
@@ -1375,6 +1376,7 @@
     get valueAsDate() { const t = $.page('inputNumber', this, true); return t === null ? null : new Date(t); },
     set valueAsDate(v) {
       node(this);
+      v ??= null;
       if (v !== null && typeof v !== 'object') throw new TypeError('The value is not a Date');
       // `getTime` throws a TypeError for an object that is not a Date. The page throws for a type without a date.
       const text = $.page('numberText', this, NaN, true);
@@ -1731,7 +1733,7 @@
 
   // ---- Document ----
 
-  const createEventNames = { event: Event, events: Event, htmlevents: Event, customevent: CustomEvent, uievent: UIEvent, uievents: UIEvent,
+  const createEventNames = { __proto__: null, event: Event, events: Event, htmlevents: Event, customevent: CustomEvent, uievent: UIEvent, uievents: UIEvent,
     mouseevent: MouseEvent, mouseevents: MouseEvent, keyboardevent: KeyboardEvent, focusevent: FocusEvent };
   S.createEventNames = createEventNames;
   // The interfaces of the other files of the bindings (DOM, 4.5, `createEvent`).
@@ -2143,11 +2145,11 @@
   handlers(ScreenOrientation.prototype, ['change']);
   expose('ScreenOrientation', ScreenOrientation);
   const orientation = new ScreenOrientation(secret);
-  let lastOrientation = null;
+  let lastOrientation = orientationOf();
   const orientationUpdate = () => {
     const now = orientationOf(), before = lastOrientation;
     lastOrientation = now;
-    if (before !== null && before !== now) dispatch.call(orientation, new Event('change'));
+    if (before !== now) dispatch.call(orientation, new Event('change'));
   };
   class Screen extends win.EventTarget {
     #own = true;

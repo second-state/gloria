@@ -151,6 +151,11 @@ fn check_insert(vm: &mut Vm, parent: NodeId, node: NodeId, child: Option<NodeId>
     if child.is_some_and(|c| vm.parent(c) != Some(parent)) {
         return dom_err(vm, "NotFoundError", "The reference node is not a child of this node");
     }
+    check_kinds(vm, parent, node, None)
+}
+
+/// The part of the validity check that reads the kinds of the nodes. `gone` is the child that `node` replaces.
+fn check_kinds(vm: &mut Vm, parent: NodeId, node: NodeId, gone: Option<NodeId>) -> JsResult<()> {
     let to_document = vm.kind(parent) == NodeKind::Document;
     match vm.kind(node) {
         NodeKind::Document => return dom_err(vm, "HierarchyRequestError", "A document cannot be a child"),
@@ -159,7 +164,7 @@ fn check_insert(vm: &mut Vm, parent: NodeId, node: NodeId, child: Option<NodeId>
         _ => {}
     }
     if to_document {
-        let elements = |vm: &Vm, n: NodeId| vm.children(n).filter(|c| vm.is_element(*c) && *c != node).count();
+        let elements = |vm: &Vm, n: NodeId| vm.children(n).filter(|c| vm.is_element(*c) && *c != node && Some(*c) != gone).count();
         let new = match vm.kind(node) {
             NodeKind::Element => 1,
             NodeKind::Fragment => {
@@ -232,6 +237,10 @@ pub(crate) fn insert(vm: &mut Vm, parent: NodeId, node: NodeId, child: Option<No
     if vm.is_connected(parent) {
         for n in nodes {
             connected(vm, n)?;
+        }
+        // A script that had no text when it came into the document runs when it gets its text.
+        if vm.is_html(parent, "script") {
+            super::window::prepare_script(vm, parent)?;
         }
     }
     Ok(())
@@ -655,6 +664,8 @@ fn replace_child(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         if !is_parent_kind(vm, parent) || node == parent || (vm.first_child(node).is_some() && contains_counted(vm, node, parent)?) {
             return dom_err(vm, "HierarchyRequestError", "The new child contains the parent");
         }
+        // An error must leave the old child in its place.
+        check_kinds(vm, parent, node, Some(child))?;
         remove_node(vm, child)?;
         insert(vm, parent, node, next)?;
     }

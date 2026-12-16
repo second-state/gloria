@@ -1021,7 +1021,10 @@ frame_core! {
     actions: VecDeque<Action> = VecDeque::new(),
     acting: u8 = 0,
     older_actions: usize = 0,
-    dynamic_scripts: Vec<NodeId> = Vec::new(),
+    dynamic_scripts: VecDeque<NodeId> = VecDeque::new(),
+    starting_scripts: bool = false,
+    running_in_order: bool = false,
+    base_seen: Option<(u64, u64, String)> = None,
     fetches: HashMap<RequestId, js::net::FetchLoad> = HashMap::new(),
     timings: crate::resource_timing::Timings = Default::default(),
     hidden_files: crate::resource_timing::HiddenFiles = Default::default(),
@@ -1499,7 +1502,13 @@ pub(crate) struct Core {
     /// The number of the first actions of `actions` that wait for the end of such an event (`Page::unload_events`).
     pub(crate) older_actions: usize,
     /// The `script` elements that a script put into the document and that the page must load or run.
-    pub(crate) dynamic_scripts: Vec<NodeId>,
+    pub(crate) dynamic_scripts: VecDeque<NodeId>,
+    /// The loop of `Page::frame_work` that starts these scripts runs now.
+    starting_scripts: bool,
+    /// The loop of `Page::run_in_order` runs now.
+    running_in_order: bool,
+    /// The document, the version of its tree, and its URL when `refresh_base` ran last.
+    base_seen: Option<(u64, u64, String)>,
     pub(crate) task: Option<Task>,
     /// The number of entries of the session history. The page writes it before each task.
     pub(crate) history_length: usize,
@@ -1908,7 +1917,7 @@ impl Core {
 
     /// True if the document has all its resources. The icons that the host asked for are not resources of the document.
     pub(crate) fn loads_done(&self) -> bool {
-        self.loads.values().all(|load| matches!(load.what, Pending::Icon(_)))
+        self.dynamic_scripts.is_empty() && self.loads.values().all(|load| matches!(load.what, Pending::Icon(_)))
     }
 
     fn cancel_loads(&mut self) {
@@ -2218,6 +2227,12 @@ impl Core {
     /// Reads the base URL of the document. The parser calls it before it resolves the URL of a script, because a
     /// `base` element before the script changes that URL.
     pub(crate) fn refresh_base(&mut self, dom: &Dom) {
+        // A task can add many scripts, and each one comes here: the search must not walk the same tree again.
+        let seen = (self.doc_id, dom.version(), self.url.clone());
+        if self.base_seen.as_ref() == Some(&seen) {
+            return;
+        }
+        self.base_seen = Some(seen);
         // Without a `base` element the base URL is the URL of the document. A document with the URL `about:blank`
         // or `about:srcdoc` has the base URL of its parent.
         self.base_url = match &self.fallback_base {
@@ -3818,7 +3833,10 @@ impl Page {
             actions: VecDeque::new(),
             acting: 0,
             older_actions: 0,
-            dynamic_scripts: Vec::new(),
+            dynamic_scripts: VecDeque::new(),
+            starting_scripts: false,
+            running_in_order: false,
+            base_seen: None,
             task: None,
             history_length: 0,
             cookies: crate::net::cookie::CookieJar::new(),
@@ -4233,11 +4251,17 @@ impl Page {
     pub(crate) fn frame_work(&mut self) {
         self.sync_focus();
         self.flush_requests();
-        while !self.c.dynamic_scripts.is_empty() {
-            let node = self.c.dynamic_scripts.remove(0);
-            if self.dom.is_connected(node) {
-                self.start_script(node, false);
+        // A script with a `data:` URL runs at once, in a task that ends here again: the outer loop starts the scripts
+        // that it adds. A script that adds a script again and again does not stop the page: the rest waits.
+        if !std::mem::replace(&mut self.c.starting_scripts, true) {
+            for _ in 0..self.c.dynamic_scripts.len() + MAX_ACTIONS {
+                let Some(node) = self.c.dynamic_scripts.pop_front() else { break };
+                // A script that moved to another document does not run.
+                if self.dom.document_of(node) == self.dom.document() {
+                    self.start_script(node, false);
+                }
             }
+            self.c.starting_scripts = false;
         }
         // A navigation keeps the index of its entry while it dispatches `beforeunload`, `pagehide`, and `unload`.
         // Thus the session history does not change in these events: the page does the changes of the session
@@ -4353,7 +4377,6 @@ impl Page {
             keep
         });
         self.c.older_actions = older;
-        self.c.dynamic_scripts.retain(|n| !gone(n));
         self.c.animator.forget(&gone);
         if let Some(n) = select {
             self.dom.set_state(n, ElementState::PICKER_OPEN, false);
@@ -4787,7 +4810,9 @@ impl Page {
     /// Starts a script element: it runs now, or the page asks for its file. `parser` says that the HTML parser made
     /// the element. Returns the index of a script that the parser must wait for.
     fn start_script(&mut self, node: NodeId, parser: bool) -> Option<usize> {
-        if self.dom.kind(node) != NodeKind::Element || js::node::slot(&self.dom, node.value(), js::node::SLOT_STARTED) == Value::TRUE {
+        // `prepare_script` marked a script that a script put into the document.
+        let started = parser && js::node::slot(&self.dom, node.value(), js::node::SLOT_STARTED) == Value::TRUE;
+        if started || self.dom.kind(node) != NodeKind::Element {
             return None;
         }
         // The `sandbox` attribute of the frame forbids the scripts of the document.
@@ -4898,17 +4923,33 @@ impl Page {
 
     /// Runs the scripts at the start of the list `in_order` whose files are there.
     fn run_in_order(&mut self) {
+        // A script of the list can add a script to it: the outer loop runs that script.
+        if std::mem::replace(&mut self.c.running_in_order, true) {
+            return;
+        }
         while let Some(index) = self.c.in_order.front().copied().filter(|i| !matches!(self.c.scripts[*i].state, ScriptState::Loading)) {
             self.c.in_order.pop_front();
             self.run_script(index, false);
         }
+        self.c.running_in_order = false;
     }
 
     /// Runs a script whose text is ready. A script that did not load gets an `error` event.
     fn run_script(&mut self, index: usize, parser: bool) {
+        // A script can remove its element: the element still gets the `load` event.
+        let node = self.c.scripts[index].node;
+        self.holding(&[node], |page| page.run_held_script(index, parser));
+    }
+
+    fn run_held_script(&mut self, index: usize, parser: bool) {
         let script = &mut self.c.scripts[index];
-        let (node, module, url, line) = (script.node, script.module, script.url.clone(), script.line);
+        // The list keeps a script that ran. A `data:` URL can be long.
+        let (node, module, url, line) = (script.node, script.module, std::mem::take(&mut script.url), script.line);
         let state = std::mem::replace(&mut script.state, ScriptState::Done);
+        // A script that moved to another document while it waited does not run.
+        if self.dom.document_of(node) != self.dom.document() {
+            return;
+        }
         let external = self.dom.has_attr(node, "src");
         let text = match state {
             ScriptState::Ready(text) => text,
@@ -4920,9 +4961,10 @@ impl Page {
             ScriptState::Loading | ScriptState::Done => return,
         };
         self.upgrade_custom_elements();
+        // The script can read the URL of a link: a `base` element can be in the part of the document that is new.
+        self.c.refresh_base(&self.dom);
         self.dom.engine().set_script_origin(&url, line, 0);
         self.dom.document_data_mut().current_script = if module { None } else { Some(node) };
-        self.dom.document_data_mut().pinned.push(node);
         // `document.write` of a script of the parser adds text at the place where the parser reads next.
         if let Some(p) = self.c.parser.as_mut().filter(|_| parser) {
             p.enter_script();
@@ -4936,7 +4978,6 @@ impl Page {
             let url = if external {
                 url
             } else {
-                self.c.refresh_base(&self.dom);
                 self.c.base_url.clone()
             };
             self.note_nonce(node, &url);
@@ -4971,7 +5012,7 @@ impl Page {
                 self.c.waiting = self.start_script(written, true);
             }
         }
-        if external && self.dom.is_connected(node) {
+        if external && self.dom.document_of(node) == self.dom.document() {
             self.dispatch_event(node, DomEvent::new("load", false, false));
         }
     }
@@ -5236,7 +5277,7 @@ impl Page {
             let scroll_timer = page.c.motion.next_wake(page.c.clock_now());
             // A script changed the selection after the work of this call for it.
             let selected = page.dom.document_data().selection_epoch != page.input.selection_seen;
-            let actions = (selected || !page.c.actions.is_empty()).then(|| page.c.clock_now());
+            let actions = (selected || !page.c.actions.is_empty() || !page.c.dynamic_scripts.is_empty()).then(|| page.c.clock_now());
             [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer, scroll_timer, actions].into_iter().flatten().reduce(f64::min)
         });
         // A message to a window of another origin or to a `BroadcastChannel`, the event of a violation of a policy, the
@@ -6601,7 +6642,7 @@ pub(crate) fn held_nodes(
     image_waiters: &[(NodeId, String)],
     resource_events: &[(NodeId, bool)],
     actions: &VecDeque<Action>,
-    dynamic_scripts: &[NodeId],
+    dynamic_scripts: &VecDeque<NodeId>,
     animator: &crate::animate::Animator,
     scrolled: [&ScrollTargets; 2],
 ) -> Vec<NodeId> {

@@ -633,10 +633,10 @@
     get anchorOffset() { this.#sync(); return this.#range === null ? 0 : this.#points()[this.#backward ? 3 : 1]; }
     get focusNode() { this.#sync(); return this.#range === null ? null : this.#points()[this.#backward ? 0 : 2]; }
     get focusOffset() { this.#sync(); return this.#range === null ? 0 : this.#points()[this.#backward ? 1 : 3]; }
-    get baseNode() { return this.anchorNode; }
-    get baseOffset() { return this.anchorOffset; }
-    get extentNode() { return this.focusNode; }
-    get extentOffset() { return this.focusOffset; }
+    get baseNode() { return Reflect.get(Selection.prototype, 'anchorNode', this); }
+    get baseOffset() { return Reflect.get(Selection.prototype, 'anchorOffset', this); }
+    get extentNode() { return Reflect.get(Selection.prototype, 'focusNode', this); }
+    get extentOffset() { return Reflect.get(Selection.prototype, 'focusOffset', this); }
     // The selection has no boundary point in a shadow tree, so `shadowRoots` changes nothing.
     getComposedRanges(options = undefined) {
       this.#sync();

@@ -137,7 +137,14 @@ impl Cache {
 
 impl HostObject for Collection {
     fn heap_size(&self) -> usize {
-        self.cache.list.capacity() * std::mem::size_of::<Value>()
+        let kind = match &self.kind {
+            Kind::Tag(a) | Kind::Name(a) | Kind::WindowNames(a) | Kind::Controls(a) => a.len(),
+            Kind::Class(names) => names.iter().map(|n| n.len() + std::mem::size_of::<String>()).sum(),
+            Kind::TagNs(a, b) => a.len() + b.len(),
+            Kind::Static(list) => list.capacity() * std::mem::size_of::<Value>(),
+            _ => 0,
+        };
+        kind + self.cache.list.capacity() * std::mem::size_of::<Value>() + self.radios.iter().map(|(n, _)| n.len() + std::mem::size_of::<(Box<str>, Value)>()).sum::<usize>()
     }
     fn trace(&self, tracer: &mut Tracer) {
         tracer.mark(self.root);
@@ -375,6 +382,7 @@ fn fill(vm: &mut Vm, o: ObjId, want: Option<usize>) {
     let enough = |count: usize| want.is_some_and(|w| w < count);
     let mut add: Vec<Value> = Vec::new();
     let mut done = true;
+    let mut steps = 0;
     if let Some(root) = root_node(vm, c) {
         let last = if fresh { None } else { c.cache.list.last().and_then(|v| NodeId::from_value(vm, *v)) };
         let walk = walk_of(&c.kind);
@@ -385,10 +393,14 @@ fn fill(vm: &mut Vm, o: ObjId, want: Option<usize>) {
             (_, Some(n)) => vm.next_in_tree(root, n, false),
         };
         match walk {
-            Walk::Full => add = all_nodes(vm, &c.kind, root),
+            Walk::Full => {
+                add = all_nodes(vm, &c.kind, root);
+                steps = add.len() as u64;
+            }
             _ => {
                 let mut cur = next(last);
                 while let Some(n) = cur {
+                    steps += 1;
                     if in_collection(vm, &c.kind, n) {
                         add.push(n.value());
                         if enough(have + add.len()) {
@@ -409,6 +421,7 @@ fn fill(vm: &mut Vm, o: ObjId, want: Option<usize>) {
     }
     c.cache.list.extend(add);
     c.cache.done = done;
+    vm.steps += steps;
     vm.note_host_bytes(grown);
 }
 
@@ -450,16 +463,14 @@ fn rules<'a>(vm: &'a Vm, c: &Collection) -> &'a [Value] {
 }
 
 fn tokens(vm: &Vm, c: &Collection) -> Vec<String> {
-    let Kind::Tokens(attr) = c.kind else { return Vec::new() };
-    let mut out: Vec<String> = Vec::new();
-    if let Some(text) = root_node(vm, c).and_then(|n| vm.attr(n, attr)) {
-        for t in text.split_ascii_whitespace() {
-            if !out.iter().any(|o| o == t) {
-                out.push(t.to_string());
-            }
-        }
-    }
-    out
+    let mut seen = std::collections::HashSet::new();
+    token_text(vm, c).split_ascii_whitespace().filter(|t| seen.insert(*t)).map(str::to_string).collect()
+}
+
+/// The value of the attribute of a token list.
+fn token_text<'a>(vm: &'a Vm, c: &Collection) -> &'a str {
+    let Kind::Tokens(attr) = c.kind else { return "" };
+    root_node(vm, c).and_then(|n| vm.attr(n, attr)).unwrap_or("")
 }
 
 /// The number of the attributes of the element of a `NamedNodeMap`.
@@ -1413,8 +1424,9 @@ fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
     let writable = |value: Value| Some(Prop::Data { value, flags: WEC });
     match (&c.kind, key) {
         (Kind::Tokens(_), PropKey::Index(i)) => {
-            let t = tokens(vm, c).into_iter().nth(i as usize)?;
-            read_only(vm.str(&t))
+            let (t, work) = (tokens(vm, c).into_iter().nth(i as usize), token_text(vm, c).len() as u64);
+            vm.steps += work;
+            read_only(vm.str(&t?))
         }
         (Kind::Attrs, _) => {
             let root = c.root;
@@ -1507,7 +1519,14 @@ fn with_name(vm: &Vm, list: &[Value], name: &str) -> Vec<Value> {
 /// The value of a named property of a collection of elements. Two or more controls of a form with one name give a
 /// `RadioNodeList` (HTML, 2.6.4.2).
 fn named_member(vm: &mut Vm, o: ObjId, name: &str) -> Option<Value> {
+    if let Some(list) = data(vm, o)?.radios.iter().find(|(n, _)| &**n == name).map(|(_, v)| *v) {
+        // The list keeps its nodes, so this does not search the controls for each read.
+        if count(vm, list.as_obj()?) > 1 {
+            return Some(list);
+        }
+    }
     let list = nodes(vm, o);
+    vm.steps += list.len() as u64;
     let c = data(vm, o)?;
     if let (Kind::FormElements, false) = (&c.kind, name.is_empty()) {
         if with_name(vm, &list, name).len() > 1 {
@@ -1529,6 +1548,7 @@ fn radio_list(vm: &mut Vm, elements: ObjId, name: &str) -> Value {
         c.radios.remove(0);
     }
     c.radios.push((name.into(), list));
+    vm.note_host_bytes(name.len());
     list
 }
 
@@ -1684,28 +1704,15 @@ fn node_get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
             // Most reads of a property find no control (`form.appendChild`). The tables of the names and of the ids
             // of the document give the elements with the name: the search does not walk the document.
             let doc = vm.document_of(n);
-            let mut found: Option<NodeId> = None;
-            let mut count = 0;
-            for t in [Table::Name, Table::Id] {
-                for d in dom::indexed(vm, doc, t, &name) {
-                    if dom::in_doc(vm, d)
-                        && vm.document_of(d) == doc
-                        && named(d)
-                        && listed(d)
-                        && crate::forms::form_owner(vm, d) == Some(n)
-                        && found != Some(d)
-                    {
-                        count += 1;
-                        if found.is_none_or(|f| super::node::precedes(vm, d, f)) {
-                            found = Some(d);
-                        }
-                    }
-                }
-            }
-            if count > 1 {
+            let ours = |d: NodeId| dom::in_doc(vm, d) && vm.document_of(d) == doc && named(d) && listed(d) && crate::forms::form_owner(vm, d) == Some(n);
+            let mut all = [Table::Name, Table::Id].into_iter().flat_map(|t| dom::indexed(vm, doc, t, &name)).filter(|d| ours(*d));
+            let first = all.next()?;
+            // An element can be in the two tables.
+            if all.any(|d| d != first) {
+                drop(all);
                 return controls(vm, o, name);
             }
-            found?
+            first
         } else {
             let top = vm.root_of(n);
             let mut found = crate::forms::owned_by(vm, top, Some(n)).into_iter().filter(|d| listed(*d) && named(*d));
@@ -1735,7 +1742,11 @@ fn length(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     let o = this_collection(vm, this)?;
     let c = data(vm, o).expect("a collection");
     let n = match &c.kind {
-        Kind::Tokens(_) => tokens(vm, c).len(),
+        Kind::Tokens(_) => {
+            let (n, work) = (tokens(vm, c).len(), token_text(vm, c).len() as u64);
+            vm.steps += work;
+            n
+        }
         Kind::Attrs => attr_count(vm, c),
         Kind::Style | Kind::RuleStyle(_) => block(vm, o)?.map_or(0, |b| b.len()),
         Kind::Computed(_) => computed_names(c).len(),
