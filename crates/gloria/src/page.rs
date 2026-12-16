@@ -2389,7 +2389,7 @@ impl Core {
         let mut wanted = Vec::new();
         for n in styled {
             // Also the images of list markers and of generated content.
-            let pseudos = [Pseudo::Before, Pseudo::After, Pseudo::Marker].into_iter().filter_map(|p| dom.pseudo_style(n, p));
+            let pseudos = [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Backdrop].into_iter().filter_map(|p| dom.pseudo_style(n, p));
             for style in dom.style(n).into_iter().chain(pseudos) {
                 style.image_urls(&mut |u| wanted.push(resolve(&self.base_url, u)));
             }
@@ -2408,11 +2408,11 @@ impl Core {
             crate::layout::meter::begin(self.layout_held.room(foreign));
             let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device(), rules: &rules, scopes: &self.scope_rules };
             let size = Size::new(self.viewport.width, self.viewport.height);
-            let (root, derived) = tree::build_with_derived(dom, &resources).unzip();
+            let boxes = tree::build_all(dom, &resources);
             let direction = crate::direction::principal(dom);
-            let fragment = root.as_ref().map(|root| crate::layout::layout_document(root, self.hosts.text.as_mut(), size, direction));
+            let fragment = boxes.as_ref().map(|b| crate::layout::layout_document(&b.root, &b.top, self.hosts.text.as_mut(), size, direction));
             // The box tree goes away before the count ends: the count is then the bytes of the results.
-            drop(root);
+            let derived = boxes.map(|b| b.derived);
             let (bytes, over) = crate::layout::meter::end();
             if over {
                 drop((fragment, derived));
@@ -2594,7 +2594,15 @@ impl Core {
             selection: &Default::default(),
         };
         let path = crate::paint::build::hit_test(root, &input, x, y);
-        path.into_iter().map(|f| Hit { node: f.as_box().and_then(|b| b.node), range: crate::paint::build::scroll_range(f) }).collect()
+        // A point on a backdrop belongs to its element: the next child of the viewport.
+        let backdrop = path.last().filter(|f| f.as_box().is_some_and(|b| b.role == "backdrop"));
+        let element = backdrop.and_then(|f| root.children.iter().skip_while(|c| !std::ptr::eq(*c, *f)).nth(1)?.as_box()?.node);
+        let mut hits: Vec<Hit> =
+            path.iter().map(|f| Hit { node: f.as_box().and_then(|b| b.node), range: crate::paint::build::scroll_range(f) }).collect();
+        if let Some(h) = hits.last_mut().filter(|_| element.is_some()) {
+            h.node = element;
+        }
+        hits
     }
 
     pub(crate) fn hit_test(&self, dom: &Dom, x: f32, y: f32) -> Option<NodeId> {
@@ -3205,6 +3213,7 @@ impl Page {
             gloria_js::builtins::promise::run_jobs(vm)?;
             // A `details` element that opened or closed in this task gets its `toggle` event in a later task.
             js::shadow::details_signals(vm)?;
+            js::toplayer::popover_signals(vm)?;
             // A promise that is rejected and has no handler after the jobs: the page reports it.
             for _ in 0..8 {
                 let unhandled = vm.take_unhandled_rejections();
@@ -3372,6 +3381,7 @@ impl Page {
             let d = dom.document_data();
             (d.focus.filter(gone), d.hover.filter(gone), d.active.filter(gone))
         };
+        let select = self.input.popup.as_ref().map(|p| p.select).filter(gone);
         self.input.forget(&gone);
         if self.nav.target.as_ref().is_some_and(gone) {
             self.nav.target = None;
@@ -3388,6 +3398,9 @@ impl Page {
         }
         self.c.dynamic_scripts.retain(|n| !gone(n));
         self.c.animator.forget(&gone);
+        if let Some(n) = select {
+            self.dom.set_state(n, ElementState::PICKER_OPEN, false);
+        }
         if focus.is_some() || hover.is_some() || active.is_some() {
             // The focus fixup of the HTML Standard: the document has no focused element. No event fires.
             for (n, state) in [(focus, ElementState::FOCUS), (focus, ElementState::FOCUS_VISIBLE), (hover, ElementState::HOVER), (active, ElementState::ACTIVE)] {
@@ -4819,8 +4832,6 @@ impl Page {
     /// from nothing, and compares them with the state that the page has. Returns the first difference.
     #[doc(hidden)]
     pub fn check_incremental(&mut self) -> Result<(), String> {
-        const PSEUDOS: [Pseudo; 7] =
-            [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Placeholder, Pseudo::Selection, Pseudo::FirstLetter, Pseudo::Scrollbar];
         type Styles = Vec<(NodeId, Vec<Option<Rc<crate::style::ComputedStyle>>>)>;
         fn fragment_styles(f: &Fragment, out: &mut Vec<Rc<crate::style::ComputedStyle>>) {
             if crate::guard::stack_low() {
@@ -4841,7 +4852,7 @@ impl Page {
                 .composed_descendants(dom.document())
                 .into_iter()
                 .filter(|n| dom.is_element(*n))
-                .map(|n| (n, std::iter::once(dom.style(n)).chain(PSEUDOS.iter().map(|p| dom.pseudo_style(n, *p))).map(|s| s.cloned()).collect()))
+                .map(|n| (n, std::iter::once(dom.style(n)).chain(Pseudo::ALL.iter().map(|p| dom.pseudo_style(n, *p))).map(|s| s.cloned()).collect()))
                 .collect();
             let mut fragments = Vec::new();
             if let Some(f) = &page.c.fragment {
@@ -5034,6 +5045,28 @@ impl Page {
         }
     }
 
+    /// A press outside of a popover closes it (HTML Standard, "light dismiss"): the bindings have the rules. `down`:
+    /// the pointer is down now, else it is up. As in Chrome, it closes after `mouseup` and before `click`.
+    /// Returns true if a dialog closed: then the press gives no `click` event.
+    fn light_dismiss(&mut self, down: bool, hit: Option<NodeId>, at: Point) -> bool {
+        if !self.dom.document_data().top.can_close() {
+            return false;
+        }
+        let target = hit.filter(|n| self.dom.is_connected(*n));
+        self.task(move |vm| {
+            let args = [Value::bool(down), js::nv(target), Value::num(at.x as f64), Value::num(at.y as f64)];
+            js::hook(vm, "lightDismiss", &args).map(|v| v == Value::TRUE)
+        })
+        .unwrap_or(false)
+    }
+
+    /// The Escape key asks to close the popover, the dialog, or the `CloseWatcher` that opened last. Returns true
+    /// if there is one.
+    pub(crate) fn close_request(&mut self) -> bool {
+        self.dom.document_data().top.can_close()
+            && self.task(|vm| js::hook(vm, "closeRequest", &[]).map(|v| v == Value::TRUE)).unwrap_or(false)
+    }
+
     /// The element that gets the events of the keyboard: the element with the focus, or the body.
     pub(crate) fn key_target(&self) -> Option<NodeId> {
         let dom: &Dom = &self.dom;
@@ -5083,6 +5116,7 @@ impl Page {
                     self.pointer_state(MOUSE).down = true;
                 }
                 let go = self.fire_mouse(hit, "down", Point::new(x, y), button, true);
+                self.light_dismiss(true, hit, Point::new(x, y));
                 self.update_layout();
                 // ==== default action ====
                 if go {
@@ -5101,11 +5135,12 @@ impl Page {
                 self.hold(&captured.into_iter().collect::<Vec<_>>());
                 let hit = self.element_at(x, y);
                 self.fire_mouse(hit, "up", Point::new(x, y), button, false);
+                let dismissed = self.light_dismiss(false, hit, Point::new(x, y));
                 self.update_layout();
                 // ==== default action ====
                 // The result is the element that the pointer clicked. The activation behavior runs after the
                 // `click` event, if no listener canceled it (`after_task`).
-                if let Some(target) = self.pointer_up_default(x, y, button) {
+                if let Some(target) = self.pointer_up_default(x, y, button).filter(|_| !dismissed) {
                     // The element that captured the mouse gets the `click` too.
                     let target = captured.filter(|n| self.dom.is_connected(*n)).unwrap_or(target);
                     let pointer = self.touch.tap.map_or(MOUSE, |tap| tap.pointer);

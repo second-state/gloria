@@ -530,6 +530,9 @@ impl Page {
             return true;
         }
         self.clear_validation();
+        if *key == Key::Escape && self.close_request() {
+            return true;
+        }
         if *key == Key::Tab && !modifiers.ctrl && !modifiers.alt && !modifiers.meta {
             return self.focus_next(modifiers.shift);
         }
@@ -571,6 +574,12 @@ impl Page {
 
     /// The work of `pump` after style and layout: `autofocus`, and the scroll that shows the element with the focus.
     pub(crate) fn input_after_update(&mut self) {
+        // The focus fixup (HTML Standard, section 6.6.6): an element that is inert now, or that has no box because an
+        // ancestor went away from the page, loses the focus.
+        let lost = |n: &NodeId| crate::toplayer::is_inert(&self.dom, *n) || self.dom.style(*n).is_none_or(|s| s.display == crate::style::Display::None);
+        if self.c.fragment.is_some() && self.dom.document_data().focus.is_some_and(|n| lost(&n)) {
+            self.focus_element(None, false);
+        }
         if self.input.autofocus && self.c.fragment.is_some() {
             self.input.autofocus = false;
             let first = self

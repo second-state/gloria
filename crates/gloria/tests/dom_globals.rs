@@ -64,7 +64,7 @@ const FUNCTIONS: &str = "
     performance.now performance.mark performance.measure performance.getEntriesByType performance.getEntriesByName
     performance.getEntries performance.clearMarks performance.clearMeasures
     PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserverEntryList SVGElement
-    MediaQueryList MediaQueryListEvent CSSStyleSheet CSSRule CSSStyleRule CSSImportRule CSSLayerBlockRule CSSLayerStatementRule CSSStartingStyleRule CSSCounterStyleRule Navigator HTMLDialogElement HTMLDetailsElement ToggleEvent HTMLTableElement HTMLTableRowElement HTMLTableCellElement HTMLTableSectionElement
+    MediaQueryList MediaQueryListEvent CSSStyleSheet CSSRule CSSStyleRule CSSImportRule CSSLayerBlockRule CSSLayerStatementRule CSSStartingStyleRule CSSCounterStyleRule Navigator HTMLDialogElement HTMLDetailsElement ToggleEvent CommandEvent CloseWatcher HTMLTableElement HTMLTableRowElement HTMLTableCellElement HTMLTableSectionElement
     HTMLOutputElement HTMLMeterElement HTMLProgressElement HTMLLegendElement HTMLObjectElement HTMLEmbedElement HTMLDataListElement
     HTMLTableCaptionElement HTMLTableColElement HTMLDListElement HTMLQuoteElement HTMLModElement HTMLTimeElement HTMLDataElement HTMLMapElement
     HTMLPictureElement HTMLSourceElement HTMLTrackElement HTMLParamElement HTMLMenuElement HTMLDirectoryElement HTMLFontElement HTMLFrameSetElement
@@ -89,6 +89,7 @@ const FUNCTIONS: &str = "
     document.body.addEventListener document.body.compareDocumentPosition document.body.getRootNode
     ShadowRoot HTMLSlotElement document.body.attachShadow document.body.getHTML document.body.setHTMLUnsafe Document.parseHTMLUnsafe
     ShadowRoot.prototype.getHTML ShadowRoot.prototype.elementFromPoint HTMLSlotElement.prototype.assign
+    document.body.showPopover document.body.hidePopover document.body.togglePopover HTMLDialogElement.prototype.showModal HTMLDialogElement.prototype.requestClose
     document.body.classList.add document.body.classList.toggle document.body.style.setProperty document.body.style.getPropertyValue
    
     localStorage.getItem sessionStorage.setItem

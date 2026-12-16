@@ -6,7 +6,7 @@ use super::select::{Impl, Matcher};
 use super::sheet::{parse_declaration, parse_style_attribute, Device, Keyframes, LayerPrefix, MediaList, Stylesheet};
 use super::values::{CssColor, Ctx};
 use crate::animate::{Animator, KeyframeSource, Part, Who};
-use crate::dom::{Dom, DomTree, NodeId, NodeKind, Pseudo, QuirksMode};
+use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::style::*;
 use selectors::parser::{AncestorHashes, Combinator, Component, Selector};
 use std::borrow::Cow;
@@ -894,6 +894,11 @@ impl<'a> Cx<'a> {
         if is_root {
             self.ctx.rem = style.font_size;
         }
+        // An element of the top layer is out of flow (CSS Positioned Layout 4, section 3.1).
+        let top = dom.state(node).intersects(ElementState::TOP_LAYER);
+        if top {
+            top_position(&mut style);
+        }
         fix_display(&mut style, is_root, parent_display);
         // ==== The hook of the transitions and the animations ====
         // `style` is the result of the cascade. The style slot holds the style of the last pass, with its effects.
@@ -913,6 +918,9 @@ impl<'a> Cx<'a> {
                     self.starting = false;
                     let mut s = self.compute(&decls, parent, is_root);
                     self.recycle(decls);
+                    if top {
+                        top_position(&mut s);
+                    }
                     fix_display(&mut s, is_root, parent_display);
                     s
                 });
@@ -959,6 +967,7 @@ impl<'a> Cx<'a> {
             Pseudo::Selection,
             Pseudo::FirstLetter,
             Pseudo::Scrollbar,
+            Pseudo::Backdrop,
         ] {
             // Each pseudo-element has a style only on the boxes that use it.
             let wanted = self.has_pseudo[pseudo as usize]
@@ -970,6 +979,7 @@ impl<'a> Cx<'a> {
                     Pseudo::Selection => true,
                     Pseudo::FirstLetter => block_container,
                     Pseudo::Scrollbar => scrolls,
+                    Pseudo::Backdrop => top && style.display != Display::None,
                 };
             let mut slot = None;
             if wanted {
@@ -991,6 +1001,11 @@ impl<'a> Cx<'a> {
                             } else {
                                 fix_display(&mut ps, false, Some(style.display));
                             }
+                            slot = Some(Rc::new(ps));
+                        }
+                        Pseudo::Backdrop => {
+                            top_position(&mut ps);
+                            fix_display(&mut ps, false, None);
                             slot = Some(Rc::new(ps));
                         }
                         _ => slot = Some(Rc::new(ps)),
@@ -1025,7 +1040,7 @@ impl<'a> Cx<'a> {
                 // get a new style without a layout. The other pseudo-elements have styles that the tree builder
                 // made from the slot.
                 match (dom.pseudo_style(node, pseudo), &slot) {
-                    (Some(old), Some(new)) if matches!(pseudo, Pseudo::Before | Pseudo::After) && old.same_layout(new) => pseudo_paint.push((old.clone(), new.clone())),
+                    (Some(old), Some(new)) if matches!(pseudo, Pseudo::Before | Pseudo::After | Pseudo::Backdrop) && old.same_layout(new) => pseudo_paint.push((old.clone(), new.clone())),
                     _ => pseudo_changed = true,
                 }
                 dom.set_pseudo_style(node, pseudo, slot);
@@ -1593,6 +1608,17 @@ fn font_size(sv: &Sv, parent: f32, ctx: &Ctx) -> f32 {
         },
         Sv::Len(l) => l.to_px(ctx, parent).max(0.0),
         _ => parent,
+    }
+}
+
+/// The changes of the style of a box in the top layer: `absolute` is the `position` of a box that is in the flow,
+/// and `block` is the `display` of an element with `display: contents`.
+fn top_position(style: &mut ComputedStyle) {
+    if !style.is_out_of_flow() {
+        style.position = Position::Absolute;
+    }
+    if style.display == Display::Contents {
+        style.display = Display::Block;
     }
 }
 

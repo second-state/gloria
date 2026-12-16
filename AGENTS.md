@@ -442,6 +442,14 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `ComputedStyle::fieldset_content`: a new property of a container that the layout reads must be in that list. The
   first child of such a box is the legend, and `overflow` does not clip it (`paint::build::is_fieldset`). The tests are
   `crates/gloria/tests/fieldset.rs` and `tests/pages/fieldset-legend.html`.
+- The top layer is done: popovers, modal dialogs, `inert`, the light dismiss, the commands of the buttons, and
+  `CloseWatcher` (`crates/gloria/src/toplayer.rs`, `js/popover.js`, `js/toplayer.rs`; `docs/browser-design.md`,
+  section 12, "The top layer", has the rules and what is not done; tests: `tests/popover.rs`, `tests/dialog_modal.rs`).
+  The list of the top layer is in `DocumentData.top`, and the states `MODAL` and `POPOVER_OPEN` of an element follow
+  it: change both only with `toplayer::add` and `toplayer::take_out`. The boxes of the top layer are not in the box of
+  their parent (`tree::Boxes::top`), so code that walks the boxes or the fragments of a document reads the children of
+  the viewport too. New code that gives an element the focus or an event of the pointer asks `toplayer::is_inert`.
+  A new thing that the Escape key closes is a watcher of `js/popover.js`.
 - `details` and `summary` are done (`docs/browser-design.md`, section 12, "Interaction, forms, and navigation";
   tests: `crates/gloria/tests/dom_details.rs`). The box tree hides the content of a closed element
   (`Builder::details_children`); the cascade does not. `dom::details_after_open` records each change of `open`

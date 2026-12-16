@@ -131,10 +131,12 @@
     constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, transitionF); }
     static { props(this, transitionF, (o) => o.#d); }
   }
-  const toggleF = { oldState: '', newState: '' };
+  const toggleF = { oldState: '', newState: '', source: null };
   class ToggleEvent extends Event {
     #d;
-    constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, toggleF); }
+    constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, toggleF);
+      if (this.#d.source !== null && !(isNode(this.#d.source) && $.kind(this.#d.source) === 1)) throw new TypeError('The member source is not an Element');
+    }
     static { props(this, toggleF, (o) => o.#d); }
   }
   const animationF = { animationName: '', elapsedTime: 0, pseudoElement: '' };
@@ -147,7 +149,7 @@
 
   // ---- Event handlers (`onclick`) ----
 
-  const elementHandlers = ['abort', 'beforeinput', 'blur', 'change', 'click', 'contextmenu', 'dblclick', 'error', 'focus', 'focusin', 'focusout',
+  const elementHandlers = ['abort', 'beforeinput', 'beforetoggle', 'blur', 'cancel', 'change', 'click', 'close', 'command', 'contextmenu', 'dblclick', 'error', 'focus', 'focusin', 'focusout',
     'input', 'invalid', 'keydown', 'keypress', 'keyup', 'load', 'mousedown', 'mouseenter', 'mouseleave', 'mousemove', 'mouseout', 'mouseover',
     'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'gotpointercapture', 'lostpointercapture', 'reset', 'resize', 'scroll', 'scrollend', 'securitypolicyviolation', 'select', 'submit', 'toggle', 'wheel',
     'transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationiteration', 'animationend', 'animationcancel'];
@@ -657,7 +659,7 @@
   const inputTypes = ['hidden', 'text', 'search', 'tel', 'url', 'email', 'password', 'date', 'month', 'week', 'time', 'datetime-local', 'number',
     'range', 'color', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'];
   reflect('Element', { id: 'str', className: ['str', 'class'], slot: 'str' });
-  reflect('HTMLElement', { title: 'str', lang: 'str', dir: 'str', hidden: 'bool', accessKey: 'str', draggable: 'bool', translate: 'str' });
+  reflect('HTMLElement', { title: 'str', lang: 'str', dir: 'str', hidden: 'bool', inert: 'bool', autofocus: 'bool', accessKey: 'str', draggable: 'bool', translate: 'str' });
   const referrerPolicy = ['enum', 'referrerpolicy', ['no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'], ''];
   reflect('HTMLAnchorElement', { referrerPolicy, href: 'url', target: 'str', rel: 'str', download: 'str', hreflang: 'str', type: 'str', name: 'str' });
   reflect('HTMLAreaElement', { referrerPolicy, href: 'url', target: 'str', rel: 'str', alt: 'str', coords: 'str', shape: 'str' });
@@ -886,32 +888,8 @@
     }, 0, []);
   };
 
-  // A dialog. `showModal` shows the dialog as `show` does: the top layer, the backdrop, and the inert state of
-  // the rest of the document are not implemented.
-  const dialogValues = new WeakMap();
-  mix(P('HTMLDialogElement'), {
-    get open() { return $.attr(this, 'open') !== null; },
-    set open(v) { $.setAttr(this, 'open', v ? '' : null); },
-    get returnValue() { $.attr(this, 'id'); return dialogValues.get(this) ?? ''; },
-    set returnValue(v) { $.attr(this, 'id'); dialogValues.set(this, str(v)); },
-    show() { $.setAttr(this, 'open', ''); },
-    showModal() {
-      if ($.attr(this, 'open') !== null) fail('InvalidStateError', 'The dialog is open');
-      if (!connected(this)) fail('InvalidStateError', 'The dialog is not in a document');
-      $.setAttr(this, 'open', '');
-    },
-    close(value) {
-      // The event is trusted: only a dialog gets it.
-      if (!$.isHtml(this, 'dialog')) throw new TypeError('Illegal invocation');
-      if (value !== undefined) value = str(value);
-      if ($.attr(this, 'open') === null) return;
-      $.setAttr(this, 'open', null);
-      if (value !== undefined) dialogValues.set(this, value);
-      setTimer(false, () => dispatch.call(this, new Event('close')), 0, []);
-    },
-  });
-  handlerAccessor(P('HTMLDialogElement'), 'close');
-  handlerAccessor(P('HTMLDialogElement'), 'cancel');
+  // `popover.js` has the interface of the `dialog` element.
+  Object.assign(S, { reflect, enumMember, ToggleEvent });
 
   // Form controls.
   const formOwner = { get form() { return $.control(this, 'form'); } };
@@ -1604,7 +1582,7 @@
   expose('confirm', (message = '') => $.dialog('confirm', str(message), ''));
   expose('prompt', (message = '', value = '') => { message = str(message); return $.dialog('prompt', message, str(value)); });
   // The pseudo-elements whose style a script can read. Each other value of `pseudoElt` gives the style of the element.
-  const computedKinds = { __proto__: null, '::before': 'computed::before', ':before': 'computed::before', '::after': 'computed::after', ':after': 'computed::after', '::marker': 'computed::marker' };
+  const computedKinds = { __proto__: null, '::before': 'computed::before', ':before': 'computed::before', '::after': 'computed::after', ':after': 'computed::after', '::marker': 'computed::marker', '::backdrop': 'computed::backdrop' };
   expose('getComputedStyle', (el, pseudoElt) => {
     if (!isNode(el) || $.kind(el) !== 1) throw new TypeError('The argument is not an Element');
     let kind = 'computed';

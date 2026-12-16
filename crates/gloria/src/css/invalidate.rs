@@ -37,7 +37,7 @@ pub(crate) struct Features {
     ids: HashMap<String, Reach>,
     attrs: HashMap<String, Reach>,
     /// One entry for each bit of `ElementState`.
-    states: [Reach; 8],
+    states: [Reach; ElementState::COUNT],
     /// The pseudo-classes that read the position of an element in its parent (`:first-child`, `:nth-of-type()`).
     structural: Reach,
     empty: Reach,
@@ -178,6 +178,13 @@ impl Features {
             P::FocusWithin => self.focus_within = true,
             P::Target => self.state(ElementState::TARGET, reach),
             P::Defined => self.state(ElementState::CUSTOM_DEFINED, reach),
+            P::Modal => self.state(ElementState::MODAL, reach),
+            P::PopoverOpen => self.state(ElementState::POPOVER_OPEN, reach),
+            P::Open => {
+                self.state(ElementState::PICKER_OPEN, reach);
+                self.attr("open", reach);
+            }
+            P::Lang(_) => self.attr("lang", Reach::Subtree),
             P::Checked => {
                 self.state(ElementState::CHECKED, reach);
                 self.attr("checked", reach);
@@ -216,7 +223,7 @@ impl Features {
             // `Invalidation::validity` finds the elements for a change of a control.
             P::Valid | P::Invalid | P::InRange | P::OutOfRange => raise(&mut self.validity, reach),
             // These pseudo-classes match no element. `scan` reads the selectors of `:host-context()`.
-            P::Visited | P::Indeterminate | P::HostContext(_) => {}
+            P::Visited | P::Indeterminate | P::Fullscreen | P::Autofill | P::HostContext(_) => {}
         }
     }
 
@@ -469,15 +476,23 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                 }
                 let bits = old.0 ^ dom.state(*node).0;
                 if bits == 0 {
+                    // The element can have left the top layer and come back to it: then it has another place.
+                    out.layout |= old.intersects(ElementState::TOP_LAYER);
                     continue;
                 }
                 // The box of a check box has the checkedness. The paint of a control reads the focus.
                 out.layout |= bits & ElementState::CHECKED.0 != 0;
+                if bits & ElementState::TOP_LAYER.0 != 0 {
+                    // The element came into the top layer or went out of it: its box has a different place, and
+                    // the cascade changes its `position` and its `::backdrop`.
+                    out.layout = true;
+                    out.roots.push((*node, false));
+                }
                 out.paint |= bits & !(ElementState::HOVER.0 | ElementState::ACTIVE.0) != 0;
                 if bits & ElementState::FOCUS.0 != 0 && features.focus_within {
                     out.full = true;
                 }
-                let reach = (0..8).filter(|i| bits & (1 << i) != 0).map(|i| features.states[i]).max().unwrap_or_default();
+                let reach = (0..ElementState::COUNT).filter(|i| bits & (1 << i) != 0).map(|i| features.states[i]).max().unwrap_or_default();
                 out.element(dom, features, *node, reach);
                 if bits & ElementState::CHECKED.0 != 0 {
                     out.validity(dom, features, *node);

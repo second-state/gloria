@@ -1015,6 +1015,8 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
             (false, None) => {
                 // The other default actions (a link, a submit button, a label) belong to the page.
                 if !vm.state(a).contains(ElementState::DISABLED) {
+                    // A script that calls `click()` reads the state of the popover after the call.
+                    super::toplayer::invoke_button(vm, a, path[0])?;
                     vm.document_data_mut().pinned.push(a);
                     if let Some(c) = core(vm) {
                         c.actions.push_back(crate::page::Action::Activate(a));
@@ -1129,7 +1131,7 @@ pub(crate) fn set_focus(vm: &mut Vm, to: Option<NodeId>, checkpoint: bool) -> Js
 
 /// True if the element can have the focus.
 pub(crate) fn focusable(vm: &Vm, n: NodeId) -> bool {
-    if vm.state(n).contains(ElementState::DISABLED) || !vm.is_connected(n) {
+    if vm.state(n).contains(ElementState::DISABLED) || !vm.is_connected(n) || crate::toplayer::is_inert(vm, n) {
         return false;
     }
     vm.has_attr(n, "tabindex")

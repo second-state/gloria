@@ -194,7 +194,7 @@ fn anim_set_effect(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         v if v.is_nullish() => None,
         v => Some(super::node_arg(vm, v)?).filter(|n| vm.is_element(*n)),
     };
-    let part = Part::from_number(index(arg(args, 2), 5));
+    let part = Part::from_number(index(arg(args, 2), 6));
     let composite = COMPOSITES[index(arg(args, 3), 3)];
     let timing = timing_arg(vm, arg(args, 4))?;
     let (frames, charge) = match arg(args, 5) {

@@ -62,7 +62,12 @@ pub fn is_button(dom: &Dom, n: NodeId) -> bool {
 /// True for a button that submits its form.
 pub fn is_submit_button(dom: &Dom, n: NodeId) -> bool {
     if dom.is_html(n, "button") {
-        !matches!(dom.attr(n, "type").map(|t| t.to_ascii_lowercase()).as_deref(), Some("reset" | "button"))
+        match dom.attr(n, "type").map(|t| t.to_ascii_lowercase()).as_deref() {
+            Some("submit") => true,
+            Some("reset" | "button") => false,
+            // Without a valid type, a button with a command does not submit the form.
+            _ => !dom.has_attr(n, "command") && !dom.has_attr(n, "commandfor"),
+        }
     } else {
         is_input_of(dom, n, &["submit", "image"])
     }
@@ -894,6 +899,23 @@ impl Page {
             .filter(|(x, y)| *x >= 0 && *y >= 0)
             .unwrap_or((0, 0));
         let dom = &self.dom;
+        // The method `dialog` closes the dialog around the form, and it sends nothing. The result is the value of
+        // the button.
+        let method = submitter.and_then(|s| dom.attr(s, "formmethod")).or_else(|| dom.attr(form, "method"));
+        if method.is_some_and(|m| m.eq_ignore_ascii_case("dialog")) {
+            let dialog = std::iter::successors(dom.parent_element(form), |n| dom.parent_element(*n)).find(|n| dom.is_html(*n, "dialog"));
+            let Some(dialog) = dialog.filter(|d| dom.has_attr(*d, "open")) else { return };
+            let result = match submitter {
+                Some(s) if dom.is_html(s, "input") && dom.attr(s, "type").is_some_and(|t| t.eq_ignore_ascii_case("image")) => Some(format!("{},{}", point.0, point.1)),
+                Some(s) => dom.attr(s, "value").map(str::to_string),
+                None => None,
+            };
+            self.task(move |vm| {
+                let result = crate::js::opt_str(vm, result.as_deref());
+                crate::js::hook(vm, "closeDialog", &[dialog.value(), result, crate::js::nv(submitter)]).map(|_| ())
+            });
+            return;
+        }
         let entries = entry_list(dom, form, submitter, point);
         let attr = |own: &str, of_form: &str| submitter.and_then(|s| dom.attr(s, own)).or_else(|| dom.attr(form, of_form));
         let action = attr("formaction", "action").filter(|a| !a.is_empty());

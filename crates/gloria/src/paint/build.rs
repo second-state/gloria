@@ -90,7 +90,7 @@ struct Builder<'a> {
     input: &'a PaintInput<'a>,
     items: Vec<DisplayItem>,
     /// The state of a hit test. With it, the builder makes no items: it finds the last box that it paints at one point.
-    hit: Option<HitState>,
+    hit: Option<HitState<'a>>,
     /// The color of the mask that `image_item` makes from an SVG file, while a `mask-image` paints.
     mask: Option<[u8; 4]>,
     /// The largest number of bytes of the items of this document (`build_within`).
@@ -127,7 +127,7 @@ enum TextShape {
 
 /// The state of a hit test. The builder walks the fragments in paint order, so the last fragment that
 /// contains the point is the fragment that the user sees there.
-struct HitState {
+struct HitState<'a> {
     /// The point in the coordinates of each open transform. `None` if a transform has no inverse.
     points: Vec<Option<Point>>,
     /// One entry for each open clip: true if the point is in the clip.
@@ -136,9 +136,11 @@ struct HitState {
     outside: usize,
     /// The identity of the fragment. The builder does not read through the pointer.
     found: Option<*const Fragment>,
+    /// The viewport fragment, if the document can have inert elements: the search does not find them.
+    root: Option<&'a Fragment>,
 }
 
-impl HitState {
+impl HitState<'_> {
     fn point(&self) -> Option<Point> {
         if self.outside > 0 {
             return None;
@@ -152,8 +154,8 @@ impl HitState {
 ///
 /// A box takes the point in its border box (with the border radii) if it has `visibility: visible` and
 /// `pointer-events: auto`. A clip of `overflow` or of `clip-path` and a transform apply as in paint.
-pub fn hit_test<'f>(root: &'f Fragment, input: &PaintInput, x: f32, y: f32) -> Vec<&'f Fragment> {
-    let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None };
+pub fn hit_test<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, x: f32, y: f32) -> Vec<&'f Fragment> {
+    let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None, root: crate::toplayer::can_have_inert(input.dom).then_some(root) };
     let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new() };
     b.context(root, Point::default(), true);
     let mut path = Vec::new();
@@ -161,6 +163,27 @@ pub fn hit_test<'f>(root: &'f Fragment, input: &PaintInput, x: f32, y: f32) -> V
         find_path(root, target, &mut path);
     }
     path
+}
+
+/// True if the fragment is a part of an inert element (`crate::toplayer::is_inert`).
+fn is_inert(root: &Fragment, dom: &Dom, f: &Fragment) -> bool {
+    let node = |f: &Fragment| match &f.kind {
+        FragKind::Box(b) => b.node,
+        FragKind::Text(t) => t.node,
+        FragKind::Line => None,
+    };
+    let inert = |n: NodeId| crate::toplayer::is_inert(dom, n);
+    if let Some(n) = node(f) {
+        return inert(n);
+    }
+    // The fragment has no node: the box of a pseudo-element or an anonymous box. A backdrop is not inert, because
+    // its element is in the top layer, over the boxes that a modal dialog blocks.
+    let mut path = Vec::new();
+    find_path(root, f, &mut path);
+    match path.iter().rev().find_map(|f| node(f)) {
+        Some(n) => inert(n),
+        None => false,
+    }
 }
 
 fn find_path<'f>(f: &'f Fragment, target: *const Fragment, path: &mut Vec<&'f Fragment>) -> bool {
@@ -612,6 +635,9 @@ impl<'a> Builder<'a> {
             return;
         }
         if h.point().is_some_and(|p| rounded_contains(&rect, &radii, p)) {
+            if h.root.is_some_and(|root| is_inert(root, self.input.dom, f)) {
+                return;
+            }
             h.found = Some(f as *const Fragment);
         }
     }
@@ -769,8 +795,11 @@ impl<'a> Builder<'a> {
                     // A fixed box does not scroll with the viewport.
                     let fixed = viewport && b.style.position == Position::Fixed;
                     let off = if fixed { pos } else { child_off };
-                    let real = b.style.stacks(b.inline);
-                    out.push(Entry { frag: c, off, clips: clips.clone(), z: b.style.z_index.unwrap_or(0), real });
+                    // Each box of the top layer is a stacking context over the document.
+                    let top = viewport && b.order >= crate::layout::tree::TOP_ORDER;
+                    let real = top || b.style.stacks(b.inline);
+                    let z = if top { i32::MAX } else { b.style.z_index.unwrap_or(0) };
+                    out.push(Entry { frag: c, off, clips: clips.clone(), z, real });
                     if !real {
                         // The positioned boxes inside a positioned box without `z-index` belong to this context.
                         let o = c.origin();

@@ -818,17 +818,20 @@ fn supports_condition(input: &mut Parser) -> bool {
                     Some(r) => r || v,
                 });
             }
-            Token::Function(_) => {
-                // `selector()` and `font-tech()` are not evaluated: the answer is false.
-                let _: Result<(), ParseError<()>> = input.parse_nested_block(|i| {
+            Token::Function(name) => {
+                // `font-tech()` and the other functions are not evaluated: the answer is false, also after `not`.
+                let selector = name.eq_ignore_ascii_case("selector");
+                let inner: Result<bool, ParseError<()>> = input.parse_nested_block(|i| {
+                    let valid = selector && super::select::supports_selector(i);
                     while i.next().is_ok() {}
-                    Ok(())
+                    Ok(valid)
                 });
+                let v = selector && inner.unwrap_or(false) != negate_next;
                 negate_next = false;
                 result = Some(match result {
-                    None => false,
-                    Some(r) if op_and => false && r,
-                    Some(r) => r,
+                    None => v,
+                    Some(r) if op_and => r && v,
+                    Some(r) => r || v,
                 });
             }
             _ => return false,

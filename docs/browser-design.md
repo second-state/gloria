@@ -5852,7 +5852,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
-| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
+| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DataTransfer`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
 | Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name` and `cssRules`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule` with `cssRules`, `CSSCounterStyleRule` with `name` and the descriptors, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `insertRule` and `deleteRule` of a `CSSLayerBlockRule`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
@@ -5891,8 +5891,7 @@ Notes on the table:
   `select` element, and of a `legend` the form owner of its parent `fieldset` element. The default value override
   of an `output` element is in the bindings; the reset of a form resets it (`js::internals::queue_form_resets`).
   The tests are `tests/dom_elements.rs`.
-- `dialog.showModal()` shows the dialog as `show()` does. The top layer, the backdrop, and the inert state of the
-  rest of the document are not implemented.
+- The popovers, the dialogs, the commands of the buttons, and `CloseWatcher` are in "The top layer" below.
 - `crypto` takes its bytes from the `Entropy` interface of the host (docs/embedding.md, section 3.8). The same
   interface gives the seed of `Math.random`, the boundary of a multipart body, the names of `blob:` URLs, the keys
   of `crypto.subtle.generateKey`, and the seed of RSA-OAEP.
@@ -5904,6 +5903,53 @@ Notes on the table:
 - An error that no code of the page handles, and a promise that is rejected without a handler, give
   `PageEvent::ScriptError` and a line in the console log. Both have the URL, the line, and the column
   ("The positions of errors" in section 9).
+
+### The top layer
+
+HTML Standard, sections 4.10.6 (the commands), 4.11.4 (`dialog`), 6.3 (`inert`), 6.10 (the close watchers), and 6.12
+(popovers); CSS Positioned Layout 4, "Top Layer". The state is in Rust (`crates/gloria/src/toplayer.rs`,
+`DocumentData.top`), and the algorithms that call scripts are in `js/popover.js`. The expected logs of the tests are the
+logs of Chrome 159. The tests are `crates/gloria/tests/popover.rs` and `tests/dialog_modal.rs`.
+
+**The list.** Each document has a list of the elements of its top layer: the modal dialogs and the popovers that show
+(`auto`, `hint`, `manual`). A hint popover whose parent is an auto popover is in the list of the auto popovers. An
+element that goes out of the tree leaves the list without events, and the popovers over it leave it too.
+
+**The style.** An element of the top layer has the state `MODAL` or `POPOVER_OPEN` (`ElementState`). The cascade gives
+it `position: absolute` in place of `static` and `relative`, `display: block` in place of `contents`, and the style of
+its `::backdrop`. The default styles are in `css/ua.rs`, as in the standard.
+
+**The boxes.** `tree::build_all` puts the boxes of the top layer into a list of their own (`Boxes::top`): the box of a
+backdrop, then the box of its element. The viewport lays them out after the document, so no ancestor clips them, and
+no transform or opacity of an ancestor applies. Their `order` starts at `TOP_ORDER`: the paint and the hit test put them
+over each `z-index` of the document. A press on a backdrop has the element of the backdrop as its target.
+
+**Inert content.** `toplayer::is_inert` is the one check: the `inert` attribute of an element or of an ancestor in the
+flat tree, and all elements outside of the topmost modal dialog. An inert element is not in the hit test, it cannot
+have the focus, and it loses the focus at the next update of the layout. An element that loses its box loses the focus
+too. A script can still call `click()`.
+
+**The focus.** A popover moves the focus only to an element with `autofocus`. A dialog gives the focus to such an element,
+or to its first element that can have it, or to itself. The focus goes back to the element that had it. The Tab key
+goes from the button of a popover into the popover, and then to the element after the button
+(`input::focus::sequential_focus_order`).
+
+**The close requests.** The Escape key goes to the page as `keydown`, then to a drop-down list, and then to the last group
+of the close watchers (`Page::close_request`). A popover, a dialog that permits it (`closedby`), and an object
+`CloseWatcher` each have a watcher. A new group needs an action of the user, so one press closes all things that a
+script opened without one. `cancel` can be canceled only one time for each action of the user. The host has no other
+close request: a host with a button "back" sends the Escape key.
+
+**The light dismiss.** A press that starts and ends outside of a popover hides it after `mouseup` and before `click`. A
+press on its button does not. A dialog with `closedby=any` closes in the same way, and the press gives no `click`.
+
+**The commands.** `commandfor` and `command` work for `show-popover`, `hide-popover`, `toggle-popover`, `show-modal`,
+`close`, `request-close`, and for a name that starts with `--` (only the event). A button of a form with a command and
+without a `type` does nothing, as in Chrome.
+
+Not implemented: the property `overlay` (a popover leaves the top layer at once, also with a transition of `display`),
+the attribute `anchor`, the interest invokers (`interestfor`), and `requestFullscreen`. `:fullscreen` and `:autofill`
+parse and match nothing. `:lang()` does not read `<meta http-equiv=content-language>`.
 
 ### `crypto.subtle`
 
