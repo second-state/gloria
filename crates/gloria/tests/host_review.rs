@@ -456,7 +456,7 @@ fn random_icon_files() {
             file.extend(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
         }
         let compression = if r.below(4) == 0 { 3 } else { 0 };
-        for good in [40, width, height * if r.below(6) == 0 { u32::MAX - 1 } else { 2 }] {
+        for good in [40, width, height.wrapping_mul(if r.below(6) == 0 { u32::MAX - 1 } else { 2 })] {
             let v = odd32(&mut r, good);
             file.extend(v.to_le_bytes());
         }

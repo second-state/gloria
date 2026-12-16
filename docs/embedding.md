@@ -1589,6 +1589,14 @@ Two pages on two threads do not share state.
 **Errors.** No function of `Page` returns an error, and the page does not panic for bad input of a document or
 of the network. A problem arrives as data:
 
+A debug build of a host needs one setting for this. Cargo reads the profiles only from the workspace of the host, so put
+it into that `Cargo.toml`. Without it, a check in the crate `selectors` can panic for a page with very large style sheets:
+
+```toml
+[profile.dev.package.selectors]
+debug-assertions = false
+```
+
 | Problem | Where it arrives |
 |---|---|
 | A document request fails | `PageEvent::LoadFailed`, and an error page |

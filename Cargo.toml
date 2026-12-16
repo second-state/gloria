@@ -12,3 +12,8 @@ publish = false
 opt-level = 3
 debug = 1
 panic = "unwind"
+
+# `selectors` calculates each index of `:nth-child()` two times in a debug build and compares the two. The second
+# calculation can use the last step of the matcher (`select::use_steps`), and then a page could stop the process.
+[profile.dev.package.selectors]
+debug-assertions = false
