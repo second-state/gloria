@@ -11,7 +11,7 @@ use crate::style::{FilterFn, PointerEvents, TransformOp};
 use crate::css::properties::{Decl, PValue, Prop, Sv};
 use crate::css::values::{CssColor, Ctx, LP};
 use crate::geom::Color;
-use crate::style::{ComputedStyle, Direction, FontProps, FontStyle};
+use crate::style::{ComputedStyle, Direction, FontProps};
 use std::rc::Rc;
 
 /// A length that the renderer resolves when it knows the viewport and the font size.
@@ -292,16 +292,36 @@ pub struct Spec {
     pub mask: Option<Rc<str>>,
     pub filter: Option<Shared<FilterFn<f32>>>,
     pub transform: Option<Box<TransformSpec>>,
+    /// The geometry properties (`cx`, `width`) with a declaration. They take the place of the attributes. `None`: `auto`.
+    pub geometry: Vec<(&'static str, Option<Len>)>,
+    /// The path data of the property `d`.
+    pub path: Option<Rc<str>>,
 }
+
+/// The geometry properties with a length.
+pub const GEOMETRY: [&str; 7] = ["cx", "cy", "x", "y", "r", "rx", "ry"];
 
 /// The transform properties of CSS that an element specifies.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct TransformSpec {
     /// The functions. `None`: the attribute `transform` gives the transform.
     pub list: Option<Shared<TransformOp<LP>>>,
+    /// The motion path, which comes after `list`.
+    pub motion: Option<MotionSpec>,
     pub origin: Option<[LP; 2]>,
     /// The box of the percentages: the bounding box of the element (`fill-box`), or the viewport (`view-box`).
     pub fill_box: Option<bool>,
+}
+
+/// The motion path of an element at its distance.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MotionSpec {
+    /// The point and the angle in degrees.
+    pub place: (f32, f32, f32),
+    /// `None`: the origin of the transform.
+    pub anchor: Option<[LP; 2]>,
+    /// The functions of `transform`, which come after the motion path.
+    pub after: Shared<TransformOp<LP>>,
 }
 
 /// The names of the presentation attributes that the engine reads.
@@ -443,7 +463,7 @@ impl Spec {
                 }
                 (Prop::FontStyle, _) => {
                     one(16.0, &mut style);
-                    self.text().italic = Some(style.font_style == FontStyle::Italic);
+                    self.text().italic = Some(style.font_style.is_slanted());
                 }
                 (Prop::Direction, _) => {
                     one(16.0, &mut style);
@@ -494,7 +514,15 @@ impl Spec {
             "isolation" if matches!(&*lower, "auto" | "isolate") => self.isolate = Some(lower == "isolate"),
             "stop-opacity" => self.stop_opacity = parse_opacity(value).or(self.stop_opacity),
             "stroke-width" => self.stroke_width = parse_len(value).or(self.stroke_width),
+            _ if GEOMETRY.contains(&name) => {
+                let len = parse_len(value);
+                if let Some(known) = GEOMETRY.iter().find(|n| **n == name).filter(|n| len.is_some() || (lower == "auto" && n.starts_with('r') && n.len() == 2)) {
+                    self.geometry.push((known, len));
+                }
+            }
             "stroke-dashoffset" => self.dash_offset = parse_len(value).or(self.dash_offset),
+            "d" if lower == "none" => self.path = Some(Rc::from("")),
+            "d" => self.path = super::path::path_string(value).map(Rc::from).or(self.path.take()),
             "stroke-dasharray" => self.dashes = parse_dashes(value).or(self.dashes.take()),
             "stroke-miterlimit" => self.miter_limit = value.parse::<f32>().ok().filter(|v| *v >= 1.0).or(self.miter_limit),
             "stroke-linecap" => {
@@ -654,6 +682,16 @@ fn parse_filter(text: &str) -> Option<Shared<FilterFn<f32>>> {
 
 /// True if the text is a valid value of the presentation property with this name.
 pub fn is_valid(name: &str, value: &str) -> bool {
+    let negative = || super::path::numbers(value, MAX_DASHES).iter().any(|v| *v < 0.0);
+    match name {
+        "stroke-width" | "stroke-dasharray" if value.contains('-') && negative() => return false,
+        "r" | "rx" | "ry" if value.starts_with('-') => return false,
+        "stroke-miterlimit" if value.parse::<f32>().is_ok_and(|v| v < 0.0) => return false,
+        // Only the attributes of SVG 1.1 have these values.
+        "dominant-baseline" if matches!(value.to_ascii_lowercase().as_str(), "text-top" | "text-bottom") => return false,
+        "stroke-linejoin" if matches!(value.to_ascii_lowercase().as_str(), "miter-clip" | "arcs") => return false,
+        _ => {}
+    }
     let mut spec = Spec::default();
     spec.set(name, value);
     spec != Spec::default() || (matches!(name, "fill" | "stroke" | "stop-color" | "flood-color" | "lighting-color") && mixed_color(value, Color::BLACK).is_some())

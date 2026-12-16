@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<meta charset=utf-8>
+<!-- The places of two items for each keyword of the alignment properties, in containers whose axes go in each direction. -->
+<link rel=stylesheet href=base.css>
+<style>
+.f { display: flex; width: 100px; height: 20px; margin-bottom: 5px }
+.f > i { width: 30px; height: 8px; flex: none }
+.w > i { width: 70px }
+.b > i { height: auto; font-size: 8px; line-height: 10px }
+.b > i + i { direction: rtl; height: 5px }
+.t > i { height: 30px }
+</style>
+<body>
+<script>
+const out = [];
+function run(kinds, cases, property, name, inner) {
+    for (const css of cases) {
+        const box = document.createElement('div');
+        box.className = 'f ' + name;
+        box.style.cssText = css;
+        box.innerHTML = inner;
+        document.body.append(box);
+        const texts = kinds.split(',').map((kind) => {
+            box.style.setProperty(property, '');
+            box.style.setProperty(property, kind);
+            const r = box.getBoundingClientRect();
+            return kind + ' ' + [...box.children].map((e) => e.getBoundingClientRect()).map((q) => `${q.x - r.x},${q.y - r.y}`).join(' ');
+        });
+        out.push(`${property} ${name} ${css}: ${texts.join(' ; ')}`);
+        box.remove();
+    }
+}
+const content = 'normal,start,end,flex-start,flex-end,left,right,center,safe center,unsafe end,safe end,safe flex-end,space-between,space-around,space-evenly';
+const flex = ['', 'flex-direction: row-reverse', 'direction: rtl', 'direction: rtl; flex-direction: row-reverse', 'flex-direction: column', 'flex-direction: column-reverse; height: 10px'];
+const grid = ['display: grid; grid-template-columns: 30px 30px', 'display: grid; grid-template-columns: 70px 70px; direction: rtl'];
+run(content, [...flex, ...grid], 'justify-content', '', '<i></i><i></i>');
+run(content, flex.slice(0, 4), 'justify-content', 'w', '<i></i><i></i>');
+run(content, ['flex-wrap: wrap', 'flex-wrap: wrap-reverse', 'flex-wrap: wrap; flex-direction: column', 'flex-wrap: wrap-reverse; height: 10px', 'display: grid; height: 10px', 'display: grid'], 'align-content', 'w', '<i></i><i></i>');
+const items = 'normal,start,end,self-start,self-end,flex-start,flex-end,center,baseline,last baseline,safe center,safe end';
+const column = ['flex-direction: column', 'flex-direction: column; direction: rtl', 'flex-direction: column; flex-wrap: wrap-reverse'];
+for (const name of ['b', 'b t']) {
+    run(items, ['', 'flex-wrap: wrap-reverse', ...column, 'display: grid; grid-template-columns: 20px 50px'], 'align-items', name, '<i><b style="display: block; width: 30px; height: 8px"></b></i><i></i>');
+    run(items + ',left,right,legacy right', ['display: grid; grid-template-columns: 20px 50px', 'display: grid; grid-template-columns: 50px 50px; direction: rtl'], 'justify-items', name, '<i></i><i></i>');
+}
+const pre = document.createElement('pre');
+pre.id = 'out';
+pre.textContent = out.join('\n');
+document.body.append(pre);
+</script>

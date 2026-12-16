@@ -1,0 +1,59 @@
+ => 31,23,40,20 none none
+offset-distance:30px => 31,23,40,20 none none
+offset-position:10px 10px => 31,23,40,20 none none
+offset-position:auto;position:absolute;offset-path:path("M 0 0 H 100") => 11,13,40,20 none path("M 0 0 H 100")
+offset-path:path("M 0 0 H 100") => 11,13,40,20 none path("M 0 0 H 100")
+offset-path:path("M 5 9 H 100") => 16,22,40,20 none path("M 5 9 H 100")
+offset-path:path("M 5 9 H 100 V 50");offset-distance:30px => 46,22,40,20 none path("M 5 9 H 100 V 50")
+offset-path:path("M 5 9 H 100 V 50");offset-distance:50% => 84,22,40,20 none path("M 5 9 H 100 V 50")
+offset-path:path("M 5 9 H 100 V 50");offset-distance:100% => 121,53,20,40 none path("M 5 9 H 100 V 50")
+offset-path:path("M 5 9 H 100 V 50");offset-distance:150% => 121,53,20,40 none path("M 5 9 H 100 V 50")
+offset-path:path("M 5 9 H 100 V 50");offset-distance:-10% => 16,22,40,20 none path("M 5 9 H 100 V 50")
+offset-path:path("M 5 9 H 100 V 50 Z");offset-distance:150% => 121,36.7,20,40 none path("M 5 9 H 100 V 50 Z")
+offset-path:path("M 5 9 H 100 V 50 Z");offset-distance:-10% => 35.7,24.4,44.7,34.2 none path("M 5 9 H 100 V 50 Z")
+offset-path:path("M 5 9 H 100 V 50 Z");offset-distance:100% => 16,22,40,20 none path("M 5 9 H 100 V 50 Z")
+offset-path:path("M 5 9 H 100 V 50 Z");offset-distance:0% => 16,22,40,20 none path("M 5 9 H 100 V 50 Z")
+offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-rotate:0deg => 111,63,40,20 none path("M 5 9 H 100 V 50")
+offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-rotate:reverse => 121,53,20,40 none path("M 5 9 H 100 V 50")
+offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-rotate:auto 45deg => 109.8,51.8,42.4,42.4 none path("M 5 9 H 100 V 50")
+offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-rotate:30deg => 108.7,54.3,44.6,37.3 none path("M 5 9 H 100 V 50")
+offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-anchor:0 0 => 111,73,20,40 none path("M 5 9 H 100 V 50")
+offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-anchor:10px 30% => 117,63,20,40 none path("M 5 9 H 100 V 50")
+offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;transform-origin:0 0 => 111,73,20,40 none path("M 5 9 H 100 V 50")
+offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;transform-origin:0 0;offset-anchor:center => 121,53,20,40 none path("M 5 9 H 100 V 50")
+offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-position:20px 30px => 121,53,20,40 none path("M 5 9 H 100 V 50")
+offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-position:auto => 121,53,20,40 none path("M 5 9 H 100 V 50")
+offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-position:20px 30px;offset-anchor:auto;position:absolute;left:50px;top:30px => 160,76,20,40 none path("M 5 9 H 100 V 50")
+offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-position:normal;position:absolute;left:50px;top:30px => 160,76,20,40 none path("M 5 9 H 100 V 50")
+offset-path:path("M 5 9 H 100 V 50");offset-distance:40px;translate:10px 20px;rotate:20deg;scale:2;transform:translateX(5px) rotate(10deg) => 73.4,34.3,89.3,74.6 matrix(0.984808, 0.173648, -0.173648, 0.984808, 5, 0) path("M 5 9 H 100 V 50")
+offset-path:path("M 5 9 H 100 M 200 200 V 250");offset-distance:80% => 221,224,20,40 none path("M 5 9 H 100 M 200 200 V 250")
+offset-path:path("M 5 9");offset-distance:50% => 16,22,40,20 none path("M 5 9")
+offset-path:path("M 5 9 H 100 Z M 200 200 V 250");offset-distance:110% => 221,253,20,40 none path("M 5 9 H 100 Z M 200 200 V 250")
+offset-path:path("M 5 9 H 100 V 50 H 5 V 9");offset-distance:110% => 26,12,20,40 none path("M 5 9 H 100 V 50 H 5 V 9")
+offset-path:path("M 5 9 H 100");offset-distance:10%;display:inline-block => 25.5,22,40,20 none path("M 5 9 H 100")
+fixed 0,0
+svg  => 15,29,40,20
+svg offset-distance:50% => 83,29,40,20
+svg offset-distance:100% => 60,60,20,40
+svg offset-distance:100%;transform-origin:center;transform-box:fill-box => 90,30,20,40
+svg offset-distance:100%;transform-origin:center => 110,-40,20,40
+svg offset-distance:100%;transform-origin:10px 20px;offset-anchor:5px 6px;transform:scale(2) => 46,55,40,80
+svg offset-distance:30px;zoom:2 => 45,29,40,20
+svg offset-distance:30px;offset-rotate:30deg;translate:5px => 28.7,31.3,44.6,37.3
+between offsetDistance 0% 50px: calc(0% + 12.5px) ; calc(0% + 25px)
+between offsetRotate auto 10deg auto 50deg: auto 20deg ; auto 30deg
+between offsetRotate 10deg auto 50deg: 10deg ; auto 50deg
+between offsetPath path("M0 0H10V5") path("M10 0H20V15"): path("M 2.5 0 H 12.5 V 7.5") ; path("M 5 0 H 15 V 10")
+between offsetPath none path("M10 0H20V15"): none ; path("M 10 0 H 20 V 15")
+between offsetAnchor auto 10px 10px: auto ; 10px 10px
+between offsetAnchor 0px 10% 10px 10px: 2.5px calc(7.5% + 2.5px) ; 5px calc(5% + 5px)
+path("M0 0H5") 10px => offset: path("M 0 0 H 5") 10px; | auto | path("M 0 0 H 5") 10px auto 0deg
+path("M0 0H5") 45deg 10% => offset: path("M 0 0 H 5") 10% 45deg; | 45deg | path("M 0 0 H 5") 10% 45deg
+path("M0 0H5") 10% auto / center => offset: path("M 0 0 H 5") 10% / center center; | auto | path("M 0 0 H 5") 10% auto 0deg / 50% 50%
+path("M0 0H5") reverse => offset: path("M 0 0 H 5") reverse; | reverse | path("M 0 0 H 5") 0px auto 180deg
+path("M0 0H5") 0px auto => offset: path("M 0 0 H 5"); | auto | path("M 0 0 H 5") 0px auto 0deg
+none => offset: normal; | auto | none 0px auto 0deg
+normal => offset: normal; | auto | none 0px auto 0deg
+none / 1px 2px => offset: normal / 1px 2px; | auto | none 0px auto 0deg / 1px 2px
+path("M0 0H5") 10px 10px =>  |  | none 0px auto 0deg
+path("M0 0H5") / =>  |  | none 0px auto 0deg

@@ -74,6 +74,21 @@ impl IBox<'_> {
             d.margin.right + d.border.right + d.padding.right
         }
     }
+
+    /// The room that the start of the box takes from a line. With `box-decoration-break: clone`, the box has its two
+    /// edges on each of its lines: a line that has the box keeps the room for the end edge too.
+    fn open_room(&self) -> f32 {
+        self.start_edge() + if self.clones() { self.end_edge() } else { 0.0 }
+    }
+
+    /// The room that the end of the box takes from a line.
+    fn close_room(&self) -> f32 {
+        if self.clones() { 0.0 } else { self.end_edge() }
+    }
+
+    fn clones(&self) -> bool {
+        self.b.style.box_decoration_break == BoxDecorationBreak::Clone
+    }
 }
 
 /// A part of the inline content. `level` is the embedding level of the Unicode Bidirectional Algorithm
@@ -221,7 +236,7 @@ impl<'a> Collector<'a, '_> {
                         self.bytes += std::mem::size_of::<Run>();
                         (self.runs.len() - 1, 0)
                     });
-                    self.push(Unit::Newline(c.style.clear, mark));
+                    self.push(Unit::Newline(c.style.clear_side(), mark));
                     self.finder.boundary();
                     self.state = SegState { after_space: true, in_word: false, space_wraps: None };
                 }
@@ -872,6 +887,9 @@ fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32) -> O
 /// `text-wrap-style: balance`: the smallest width with which the paragraph at the start of `units` has the number
 /// of lines that it has in the width `avail`. `None`: the paragraph has the lines of `auto`.
 fn balanced_width(cx: &mut LayoutCx, content: &Content, avail: f32) -> Option<f32> {
+    if content.boxes.iter().any(IBox::clones) {
+        return None;
+    }
     let lines = count_lines(cx, content, avail, avail).filter(|n| *n > 1)?;
     let (mut low, mut high) = (0.0, avail);
     for _ in 0..BALANCE_TRIES {
@@ -950,7 +968,7 @@ pub fn layout_inline<'a>(
             let width = if alone { balanced_width(cx, &content, right - left) } else { None };
             limit = width.unwrap_or(f32::INFINITY);
         }
-        let mut w = indent;
+        let mut w = indent + open.iter().filter(|k| boxes[**k].clones()).map(|k| boxes[*k].open_room()).sum::<f32>();
         if first_line {
             w -= hanging::start(cx, &units[i..], &runs, &boxes);
         }
@@ -987,8 +1005,8 @@ pub fn layout_inline<'a>(
                             flow.max_line_width = flow.max_line_width.max(min);
                         } else {
                             // The floats are next to the content of the line.
-                            beside.clear(fb.style.clear);
-                            beside.add(fb.style.float, max);
+                            beside.clear(fb.style.clear_side());
+                            beside.add(fb.style.float_side(), max);
                             flow.max_line_width = flow.max_line_width.max(beside.width());
                         }
                     } else {
@@ -998,7 +1016,7 @@ pub fn layout_inline<'a>(
                             let f = cx.layout_shrink(fb, cb, cb.width);
                             cx.end_measure();
                             let fw = f.rect.width + cx.dims(&fb.style, cb.width).margin.horizontal();
-                            fb.style.clear == Clear::None && w + fw <= avail + 0.01
+                            fb.style.clear_side() == Clear::None && w + fw <= avail + 0.01
                         };
                         if fits {
                             let frag = cx.layout_float(fb, cb, floats, origin, y);
@@ -1020,8 +1038,8 @@ pub fn layout_inline<'a>(
                 }
                 _ if in_pair.is_some() => {}
                 Unit::Gap { width, .. } => w += *width,
-                Unit::Open(k) => w += boxes[*k].start_edge(),
-                Unit::Close(k) => w += boxes[*k].end_edge(),
+                Unit::Open(k) => w += boxes[*k].open_room(),
+                Unit::Close(k) => w += boxes[*k].close_room(),
                 Unit::Space { text, run, .. } if text == TAB && tab_at != Some(j) => {
                     // The position of the tab in the block container gives its width. Then the tab is a space.
                     let before = if !width.is_finite() {
@@ -1686,7 +1704,8 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     }
 
     // Pass 2: the widths, for the alignment.
-    let mut content_width = 0.0f32;
+    // The boxes that the line continues have their edges again with `box-decoration-break: clone`.
+    let mut content_width = open.iter().filter(|k| boxes[**k].clones()).map(|k| boxes[*k].open_room()).sum::<f32>();
     let mut hang_width = 0.0f32;
     // The alignment of the last line, and of a line before a forced line break, is `text-align-last`.
     let align = match style.inherited.text.text_align_last {
@@ -1744,8 +1763,8 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                         }
                     }
                 }
-                Unit::Open(k) => content_width += boxes[*k].start_edge(),
-                Unit::Close(k) => content_width += boxes[*k].end_edge(),
+                Unit::Open(k) => content_width += boxes[*k].open_room(),
+                Unit::Close(k) => content_width += boxes[*k].close_room(),
                 Unit::PairOpen(..) => {
                     depth += 1;
                     seen = true;
@@ -1781,8 +1800,8 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     // Text 3, section 6.1): to the left in a paragraph from right to left.
     let over = if rtl && container_width.is_finite() { (avail - content_width).min(0.0) } else { 0.0 };
     let offset = over + match align {
-        TextAlign::Right => free,
-        TextAlign::Left => 0.0,
+        TextAlign::Right | TextAlign::WebkitRight => free,
+        TextAlign::Left | TextAlign::WebkitLeft => 0.0,
         TextAlign::Start => start_offset,
         TextAlign::End => free - start_offset,
         TextAlign::Center | TextAlign::WebkitCenter => free / 2.0,
@@ -2175,9 +2194,9 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 has_last |= order[w] == last;
                 w += 1;
             }
-            let start_edge = l.starts && has_first;
-            let end_edge = l.ends && has_last;
             let ib = &boxes[k];
+            let start_edge = (l.starts || ib.clones()) && has_first;
+            let end_edge = (l.ends || ib.clones()) && has_last;
             let (left_edge, right_edge) =
                 if ib.b.style.direction == Direction::Rtl { (end_edge, start_edge) } else { (start_edge, end_edge) };
             if left_edge {

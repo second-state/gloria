@@ -66,7 +66,7 @@ fn host_selectors_match_the_host() {
     // A rule of the document wins over a rule with `:host`, whatever the specificity is.
     assert_eq!(
         out,
-        r#"["5px","3px","6px","8px","0px","1","2px","3px","rgb(1, 1, 1)","5px","0px","0px","0px","0px","block","0px"]"#
+        r#"["5px","3px","6px","8px","0px","1","2px","3px","rgb(1, 1, 1)","5px","0px","0px","normal","0px","block","0px"]"#
     );
     let texts = h.texts().join("|");
     assert!(texts.contains("HOSTBEFORE") && !texts.contains("WRONG"), "{texts}");
@@ -78,7 +78,7 @@ fn host_selectors_match_the_host() {
          a.parentNode.className = ''; const light = [css(a, 'margin-bottom'), css(span('a'), 'word-spacing')];
          return [off, small, light];",
     );
-    assert_eq!(out, r#"["0px","1px",["0px","0px"]]"#);
+    assert_eq!(out, r#"["normal","1px",["0px","0px"]]"#);
     h.page.check_incremental().unwrap();
 }
 
@@ -166,7 +166,7 @@ fn part_matches_the_parts_of_a_shadow_tree() {
          outerRoot.getElementById('in').setAttribute('exportparts', 'title'); const exported = [css(it, 'letter-spacing'), css(it, 'word-spacing')];
          return [added, removed, exported];",
     );
-    assert_eq!(out, r#"["2px","rgb(0, 0, 9)",["0px","9px"]]"#);
+    assert_eq!(out, r#"["2px","rgb(0, 0, 9)",["normal","9px"]]"#);
     h.page.check_incremental().unwrap();
 }
 

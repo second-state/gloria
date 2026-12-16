@@ -28,11 +28,11 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
         (true, true) => free / 2.0,
         (true, false) => free,
         (false, true) => 0.0,
-        (false, false) => match legend.style.justify_self {
-            JustifySelf::Center | JustifySelf::AnchorCenter => free / 2.0,
-            JustifySelf::Left => 0.0,
-            JustifySelf::Right => free,
-            JustifySelf::End | JustifySelf::SelfEnd | JustifySelf::FlexEnd => if rtl { 0.0 } else { free },
+        (false, false) => match legend.style.justify_self.used(free) {
+            AlignKind::Center | AlignKind::AnchorCenter => free / 2.0,
+            AlignKind::Left => 0.0,
+            AlignKind::Right => free,
+            AlignKind::End | AlignKind::SelfEnd | AlignKind::FlowEnd | AlignKind::LastBaseline => if rtl { 0.0 } else { free },
             _ => if rtl { content_w - top.rect.width - margin.horizontal() } else { 0.0 },
         },
     };

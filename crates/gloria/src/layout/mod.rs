@@ -119,8 +119,8 @@ impl Ratio {
     /// The ratio that `aspect-ratio` gives. With `auto`, the content box has the ratio, also with
     /// `box-sizing: border-box`.
     fn of_style(style: &ComputedStyle) -> Option<Ratio> {
-        let AspectRatio { auto, ratio } = style.aspect_ratio;
-        Some(Ratio { value: ratio?, sizing: if auto { BoxSizing::ContentBox } else { style.box_sizing } })
+        let ratio = style.aspect_ratio;
+        Some(Ratio { value: ratio.ratio()?, sizing: if ratio.auto { BoxSizing::ContentBox } else { style.box_sizing } })
     }
     pub(super) fn width(&self, height: f32, dims: &Dims) -> f32 {
         let w = match self.sizing {
@@ -329,7 +329,7 @@ pub(super) fn parallel(b: &LayoutBox) -> bool {
 
 impl<'a> LayoutCx<'a> {
     pub fn font(&mut self, style: &ComputedStyle) -> FontId {
-        let italic = style.font_style == FontStyle::Italic;
+        let italic = style.font_style.is_slanted();
         let key = (Rc::as_ptr(&style.font_family) as *const u8 as usize, style.font_weight, italic, style.inherited.font.address());
         if let Some((_, font)) = self.last_font.filter(|(k, _)| *k == key) {
             return font;
@@ -767,7 +767,7 @@ impl<'a> LayoutCx<'a> {
         let natural = ratio.map(|value| Ratio { value, sizing: BoxSizing::ContentBox });
         match style.aspect_ratio {
             AspectRatio { auto: true, .. } if natural.is_some() => natural,
-            AspectRatio { ratio: Some(_), .. } => Ratio::of_style(style),
+            ratio if ratio.ratio().is_some() => Ratio::of_style(style),
             _ => natural,
         }
     }
@@ -807,7 +807,7 @@ impl<'a> LayoutCx<'a> {
             (None, Some(h), None) => (iw, h),
             (None, None, Some(r)) if self.ratio_only(b, content) => (fill, r.height(fill, dims)),
             // `aspect-ratio` gives the height from the natural width.
-            (None, None, Some(r)) if style.aspect_ratio.ratio.is_some() || self.contained(b).0.is_some() => (iw, r.height(iw, dims)),
+            (None, None, Some(r)) if style.aspect_ratio.ratio().is_some() || self.contained(b).0.is_some() => (iw, r.height(iw, dims)),
             (None, None, _) => (iw, ih),
         };
         // Both sizes are `auto`: the limits keep the ratio where they can.
@@ -984,9 +984,9 @@ impl<'a> LayoutCx<'a> {
                 }
                 let (cmin, cmax) = self.outer_intrinsic_in(c, height);
                 min = min.max(cmin);
-                floats.clear(c.style.clear);
+                floats.clear(c.style.clear_side());
                 if c.is_floating() {
-                    floats.add(c.style.float, cmax);
+                    floats.add(c.style.float_side(), cmax);
                     max = max.max(floats.width());
                     continue;
                 }

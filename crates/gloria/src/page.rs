@@ -2693,7 +2693,7 @@ impl Core {
         let own = placeholder.and_then(|_| dom.pseudo_style(n, crate::dom::Pseudo::Placeholder).cloned());
         let source = TextSource {
             value: placeholder.unwrap_or(&value),
-            mask: kind == crate::input::TextInputKind::Password && placeholder.is_none(),
+            mask: (kind == crate::input::TextInputKind::Password || style.inherited.text.security != crate::style::TextSecurity::None) && placeholder.is_none(),
             multiline: kind == crate::input::TextInputKind::Multiline,
             preedit: None,
         };
@@ -4444,6 +4444,7 @@ impl Page {
         let loose = !self.dom.is_connected(node);
         self.dispatch_event(node, DomEvent::new("input", true, false));
         if loose || self.dom.is_connected(node) {
+            self.dom.set_state(node, ElementState::USER_VALIDITY, true);
             self.dispatch_event(node, DomEvent::new("change", true, false));
         }
     }

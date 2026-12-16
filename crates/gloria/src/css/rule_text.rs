@@ -293,9 +293,10 @@ impl<'i> AtRuleParser<'i> for Rules<'_> {
             }
             "starting-style" => ("starting-style", vec![Some(String::new())]),
             "font-face" => ("font-face", vec![Some(String::new())]),
-            "keyframes" | "-webkit-keyframes" | "-moz-keyframes" => {
+            "keyframes" | "-webkit-keyframes" => {
                 let name = match input.next()? {
-                    Token::Ident(name) | Token::QuotedString(name) => name.to_string(),
+                    Token::Ident(name) if sheet::keyframes_name(name) => name.to_string(),
+                    Token::QuotedString(name) => name.to_string(),
                     _ => return Err(error),
                 };
                 ("keyframes", vec![Some(identifier(&name)), Some(name)])
@@ -306,11 +307,6 @@ impl<'i> AtRuleParser<'i> for Rules<'_> {
                 // The parser of the sheets reads the rule (`$.propertyRule`, `$.counterRule`).
                 while input.next().is_ok() {}
                 (if &*name == "property" { "property" } else { "counter-style" }, vec![Some(String::new())])
-            }
-            // The engine applies the rules in the block, and the CSSOM has no class for it.
-            "document" | "-moz-document" => {
-                while input.next().is_ok() {}
-                ("other", vec![Some(input.slice_from(start).trim_ascii().to_string())])
             }
             "namespace" => {
                 let prefix = input.try_parse(|i| i.expect_ident_cloned()).ok().map(|p| p.to_string());

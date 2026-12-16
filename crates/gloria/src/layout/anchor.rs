@@ -19,7 +19,7 @@ use crate::dom::NodeId;
 use crate::geom::{Point, Rect, Size as GSize};
 use crate::matrix::Matrix4;
 use crate::style::{
-    apply_tactics, starts_low, AlignSelf, AnchorPlace, ComputedStyle, Direction, Flows, JustifySelf, Position, PositionAnchor, PositionVisibility, ScopeLink, Sides, Size,
+    apply_tactics, starts_low, AlignKind, AnchorPlace, ComputedStyle, Direction, Flows, Position, PositionAnchor, PositionVisibility, ScopeLink, Sides, Size,
     TryItem, TryList, TryOrder, MAX_TRIES,
 };
 use crate::writing::{logical_style, Mode};
@@ -270,8 +270,8 @@ pub(super) fn is_anchored(b: &LayoutBox) -> bool {
     }
     let a = &s.anchor;
     (s.has_anchor_properties() && (matches!(a.anchor, PositionAnchor::Auto | PositionAnchor::Name(_)) || !a.area.is_none() || !a.tries.0.is_empty()))
-        || s.align_self == AlignSelf::AnchorCenter
-        || s.justify_self == JustifySelf::AnchorCenter
+        || s.align_self.kind == AlignKind::AnchorCenter
+        || s.justify_self.kind == AlignKind::AnchorCenter
         || s.has_anchor_lengths()
 }
 
@@ -334,32 +334,18 @@ fn wishes(style: &ComputedStyle, flows: Flows) -> [Wish; 2] {
         let start = |flow| side(starts_low(axis, flow));
         let end = |flow| side(!starts_low(axis, flow));
         let inline = (axis == 0) != flows.outer.0.is_vertical();
-        if inline {
-            use JustifySelf as J;
-            match style.justify_self {
-                J::Auto | J::Normal => Wish::Normal,
-                J::Stretch => Wish::Stretch,
-                J::Start | J::FlexStart | J::Baseline => start(flows.outer),
-                J::End | J::FlexEnd => end(flows.outer),
-                J::SelfStart => start(flows.own),
-                J::SelfEnd => end(flows.own),
-                J::Left => Wish::Low,
-                J::Right => Wish::High,
-                J::Center => Wish::Center,
-                J::AnchorCenter => Wish::Anchor,
-            }
-        } else {
-            use AlignSelf as A;
-            match style.align_self {
-                A::Auto | A::Normal => Wish::Normal,
-                A::Stretch => Wish::Stretch,
-                A::Start | A::FlexStart | A::Baseline => start(flows.outer),
-                A::End | A::FlexEnd => end(flows.outer),
-                A::SelfStart => start(flows.own),
-                A::SelfEnd => end(flows.own),
-                A::Center => Wish::Center,
-                A::AnchorCenter => Wish::Anchor,
-            }
+        use AlignKind as K;
+        match (if inline { style.justify_self } else { style.align_self }).kind {
+            K::Auto | K::Normal => Wish::Normal,
+            K::Start | K::FlowStart | K::Baseline => start(flows.outer),
+            K::End | K::FlowEnd | K::LastBaseline => end(flows.outer),
+            K::SelfStart => start(flows.own),
+            K::SelfEnd => end(flows.own),
+            K::Left => Wish::Low,
+            K::Right => Wish::High,
+            K::Center => Wish::Center,
+            K::AnchorCenter => Wish::Anchor,
+            K::Stretch | K::SpaceBetween | K::SpaceAround | K::SpaceEvenly => Wish::Stretch,
         }
     })
 }
@@ -394,9 +380,7 @@ fn flows(space: Mode, direction: Direction, style: &ComputedStyle) -> Flows {
 
 /// The alignments of a box without an anchor. `None`: the usual case, in which the box has none.
 pub(super) fn plain(b: &LayoutBox, space: Mode, direction: Direction) -> Option<[Align; 2]> {
-    let normal = |s: &ComputedStyle| {
-        matches!(s.align_self, AlignSelf::Auto | AlignSelf::Normal | AlignSelf::Stretch) && matches!(s.justify_self, JustifySelf::Auto | JustifySelf::Normal | JustifySelf::Stretch)
-    };
+    let normal = |s: &ComputedStyle| [s.align_self, s.justify_self].iter().all(|a| matches!(a.kind, AlignKind::Auto | AlignKind::Normal | AlignKind::Stretch));
     if normal(&b.style) {
         return None;
     }

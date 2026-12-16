@@ -91,7 +91,7 @@ impl Renderer<'_> {
         self.read(shape);
         let found = if &*n.name == "path" {
             let mut ends = Vec::new();
-            let segs = path::parse_path_with(n.attr("d").unwrap_or(""), MAX_SEGMENTS, &mut |end| ends.push(end));
+            let segs = path::parse_path_with(n.path_data(), MAX_SEGMENTS, &mut |end| ends.push(end));
             vertices(&segs, Some(&ends))
         } else {
             vertices(&self.outline(n, st, vp), None)

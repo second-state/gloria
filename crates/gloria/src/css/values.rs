@@ -81,7 +81,7 @@ impl LP {
         LP::new(0.0, percent)
     }
     /// A length that depends on the base, also if the percentage is zero.
-    pub(super) fn based(px: f32, percent: f32) -> LP {
+    pub(crate) fn based(px: f32, percent: f32) -> LP {
         if percent == 0.0 { LP { px, ..LP::ZERO_PERCENT } } else { LP::new(px, percent) }
     }
     pub fn resolve(&self, base: f32) -> f32 {
@@ -544,6 +544,14 @@ pub fn parse_angle(input: &mut Parser) -> PR<f32> {
         Token::Number { value: 0.0, .. } => Ok(0.0),
         _ => Err(()),
     }
+}
+
+/// The degrees of a text that is one angle with a unit.
+pub(super) fn angle_of_text(text: &str) -> Option<f32> {
+    let mut input = cssparser::ParserInput::new(text);
+    let mut parser = Parser::new(&mut input);
+    let angle = parse_angle(&mut parser).ok()?;
+    (parser.is_exhausted() && text != "0").then_some(angle)
 }
 
 /// Parses an identifier and returns it in lower case.

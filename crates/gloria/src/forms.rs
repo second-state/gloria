@@ -813,6 +813,7 @@ pub fn first_invalid(dom: &Dom, form: NodeId) -> Option<(NodeId, ValidationProbl
 /// (`js::queue_form_resets`).
 pub fn reset(dom: &mut Dom, form: NodeId) {
     for n in form_controls(dom, form) {
+        dom.set_state(n, ElementState::USER_VALIDITY, false);
         if is_form_associated(dom, n) {
             continue;
         }
@@ -893,10 +894,12 @@ impl Page {
     }
 
     fn validate_and_submit(&mut self, form: NodeId, submitter: Option<NodeId>) {
-        let dom = &self.dom;
-        let no_validate = dom.has_attr(form, "novalidate") || submitter.is_some_and(|s| dom.has_attr(s, "formnovalidate"));
+        let no_validate = self.dom.has_attr(form, "novalidate") || submitter.is_some_and(|s| self.dom.has_attr(s, "formnovalidate"));
         if !no_validate {
-            if let Some((node, problem, message)) = first_invalid(dom, form) {
+            for n in form_controls(&self.dom, form) {
+                self.dom.set_state(n, ElementState::USER_VALIDITY, true);
+            }
+            if let Some((node, problem, message)) = first_invalid(&self.dom, form) {
                 // A listener of the `invalid` event can cancel the message of the page. The form does not submit.
                 if self.dispatch_event(node, DomEvent::new("invalid", false, true)) && self.dom.is_connected(node) {
                     self.events.push(PageEvent::ValidationFailed { node, problem, message: message.clone() });

@@ -2,14 +2,14 @@
 
 use super::container::{ContainerRule, Containers, Query};
 use super::custom::{Customs, Effects};
-use super::properties::{parse_property_text, Decl, Declaration, PValue, Prop, Sv};
+use super::properties::{all_sets, parse_property_text, Decl, Declaration, PValue, Prop, Sv};
 use super::invalidate::Features;
 use super::registered::{self, Registration, Registry};
 use super::select::{self, Impl, Matcher};
 use super::sheet::{parse_declaration, parse_style_attribute, ColorScheme, Device, Keyframes, LayerPrefix, MediaList, Scope, Stylesheet};
 use super::values::{take_font_read, CssColor, Ctx, FontParts, NORMAL_LINE_HEIGHT};
 use super::vars::{substitute_for_parser, CustomMap, VarText};
-use crate::animate::{Animator, CustomValue, KeyframeSource, Part, Who};
+use crate::animate::{longhands_of, Animator, CustomValue, Important, KeyframeSource, Part, Who};
 use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::geom::Color;
 use crate::highlight::{Highlighted, Known};
@@ -148,6 +148,15 @@ struct Longhand<'a> {
     /// The index of the declaration.
     from: u32,
     value: Found<'a, PValue>,
+}
+
+/// A declaration of the shorthand `all` (`Cx::apply_all`).
+struct AllAt {
+    /// The number of the longhands before it.
+    at: usize,
+    /// The index of the declaration.
+    from: u32,
+    value: PValue,
 }
 
 /// A declaration of the cascade, with its key. A declaration of a keyframe has no key.
@@ -1402,6 +1411,7 @@ impl<'a> Cx<'a> {
         self.note_declared(dom, node, &mut style, &parent);
         self.recycle(decls);
         style.note_parent(&parent);
+        style.fix_overflow();
         crate::layout::meter::add(crate::layout::meter::STYLE + style.list_bytes());
         known.insert(node, Rc::new(style));
         true
@@ -1530,6 +1540,12 @@ impl<'a> Cx<'a> {
                 // An element without a box has no effects.
                 animator.drop_effects(node);
             } else if style.has_effects() || animator.has(who) {
+                let fill = |s: &mut ComputedStyle| {
+                    if let Some(el) = dom.element(node).filter(|el| el.name.ns == html5ever::ns!(svg)) {
+                        crate::svg::inline::fill_geometry(el, s);
+                    }
+                };
+                fill(&mut style);
                 // An element that had no style, or no box, starts its transitions from its starting style.
                 let starting = (self.has_starting && !had_box && style.has_transitions() && (again.is_some() || !animator.has_base(who))).then(|| {
                     self.starting = true;
@@ -1538,15 +1554,18 @@ impl<'a> Cx<'a> {
                     let mut s = self.compute(&decls, parent, is_root);
                     self.recycle(decls);
                     placed(&mut s);
+                    fill(&mut s);
                     s
                 });
                 let again = |effects: &Effects| {
                     let mut s = self.compute_with(&decls, parent, is_root, effects);
                     self.note_declared(dom, node, &mut s, parent);
                     placed(&mut s);
+                    fill(&mut s);
                     s
                 };
-                style = animator.restyle(who, style, slot, starting, parent, &*self, &again);
+                let important = important(&decls, &style);
+                style = animator.restyle(who, style, slot, starting, parent, &*self, &again, important);
             }
             self.animator = Some(animator);
             if is_root {
@@ -1697,7 +1716,8 @@ impl<'a> Cx<'a> {
                             }
                             s
                         };
-                        Some(Rc::new(animator.restyle(who, ps, dom.pseudo_style(node, pseudo), None, &style, &*self, &again)))
+                        let important = important(&decls, &ps);
+                        Some(Rc::new(animator.restyle(who, ps, dom.pseudo_style(node, pseudo), None, &style, &*self, &again, important)))
                     }
                     Some(ps) => Some(ps),
                     None => {
@@ -1844,7 +1864,8 @@ impl<'a> Cx<'a> {
             decls.iter().any(|(_, d)| match &d.decl {
                 Decl::Longhand(q, _) => *q == p,
                 Decl::WithVar(n, ..) => n == name || n == p.name(),
-                Decl::Custom(..) => false,
+                // `highlight_takes` drops `all`.
+                Decl::Custom(..) | Decl::All(_) => false,
             })
         };
         let mut style = self.compute(decls, element, false);
@@ -2284,6 +2305,7 @@ impl<'a> Cx<'a> {
                 style.inherited = parent.inherited.clone();
             }
         }
+        style.snap_lines(self.rules.device.device_pixel_ratio);
         // A decoration has the lengths of the box that made it, with the zoom of that box.
         style.decorate(propagates);
         style
@@ -2421,7 +2443,8 @@ impl<'a> Cx<'a> {
             .iter()
             .filter(|(_, d)| match &d.decl {
                 Decl::Longhand(p, _) => *p == Prop::ColorScheme,
-                Decl::WithVar(n, ..) => n == "color-scheme",
+                Decl::WithVar(n, ..) => n == "color-scheme" || n == "all",
+                Decl::All(_) => true,
                 Decl::Custom(..) => false,
             })
             .cloned()
@@ -2458,7 +2481,8 @@ impl<'a> Cx<'a> {
         let reads = |customs: &Customs<'d>, prop: Prop, name: &str, list: &HashSet<&'d str>| -> HashSet<&'d str> {
             let last = decls.iter().rev().find(|(_, d)| match &d.decl {
                 Decl::Longhand(p, _) => *p == prop,
-                Decl::WithVar(n, ..) => n == name || n == "font",
+                Decl::WithVar(n, ..) => n == name || n == "font" || n == "all",
+                Decl::All(_) => true,
                 Decl::Custom(..) => false,
             });
             match last.map(|(_, d)| &d.decl) {
@@ -2470,7 +2494,8 @@ impl<'a> Cx<'a> {
             .iter()
             .filter(|(_, d)| match &d.decl {
                 Decl::Longhand(p, _) => matches!(p, Prop::FontSize | Prop::LineHeight | Prop::FontFamily | Prop::FontWeight | Prop::FontStyle),
-                Decl::WithVar(n, ..) => matches!(&**n, "font" | "font-size" | "line-height" | "font-family" | "font-weight" | "font-style"),
+                Decl::WithVar(n, ..) => matches!(&**n, "font" | "font-size" | "line-height" | "font-family" | "font-weight" | "font-style" | "all"),
+                Decl::All(_) => true,
                 Decl::Custom(..) => false,
             })
             .cloned()
@@ -2515,11 +2540,17 @@ impl<'a> Cx<'a> {
         // A longhand of a flow-relative name (`margin-inline-start`) is the longhand for `horizontal-tb` and
         // `ltr`: step 4 puts the physical longhand in its place.
         let mut longhands: Vec<Longhand> = Vec::with_capacity(decls.len());
+        let mut alls: Vec<AllAt> = Vec::new();
         for (i, d) in decls.iter().enumerate() {
             let (from, logical) = (i as u32, d.declaration().logical);
             let made = |prop: Prop, value: PValue| Longhand { prop, logical, from, value: Found::Made(Box::new(value)) };
             match &d.declaration().decl {
                 Decl::Longhand(p, v) => longhands.push(Longhand { prop: *p, logical, from, value: Found::Sheet(v) }),
+                Decl::All(value) => alls.push(AllAt { at: longhands.len(), from, value: value.clone() }),
+                Decl::WithVar(name, text, _) if name == "all" => {
+                    let value = substitute_for_parser(text, &style.custom).and_then(|t| super::properties::parse_all(&t));
+                    alls.push(AllAt { at: longhands.len(), from, value: value.unwrap_or(PValue::Unset) });
+                }
                 Decl::WithVar(name, text, base) => {
                     let mut out = Vec::new();
                     let stuck = match &**name {
@@ -2553,6 +2584,7 @@ impl<'a> Cx<'a> {
         // change of the flow-relative longhands: a `revert` of `margin-left` finds a declaration of
         // `margin-inline-start` only if that is the left side for the element.
         let first = |p: Prop| matches!(p, Prop::FontSize | Prop::FontWeight | Prop::Direction | Prop::WritingMode | Prop::ColorScheme);
+        let initial = !alls.is_empty() && self.apply_all(style, &mut longhands, alls, parent, |i| decls[i as usize].key().copied());
         // Most elements have none of these declarations, and then the steps for them have no work.
         let (mut reverts, mut some_first, mut some_line) = (false, false, false);
         for l in &longhands {
@@ -2626,7 +2658,8 @@ impl<'a> Cx<'a> {
         if reverts {
             roll_back_longhands(&mut longhands, key, |p| !first(p));
         }
-        let mut declared = 0;
+        // `all: initial` is a declaration of each property of a drawing.
+        let mut declared = if initial { Prop::ALL.iter().fold(0, |bits, p| bits | if all_sets(*p) { p.drawing_bit() } else { 0 }) } else { 0 };
         for l in &longhands {
             let bit = l.prop.drawing_bit();
             declared = if matches!(*l.value, PValue::Value(_) | PValue::Initial) { declared | bit } else { declared & !bit };
@@ -2669,6 +2702,65 @@ impl<'a> Cx<'a> {
         if let Some(props) = props {
             props.extend(longhands.iter().map(|l| l.prop));
         }
+    }
+
+    /// Applies the shorthand `all` (CSS Cascade 5, section 3.2) without a longhand for each property. The last `all`
+    /// sets the start values in `style`, which has the values of `unset` now, and the longhands before it go away. A
+    /// `revert` or a `revert-layer` keeps the longhands below its bound (`rollback_bound`). A longhand that rolls back
+    /// needs the full list of its property, so `all` becomes a longhand for that property only.
+    /// Returns true if the start values are the initial ones.
+    #[inline(never)]
+    fn apply_all(&self, style: &mut ComputedStyle, longhands: &mut Vec<Longhand>, mut alls: Vec<AllAt>, parent: &ComputedStyle, key: impl Fn(u32) -> Option<Key>) -> bool {
+        let mut rolls: Vec<Prop> = Vec::new();
+        for l in longhands.iter().filter(|l| matches!(*l.value, PValue::Revert | PValue::RevertLayer) && all_sets(l.prop)) {
+            if !rolls.contains(&l.prop) {
+                // A flow-relative name is the name of each side until the writing mode is known.
+                rolls.extend(super::properties::group_of(l.prop).unwrap_or(&[l.prop]));
+            }
+        }
+        // The start values, and the bound of the last `revert`.
+        let mut start = None;
+        let mut bound: Option<(LayerKey, Option<LayerKey>)> = None;
+        let mut kept: Vec<Longhand> = Vec::new();
+        let applies = |start: &Option<PValue>, bound: &Option<(LayerKey, Option<LayerKey>)>, from: u32| {
+            start.is_none() && bound.is_none_or(|(below, skip)| key(from).is_some_and(|k| layer_key(&k) < below && Some(layer_key(&k)) != skip))
+        };
+        for (i, l) in std::mem::take(longhands).into_iter().enumerate().rev().map(|(i, l)| (i, Some(l))).chain([(0, None)]) {
+            // The `all` declarations after this longhand. The last item of the loop is for the ones before all longhands.
+            while let Some(all) = alls.pop_if(|a| a.at > i || l.is_none()) {
+                kept.extend(rolls.iter().map(|p| Longhand { prop: *p, logical: false, from: all.from, value: Found::Made(Box::new(all.value.clone())) }));
+                if applies(&start, &bound, all.from) {
+                    match (&all.value, key(all.from)) {
+                        (PValue::Revert | PValue::RevertLayer, Some(k)) => bound = Some(rollback_bound(&k, all.value == PValue::RevertLayer)),
+                        _ => start = Some(all.value),
+                    }
+                }
+            }
+            if let Some(l) = l.filter(|l| !all_sets(l.prop) || rolls.contains(&l.prop) || applies(&start, &bound, l.from)) {
+                kept.push(l);
+            }
+        }
+        let ctx = self.ctx;
+        let initial = start == Some(PValue::Initial);
+        match start {
+            Some(PValue::Initial) => {
+                // The used color scheme gives the initial color, so `color` is a longhand.
+                kept.push(Longhand { prop: Prop::Color, logical: false, from: 0, value: Found::Sheet(&PValue::Initial) });
+                for p in Prop::ALL.iter().filter(|p| p.inherited() && all_sets(**p) && **p != Prop::Color) {
+                    self.apply(style, *p, &PValue::Initial, parent, &ctx);
+                }
+            }
+            Some(PValue::Inherit) => {
+                for p in Prop::ALL.iter().filter(|p| !p.inherited() && all_sets(**p)) {
+                    self.apply(style, *p, &PValue::Inherit, parent, &ctx);
+                }
+            }
+            // The style has these values.
+            _ => {}
+        }
+        kept.reverse();
+        *longhands = kept;
+        initial
     }
 
     fn apply(
@@ -2730,6 +2822,22 @@ impl<'a> Cx<'a> {
             }
         }
     }
+}
+
+/// The properties with an `!important` declaration, for the effects of the element with this style.
+fn important(decls: &[(Key, Found<Declaration>)], style: &ComputedStyle) -> Option<Box<Important>> {
+    let mut list = decls.iter().map(|(_, d)| &**d).filter(|d| d.important).peekable();
+    list.peek()?;
+    let mut out = Important::default();
+    for d in list {
+        match &d.decl {
+            Decl::Custom(name, _) => out.customs.push(name.clone()),
+            Decl::All(_) => out.all = true,
+            Decl::WithVar(name, ..) if name == "all" => out.all = true,
+            _ => out.props.extend(longhands_of(d, style)),
+        }
+    }
+    Some(Box::new(out))
 }
 
 /// The system color `CanvasText`: the initial value of `color`.
@@ -2901,12 +3009,13 @@ fn font_size(sv: &Sv, parent: f32, ctx: &Ctx) -> f32 {
             "large" => 18.0,
             "x-large" => 24.0,
             "xx-large" => 32.0,
-            "xxx-large" => 48.0,
+            "xxx-large" | "-webkit-xxx-large" => 48.0,
             "smaller" => parent / 1.2,
             "larger" => parent * 1.2,
             _ => parent,
         },
-        Sv::Len(l) => l.to_px(ctx, parent).max(0.0),
+        // Chrome has this limit too.
+        Sv::Len(l) => l.to_px(ctx, parent).clamp(0.0, 10_000.0),
         _ => parent,
     }
 }
@@ -2933,7 +3042,25 @@ fn old_flexible_box(style: &mut ComputedStyle) {
     } else {
         style.display = if inline { Display::InlineFlex } else { Display::Flex };
         style.legacy_box = true;
-        style.flex_direction = if vertical { FlexDirection::Column } else { FlexDirection::Row };
+        style.flex_direction = match (vertical, style.inherited.text.webkit_box_direction == BoxDirection::Reverse) {
+            (false, false) => FlexDirection::Row,
+            (false, true) => FlexDirection::RowReverse,
+            (true, false) => FlexDirection::Column,
+            (true, true) => FlexDirection::ColumnReverse,
+        };
+        style.align_items = Alignment::new(match style.webkit_box_align {
+            BoxAlign::Stretch => AlignKind::Stretch,
+            BoxAlign::Start => AlignKind::FlowStart,
+            BoxAlign::End => AlignKind::FlowEnd,
+            BoxAlign::Center => AlignKind::Center,
+            BoxAlign::Baseline => AlignKind::Baseline,
+        });
+        style.justify_content = Alignment::new(match style.webkit_box_pack {
+            BoxPack::Start => AlignKind::FlowStart,
+            BoxPack::End => AlignKind::FlowEnd,
+            BoxPack::Center => AlignKind::Center,
+            BoxPack::Justify => AlignKind::SpaceBetween,
+        });
     }
 }
 
@@ -2947,7 +3074,7 @@ fn is_block_container(display: Display) -> bool {
 /// True if a declaration applies to `::highlight()` (CSS Pseudo-Elements 4, section 3.5).
 fn highlight_takes(decl: &Decl) -> bool {
     let name = match decl {
-        Decl::Custom(..) => return false,
+        Decl::Custom(..) | Decl::All(_) => return false,
         Decl::Longhand(p, _) => p.name(),
         Decl::WithVar(name, ..) => name,
     };
@@ -2959,6 +3086,8 @@ fn highlight_takes(decl: &Decl) -> bool {
 fn first_line_takes(decl: &Decl) -> bool {
     let name = match decl {
         Decl::Custom(..) => return true,
+        // The other keywords change properties that do not apply to the line.
+        Decl::All(v) => return matches!(v, PValue::Unset | PValue::Revert | PValue::RevertLayer),
         Decl::Longhand(p, _) => p.name(),
         Decl::WithVar(name, ..) => name,
     };

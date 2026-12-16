@@ -91,6 +91,8 @@ fn clear_bits(clear: Clear) -> u8 {
         Clear::Left => 1,
         Clear::Right => 2,
         Clear::Both => 3,
+        // `clear_side` gives no flow-relative side.
+        Clear::InlineStart | Clear::InlineEnd => 0,
     }
 }
 
@@ -136,10 +138,10 @@ impl<'a> LayoutCx<'a> {
         let mut sides = 0;
         b.children.iter().any(|c| {
             if c.is_floating() {
-                sides |= side_bit(c.style.float);
+                sides |= side_bit(c.style.float_side());
                 return false;
             }
-            !c.is_out_of_flow() && sides & clear_bits(c.style.clear) != 0
+            !c.is_out_of_flow() && sides & clear_bits(c.style.clear_side()) != 0
         })
     }
 
@@ -158,7 +160,7 @@ impl<'a> LayoutCx<'a> {
             _ => false,
         };
         // A box with `aspect-ratio` has a height from its width.
-        if !zero(&s.height) || !zero(&s.min_height) || s.aspect_ratio.ratio.is_some() || self.contained(b).1.is_some_and(|h| h > 0.0) {
+        if !zero(&s.height) || !zero(&s.min_height) || s.aspect_ratio.ratio().is_some() || self.contained(b).1.is_some_and(|h| h > 0.0) {
             return false;
         }
         if Self::clears_own_float(b) {
@@ -209,12 +211,12 @@ impl<'a> LayoutCx<'a> {
         let mut sides = sides;
         for c in &b.children {
             if c.is_floating() {
-                sides |= side_bit(c.style.float);
+                sides |= side_bit(c.style.float_side());
             }
             if c.is_out_of_flow() || c.is_floating() || matches!(c.kind, BoxKind::Marker(_)) {
                 continue;
             }
-            if sides & clear_bits(c.style.clear) != 0 {
+            if sides & clear_bits(c.style.clear_side()) != 0 {
                 break;
             }
             m.merge(self.top_margin_chain(c, cb_width, sides));
@@ -286,7 +288,7 @@ impl<'a> LayoutCx<'a> {
                 let fy = if at_top { y } else { y + pending.value() };
                 let frag = self.layout_float(c, cb, floats, origin, fy);
                 flow.fragments.push(frag);
-                own_floats |= side_bit(c.style.float);
+                own_floats |= side_bit(c.style.float_side());
                 continue;
             }
             let mut top = self.top_margin_chain(c, content_w, 0);
@@ -299,7 +301,7 @@ impl<'a> LayoutCx<'a> {
                 total.merge(top);
             }
             let mut cy = if at_top { 0.0 } else { y + total.value() };
-            let clears = clear_bits(c.style.clear);
+            let clears = clear_bits(c.style.clear_side());
             let mut cleared = false;
             if clears & floats.sides() != 0 && !(at_top && clears & own_floats == 0 && floats.bottom() <= origin.y) {
                 // The margin of a first child is not in the top margin of its parent (`top_margin_chain`). A float
@@ -307,7 +309,7 @@ impl<'a> LayoutCx<'a> {
                 if at_top && clears & own_floats == 0 {
                     cy = total.value();
                 }
-                let clear_y = floats.clear_y(c.style.clear) - origin.y;
+                let clear_y = floats.clear_y(c.style.clear_side()) - origin.y;
                 let before = if self.collapses_through(c, content_w) {
                     // The bottom margin of a box without a size is not above the place that the clearance compares.
                     let mut m = pending;
@@ -382,16 +384,16 @@ impl<'a> LayoutCx<'a> {
         let dims = self.dims(&c.style, cb.width);
         let mut frag = self.layout_shrink(c, cb, cb.width);
         let mut fy = y;
-        if c.style.clear != Clear::None {
-            fy = fy.max(floats.clear_y(c.style.clear) - origin.y);
+        if c.style.clear_side() != Clear::None {
+            fy = fy.max(floats.clear_y(c.style.clear_side()) - origin.y);
         }
         let mw = frag.rect.width + dims.margin.horizontal();
         let mh = frag.rect.height + dims.margin.vertical();
-        let p = floats.place(c.style.float, mw, mh.max(0.0), origin.y + fy, origin.x, origin.x + cb.width);
+        let p = floats.place(c.style.float_side(), mw, mh.max(0.0), origin.y + fy, origin.x, origin.x + cb.width);
         if let (Some(shape), Some(b), crate::writing::Mode::Htb) = (&c.style.shape_outside, frag.as_box(), c.style.space) {
             let border = crate::geom::Rect::new(p.x + dims.margin.left, p.y + dims.margin.top, frag.rect.width, frag.rect.height);
             let boxes = crate::paint::build::shape_boxes(b, border);
-            floats.set_shape(c.style.float, crate::shape::FloatShape::new(shape, c.style.shape_margin.resolve_positive(cb.width), &boxes));
+            floats.set_shape(c.style.float_side(), crate::shape::FloatShape::new(shape, c.style.shape_margin.resolve_positive(cb.width), &boxes));
         }
         let (rx, ry) = self.relative(&mut frag, &c.style, cb, false);
         frag.rect.x = p.x - origin.x + dims.margin.left + rx;
@@ -465,10 +467,17 @@ impl<'a> LayoutCx<'a> {
             _ => {
                 // `text-align: -webkit-center` (the `center` element) also centers block boxes.
                 let centered = parent.is_some_and(|p| p.text_align == TextAlign::WebkitCenter);
+                let side = parent.map_or(0.0, |p| match p.text_align {
+                    TextAlign::WebkitLeft if p.direction == Direction::Rtl => -free,
+                    TextAlign::WebkitRight if p.direction == Direction::Ltr => free,
+                    _ => 0.0,
+                });
                 // The box is over-constrained: the margin at the end of the containing block takes the free
                 // space. That is the left margin when the containing block is from right to left.
                 let rtl = parent.is_some_and(|p| p.direction == Direction::Rtl);
-                if centered && free > 0.0 {
+                if side != 0.0 && free > 0.0 && !auto_l && !auto_r {
+                    dims.margin.left + side.max(0.0)
+                } else if centered && free > 0.0 {
                     dims.margin.left + free / 2.0
                 } else if rtl && !auto_l {
                     dims.margin.left + free

@@ -384,7 +384,9 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
 - A media query reads the width, the height, the aspect ratio, the resolution, the orientation,
   `prefers-reduced-motion`, `prefers-color-scheme`, and `prefers-contrast`; other features have a fixed answer. A
   length and a number can be a math function ("The math functions"). The range form has one limit or two. Conditions with `and`, `or`, `not`, and
-  nested parentheses are read (Media Queries 4, section 3).
+  nested parentheses are read (Media Queries 4, section 3). The answer of a feature that the engine does not know is
+  unknown (`Feature::Unknown`): `not (foo)` is false too, and `(foo) or (width)` is true. A query that is not valid is
+  `not all`. `MediaQueryList.media` and `MediaList` give the text of the query in one form.
 - A `MediaQueryList` gives `change` (`MediaQueryListEvent`) when its answer is not the answer of the last frame
   (CSSOM View, section 4.2; `Page::media_events`, `hooks.mediaUpdate` in `js/dom.js`). The step runs only after a
   change of the device: the size or the pixel ratio of the viewport, `Page::set_reduced_motion`,
@@ -421,12 +423,31 @@ The order, from low to high:
 2. author declarations (in order of the cascade layer, then of specificity, then of the scoping proximity, then of
    source order)
 3. the `style` attribute
-4. author `!important` declarations, then the `style` attribute `!important`
-5. user-agent `!important` declarations
+4. the animations of CSS, then the animations of scripts
+5. author `!important` declarations, then the `style` attribute `!important`
+6. user-agent `!important` declarations
+7. transitions
+
+The cascade gives the animator the properties that have an `!important` declaration (`cascade::important`,
+`animate::Important`), and an animation does not change them. An element without animations or transitions does no
+work for it. As in Chrome, such a property shows its base value if an animation names it, also while a transition of it
+runs, and a transition does not start for a property that an animation changes at that time.
 
 Presentational attributes (`width`, `height`, `bgcolor`, `align`, `border`, `cellpadding`, `cellspacing`, `color`, `hidden`,
 `frameborder` of an `iframe`) are author declarations with specificity 0.
 There is no user style sheet.
+
+### The shorthand `all`
+
+`all` is one declaration (`Decl::All`), not one for each longhand. It accepts only the CSS-wide keywords, and it does not
+change `direction`, `unicode-bidi`, and the custom properties (`properties::all_sets`). A style starts with the
+values of `unset`. Thus `cascade::apply_all` drops the declarations below the last `all` of an element; `unset` needs no more
+work, `initial` and `inherit` copy the values of the other half of the properties, and `revert` and `revert-layer`
+filter the declarations with `rollback_bound`. A page without `all` does one test for each declaration.
+
+A declaration block keeps `all` as one item. `cssText` gives `all: unset; color: red;`, where Chrome writes each
+longhand. `all` in a keyframe has no effect, as in Chrome. The tests are `crates/gloria/tests/css_all.rs` and
+`all.html` and `important-effects.html` of `crates/gloria-ref/tests/chrome`.
 
 ### Cascade layers
 
@@ -950,9 +971,19 @@ The pseudo-elements: `::before`, `::after`, `::marker` (the color and the font p
 (section 12), and `::-webkit-scrollbar` (only to hide the scroll bars of a box). The cascade computes the style of a
 pseudo-element only on an element that can use it, and only if a selector of an active rule has that pseudo-element.
 
+More properties, which the survey of CSS found: `animation-composition`, `background-blend-mode`, `background-position-x`,
+`background-position-y`, the old flexible box (`-webkit-box-align`, `-webkit-box-direction`, `-webkit-box-flex`,
+`-webkit-box-ordinal-group`, `-webkit-box-pack`), `box-decoration-break`, `empty-cells`, `-webkit-text-security`,
+`-webkit-text-stroke-width`, `-webkit-text-stroke-color`, `-webkit-user-drag`, the motion path (section 7), and the geometry of SVG
+(`cx`, `cy`, `x`, `y`, `r`, `rx`, `ry`, `d`; `svg::inline::fill_geometry` gives them the attributes of the element).
+`properties::WEBKIT_ALIASES` has the names with the prefix `-webkit-`: the ones of Chrome.
+
+A border or an outline that is not zero has at least one device pixel, and its other widths are rounded down to device pixels
+(CSS Values 4, "snap a length as a border width").
+
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
 `border-style`, `border-color`, `border-radius`, `border-image`, `background`, `font`, `font-variant`, `font-synthesis`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
-`outline`, `text-decoration`, `text-emphasis`, `text-box`, `inset`, `transition`, `animation`, `columns`, `column-rule`.
+`outline`, `text-decoration`, `text-emphasis`, `text-box`, `inset`, `transition`, `animation`, `columns`, `column-rule`, `offset`.
 `page-break-inside` and `-webkit-column-break-inside` are names of `break-inside`, and `-webkit-column-break-before`
 and `-webkit-column-break-after` are names of `break-before` and `break-after`. `page-break-before` and
 `page-break-after` are old shorthands of them, with `always` as the name of `page`.
@@ -966,11 +997,38 @@ The parser expands a `repeat()` with a number. `grid-template-columns` and `grid
 its line names: `[a]` lists and `repeat()` with a number or with `auto-fill`. `gap: normal` is a value of its own
 (`LP::NORMAL`): it is zero, but a subgrid with this value has the gap of its parent.
 
+**The properties that are missing.** The order is the order of their use on web pages. `CSS.supports` is false for each.
+
+- Without an effect in Gloria: `text-rendering`, `-webkit-font-smoothing`, `-webkit-tap-highlight-color`,
+  `text-size-adjust`, `print-color-adjust`, `overflow-anchor` (there is no scroll anchoring), `forced-color-adjust`, `color-rendering`,
+  `buffered-rendering`, `dynamic-range-limit`, `-webkit-locale`, `-webkit-rtl-ordering`, `font-language-override`,
+  `app-region`, `window-drag`, `speak`, `hyphenate-limit-chars` (there is no dictionary), `interactivity` and the `interest-delay` properties.
+- A subsystem that Gloria does not have: the view transitions (`view-transition-*`), the animations of a scroll
+  (`animation-timeline`, `animation-range-*`, `scroll-timeline-*`, `view-timeline-*`, `timeline-*`, `animation-trigger`,
+  `trigger-scope`), the scroll markers (`scroll-marker-group`, `scroll-target-group`, `scroll-initial-target`), the paged
+  media (`page`, `size`, `page-orientation`), and MathML (`math-depth`, `math-shift`, `math-style`).
+- With an effect: `-webkit-mask-box-image-*`, `-webkit-box-reflect`, `font-palette`, `-webkit-user-modify`, `corner-shape` and its
+  longhands, `initial-letter`, `shape-image-threshold` (an image is no shape), `offset-position` and the forms of
+  `offset-path` that are not `path()`, `object-view-box`, `text-autospace`, `text-spacing-trim`, `margin-trim`, the gap
+  decorations (`row-rule-*`, `rule-*`, and the lists and the insets of `column-rule-*`), `column-height`, `column-wrap`,
+  `font-variant-emoji`, `baseline-source`, `color-interpolation`, `ruby-overhang`, `reading-flow`, `reading-order`,
+  `caret-animation`, `caret-shape`, `text-decoration-inset`, `text-fit`, `border-shape`, `overlay`, `flex-line-count`,
+  `frame-sizing`, `scroll-axis-lock`, `-webkit-text-combine`, `-webkit-border-horizontal-spacing`,
+  `-webkit-border-vertical-spacing`, and the parts of `-webkit-transform-origin-*` and `-webkit-perspective-origin-*`.
+
+**The survey.** `crates/gloria-ref/tests/chrome/survey/values.js` has sample values for each property of Chrome, and samples of
+selectors, at-rules, and media queries. `css_survey.rs` compares the text of each specified value, each computed value, and each
+answer of `CSS.supports` with Chrome. `survey/accepted.txt` has each difference that stays, with its reason. A
+new property or a new value needs a sample there.
+
 ### The style objects of the CSSOM
 
 `CSSStyleDeclaration` has three kinds: the `style` attribute of an element, the `style` of a style rule
 (`CSSStyleRule`), and the computed style. The names of the properties are the names of the engine: a name with
 `-webkit-` gives the standard property, and `webkitTransform` is `transform`.
+
+As in Chrome, each style object has an own member for each property (`properties::member_names`): `for (name in element.style)`
+gives the names.
 
 **Declaration blocks.** `css::declarations::Block` is the declaration block of CSSOM, section 6.6, for the first two
 kinds. A block has only longhands: a shorthand goes into its longhands when a script sets it. Thus
@@ -997,7 +1055,7 @@ longhand must have a text in `computed_text` (`js/collections.rs`) or in `serial
 `a_computed_style_gives_each_longhand` fails if a longhand has none.
 
 **The computed style** has each longhand, with the flow-relative names, in alphabetical order. The custom
-properties are not in the enumeration; `getPropertyValue('--x')` gives them. `cssText` is empty, and a write throws
+properties are not in the enumeration; `getPropertyValue('--x')` gives them. The names with a prefix are at the end. `cssText` is empty, and a write throws
 a `NoModificationAllowedError`. The resolved value (CSSOM, section 9) of these properties is the used value when the
 element has a box:
 
@@ -1069,8 +1127,9 @@ When you map a new value to another value in the parser, add it to the list.
 not know is false, so `not foo(x)` is true; a text that is not a condition is false.
 
 - `selector(S)` is true if `S` is one complex selector and each part of it has an effect (`select::has_effect`). It is
-  false for a pseudo-element without a style slot (`PseudoElement::Other`), for `:visited` and `:indeterminate`, which
-  match no element, and for an alternative of `:is()` that is not valid.
+  false for a pseudo-element without a style slot (`PseudoElement::Other`), for `:visited` and the pseudo-classes of
+  `select::NEVER` (`:playing`, for example), which match no element, and for an alternative of `:is()` that is not valid.
+  `:user-valid` and `:user-invalid` read `ElementState::USER_VALIDITY`, which a change by the user or a submission sets.
 - `font-format(name)` is true for a format that the page reads (`TextHost::font_formats`, and WOFF 2).
 - `font-tech()` is false: the `TextHost` does not say what its fonts can do. `at-rule()` is false.
 
@@ -1387,7 +1446,7 @@ the next one. A property without a keyframe at 0% or at 100% uses the value of t
 A property that is not in `ANIMATABLE` takes the value of the nearer keyframe (it changes at the middle);
 `display`, `position`, and `float` in a keyframe are dropped. The delay (also negative), the iteration count (also
 a fraction and `infinite`), the direction, the fill mode, and the play state are those of CSS Animations Level 1.
-An animation wins over a transition of the same property.
+An animation wins over a transition of the same property, and the transition does not start while the animation runs.
 
 **The style slot.** The style slot of an element holds the style with the effects, and the children inherit from
 it. `getComputedStyle`, layout, and paint read the slot, so they see the animated values. The `Animator` keeps the
@@ -1542,8 +1601,7 @@ Not implemented in the Web Animations API: `ScrollTimeline`, `ViewTimeline`, and
 defined); effects on the pseudo-elements other than `::before`, `::after`, and `::marker`
 (`pseudoElement` keeps its value, and the effect has its timing but shows nothing);
 `getKeyframes` of an animation of CSS gives only the keyframes of the rule, without the keyframes that the
-specification adds at 0% and at 100%. An `!important` declaration does not win over an animation of a script. The
-API is not in the global scope of a worker.
+specification adds at 0% and at 100%. The API is not in the global scope of a worker.
 
 Not implemented: `overlay`; the special steps of `content-visibility` (it changes as the other discrete properties);
 `display` in a keyframe; `animation-composition` and `animation-timeline`;
@@ -1839,6 +1897,21 @@ A line in a float, a flex container, a table, or another formatting context does
   no logical values (`inline-start`, `inline-end`).
   The tests are `crates/gloria/tests/bidi_layout.rs`, `tests/rtl_scroll.rs`, `tests/pages/rtl-*.html`, and
   `crates/gloria-ref/pages/bidi.html`.
+
+### The alignment keywords
+
+One type has the values of the six properties of CSS Box Alignment: `style::align::Alignment`, a keyword with `safe`,
+`unsafe`, or `legacy`. The layout reads the keyword with these rules. They are the rules of Chrome
+(`crates/gloria-ref/tests/chrome/alignment.html`).
+
+- `start` and `end` are sides of the container. `flex-start` and `flex-end` are sides of the flex container, so
+  `wrap-reverse` and the reverse directions change them; a grid has no difference between the two. The computed value
+  has the names `flow-start` and `flow-end`. `self-start` and `self-end` are sides of the item.
+- `left` and `right` are values of the inline axis only. In a column flex container they are `start`.
+- With `safe`, an item that is larger than its space is at `start`. Without a keyword it overflows on the two sides.
+  `space-around` and `space-evenly` without free space are `start`, and `space-between` is `flow-start`.
+- `last baseline` aligns the last baselines of the items of a line or of a row, and puts the group at the end.
+- `align-content` has no effect on a block container.
 
 ### Flex layout
 
@@ -2372,7 +2445,7 @@ number (`anchor_walk`). After that, a box has its own style or no anchor. At mos
 
 **Not implemented, and differences.**
 
-- `safe` and `unsafe` in the alignment, and `anchor-size()` in `calc-size()`.
+- `anchor-size()` in `calc-size()`.
 - `CSSPositionTryDescriptors`: the `style` of a `CSSPositionTryRule` is a `CSSStyleDeclaration`.
 - Only the default anchor moves the box when a container scrolls. A box that names two anchors follows the default one.
 - A pseudo-element with an anchor does not keep its last option.
@@ -2992,7 +3065,7 @@ property (`Prop::drawing_bit`) that an element declares with the value of its pa
 property of a drawing needs a bit and a line in `ComputedStyle::same_drawing`.
 
 *Differences from Chrome that stay.* A selector matches the original element, not its copy in a `use` element, and an animation
-runs on the original. A declaration with `!important` does not win over an animation. Chrome does not draw a link in a link. Chrome ignores
+runs on the original. Chrome does not draw a link in a link. Chrome ignores
 the `clip-path` of a `clipPath` that names itself, and the `mask` of the content of a `mask` that names it; here the element does not show.
 
 The tests are `crates/gloria/tests/svg_css.rs` and `tests/svg_css_review.rs`. The colors of `svg_css/cases.txt` and of
@@ -4018,6 +4091,15 @@ Two positioned boxes with the same `z-index` paint in tree order, also if the la
 grid count in their order after the `order` property.
 A transform has no effect on an inline box (CSS Transforms 1, "transformable element").
 `opacity` less than 1, a transform, a `clip-path`, a mask, and a `z-index` on a positioned box make a stacking context.
+
+### The motion path
+
+`offset-path: path()`, `offset-distance`, `offset-rotate`, `offset-anchor`, and the shorthand `offset` are done (CSS Motion Path 1;
+`style/motion.rs`; tests: `motion-path.html` of `crates/gloria-ref/tests/chrome`). The path starts at the top left corner of the
+border box. Its matrix comes after `scale` and before the list of `transform` (`paint::build::offset_matrix`), and
+`svg::style::MotionSpec` has it for an element of SVG. The elements of one rule share the path and its lines. A path gives a
+box a transform, so it makes a stacking context and a containing block (`ComputedStyle::has_transform`).
+`offset-position` and the other forms (`ray()`, `url()`, the basic shapes, a box) read the containing block: they do not parse.
 
 ### 3D transforms
 

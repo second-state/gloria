@@ -1488,18 +1488,18 @@ try {
   anim2.id = 'two';
   anim2.oncancel = P((e) => say('animation cancel ' + e.type));
   const sheetEl = document.createElement('style');
-  sheetEl.textContent = '@keyframes opsk { to { opacity: 0 } } .opsk { animation: opsk 1s; transition: width 1s }';
+  sheetEl.textContent = '@keyframes opsk { to { opacity: 0 } } .opsk { animation: opsk 1s; transition: height 1s }';
   document.head.append(sheetEl);
-  animEl.style.width = '10px';
+  animEl.style.height = '10px';
   animEl.className = 'opsk';
   const cssAnim = own(animEl.getAnimations()[0]);
-  animEl.style.width = '50px';
+  animEl.style.height = '50px';
   const cssMove = own(animEl.getAnimations()[0]);
   cssAnim.effect.updateTiming(D({ iterations: 2 }));
   say('animations ' + anim.id + ' ' + anim.playState + ' ' + effect.getTiming().duration + ' ' + effect.getComputedTiming().progress + ' ' + effect.getKeyframes().length + ' ' + effect.target.localName + ' ' +
     effect.pseudoElement + ' ' + animEl.getAnimations(D({ subtree: true })).length + ' ' + document.getAnimations().length + ' ' + (anim.timeline === document.timeline) + ' ' + typeof document.timeline.currentTime + ' ' +
     anim2.replaceState + ' ' + anim2.id + ' ' + (new DocumentTimeline(D({ originTime: 5 })) instanceof AnimationTimeline) + ' ' + cssAnim.animationName + ' ' + cssAnim.effect.getKeyframes().length + ' ' +
-    cssAnim.effect.getTiming().iterations + ' ' + cssMove.transitionProperty + ' ' + cssMove.effect.getKeyframes()[1].width);
+    cssAnim.effect.getTiming().iterations + ' ' + cssMove.transitionProperty + ' ' + cssMove.effect.getKeyframes()[1].height);
   anim2.commitStyles();
   anim2.cancel();
   anim.finish();
@@ -1835,7 +1835,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "objects color: blue; e c d 3 3 u rgb(0, 0, 255) u true", "attr nodes null en null P 9 6",
         "attr as node 2 data-n null 0 true 36 20 true 2 1 HierarchyRequestError nv http://www.w3.org/1999/xhtml null true", "attr removed true tc v 4 false v true", "own event false own1 true", "abort true true AbortError", "own url a=1&b=2 http://a.test/r 1",
         "own form k=v 2", "own canvas true 22 true true", "own sheet 2 1 i { color: red; }", "own rects 16 16 16", "window names true 2 true false", "own style rule u u { color: blue; margin-right: 2px; margin-bottom: 1px; margin-left: 2px; padding: 1px !important; @starting-style { color: blue; } } 8 color 8 margin-right important true", "own media rule screen, (width > 1px)|2|(width > 1px)|screen|screen, (width > 1px)|1|@media screen, (width > 1px) { p { top: 0px; } i { } }", "own rules u|z|(top:0)|a b|2|true|@keyframes a\\ b { 0% { top: 0px; } 90% { top: 2px; left: 1px; } }|url(\"z.ttf\")|@font-face { font-family: zz; src: url(\"z.ttf\"); }|a:first|@page a:first { margin: 1px; }", "own nested rules 3|true|true|p { top: 0px; & + b { top: 1px; } & > u { } left: 3px; }",
-        "own style rule2 border: 1px solid red; 1px solid red ", "svg lists 30 30% translate(3 4) rotate(90) 1,0,0,1,3,4 6.123233995736766e-17,1,-1,6.123233995736766e-17,3,4 1 1", "svg points 0 0 5 0 4 3 0 9 3 true", "svg values 0 0 50 50 none meet k #y auto 3 3 6", "svg geometry 16 1.2246468525851679e-16,1,-2,6.123234262925839e-17,6,4 10 4 true true svg svg svg svg 15", "svg text 1 7 2 16 8 7 9 8 0 0 16 linearGradient", "svg error IndexSizeError", "own computed true -webkit-box-orient -webkit-line-clamp 16px 0px 0px none rgb(0, 0, 255) auto 0px", "own layer rules 2 2 a a", "own starting rule 1 true", "own counter rule renamed|cyclic|a b||||\"]\"|||||11 @layer l { @counter-style renamed { system: cyclic; symbols: a b; suffix: \"]\"; } }", "own more l 384 1",
+        "own style rule2 border: 1px solid red; 1px solid red ", "svg lists 30 30% translate(3 4) rotate(90) 1,0,0,1,3,4 6.123233995736766e-17,1,-1,6.123233995736766e-17,3,4 1 1", "svg points 0 0 5 0 4 3 0 9 3 true", "svg values 0 0 50 50 none meet k #y auto 3 3 6", "svg geometry 16 1.2246468525851679e-16,1,-2,6.123234262925839e-17,6,4 10 4 true true svg svg svg svg 15", "svg text 1 7 2 16 8 7 9 8 0 0 16 linearGradient", "svg error IndexSizeError", "own computed true accent-color align-content 16px 0px 0px none rgb(0, 0, 255) auto 0px", "own layer rules 2 2 a a", "own starting rule 1 true", "own counter rule renamed|cyclic|a b||||\"]\"|||||11 @layer l { @counter-style renamed { system: cyclic; symbols: a b; suffix: \"]\"; } }", "own more l 384 1",
         "own mutation attributes", "own blob own blobx", "own blob clone own blob,of o.txt 4 c/d", "state blob 2 6", "own slice blob", "own response blob own blob",
         "own response r2", "own read t", "own blob url own blob", "own stream hi",
         "own import true|true||all|data:text/css,h6{top:0}||tv, screen|2|2|top-left|@page { top: 0px; @top-left { left: 4px; } }|2",
@@ -1849,7 +1849,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "edit2 6 on true inherit", "link sheet 1 2 data:text/css,u{top:0} false true", "visual 0 0 1 true", "visual resize", "no change", "media true m", "media list false (min-width: 9000px)", "scroll 16 0", "visible true true", "scrolled", "scroll end", "touch 10 4 DIV 1 true", "capture NotFoundError false", "finger touchstart 1 DIV 12", "finger gotpointercapture touch", "finger touchend 0 DIV 12", "finger mouseenter undefined", "finger click touch", "hidden true ", "hidden false null", "hidden until-found until-found", "reflect nafullscreentrue", "visual2 0 0 true", "full true", "fullscreenchange true true false", "fullscreenchange false false false",
         "beforeprint true", "beforematch true", "afterprint true", "contextmenu true",
         "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b",
-        "animations ops running 500 0 2 div null 4 4 true number persisted two true opsk 1 2 width 50px", "animation event 1 2", "pseudo ::before ::after false true [rgb(0, 0, 0)] ::after accumulate replace", "animation ready false", "animation finished", "animation cancel cancel", "animation finish finished 500",
+        "animations ops running 500 0 2 div null 4 4 true number persisted two true opsk 1 2 height 50px", "animation event 1 2", "pseudo ::before ::after false true [rgb(0, 0, 0)] ::after accumulate replace", "animation ready false", "animation finished", "animation cancel cancel", "animation finish finished 500",
         "subtle 32 16 32 true 8 16 16 128 162 10 InvalidAccessError", "key secret true AES-CBC 128 4 3 SHA-1 true"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }

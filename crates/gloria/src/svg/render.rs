@@ -15,7 +15,8 @@ use crate::geom::{Color, Point};
 use crate::host::TextHost;
 use crate::matrix::Matrix4;
 use crate::paint::{Filter, Image, ImageId};
-use crate::style::{FilterFn, PointerEvents};
+use crate::css::values::LP;
+use crate::style::{FilterFn, PointerEvents, TransformOp};
 use std::rc::Rc;
 
 /// The largest number of elements that one drawing visits. An element that `use` shows counts each time.
@@ -425,7 +426,12 @@ impl<'a> Renderer<'a> {
     }
 
     pub(super) fn len(&self, n: &Node, name: &str, base: f32, st: &State) -> Option<f32> {
-        Some(parse_len(n.attr(name)?)?.resolve(base, st.font_size))
+        // The last declaration has the value.
+        let len = match n.spec.geometry.iter().rev().find(|(property, _)| *property == name) {
+            Some((_, len)) => *len,
+            None => parse_len(n.attr(name)?),
+        };
+        Some(len?.resolve(base, st.font_size))
     }
 
     /// The inherited properties of an element as its place in the document gives them. The content of a
@@ -476,12 +482,21 @@ impl<'a> Renderer<'a> {
             }
             _ => [0.0, 0.0, vp.w, vp.h],
         };
-        let own = css.list.as_ref().map_or_else(attribute, |list| {
+        let matrix = |list: &[TransformOp<LP>]| {
             // The picture is flat: the depth of a function of three dimensions has no effect.
             let m = Matrix4::of_list(list, (w, h)).0.map(|v| v as f32);
             Tf { a: m[0], b: m[1], c: m[4], d: m[5], e: m[12], f: m[13] }
-        });
-        let [ox, oy] = css.origin.clone().map_or([0.0, 0.0], |[ox, oy]| [x + ox.resolve(w), y + oy.resolve(h)]);
+        };
+        let mut own = css.list.as_ref().map_or_else(attribute, |list| matrix(list));
+        let point = |p: &[LP; 2]| [x + p[0].resolve(w), y + p[1].resolve(h)];
+        let [ox, oy] = css.origin.as_ref().map_or([0.0, 0.0], point);
+        if let Some(motion) = &css.motion {
+            let (px, py, angle) = motion.place;
+            let [ax, ay] = motion.anchor.as_ref().map_or([ox, oy], point);
+            let (s, c) = angle.to_radians().sin_cos();
+            let turn = Tf { a: c, b: s, c: -s, d: c, e: px - ox, f: py - oy };
+            own = own.then(&turn).then(&Tf::translate(ox - ax, oy - ay)).then(&matrix(&motion.after));
+        }
         Tf::translate(ox, oy).then(&own).then(&Tf::translate(-ox, -oy))
     }
 
@@ -784,7 +799,7 @@ impl<'a> Renderer<'a> {
         let y = |name: &str| self.len(n, name, vp.h, st);
         let other = |name: &str| self.len(n, name, vp.diagonal(), st);
         match &*n.name {
-            "path" => path::parse_path(n.attr("d").unwrap_or(""), MAX_SEGMENTS),
+            "path" => path::parse_path(n.path_data(), MAX_SEGMENTS),
             "rect" => {
                 // One radius that is not there has the value of the other radius.
                 let (rx, ry) = (x("rx").filter(|v| *v >= 0.0), y("ry").filter(|v| *v >= 0.0));

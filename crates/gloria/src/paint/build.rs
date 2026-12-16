@@ -1,5 +1,6 @@
 //! Builds the display list from the fragment tree, in the paint order of CSS 2.2 appendix E.
 
+use crate::css::color::Interpolation;
 use super::text_clip::Contours;
 use super::{decoration, BlendMode, BorderStyle, DisplayItem, DisplayList, Filter, GradientShape, TextFlow};
 use crate::css::values::{CssColor, LP};
@@ -727,7 +728,7 @@ fn tints(f: &Fragment, style: &ComputedStyle) -> bool {
         && f.children.iter().all(|c| matches!(c.kind, FragKind::Line) && c.children.is_empty())
         && !border.iter().any(|b| b.is_visible())
         && style.border_image_source == BgImage::None
-        && !style.outline_style.is_visible()
+        && !style.outline_style.line.is_visible()
         && style.box_shadow.is_empty()
 }
 
@@ -803,8 +804,12 @@ fn border_radii(style: &ComputedStyle, rect: &Rect) -> Radii {
 pub(crate) fn transform_matrix_3d(style: &ComputedStyle, rect: &Rect) -> Matrix4 {
     let [x, y, z] = &style.transform_origin;
     let size = (rect.width, rect.height);
-    let lists = [&style.translate, &style.rotate, &style.scale, &style.transform];
-    let m = lists.iter().fold(Matrix4::IDENTITY, |m, list| if list.is_empty() { m } else { m.mul(&Matrix4::of_list(list, size)) });
+    let with = |m: Matrix4, list: &Rc<[TransformOp<LP>]>| if list.is_empty() { m } else { m.mul(&Matrix4::of_list(list, size)) };
+    let mut m = [&style.translate, &style.rotate, &style.scale].into_iter().fold(Matrix4::IDENTITY, with);
+    if let Some(offset) = offset_matrix(style, rect) {
+        m = m.mul(&Matrix4::from_2d(offset));
+    }
+    let m = with(m, &style.transform);
     m.around((rect.x + x.resolve(rect.width)).into(), (rect.y + y.resolve(rect.height)).into(), z.px.into())
 }
 
@@ -887,8 +892,21 @@ pub(crate) fn transform_matrix(style: &ComputedStyle, rect: &Rect) -> [f32; 6] {
     let ox = rect.x + style.transform_origin[0].resolve(rect.width);
     let oy = rect.y + style.transform_origin[1].resolve(rect.height);
     // The properties `translate`, `rotate`, and `scale` come before the list of `transform`, in this order.
-    let mut m = [1.0, 0.0, 0.0, 1.0, ox, oy];
-    for op in [&style.translate, &style.rotate, &style.scale, &style.transform].into_iter().flat_map(|list| list.iter()) {
+    let m = [&style.translate, &style.rotate, &style.scale].into_iter().fold([1.0, 0.0, 0.0, 1.0, ox, oy], |m, list| with_list(m, list, rect));
+    let m = offset_matrix(style, rect).map_or(m, |offset| mul(m, offset));
+    mul(with_list(m, &style.transform, rect), [1.0, 0.0, 0.0, 1.0, -ox, -oy])
+}
+
+/// The matrix of the motion path. The origin is the point of `transform-origin`.
+fn offset_matrix(style: &ComputedStyle, rect: &Rect) -> Option<[f32; 6]> {
+    let ([x, y], angle, [dx, dy]) = style.offset_transform(rect)?;
+    let (s, c) = angle.to_radians().sin_cos();
+    Some(mul([c, s, -s, c, x, y], [1.0, 0.0, 0.0, 1.0, dx, dy]))
+}
+
+/// `m` with the functions of a list of two dimensions.
+fn with_list(mut m: [f32; 6], list: &[TransformOp<LP>], rect: &Rect) -> [f32; 6] {
+    for op in list {
         let t = match op {
             TransformOp::Translate(x, y) => [1.0, 0.0, 0.0, 1.0, x.resolve(rect.width), y.resolve(rect.height)],
             TransformOp::Scale(x, y) => [*x, 0.0, 0.0, *y, 0.0, 0.0],
@@ -902,7 +920,7 @@ pub(crate) fn transform_matrix(style: &ComputedStyle, rect: &Rect) -> [f32; 6] {
         };
         m = mul(m, t);
     }
-    mul(m, [1.0, 0.0, 0.0, 1.0, -ox, -oy])
+    m
 }
 
 /// Adds an entry for the scroll bars of `f` after the entries from `from` on, which are the boxes in `f`.
@@ -1738,9 +1756,39 @@ impl<'a> Builder<'a> {
         }
         self.items.append(&mut lines.below);
         if !blank && glyphs {
+            let stroke = (style.inherited.text.stroke_width > 0.0).then(|| item.clone());
             self.items.push(item);
+            if let Some(item) = stroke {
+                self.text_stroke(&item, style, shadow, Rect::new(pos.x, pos.y, w, h));
+            }
         }
         self.items.append(&mut lines.above);
+    }
+
+    /// `-webkit-text-stroke`: a line on the outlines of the glyphs, above the glyphs. A host without outlines shows none.
+    fn text_stroke(&mut self, item: &DisplayItem, style: &ComputedStyle, shadow: Option<Color>, rect: Rect) {
+        use crate::svg::{path::Sub, stroke};
+        let width = style.inherited.text.stroke_width;
+        let color = shadow.unwrap_or_else(|| style.inherited.text.stroke_color.resolve(style.color));
+        if color.is_transparent() {
+            return;
+        }
+        let Some(contours) = (self.input.outline)(item, &mut self.text.points) else { return };
+        let closed = |c: Vec<Point>| Sub { pts: c.into_iter().map(|p| (p.x, p.y)).collect(), closed: true };
+        let subs: Vec<Sub> = contours.into_iter().map(closed).collect();
+        let line = stroke::StrokeStyle { width, cap: stroke::Cap::Butt, join: stroke::Join::Miter, miter_limit: 4.0, dashes: Vec::new(), dash_offset: 0.0 };
+        let mut points = Vec::new();
+        for polygon in stroke::stroke(&subs, &line, 0.1, &mut self.text.points) {
+            crate::shape::join(&mut points, &polygon.into_iter().map(|(x, y)| Point::new(x, y)).collect::<Vec<_>>());
+        }
+        if !points.is_empty() {
+            // A glyph can be larger than its line.
+            let room = style.font_size * 2.0 + width;
+            let rect = Rect::new(rect.x - room, rect.y - room, rect.width + room * 2.0, rect.height + room * 2.0);
+            self.items.push(DisplayItem::PushClipPolygon { points, even_odd: false });
+            self.items.push(DisplayItem::Rect { rect, color, radii: Radii::ZERO });
+            self.items.push(DisplayItem::PopClip);
+        }
     }
 
     fn outline(&mut self, f: &Fragment, pos: Point) {
@@ -1749,7 +1797,7 @@ impl<'a> Builder<'a> {
         if self.hit.is_some() {
             return;
         }
-        if !style.outline_style.is_visible() || style.outline_width <= 0.0 || style.visibility != Visibility::Visible {
+        if !style.outline_style.line.is_visible() || style.outline_width <= 0.0 || style.visibility != Visibility::Visible {
             return;
         }
         let w = style.outline_width;
@@ -1763,7 +1811,7 @@ impl<'a> Builder<'a> {
             rect,
             widths: Edges::new(w, w, w, w),
             colors: [color; 4],
-            styles: [style.outline_style; 4],
+            styles: [style.outline_style.line; 4],
             radii,
         });
     }
@@ -1791,6 +1839,9 @@ impl<'a> Builder<'a> {
             return;
         }
         if style.visibility != Visibility::Visible || b.role == "viewport" {
+            return;
+        }
+        if style.inherited.text.empty_cells == EmptyCells::Hide && style.display == Display::TableCell && style.border_collapse == BorderCollapse::Separate && f.children.is_empty() {
             return;
         }
         if let BoxContent::Check { checked: true, .. } = b.content {
@@ -2095,11 +2146,18 @@ impl<'a> Builder<'a> {
             // An icon: the mask image shows in the color of the background, and no group is necessary.
             if let Some(source) = self.tile(&style.mask_image.0[0]).filter(|_| !rect.is_empty()) {
                 self.mask = Some([color.r, color.g, color.b, color.a]);
-                let layer = Layer { size: style.mask_size.get(0).clone(), repeat: *style.mask_repeat.get(0), position: style.mask_position.get(0).clone() };
+                let layer = Layer { size: style.mask_size.get(0).clone(), repeat: *style.mask_repeat.get(0), position: [style.mask_position_x.get(0).clone(), style.mask_position_y.get(0).clone()] };
                 self.background_layer(source, style, layer, origin_of(BgBox::BorderBox), rect, radii);
                 self.mask = None;
             }
             return;
+        }
+        // `background-blend-mode`: the layers blend with the layers below them, and not with the page.
+        let blends = |i: usize| *style.background_blend_mode.get(i) != super::BlendMode::Normal && !matches!(style.background_image.0[i], BgImage::None);
+        let group = |blend| DisplayItem::PushEffect { bounds: rect, opacity: 1.0, filters: Vec::new(), blend, backdrop: None, mask: None };
+        let isolated = (0..layers).any(blends);
+        if isolated {
+            self.items.push(group(super::BlendMode::Normal));
         }
         let (clip, clip_radii) = box_of(*style.background_clip.get(layers - 1));
         let is_text = |i: usize| *style.background_clip.get(i) == BgBox::Text;
@@ -2135,7 +2193,10 @@ impl<'a> Builder<'a> {
                 }
             };
             if !area.is_empty() && !clip.is_empty() {
-                let layer = Layer { size: style.background_size.get(i).clone(), repeat: *style.background_repeat.get(i), position: style.background_position.get(i).clone() };
+                if blends(i) {
+                    self.items.push(group(*style.background_blend_mode.get(i)));
+                }
+                let layer = Layer { size: style.background_size.get(i).clone(), repeat: *style.background_repeat.get(i), position: [style.background_position_x.get(i).clone(), style.background_position_y.get(i).clone()] };
                 if is_text(i) {
                     // One color for a host without outlines: the middle between the ends of the gradient. A picture
                     // gives the color of the text, if no color is below it.
@@ -2151,7 +2212,13 @@ impl<'a> Builder<'a> {
                 } else {
                     self.background_layer(source, style, layer, area, clip, clip_radii);
                 }
+                if blends(i) {
+                    self.items.push(DisplayItem::PopEffect);
+                }
             }
+        }
+        if isolated {
+            self.items.push(DisplayItem::PopEffect);
         }
     }
 
@@ -2202,7 +2269,7 @@ impl<'a> Builder<'a> {
             };
             let area = layer_origin(b, rect, *style.mask_origin.get(i));
             if let Some(source) = self.tile(image).filter(|_| !area.is_empty() && !clip.is_empty()) {
-                let layer = Layer { size: style.mask_size.get(i).clone(), repeat: *style.mask_repeat.get(i), position: style.mask_position.get(i).clone() };
+                let layer = Layer { size: style.mask_size.get(i).clone(), repeat: *style.mask_repeat.get(i), position: [style.mask_position_x.get(i).clone(), style.mask_position_y.get(i).clone()] };
                 self.background_layer(source, style, layer, area, clip, clip_radii);
             }
             self.full();
@@ -2736,6 +2803,9 @@ fn resolve_gradient(g: &Gradient, style: &ComputedStyle, rect: Rect) -> super::G
             GradientStop::Hint(p) => (None, Some(part(p))),
         })
         .collect();
+    // The display list has sRGB gradients. In another color space, some stops between two stops give the colors.
+    let colors: Vec<&CssColor> = g.stops.iter().filter_map(|s| if let GradientStop::Color(c, _) = s { Some(c) } else { None }).collect();
+    let method = g.method.unwrap_or(if colors.iter().all(|c| c.is_legacy()) { Interpolation::SRGB } else { Interpolation::OKLAB });
     let n = items.len();
     if items[0].1.is_none() {
         items[0].1 = Some(0.0);
@@ -2795,5 +2865,41 @@ fn resolve_gradient(g: &Gradient, style: &ComputedStyle, rect: Rect) -> super::G
             }
         }
     }
+    if let [only] = stops[..] {
+        stops.push(only);
+    }
+    if method != Interpolation::SRGB && colors.len() > 1 {
+        stops = interpolated_stops(g, &items, &colors, method, style.color);
+    }
     super::Gradient { shape, stops, repeating: g.repeating }
+}
+
+/// The stops of a gradient in a color space that is not sRGB. `items` has the place of each item of the gradient.
+fn interpolated_stops(g: &Gradient, items: &[(Option<Color>, Option<f32>)], colors: &[&CssColor], method: Interpolation, current: Color) -> Vec<(f32, Color)> {
+    const PARTS: usize = 16;
+    let mut out = Vec::new();
+    let mut next = 0;
+    let mut last: Option<(f32, usize)> = None;
+    let mut hint = None;
+    for (stop, item) in g.stops.iter().zip(items) {
+        let place = item.1.unwrap_or(0.0);
+        if matches!(stop, GradientStop::Hint(_)) {
+            hint = Some(place);
+            continue;
+        }
+        if let Some((from, k)) = last {
+            let (a, b) = (colors[k].absolute(current), colors[next].absolute(current));
+            let span = place - from;
+            let middle = hint.take().map_or(0.5, |h| if span > 0.0 { ((h - from) / span).clamp(0.001, 0.999) } else { 0.5 });
+            let exponent = 0.5f32.ln() / middle.ln();
+            for i in 1..if span > 0.0 && a != b || method.goes_around() { PARTS } else { 1 } {
+                let t = i as f32 / PARTS as f32;
+                out.push((from + span * t, method.mix(a, b, f64::from(t.powf(exponent))).to_color()));
+            }
+        }
+        out.push((place, colors[next].resolve(current)));
+        last = Some((place, next));
+        next += 1;
+    }
+    out
 }

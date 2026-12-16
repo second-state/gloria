@@ -671,7 +671,7 @@
     const a = stateOf(anim);
     if (a.effect === undefined) {
       a.effect = $.animTiming(a.handle) === null ? null
-        : makeEffect({ __proto__: null, target: $.animTarget(a.handle), pseudo: PARTS[read(anim)[9]] ?? null, composite: 'replace', timing: defaultTiming(), frames: null, anim });
+        : makeEffect({ __proto__: null, target: $.animTarget(a.handle), pseudo: PARTS[read(anim)[9]] ?? null, composite: COMPOSITES[read(anim)[10]] ?? 'replace', timing: defaultTiming(), frames: null, anim });
     }
     return a.effect;
   };

@@ -173,7 +173,7 @@ fn frames_arg(vm: &mut Vm, v: Value) -> JsResult<(Vec<ScriptFrame>, usize)> {
             vm.tick((name.len() + value.len()) as u64 / super::BYTES_PER_STEP + 1)?;
             bytes += name.len() + value.len();
             if let Some(list) = crate::css::sheet::parse_declaration(&name, &value, false) {
-                decls.extend(list.into_iter().filter(|d| !d.important));
+                decls.extend(list.into_iter().filter(|d| !d.important && !matches!(d.decl, crate::css::properties::Decl::All(_))));
             }
         }
         bytes += KEYFRAME_BYTES + decls.len() * std::mem::size_of::<crate::css::properties::Declaration>();
@@ -256,7 +256,7 @@ fn anim_set_timing(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 }
 
 /// `$.animState(handle)`: `[playState, pending, currentTime, startTime, playbackRate, replaceState, relevant,
-/// kind, name, part]`. `playState`: 0 idle, 1 running, 2 paused, 3 finished. `replaceState`: 0 active, 1 removed,
+/// kind, name, part, composite]`. `playState`: 0 idle, 1 running, 2 paused, 3 finished. `replaceState`: 0 active, 1 removed,
 /// 2 persisted. `kind`: 0 of a script, 1 of `animation-name`, 2 a transition. `null`: the animation is gone.
 fn anim_state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let id = handle(vm, arg(args, 0))?;
@@ -282,6 +282,11 @@ fn anim_state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         Value::num(i.kind as f64),
         name,
         Value::num(i.part.number() as f64),
+        Value::num(match i.composite {
+            Composite::Replace => 0.0,
+            Composite::Add => 1.0,
+            Composite::Accumulate => 2.0,
+        }),
     ];
     Ok(Value::obj(vm.new_array(list)))
 }

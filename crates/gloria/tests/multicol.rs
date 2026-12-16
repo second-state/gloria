@@ -401,14 +401,14 @@ fn the_properties_parse_and_have_computed_values() {
         r#"["3","120px","8px","5px","dashed","rgb(1, 2, 3)","auto"]"#
     );
     assert_eq!(eval(&mut h, &format!("{get} return [cs('s','column-span'), cs('s','break-inside'), cs('n','column-count'), cs('n','column-width'), cs('n','column-gap'), cs('n','column-rule-width'), cs('n','column-span'), cs('n','column-fill')]")),
-        r#"["all","avoid","auto","auto","normal","0px","none","balance"]"#);
+        r#"["all","avoid","auto","auto","normal","3px","none","balance"]"#);
     assert_eq!(
         eval(
             &mut h,
             "return [CSS.supports('columns: 2'), CSS.supports('columns', '10em auto'), CSS.supports('column-count', '0'), CSS.supports('column-width', '-1px'),
                      CSS.supports('column-width', '10%'), CSS.supports('column-span', 'all'), CSS.supports('column-fill', 'balance'), CSS.supports('column-rule', '1px solid red'),
                      CSS.supports('break-inside', 'avoid'), CSS.supports('break-before', 'column'), CSS.supports('break-before', 'page'), CSS.supports('break-after', 'avoid'),
-                     CSS.supports('columns', '2 3'), CSS.supports('-webkit-columns', '2'), CSS.supports('-moz-column-count', '2')]"
+                     CSS.supports('columns', '2 3'), CSS.supports('-webkit-columns', '2'), CSS.supports('-webkit-column-count', '2')]"
         ),
         "[true,true,false,false,false,true,true,true,true,true,false,true,false,true,true]"
     );

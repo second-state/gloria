@@ -437,7 +437,7 @@ fn the_computed_values() {
     assert_eq!(value("ruby-position: over", "ruby-position"), "over");
     assert_eq!(value("", "ruby-align"), "space-around");
     assert_eq!(value("", "text-emphasis-style"), "none");
-    assert_eq!(value("text-emphasis-style: open", "text-emphasis-style"), "open circle");
+    assert_eq!(value("text-emphasis-style: open", "text-emphasis-style"), "open dot");
     assert_eq!(value("text-emphasis-style: triangle filled", "text-emphasis-style"), "triangle");
     assert_eq!(value("text-emphasis: \"x\" red", "text-emphasis-style"), "\"x\"");
     assert_eq!(value("text-emphasis: \"x\" red", "text-emphasis-color"), "rgb(255, 0, 0)");

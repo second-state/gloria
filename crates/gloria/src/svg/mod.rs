@@ -21,6 +21,7 @@ mod smil;
 pub mod stroke;
 pub mod style;
 mod text;
+pub(crate) use text::Measured;
 pub mod xml;
 
 use crate::budget::Charge;
@@ -135,6 +136,11 @@ impl Node {
 
     pub fn attr(&self, name: &str) -> Option<&str> {
         self.attrs.iter().find(|a| &*a.0 == name).map(|a| &*a.1)
+    }
+
+    /// The path data of a `path` element: the property `d` or the attribute.
+    pub fn path_data(&self) -> &str {
+        self.spec.path.as_deref().or(self.attr("d")).unwrap_or("")
     }
 
     fn keeps_text(&self) -> bool {

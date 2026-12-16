@@ -337,7 +337,7 @@ fn keyframes_have_offsets_names_and_checks() {
     );
     assert_eq!(
         out,
-        r#"["0 0.25 0.5 0.75 1","0 0.1 0.3 0.5 0.7 1","1","1","0 0.2 1","","0 1","0 1","offset,computedOffset,easing,composite,--x,backgroundColor,cssFloat,margin","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","no error"]"#
+        r#"["0 0.25 0.5 0.75 1","0 0.1 0.3 0.5 0.7 1","1","1","0 0.2 1","","0 1","0 1","offset,computedOffset,easing,composite,--x,backgroundColor,cssFloat,cssOffset,margin","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","no error"]"#
     );
 }
 
@@ -446,7 +446,7 @@ fn the_effects_apply_in_the_composite_order() {
     eval(&mut h, &format!("{A} a.className = 'on'"));
     h.page.pump();
     step(&mut h, 5000.0);
-    // The animation of CSS wins over the transitions of the width and of the height.
+    // The animation of CSS changes the width and the height: they have no transition, as in Chrome.
     let r = h.rect("a");
     assert_eq!((r.x, r.width, r.height), (50.0, 150.0, 50.0));
     // An animation of a script wins over the animation of CSS, and a later one wins over an earlier one.
@@ -455,9 +455,16 @@ fn the_effects_apply_in_the_composite_order() {
     let r = h.rect("a");
     assert_eq!((r.x, r.width, r.height), (7.0, 110.0, 50.0));
     let out = json(&mut h, "return a.getAnimations().map((n) => n.constructor.name + ' ' + (n.transitionProperty || n.animationName || (n === x ? 'x' : 'y')))");
-    assert_eq!(out, r#"["CSSTransition height","CSSTransition margin-left","CSSTransition width","CSSAnimation k","Animation x","Animation y"]"#);
-    // An important declaration of the author does not win over an animation here: the effect is the last step.
+    assert_eq!(out, r#"["CSSTransition margin-left","CSSAnimation k","Animation x","Animation y"]"#);
     eval(&mut h, "y.cancel()");
+    h.page.pump();
+    assert_eq!(h.rect("a").width, 120.0);
+    // An important declaration wins over each animation, and it goes away with its declaration.
+    eval(&mut h, "a.style.setProperty('width', '33px', 'important')");
+    h.page.pump();
+    assert_eq!(h.rect("a").width, 33.0);
+    h.page.check_incremental().unwrap();
+    eval(&mut h, "a.style.width = ''");
     h.page.pump();
     assert_eq!(h.rect("a").width, 120.0);
     // The base value of a transition is the value without the effects.
@@ -1322,6 +1329,6 @@ fn iteration_composite_adds_the_last_keyframe_for_each_iteration() {
     // A very large number of iterations needs no loop.
     eval(&mut h, "y.cancel(); window.z = a.animate({ marginLeft: ['0px', '0.01px'] }, { duration: 1, iterations: 1e12, iterationComposite: 'accumulate', fill: 'both' }); z.pause(); z.currentTime = 1e9 + 0.5;");
     h.page.pump();
-    assert_eq!(computed(&mut h, "a", "margin-left"), "10000000px");
+    assert_eq!(computed(&mut h, "a", "margin-left"), "1e+07px");
     h.page.check_incremental().unwrap();
 }

@@ -3,7 +3,7 @@
 //!
 //! The block is for scripts only. The cascade parses the text of the attribute or of the sheet (`css::sheet`).
 
-use super::properties::{canonical_name, has_var, is_logical, logical_group, longhand_names, shorthand, standard_name, SHORTHANDS};
+use super::properties::{all_sets, canonical_name, has_var, is_logical, logical_group, longhand_names, parse_all, shorthand, standard_name, Prop, SHORTHANDS};
 use super::serialize::{declared, shorthand_text};
 use cssparser::{AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserInput, ParserState, QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser};
 use std::collections::HashMap;
@@ -94,6 +94,9 @@ fn expand(name: &str, value: &str) -> Option<Vec<(String, Value)>> {
     if value.is_empty() || super::nests_too_deep(value) {
         return None;
     }
+    if name == "all" && parse_all(value).is_some() {
+        return Some(vec![(name.to_string(), Value::Text(value.to_ascii_lowercase()))]);
+    }
     let mut input = ParserInput::new(value);
     if has_var(&mut Parser::new(&mut input)) {
         if !is_one_value(value) {
@@ -137,6 +140,11 @@ fn priority(text: &str) -> (&str, bool) {
 /// True if the text is the name of a descriptor of `@font-face`.
 pub(crate) fn is_descriptor(name: &str) -> bool {
     super::rule_text::FONT_DESCRIPTORS.contains(&name)
+}
+
+/// True if the shorthand `all` sets the longhand with this name.
+fn is_in_all(name: &str) -> bool {
+    !name.starts_with("--") && Prop::from_name(canonical_name(name)).is_some_and(all_sets)
 }
 
 struct Texts;
@@ -216,6 +224,18 @@ impl Block {
             let name = if kind == BlockKind::FontFace { Some(name) } else { standard_name(&name) };
             let Some(list) = name.and_then(|name| block.expand(&name, value, important)) else { continue };
             for (name, value) in list {
+                if name == "all" {
+                    // The shorthand takes the place of the longhands before it. It is one item of the block.
+                    let removed = |i: &Item| (is_in_all(&i.name) || i.name == "all") && (important || !i.important);
+                    for slot in slots.iter_mut().filter(|s| s.as_ref().is_some_and(removed)) {
+                        places.remove(&slot.take().map_or(String::new(), |i| i.name));
+                    }
+                    if places.contains_key("all") {
+                        continue;
+                    }
+                } else if !important && is_in_all(&name) && places.get("all").is_some_and(|at| slots[*at].as_ref().is_some_and(|i| i.important)) {
+                    continue;
+                }
                 if let Some(old) = places.get(&name).copied() {
                     if !important && slots[old].as_ref().is_some_and(|i| i.important) {
                         continue;
@@ -248,15 +268,25 @@ impl Block {
         self.items.iter().find(|i| i.name == name)
     }
 
+    /// The declaration that gives a longhand its value: its own one, or `all`.
+    fn source(&self, name: &str) -> Option<&Item> {
+        self.find(name).or_else(|| if is_in_all(name) { self.find("all") } else { None })
+    }
+
     /// The value of a property, or an empty text. `name` is a standard name (`standard_name`).
     pub fn value(&self, name: &str) -> String {
+        // `all` is not the value of the block if a longhand has a declaration of its own.
+        if name == "all" && self.items.iter().any(|i| is_in_all(&i.name)) {
+            return String::new();
+        }
         let Some(names) = self.longhands(name) else {
-            return match self.find(name) {
-                Some(Item { value: Value::Text(text), .. }) => text.clone(),
+            return match self.source(name) {
+                // The value of a longhand of `all: var(--a)` is not known.
+                Some(Item { value: Value::Text(text), name: from, .. }) if from == name || parse_all(text).is_some() => text.clone(),
                 _ => String::new(),
             };
         };
-        let items: Option<Vec<&Item>> = names.iter().map(|n| self.find(n)).collect();
+        let items: Option<Vec<&Item>> = names.iter().map(|n| self.source(n)).collect();
         let Some(items) = items.filter(|l| l.iter().all(|i| i.important == l[0].important)) else { return String::new() };
         if let Value::Pending(p) = &items[0].value {
             return if p.0 == name && items.iter().all(|i| i.value == items[0].value) { p.1.clone() } else { String::new() };
@@ -264,8 +294,8 @@ impl Block {
         let texts: Option<Vec<&str>> = items
             .iter()
             .map(|i| match &i.value {
-                Value::Text(text) => Some(text.as_str()),
-                Value::Pending(_) => None,
+                Value::Text(text) if i.name != "all" || parse_all(text).is_some() => Some(text.as_str()),
+                _ => None,
             })
             .collect();
         texts.and_then(|t| shorthand_text(name, &t, None)).unwrap_or_default()
@@ -274,8 +304,8 @@ impl Block {
     /// True if each longhand of the property is in the block with `!important`.
     pub fn important(&self, name: &str) -> bool {
         match self.longhands(name) {
-            Some(names) => names.iter().all(|n| self.find(n).is_some_and(|i| i.important)),
-            None => self.find(name).is_some_and(|i| i.important),
+            Some(names) => names.iter().all(|n| self.source(n).is_some_and(|i| i.important)),
+            None => self.source(name).is_some_and(|i| i.important),
         }
     }
 
@@ -286,6 +316,11 @@ impl Block {
         }
         let Some(list) = self.expand(name, value, important) else { return false };
         let mut changed = false;
+        if name == "all" {
+            let before = self.items.len();
+            self.items.retain(|i| !is_in_all(&i.name));
+            changed = self.items.len() != before;
+        }
         for (name, value) in list {
             let item = Item { name, value, important };
             let at = self.items.iter().position(|i| i.name == item.name);

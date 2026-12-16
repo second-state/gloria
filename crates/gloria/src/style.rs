@@ -9,13 +9,17 @@ pub use crate::shape::ShapeValue;
 pub use crate::paint::BorderStyle;
 use std::rc::Rc;
 
+mod align;
 mod anchor;
 mod font;
+mod motion;
 mod text;
 mod ui;
 
+pub use align::*;
 pub use anchor::*;
 pub use font::*;
+pub use motion::*;
 pub use text::*;
 pub use ui::*;
 
@@ -73,16 +77,18 @@ impl Display {
         matches!(self, Display::Inline | Display::Ruby) || self.is_ruby_internal()
     }
 }
-keywords!(Position { Static = "static", Relative = "relative", Sticky = "sticky" | "-webkit-sticky", Absolute = "absolute", Fixed = "fixed" });
-keywords!(Float { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end" });
-keywords!(Clear { None = "none", Left = "left" | "inline-start", Right = "right" | "inline-end", Both = "both" });
+keywords!(Position { Static = "static", Relative = "relative", Sticky = "sticky", Absolute = "absolute", Fixed = "fixed" });
+// `ComputedStyle::float_side` and `clear_side` give the physical side of a flow-relative one.
+keywords!(Float { None = "none", Left = "left", Right = "right", InlineStart = "inline-start", InlineEnd = "inline-end" });
+keywords!(Clear { None = "none", Left = "left", Right = "right", Both = "both", InlineStart = "inline-start", InlineEnd = "inline-end" });
 // The types of a container for the size queries. `scroll-state` is not implemented.
 keywords!(ContainerType { Normal = "normal", InlineSize = "inline-size", Size = "size" });
 keywords!(BoxSizing { ContentBox = "content-box", BorderBox = "border-box" });
 keywords!(Visibility { Visible = "visible", Hidden = "hidden", Collapse = "collapse" });
 keywords!(Overflow { Visible = "visible", Hidden = "hidden", Clip = "clip", Scroll = "scroll", Auto = "auto" | "overlay" });
 keywords!(TextAlign {
-    Start = "start", Left = "left", Right = "right", Center = "center", WebkitCenter = "-webkit-center" | "-moz-center",
+    Start = "start" | "-webkit-auto", Left = "left", Right = "right", Center = "center", WebkitCenter = "-webkit-center",
+    WebkitLeft = "-webkit-left", WebkitRight = "-webkit-right",
     Justify = "justify", End = "end",
 });
 keywords!(Direction { Ltr = "ltr", Rtl = "rtl" });
@@ -137,7 +143,7 @@ impl TextEmphasisStyle {
     /// The shape that the style shows in a writing mode.
     pub fn used_shape(shape: Option<EmphasisShape>, writing_mode: WritingMode) -> EmphasisShape {
         let vertical = matches!(writing_mode, WritingMode::VerticalRl | WritingMode::VerticalLr);
-        shape.unwrap_or(if vertical { EmphasisShape::Sesame } else { EmphasisShape::Circle })
+        shape.unwrap_or(if vertical { EmphasisShape::Sesame } else { EmphasisShape::Dot })
     }
 }
 
@@ -207,57 +213,67 @@ impl FromSv for ListStyleType {
 keywords!(ListStylePosition { Outside = "outside", Inside = "inside" });
 keywords!(FlexDirection { Row = "row", RowReverse = "row-reverse", Column = "column", ColumnReverse = "column-reverse" });
 keywords!(FlexWrap { Nowrap = "nowrap", Wrap = "wrap", WrapReverse = "wrap-reverse" });
-keywords!(JustifyContent {
-    FlexStart = "flex-start" | "start" | "left", FlexEnd = "flex-end" | "end" | "right",
-    Center = "center", SpaceBetween = "space-between", SpaceAround = "space-around", SpaceEvenly = "space-evenly",
-    // A flex container reads these two as `flex-start`. A grid container stretches its `auto` tracks.
-    Normal = "normal", Stretch = "stretch",
-});
-keywords!(JustifyItems {
-    Normal = "normal" | "legacy", Stretch = "stretch", Start = "start" | "self-start" | "flex-start" | "left",
-    End = "end" | "self-end" | "flex-end" | "right", Center = "center", Baseline = "baseline",
-});
-keywords!(JustifySelf {
-    Auto = "auto", Normal = "normal", Stretch = "stretch", Start = "start", SelfStart = "self-start", FlexStart = "flex-start",
-    End = "end", SelfEnd = "self-end", FlexEnd = "flex-end", Left = "left", Right = "right", Center = "center",
-    Baseline = "baseline", AnchorCenter = "anchor-center",
-});
-keywords!(AlignItems {
-    // `AlignSelf::item` reads `normal` as `stretch`.
-    Normal = "normal", Stretch = "stretch", FlexStart = "flex-start" | "start" | "self-start",
-    FlexEnd = "flex-end" | "end" | "self-end", Center = "center", Baseline = "baseline",
-});
-keywords!(AlignSelf {
-    Auto = "auto", Normal = "normal", Stretch = "stretch", Start = "start", SelfStart = "self-start", FlexStart = "flex-start",
-    End = "end", SelfEnd = "self-end", FlexEnd = "flex-end", Center = "center", Baseline = "baseline",
-    AnchorCenter = "anchor-center",
-});
-keywords!(AlignContent {
-    // The layout reads the first two as `stretch`.
-    Normal = "normal", Stretch = "stretch", FlexStart = "flex-start" | "start", FlexEnd = "flex-end" | "end",
-    Center = "center", SpaceBetween = "space-between", SpaceAround = "space-around", SpaceEvenly = "space-evenly",
-});
-keywords!(FontStyle { Normal = "normal", Italic = "italic" | "oblique" });
+
+/// `font-style`. The text interface of the host has one slanted form for `Italic` and `Oblique`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FontStyle {
+    Normal,
+    Italic,
+    /// The angle in degrees.
+    Oblique(f32),
+}
+
+impl FontStyle {
+    /// The angle of `oblique` without an angle.
+    pub const OBLIQUE: f32 = 14.0;
+
+    pub fn is_slanted(self) -> bool {
+        self != FontStyle::Normal
+    }
+
+    /// The computed value as text.
+    pub fn text(self) -> String {
+        match self {
+            FontStyle::Normal | FontStyle::Oblique(0.0) => "normal".to_string(),
+            FontStyle::Italic => "italic".to_string(),
+            FontStyle::Oblique(Self::OBLIQUE) => "oblique".to_string(),
+            FontStyle::Oblique(angle) => format!("oblique {}deg", crate::css::serialize::number(angle)),
+        }
+    }
+}
+
+impl FromSv for FontStyle {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<FontStyle> {
+        match sv {
+            Sv::Kw(s) => Some(if s == "italic" { FontStyle::Italic } else { FontStyle::Normal }),
+            Sv::Oblique(angle) => Some(FontStyle::Oblique(*angle)),
+            _ => None,
+        }
+    }
+}
+
 keywords!(BorderCollapse { Separate = "separate", Collapse = "collapse" });
 keywords!(TableLayout { Auto = "auto", Fixed = "fixed" });
 keywords!(CaptionSide { Top = "top", Bottom = "bottom" });
 keywords!(WordBreak { Normal = "normal", KeepAll = "keep-all", BreakAll = "break-all", BreakWord = "break-word" });
 keywords!(OverflowWrap { Normal = "normal", BreakWord = "break-word", Anywhere = "anywhere" });
 keywords!(LineBreak { Auto = "auto", Loose = "loose", Normal = "normal", Strict = "strict", Anywhere = "anywhere" });
-// There is no dictionary for hyphenation: `auto` is `manual`.
-keywords!(Hyphens { None = "none", Manual = "manual" | "auto" });
+// There is no dictionary for hyphenation: `auto` has the effect of `manual`.
+keywords!(Hyphens { None = "none", Manual = "manual", Auto = "auto" });
 // The decoder turns a JPEG file by its Exif orientation. The value `none` is not implemented.
 keywords!(ImageOrientation { FromImage = "from-image" });
 keywords!(ImageRendering {
     Auto = "auto", Smooth = "smooth", HighQuality = "high-quality", Pixelated = "pixelated",
-    CrispEdges = "crisp-edges" | "-webkit-optimize-contrast" | "-moz-crisp-edges",
+    CrispEdges = "crisp-edges", WebkitOptimizeContrast = "-webkit-optimize-contrast",
 });
+
+keywords!(BoxDecorationBreak { Slice = "slice", Clone = "clone" });
 
 impl ImageRendering {
     /// The sampling that the host uses when it draws an image with a scale.
     pub fn sampling(self) -> crate::paint::Sampling {
         match self {
-            ImageRendering::Pixelated | ImageRendering::CrispEdges => crate::paint::Sampling::Nearest,
+            ImageRendering::Pixelated | ImageRendering::CrispEdges | ImageRendering::WebkitOptimizeContrast => crate::paint::Sampling::Nearest,
             _ => crate::paint::Sampling::Smooth,
         }
     }
@@ -267,8 +283,7 @@ keywords!(ObjectFit { Fill = "fill", Contain = "contain", Cover = "cover", None 
 keywords!(Appearance {
     None = "none", Auto = "auto", Textfield = "textfield", MenulistButton = "menulist-button", Button = "button",
     Checkbox = "checkbox", Listbox = "listbox", Menulist = "menulist", Meter = "meter", ProgressBar = "progress-bar",
-    PushButton = "push-button", Radio = "radio", Searchfield = "searchfield", SliderHorizontal = "slider-horizontal",
-    SquareButton = "square-button", Textarea = "textarea",
+    Radio = "radio", Searchfield = "searchfield", Textarea = "textarea",
 });
 keywords!(UserSelect { Auto = "auto", Text = "text", None = "none", All = "all", Contain = "contain" });
 keywords!(TouchCallout { Default = "default", None = "none" });
@@ -279,13 +294,13 @@ keywords!(PointerEvents {
 keywords!(TextOverflow { Clip = "clip", Ellipsis = "ellipsis" });
 keywords!(ScrollbarWidth { Auto = "auto", Thin = "thin", None = "none" });
 keywords!(ColumnSpan { None = "none", All = "all" });
-keywords!(ColumnFill { Balance = "balance" | "balance-all", Auto = "auto" });
+keywords!(ColumnFill { Balance = "balance", Auto = "auto" });
 // `break-before` and `break-after`. Only the values for columns have an effect: there are no pages.
 keywords!(BreakBetween {
-    Auto = "auto", Avoid = "avoid", AvoidPage = "avoid-page", AvoidColumn = "avoid-column", AvoidRegion = "avoid-region",
-    Column = "column" | "always" | "all", Page = "page", Left = "left", Right = "right", Recto = "recto", Verso = "verso", Region = "region",
+    Auto = "auto", Avoid = "avoid", AvoidPage = "avoid-page", AvoidColumn = "avoid-column", Column = "column", Page = "page", Left = "left",
+    Right = "right", Recto = "recto", Verso = "verso",
 });
-keywords!(BreakInside { Auto = "auto", Avoid = "avoid", AvoidPage = "avoid-page", AvoidColumn = "avoid-column", AvoidRegion = "avoid-region" });
+keywords!(BreakInside { Auto = "auto", Avoid = "avoid", AvoidPage = "avoid-page", AvoidColumn = "avoid-column" });
 
 impl BreakBetween {
     /// True if a break between columns at this place is not wanted.
@@ -308,6 +323,7 @@ keywords!(BgBox { BorderBox = "border-box", PaddingBox = "padding-box", ContentB
 keywords!(MaskMode { MatchSource = "match-source", Alpha = "alpha", Luminance = "luminance" });
 keywords!(MaskComposite { Add = "add", Subtract = "subtract", Intersect = "intersect", Exclude = "exclude" });
 keywords!(BgAttachment { Scroll = "scroll", Fixed = "fixed", Local = "local" });
+keywords!(AnimationComposition { Replace = "replace", Add = "add", Accumulate = "accumulate" });
 keywords!(AnimationDirection { Normal = "normal", Reverse = "reverse", Alternate = "alternate", AlternateReverse = "alternate-reverse" });
 keywords!(AnimationFillMode { None = "none", Forwards = "forwards", Backwards = "backwards", Both = "both" });
 keywords!(AnimationPlayState { Running = "running", Paused = "paused" });
@@ -567,21 +583,35 @@ impl<T: FromSv> FromSv for Layers<T> {
 }
 keywords!(Cursor {
     Auto = "auto", Default = "default", Pointer = "pointer", Text = "text", Move = "move", NotAllowed = "not-allowed",
-    Wait = "wait", Progress = "progress", Crosshair = "crosshair", Help = "help", Grab = "grab", Grabbing = "grabbing",
-    None = "none", ColResize = "col-resize", RowResize = "row-resize", ZoomIn = "zoom-in", ZoomOut = "zoom-out",
-    Other = "context-menu" | "cell" | "vertical-text" | "alias" | "copy" | "no-drop" | "all-scroll" | "e-resize"
-        | "n-resize" | "ne-resize" | "nw-resize" | "s-resize" | "se-resize" | "sw-resize" | "w-resize" | "ew-resize"
-        | "ns-resize" | "nesw-resize" | "nwse-resize",
+    Wait = "wait", Progress = "progress", Crosshair = "crosshair", Help = "help", Grab = "grab" | "-webkit-grab", Grabbing = "grabbing" | "-webkit-grabbing",
+    None = "none", ColResize = "col-resize", RowResize = "row-resize", ZoomIn = "zoom-in" | "-webkit-zoom-in", ZoomOut = "zoom-out" | "-webkit-zoom-out",
+    ContextMenu = "context-menu", Cell = "cell", VerticalText = "vertical-text", Alias = "alias", Copy = "copy", NoDrop = "no-drop",
+    AllScroll = "all-scroll", EResize = "e-resize", NResize = "n-resize", NeResize = "ne-resize", NwResize = "nw-resize", SResize = "s-resize",
+    SeResize = "se-resize", SwResize = "sw-resize", WResize = "w-resize", EwResize = "ew-resize", NsResize = "ns-resize",
+    NeswResize = "nesw-resize", NwseResize = "nwse-resize",
 });
 
 impl FromSv for BorderStyle {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<BorderStyle> {
         match sv {
-            // `outline-style: auto` is drawn as a solid line.
-            Sv::Kw(s) if s == "auto" => Some(BorderStyle::Solid),
             Sv::Kw(s) => border_style_kw(s),
             _ => None,
         }
+    }
+}
+
+/// `outline-style`. The engine draws `auto` as a solid line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutlineStyle {
+    pub auto: bool,
+    pub line: BorderStyle,
+}
+
+impl FromSv for OutlineStyle {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<OutlineStyle> {
+        let Sv::Kw(s) = sv else { return None };
+        let auto = s == "auto";
+        Some(OutlineStyle { auto, line: if auto { BorderStyle::Solid } else { border_style_kw(s)? } })
     }
 }
 
@@ -708,7 +738,9 @@ impl FromSv for Size {
     fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Size> {
         match sv {
             Sv::Kw(s) => match s.as_str() {
-                "auto" | "none" | "content" => Some(Size::Auto),
+                "auto" | "none" => Some(Size::Auto),
+                // The content gives the base size of a flex item, not its `width`.
+                "content" => Some(Size::MaxContent),
                 "min-content" | "-webkit-min-content" => Some(Size::MinContent),
                 "max-content" | "-webkit-max-content" => Some(Size::MaxContent),
                 "fit-content"
@@ -755,7 +787,8 @@ impl FromSv for LP {
 impl FromSv for f32 {
     fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<f32> {
         match sv {
-            Sv::Len(l) => Some(l.to_lp(ctx).px),
+            // Only `letter-spacing` and `word-spacing` accept a percentage here.
+            Sv::Len(l) => Some(l.to_lp(ctx).resolve(ctx.em)),
             Sv::Num(n) => Some(*n),
             Sv::Kw(s) => match s.as_str() {
                 "thin" => Some(1.0),
@@ -938,6 +971,10 @@ pub struct Gradient {
     pub kind: GradientKind,
     pub stops: Vec<GradientStop>,
     pub repeating: bool,
+    /// The interpolation that the gradient names. Without one it is sRGB, or Oklab if a color has not an old form.
+    pub method: Option<crate::css::color::Interpolation>,
+    /// The old syntax: `-webkit-linear-gradient()` and `-webkit-radial-gradient()`.
+    pub webkit: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1541,6 +1578,8 @@ pub enum ContentItem {
     NoCloseQuote,
     /// `url()`: an image.
     Image(String),
+    /// A text for speech, after the `/`. The page does not show it.
+    Alt(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1628,18 +1667,26 @@ impl FromSv for Quotes {
     }
 }
 
-/// The value of `aspect-ratio`. `ratio` is the width divided by the height.
+/// The value of `aspect-ratio`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AspectRatio {
     /// True for `auto`: a replaced element with a natural ratio uses that ratio.
     pub auto: bool,
-    pub ratio: Option<f32>,
+    /// The width and the height of the ratio.
+    pub sides: Option<[f32; 2]>,
+}
+
+impl AspectRatio {
+    /// The width divided by the height. A ratio with a zero or with an infinite value behaves as `auto`.
+    pub fn ratio(&self) -> Option<f32> {
+        self.sides.map(|[w, h]| w / h).filter(|v| v.is_finite() && *v > 0.0)
+    }
 }
 
 impl FromSv for AspectRatio {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<AspectRatio> {
         match sv {
-            Sv::Ratio(auto, ratio) => Some(AspectRatio { auto: *auto, ratio: *ratio }),
+            Sv::Ratio(auto, ratio) => Some(AspectRatio { auto: *auto, sides: *ratio }),
             _ => None,
         }
     }
@@ -1698,6 +1745,8 @@ impl DecorLines {
     pub const UNDERLINE: u8 = 1;
     pub const OVERLINE: u8 = 2;
     pub const LINE_THROUGH: u8 = 4;
+    /// It has no effect, as in each browser.
+    pub const BLINK: u8 = 8;
 }
 
 /// `touch-action`: the actions that the page can do for a finger on the element.
@@ -1740,6 +1789,14 @@ impl TouchAction {
             if Self::bits(word) == Some(self.0) {
                 return word.to_string();
             }
+        }
+        self.words()
+    }
+
+    /// The text of a value that has no keyword for all its actions.
+    pub(crate) fn words(self) -> String {
+        if self.0 == 0 || self == Self::AUTO {
+            return self.text();
         }
         let axis = |all: u8, words: [&'static str; 3]| words.into_iter().find(|w| Self::bits(w) == Some(self.0 & all));
         let words = [axis(Self::X, ["pan-x", "pan-left", "pan-right"]), axis(Self::Y, ["pan-y", "pan-up", "pan-down"]), axis(Self::PINCH, ["pinch-zoom"; 3])];
@@ -1986,6 +2043,24 @@ pub struct SvgRare {
     pub flood_color: SvgValue,
     pub flood_opacity: SvgValue,
     pub lighting_color: SvgValue,
+    /// The geometry properties. Without a declaration, the attribute of the element gives the value
+    /// (`svg::inline::fill_geometry`).
+    pub cx: SvgValue,
+    pub cy: SvgValue,
+    pub x: SvgValue,
+    pub y: SvgValue,
+    pub r: SvgValue,
+    pub rx: SvgValue,
+    pub ry: SvgValue,
+    /// The text `path("...")` with absolute commands, or `none`.
+    pub d: SvgValue,
+}
+
+impl SvgRare {
+    /// True if a geometry property has a value.
+    pub fn has_geometry(&self) -> bool {
+        [&self.cx, &self.cy, &self.x, &self.y, &self.r, &self.rx, &self.ry, &self.d].iter().any(|v| v.0.is_some())
+    }
 }
 
 /// The inherited properties of `ComputedStyle` that few pages set. Each property of this group is inherited: a
@@ -2040,7 +2115,8 @@ pub struct RareStyle {
     pub border_bottom_left_radius: [LP; 2],
     /// The background layers. The first image is the top layer. The other lists repeat to the number of images.
     pub background_image: Layers<BgImage>,
-    pub background_position: Layers<[LP; 2]>,
+    pub background_position_x: Layers<LP>,
+    pub background_position_y: Layers<LP>,
     pub background_size: Layers<BgSize>,
     pub background_repeat: Layers<BgRepeat>,
     pub background_origin: Layers<BgBox>,
@@ -2051,17 +2127,14 @@ pub struct RareStyle {
     pub flex_grow: f32,
     pub flex_shrink: f32,
     pub flex_basis: Size,
-    pub justify_content: JustifyContent,
-    pub align_items: AlignItems,
-    pub align_self: AlignSelf,
-    pub align_content: AlignContent,
+    pub justify_content: Alignment,
+    pub align_items: Alignment,
+    pub align_self: Alignment,
     pub row_gap: LP,
     pub column_gap: LP,
     pub order: i32,
-    pub justify_items: JustifyItems,
-    pub justify_self: JustifySelf,
     pub outline_width: f32,
-    pub outline_style: BorderStyle,
+    pub outline_style: OutlineStyle,
     pub outline_color: CssColor,
     pub outline_offset: f32,
     pub box_shadow: Rc<[Shadow]>,
@@ -2077,8 +2150,6 @@ pub struct RareStyle {
     pub rotate: Rc<[TransformOp<LP>]>,
     pub scale: Rc<[TransformOp<LP>]>,
     pub content: Content,
-    pub object_fit: ObjectFit,
-    pub object_position: [LP; 2],
     /// The properties that still fewer elements set.
     pub rarer: Shared<RarerStyle>,
 }
@@ -2099,6 +2170,10 @@ impl std::ops::DerefMut for RareStyle {
 /// The properties of `RareStyle` that fewer elements set. No property of this group is inherited.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RarerStyle {
+    /// The alignment properties that few containers have.
+    pub align_content: Alignment,
+    pub justify_items: Alignment,
+    pub justify_self: Alignment,
     pub border_image_source: BgImage,
     pub border_image_slice: BorderSlice,
     pub border_image_width: [BorderImageEdge; 4],
@@ -2106,13 +2181,17 @@ pub struct RarerStyle {
     pub border_image_repeat: (BorderRepeat, BorderRepeat),
     /// The mask layers (`paint::build`, `Builder::group_mask`). The first layer is the top layer.
     pub mask_image: Layers<BgImage>,
-    pub mask_position: Layers<[LP; 2]>,
+    pub mask_position_x: Layers<LP>,
+    pub mask_position_y: Layers<LP>,
     pub mask_size: Layers<BgSize>,
     pub mask_repeat: Layers<BgRepeat>,
     pub mask_origin: Layers<BgBox>,
     pub mask_clip: Layers<BgBox>,
     pub mask_composite: Layers<MaskComposite>,
     pub mask_mode: Layers<MaskMode>,
+    pub background_blend_mode: Layers<crate::paint::BlendMode>,
+    pub user_drag: UserDrag,
+    pub animation_composition: Layers<AnimationComposition>,
     /// `column-count`. `None` is `auto`.
     pub column_count: Option<i32>,
     /// `column-width`: `auto` or a length.
@@ -2162,6 +2241,7 @@ pub struct RarerStyle {
     pub stop_color: SvgValue,
     pub stop_opacity: SvgValue,
     pub svg: Shared<SvgRare>,
+    pub motion: Shared<Motion>,
     /// `perspective` in pixels. `None` is `none`.
     pub perspective: Option<f32>,
     pub perspective_origin: [LP; 2],
@@ -2170,6 +2250,8 @@ pub struct RarerStyle {
     /// Not a property: the box above this one in the flat tree has a `perspective`, or `transform-style:
     /// preserve-3d` (`ComputedStyle::note_parent`).
     pub in_space: bool,
+    /// The parent of a box with a flow-relative `float` or `clear` is from right to left (`ComputedStyle::note_parent`).
+    pub(crate) float_rtl: bool,
     pub scroll_behavior: ScrollBehavior,
     pub overscroll_behavior_x: OverscrollBehavior,
     pub overscroll_behavior_y: OverscrollBehavior,
@@ -2198,6 +2280,14 @@ pub struct RarerStyle {
     pub line_clamp: LineClamp,
     pub webkit_line_clamp: LineClamp,
     pub webkit_box_orient: BoxOrient,
+    /// The properties of the old flexible box. They have an effect only with `legacy_box`.
+    pub webkit_box_align: BoxAlign,
+    pub webkit_box_pack: BoxPack,
+    pub webkit_box_flex: f32,
+    pub webkit_box_ordinal_group: i32,
+    pub box_decoration_break: BoxDecorationBreak,
+    pub object_fit: ObjectFit,
+    pub object_position: [LP; 2],
     /// The specified `display` was `-webkit-box` or `-webkit-inline-box`, and `display` is `flex` or `inline-flex`.
     pub legacy_box: bool,
     /// The same, but `-webkit-line-clamp` made `display` `flow-root` or `inline-block`.
@@ -2303,7 +2393,8 @@ impl RareStyle {
         content
             + self.length_bytes()
             + images_bytes(&self.background_image)
-            + layers_bytes(&self.background_position)
+            + layers_bytes(&self.background_position_x)
+            + layers_bytes(&self.background_position_y)
             + layers_bytes(&self.background_size)
             + layers_bytes(&self.background_repeat)
             + layers_bytes(&self.background_origin)
@@ -2328,13 +2419,16 @@ impl RarerStyle {
             + crate::shape::bytes(&self.clip_path)
             + crate::shape::bytes(&self.shape_outside)
             + images_bytes(&self.mask_image)
-            + layers_bytes(&self.mask_position)
+            + layers_bytes(&self.mask_position_x)
+            + layers_bytes(&self.mask_position_y)
             + layers_bytes(&self.mask_size)
             + layers_bytes(&self.mask_repeat)
             + layers_bytes(&self.mask_origin)
             + layers_bytes(&self.mask_clip)
             + layers_bytes(&self.mask_composite)
             + layers_bytes(&self.mask_mode)
+            + layers_bytes(&self.background_blend_mode)
+            + layers_bytes(&self.animation_composition)
             + image_bytes(&self.border_image_source)
             + part(&self.grid_template_columns, tracks_bytes(&self.grid_template_columns))
             + part(&self.grid_template_rows, tracks_bytes(&self.grid_template_rows))
@@ -2364,7 +2458,8 @@ impl RarerStyle {
             + layers_bytes(&self.animation_play_state)
             + INITIAL.with(|initial| self.anchor.bytes(&initial.anchor, AnchorStyle::list_bytes))
             + part(&self.will_change.names, self.will_change.names.iter().map(|n| std::mem::size_of::<Rc<str>>() + n.len()).sum())
-            + INITIAL.with(|initial| self.svg.bytes(&initial.rarer.svg, |_| 0))
+            + INITIAL.with(|initial| self.svg.bytes(&initial.rarer.svg, |svg| svg.d.0.as_ref().map_or(0, |d| d.len())))
+            + INITIAL.with(|initial| self.motion.bytes(&initial.rarer.motion, |m| m.path.0.as_ref().map_or(0, |p| part(p, p.bytes()))))
     }
 }
 
@@ -2436,19 +2531,26 @@ impl ComputedStyle {
 
     fn new_initial() -> ComputedStyle {
         let rarer = RarerStyle {
+            align_content: Alignment::NORMAL,
+            justify_items: Alignment::NORMAL,
+            justify_self: Alignment::AUTO,
             border_image_source: BgImage::None,
             border_image_slice: BorderSlice { edges: [const { BorderImageEdge::Lp(LP::percent(1.0)) }; 4], fill: false },
             border_image_width: [const { BorderImageEdge::Number(1.0) }; 4],
             border_image_outset: [const { BorderImageEdge::Number(0.0) }; 4],
             border_image_repeat: (BorderRepeat::Stretch, BorderRepeat::Stretch),
             mask_image: Layers::one(BgImage::None),
-            mask_position: Layers::one([LP::ZERO_PERCENT; 2]),
+            mask_position_x: Layers::one(LP::ZERO_PERCENT),
+            mask_position_y: Layers::one(LP::ZERO_PERCENT),
             mask_size: Layers::one(BgSize::Explicit(Size::Auto, Size::Auto)),
             mask_repeat: Layers::one(BgRepeat::REPEAT),
             mask_origin: Layers::one(BgBox::BorderBox),
             mask_clip: Layers::one(BgBox::BorderBox),
             mask_composite: Layers::one(MaskComposite::Add),
             mask_mode: Layers::one(MaskMode::MatchSource),
+            background_blend_mode: Layers::one(crate::paint::BlendMode::Normal),
+            user_drag: UserDrag::Auto,
+            animation_composition: Layers::one(AnimationComposition::Replace),
             column_count: None,
             column_width: Size::Auto,
             column_rule_width: 3.0,
@@ -2481,7 +2583,8 @@ impl ComputedStyle {
             transition_timing_function: Layers::one(Easing::EASE),
             transition_behavior: Layers::one(TransitionBehavior::Normal),
             animation_name: Layers::one(None),
-            animation_duration: Layers::one(0.0),
+            // `auto` (`AUTO_DURATION` of the parser).
+            animation_duration: Layers::one(-0.0),
             animation_delay: Layers::one(0.0),
             animation_timing_function: Layers::one(Easing::EASE),
             animation_iteration_count: Layers::one(1.0),
@@ -2491,11 +2594,13 @@ impl ComputedStyle {
             stop_color: SvgValue::default(),
             stop_opacity: SvgValue::default(),
             svg: Shared::new(SvgRare::default()),
+            motion: Shared::new(Motion::default()),
             perspective: None,
             perspective_origin: [const { LP::percent(0.5) }; 2],
             transform_style: TransformStyle::Flat,
             backface_visibility: BackfaceVisibility::Visible,
             in_space: false,
+            float_rtl: false,
             scroll_behavior: ScrollBehavior::Auto,
             overscroll_behavior_x: OverscrollBehavior::Auto,
             overscroll_behavior_y: OverscrollBehavior::Auto,
@@ -2523,6 +2628,13 @@ impl ComputedStyle {
             line_clamp: LineClamp(0),
             webkit_line_clamp: LineClamp(0),
             webkit_box_orient: BoxOrient::Horizontal,
+            webkit_box_align: BoxAlign::Stretch,
+            webkit_box_pack: BoxPack::Start,
+            webkit_box_flex: 0.0,
+            webkit_box_ordinal_group: 1,
+            box_decoration_break: BoxDecorationBreak::Slice,
+            object_fit: ObjectFit::Fill,
+            object_position: [const { LP::percent(0.5) }; 2],
             legacy_box: false,
             legacy_clamp: false,
             resize: Resize::None,
@@ -2535,7 +2647,8 @@ impl ComputedStyle {
             border_bottom_right_radius: [LP::ZERO; 2],
             border_bottom_left_radius: [LP::ZERO; 2],
             background_image: Layers::one(BgImage::None),
-            background_position: Layers::one([LP::ZERO_PERCENT; 2]),
+            background_position_x: Layers::one(LP::ZERO_PERCENT),
+            background_position_y: Layers::one(LP::ZERO_PERCENT),
             background_size: Layers::one(BgSize::Explicit(Size::Auto, Size::Auto)),
             background_repeat: Layers::one(BgRepeat::REPEAT),
             background_origin: Layers::one(BgBox::PaddingBox),
@@ -2546,17 +2659,14 @@ impl ComputedStyle {
             flex_grow: 0.0,
             flex_shrink: 1.0,
             flex_basis: Size::Auto,
-            justify_content: JustifyContent::Normal,
-            align_items: AlignItems::Normal,
-            align_self: AlignSelf::Auto,
-            align_content: AlignContent::Normal,
+            justify_content: Alignment::NORMAL,
+            align_items: Alignment::NORMAL,
+            align_self: Alignment::AUTO,
             row_gap: LP::NORMAL,
             column_gap: LP::NORMAL,
             order: 0,
-            justify_items: JustifyItems::Normal,
-            justify_self: JustifySelf::Auto,
             outline_width: 3.0,
-            outline_style: BorderStyle::None,
+            outline_style: OutlineStyle { auto: false, line: BorderStyle::None },
             outline_color: CssColor::Current,
             outline_offset: 0.0,
             box_shadow: Rc::from(Vec::new()),
@@ -2570,8 +2680,6 @@ impl ComputedStyle {
             rotate: Rc::from(Vec::new()),
             scale: Rc::from(Vec::new()),
             content: Content::Normal,
-            object_fit: ObjectFit::Fill,
-            object_position: [const { LP::percent(0.5) }; 2],
             rarer: Shared::new(rarer),
         };
         let inherited = InheritedStyle {
@@ -2656,7 +2764,7 @@ impl ComputedStyle {
             text_shadow: Rc::from(Vec::new()),
             interpolate_size: InterpolateSize::NumericOnly,
             image_rendering: ImageRendering::Auto,
-            aspect_ratio: AspectRatio { auto: true, ratio: None },
+            aspect_ratio: AspectRatio { auto: true, sides: None },
             unicode_bidi: UnicodeBidi::Normal,
             color: Color::BLACK,
             font_family: Rc::from(vec!["serif".to_string()]),
@@ -2827,10 +2935,10 @@ impl ComputedStyle {
             let (to, from) = (&mut *s.rare, &*new.rare);
             copy!(to from
                 border_top_left_radius border_top_right_radius border_bottom_right_radius border_bottom_left_radius
-                background_image background_position background_size background_repeat background_origin
+                background_image background_position_x background_position_y background_size background_repeat background_origin
                 background_clip background_attachment
                 outline_width outline_style outline_color outline_offset box_shadow
-                mix_blend_mode isolation transform transform_origin translate rotate scale object_position
+                mix_blend_mode isolation transform transform_origin translate rotate scale
             );
             // A filter is a paint property, but `none` and a list give different containing blocks. The same is true
             // for a transform, but the change of a transform is frequent: `layout::transform_moves_boxes` looks for
@@ -2848,16 +2956,17 @@ impl ComputedStyle {
             let same_image = image(self) == image(new);
             let (to, from) = (&mut *s.rare.rarer, &*new.rarer);
             copy!(to from
-                mask_image mask_position mask_size mask_repeat mask_origin mask_clip mask_composite mask_mode clip_path clip
+                mask_image mask_position_x mask_position_y mask_size mask_repeat mask_origin mask_clip mask_composite mask_mode clip_path clip
+                background_blend_mode user_drag animation_composition
                 border_image_slice border_image_width border_image_outset border_image_repeat
                 column_rule_width column_rule_style column_rule_color
                 transition_property transition_duration transition_delay transition_timing_function transition_behavior
                 animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
-                animation_direction animation_fill_mode animation_play_state stop_color stop_opacity svg
+                animation_direction animation_fill_mode animation_play_state stop_color stop_opacity svg motion
                 perspective_origin backface_visibility in_space scroll_behavior overscroll_behavior_x overscroll_behavior_y
                 overflow_clip_margin
                 container_name
-                text_decoration_style text_decoration_thickness resize scrollbar_gutter
+                text_decoration_style text_decoration_thickness resize scrollbar_gutter object_position
             );
             // These two make a containing block too, and they change seldom.
             if to.perspective.is_some() == from.perspective.is_some() {
@@ -2998,6 +3107,28 @@ impl ComputedStyle {
         scrolls(self.overflow_x) || scrolls(self.overflow_y)
     }
 
+    /// Gives a border, an outline, and a column rule a width of whole device pixels, and at least one (CSS Backgrounds 3,
+    /// section 4.3, "snap a length as a border width").
+    pub(crate) fn snap_lines(&mut self, ratio: f32) {
+        let snap = |w: f32| {
+            let pixels = w * ratio;
+            if pixels <= 0.0 || pixels.fract() == 0.0 { w } else { pixels.floor().max(1.0) / ratio }
+        };
+        for width in [&mut self.border_top_width, &mut self.border_right_width, &mut self.border_bottom_width, &mut self.border_left_width] {
+            *width = snap(*width);
+        }
+        // A write to a group copies it.
+        if snap(self.outline_width) != self.outline_width {
+            self.outline_width = snap(self.outline_width);
+        }
+        if self.outline_offset.fract() != 0.0 {
+            self.outline_offset = self.outline_offset.trunc();
+        }
+        if snap(self.column_rule_width) != self.column_rule_width {
+            self.column_rule_width = snap(self.column_rule_width);
+        }
+    }
+
     /// `overflow: visible` is `auto` if the other axis scrolls (CSS Overflow 3, section 3.1).
     pub(crate) fn fix_overflow(&mut self) {
         if self.scrolls() {
@@ -3062,12 +3193,13 @@ impl ComputedStyle {
             && self.translate == other.translate
             && self.rotate == other.rotate
             && self.scale == other.scale
+            && self.motion == other.motion
             && self.transform_origin == other.transform_origin
     }
 
-    /// True if `transform`, `translate`, `rotate`, or `scale` changes the box.
+    /// True if `transform`, `translate`, `rotate`, `scale`, or `offset-path` changes the box.
     pub fn has_transform(&self) -> bool {
-        !self.transform.is_empty() || !self.translate.is_empty() || !self.rotate.is_empty() || !self.scale.is_empty()
+        !self.transform.is_empty() || !self.translate.is_empty() || !self.rotate.is_empty() || !self.scale.is_empty() || self.motion.path.0.is_some()
     }
 
     /// True if one of the transform functions does not stay in the plane of the page.
@@ -3103,6 +3235,28 @@ impl ComputedStyle {
         if in_space != self.in_space {
             self.in_space = in_space;
         }
+        let logical = matches!(self.float, Float::InlineStart | Float::InlineEnd) || matches!(self.clear, Clear::InlineStart | Clear::InlineEnd);
+        if (logical && parent.direction == Direction::Rtl) != self.float_rtl {
+            self.float_rtl = !self.float_rtl;
+        }
+    }
+
+    /// The physical side of the float: the direction of the parent gives the side of `inline-start`.
+    pub fn float_side(&self) -> Float {
+        match self.float {
+            Float::InlineStart | Float::InlineEnd if (self.float == Float::InlineEnd) != self.float_rtl => Float::Right,
+            Float::InlineStart | Float::InlineEnd => Float::Left,
+            side => side,
+        }
+    }
+
+    /// The physical sides of `clear`.
+    pub fn clear_side(&self) -> Clear {
+        match self.clear {
+            Clear::InlineStart | Clear::InlineEnd if (self.clear == Clear::InlineEnd) != self.float_rtl => Clear::Right,
+            Clear::InlineStart | Clear::InlineEnd => Clear::Left,
+            side => side,
+        }
     }
 
     /// True if the style asks for a transition or for an animation: a transition with a time, or the name of an
@@ -3116,6 +3270,15 @@ impl ComputedStyle {
     /// True if the style asks for a transition with a time.
     pub fn has_transitions(&self) -> bool {
         self.transition_duration.0.iter().any(|d| *d > 0.0) || self.transition_delay.0.iter().any(|d| *d > 0.0)
+    }
+
+    /// The flex factors and the order of an item of the flex container `container`. The items of an old flexible box
+    /// (`display: -webkit-box`) have properties of their own.
+    pub(crate) fn flex_in(&self, container: &ComputedStyle) -> (f32, f32, i32) {
+        if container.legacy_box {
+            return (self.webkit_box_flex, self.webkit_box_flex, self.webkit_box_ordinal_group);
+        }
+        (self.flex_grow, self.flex_shrink, self.order)
     }
 
     /// True if the box makes a stacking context.

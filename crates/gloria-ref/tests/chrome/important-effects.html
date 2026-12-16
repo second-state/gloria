@@ -1,0 +1,34 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css><script src=lib.js></script>
+<!-- An `!important` declaration wins over an animation, and a transition wins over both. -->
+<style>
+@keyframes k { from, to { color: rgb(1,1,1); margin-left: 5px; width: 50px; --x: anim } }
+@property --r { syntax: '<length>'; inherits: false; initial-value: 0px }
+@keyframes r { from, to { --r: 9px } }
+div { width: 10px; color: rgb(0,0,0); --x: no }
+#a { color: rgb(9,9,9) !important; animation: k 5s infinite paused }
+#b { margin: 1px !important; --x: yes !important; animation: k 5s infinite paused } #b::before { content: "x"; color: rgb(8,8,8) !important; animation: k 5s infinite paused }
+#c { all: unset !important; animation: k 5s infinite paused }
+#d { margin-inline-start: 2px !important; animation: k 5s infinite paused; direction: rtl } #d2 { margin-inline-start: 2px !important; animation: k 5s infinite paused }
+#e { --r: 3px !important; width: var(--r); animation: r 5s infinite paused } #e2 { --r: 3px; width: var(--r); animation: r 5s infinite paused }
+#t { transition: width 10s linear; width: 100px !important } #t.on { width: 200px !important }
+#u { transition: width 10s linear; } #u.on { animation: k 5s infinite paused; width: 210px }
+#v { transition: width 10s linear; animation: k 5s infinite paused } #v.on { width: 210px }
+#w { transition: width 10s linear; animation: k 5s infinite paused; width: 10px !important } #w.on { width: 210px !important }
+#x { width: 10px !important }
+#y { transition: width 10s linear }
+</style>
+<div id=a>a</div><div id=b>b</div><div id=c>b</div><div id=d>b</div><div id=d2>b</div><div id=e>b</div><div id=e2>b</div><div id=t>b</div><div id=u>b</div><div id=v>b</div><div id=w>b</div><div id=x>b</div><div id=y>b</div><div id=z style="width: 7px !important">b</div><div id=i style="color: rgb(3,3,3)">b</div>
+<script>test(() => {
+const s = (id, p, ps) => getComputedStyle(el('#'+id), ps).getPropertyValue(p);
+const show = (id) => out(id, s(id,'color'), s(id,'margin-left'), s(id,'margin-right'), s(id,'width'), s(id,'--x'), s(id,'--r'), el('#'+id).getAnimations().map(a => a.constructor.name+':'+a.playState));
+for (const id of ['a','b','c','d','d2','e','e2']) show(id);
+out('b::before', s('b','color','::before'), s('b','margin-left','::before'));
+for (const id of ['t','u','v','w']) { show(id); el('#'+id).classList.add('on'); const a = el('#'+id).getAnimations().filter(a => a instanceof CSSTransition); a.forEach(a => { a.pause(); a.currentTime = 5000 }); show(id); }
+// The transition runs, then the animation starts.
+el('#y').style.width='110px'; el('#y').getAnimations().forEach(a => { a.pause(); a.currentTime = 5000 }); show('y'); el('#y').style.animation='k 5s paused'; show('y'); el('#y').style.setProperty('width','110px','important'); show('y');
+const an = el('#x').animate({width: ['100px','100px'], color: ['rgb(4,4,4)','rgb(4,4,4)']}, {duration: 1000, fill: 'both'}); show('x'); an.finish(); show('x');
+an.commitStyles(); out(el('#x').style.width, el('#x').style.color); el('#x').style.setProperty('width','20px','important'); show('x');
+const az = el('#z').animate([{width:'100px', composite:'add'}], {duration: 1000, fill:'both'}); az.finish(); show('z'); el('#z').style.width='7px'; show('z'); try { az.commitStyles(); out(el('#z').getAttribute('style')); } catch(e) { out(e) }
+const ai = el('#i').animate({color:'rgb(5,5,5)'}, {duration:1000, fill:'both'}); ai.finish(); show('i'); el('#i').style.setProperty('color','rgb(6,6,6)','important'); show('i'); el('#i').style.color=''; show('i');
+el('#a').setAttribute('style','color: green'); show('a');
+});</script>

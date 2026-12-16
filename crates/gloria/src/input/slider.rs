@@ -167,6 +167,7 @@ impl Page {
     pub(crate) fn slider_release(&mut self) {
         let Some(drag) = self.input.slider.take() else { return };
         if self.dom.is_connected(drag.node) && self.is_slider(drag.node) && forms::value(&self.dom, drag.node) != drag.start {
+            self.dom.set_state(drag.node, crate::dom::ElementState::USER_VALIDITY, true);
             self.dispatch_event(drag.node, DomEvent::new("change", true, false));
         }
     }

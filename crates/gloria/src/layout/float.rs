@@ -138,6 +138,7 @@ impl FloatCtx {
             Clear::Left => bottom(&self.left),
             Clear::Right => bottom(&self.right),
             Clear::Both => bottom(&self.left).max(bottom(&self.right)),
+            Clear::InlineStart | Clear::InlineEnd => f32::NEG_INFINITY,
         }
     }
 

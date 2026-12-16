@@ -1,5 +1,6 @@
 //! The properties: the table of longhands, the parsers of their values, and the expansion of shorthands.
 
+use super::color::Interpolation;
 use super::grid;
 use super::values::*;
 use super::vars::VarText;
@@ -56,13 +57,20 @@ pub enum Sv {
     Quotes(Vec<(String, String)>),
     /// A property of CSS Anchor Positioning.
     Anchor(AnchorValue),
-    /// `aspect-ratio`: the `auto` keyword and the ratio.
-    Ratio(bool, Option<f32>),
+    Align(Alignment),
+    /// `aspect-ratio`: the `auto` keyword, and the width and the height of the ratio.
+    Ratio(bool, Option<[f32; 2]>),
+    /// `font-style: oblique` with its angle in degrees.
+    Oblique(f32),
     /// `background-repeat` of one layer: the modes of the two axes.
     Repeat(RepeatMode, RepeatMode),
     /// The values of a background property for the layers, or the items of a transition or animation property.
     List(Vec<Sv>),
     Easing(Easing),
+    /// `offset-path`.
+    Motion(Option<Rc<MotionPath>>),
+    /// `offset-rotate`: true for `auto`, and the angle in degrees.
+    OffsetRotate(bool, f32),
 }
 
 /// The syntax of one item of a transition or animation property. The value of the property is a list with commas.
@@ -72,6 +80,8 @@ pub enum ItemSyn {
     Time,
     /// A time that is not negative.
     TimeNN,
+    /// `auto`, or a time that is not negative.
+    Duration,
     Easing,
     /// `all`, `none`, or the name of a property.
     TransitionProperty,
@@ -87,6 +97,8 @@ pub enum ItemSyn {
 pub enum LayerSyn {
     Image,
     Position,
+    /// The position on one axis. True for the vertical axis.
+    Axis(bool),
     Size,
     Repeat,
     Box,
@@ -98,6 +110,7 @@ pub enum LayerSyn {
     MaskClip,
     MaskComposite,
     MaskMode,
+    Blend,
 }
 
 /// The value of a declaration of a longhand.
@@ -119,6 +132,9 @@ pub enum Decl {
     Longhand(Prop, PValue),
     /// A custom property: the name with `--` and the text of the value.
     Custom(Rc<str>, VarText),
+    /// The shorthand `all`: one CSS-wide keyword for each longhand but `direction` and `unicode-bidi`. It is one
+    /// declaration and not a list of longhands: the cascade reads what it means for the full list (`Cx::apply_all`).
+    All(PValue),
     /// A declaration that contains `var()`: the name of the property (a longhand or a shorthand), the text, and
     /// the URL of the style sheet. A relative URL in the result is relative to the sheet of this declaration, also
     /// if it comes from a custom property of another sheet: a custom property is only text.
@@ -180,6 +196,7 @@ pub struct Declaration {
 
 /// True for the flow-relative names of properties: the longhands depend on `writing-mode` and on `direction`.
 pub fn is_logical(name: &str) -> bool {
+    let name = flow_alias(name).unwrap_or(name);
     name.contains("inline")
         || name.contains("block")
         || matches!(
@@ -188,13 +205,44 @@ pub fn is_logical(name: &str) -> bool {
                 | "border-start-end-radius"
                 | "border-end-start-radius"
                 | "border-end-end-radius"
-                | "-webkit-margin-start"
-                | "-webkit-margin-end"
-                | "-webkit-margin-before"
-                | "-webkit-margin-after"
-                | "-webkit-padding-start"
-                | "-webkit-padding-end"
         )
+}
+
+/// The standard name of a flow-relative property with the prefix `-webkit-`.
+fn flow_alias(name: &str) -> Option<&'static str> {
+    Some(match name.strip_prefix("-webkit-")? {
+        "margin-start" => "margin-inline-start",
+        "margin-end" => "margin-inline-end",
+        "margin-before" => "margin-block-start",
+        "margin-after" => "margin-block-end",
+        "padding-start" => "padding-inline-start",
+        "padding-end" => "padding-inline-end",
+        "padding-before" => "padding-block-start",
+        "padding-after" => "padding-block-end",
+        "logical-width" => "inline-size",
+        "logical-height" => "block-size",
+        "min-logical-width" => "min-inline-size",
+        "min-logical-height" => "min-block-size",
+        "max-logical-width" => "max-inline-size",
+        "max-logical-height" => "max-block-size",
+        "border-start" => "border-inline-start",
+        "border-end" => "border-inline-end",
+        "border-before" => "border-block-start",
+        "border-after" => "border-block-end",
+        "border-start-width" => "border-inline-start-width",
+        "border-end-width" => "border-inline-end-width",
+        "border-before-width" => "border-block-start-width",
+        "border-after-width" => "border-block-end-width",
+        "border-start-style" => "border-inline-start-style",
+        "border-end-style" => "border-inline-end-style",
+        "border-before-style" => "border-block-start-style",
+        "border-after-style" => "border-block-end-style",
+        "border-start-color" => "border-inline-start-color",
+        "border-end-color" => "border-inline-end-color",
+        "border-before-color" => "border-block-start-color",
+        "border-after-color" => "border-block-end-color",
+        _ => return None,
+    })
 }
 
 /// The syntax of the value of a longhand.
@@ -213,6 +261,8 @@ pub enum Syn {
     Margin,
     /// The syntax of `Margin`, and `anchor()`.
     Inset,
+    /// A property of CSS Box Alignment.
+    Align(AlignUse),
     /// A property of CSS Anchor Positioning.
     Anchor(AnchorSyn),
     Color,
@@ -224,11 +274,19 @@ pub enum Syn {
     /// A number or a percentage.
     Alpha,
     Int,
+    /// `-webkit-text-stroke-width`: the keywords are parts of the font size.
+    StrokeWidth,
+    /// An integer of one or more.
+    IntFrom1,
     ZIndex,
     LineHeight,
     Families,
     FontSize,
     FontWeight,
+    FontStyle,
+    Display,
+    /// `cursor`: images with commas, and a keyword.
+    Cursor,
     BorderWidth,
     Spacing,
     Image,
@@ -249,6 +307,13 @@ pub enum Syn {
     TextShadows,
     /// A basic shape. True for `shape-outside`.
     Shape(bool),
+    /// `d`: `none`, or `path()` with one string.
+    PathData,
+    /// `offset-path`: the syntax of `d`.
+    OffsetPath,
+    OffsetRotate,
+    /// `offset-anchor`: `auto`, or a position.
+    OffsetAnchor,
     ClipRect,
     /// `filter` and `backdrop-filter`: `none` or a list of filter functions.
     Filter,
@@ -446,7 +511,7 @@ impl Prop {
 }
 
 properties! {
-    Display, "display", display, false, kw!(Display);
+    Display, "display", display, false, Syn::Display;
     Position, "position", position, false, kw!(Position);
     Float, "float", float, false, kw!(Float);
     Clear, "clear", clear, false, kw!(Clear);
@@ -491,7 +556,8 @@ properties! {
     Opacity, "opacity", opacity, false, Syn::Alpha;
     BackgroundColor, "background-color", background_color, false, Syn::Color;
     BackgroundImage, "background-image", background_image, false, Syn::Layers(LayerSyn::Image);
-    BackgroundPosition, "background-position", background_position, false, Syn::Layers(LayerSyn::Position);
+    BackgroundPositionX, "background-position-x", background_position_x, false, Syn::Layers(LayerSyn::Axis(false));
+    BackgroundPositionY, "background-position-y", background_position_y, false, Syn::Layers(LayerSyn::Axis(true));
     BackgroundSize, "background-size", background_size, false, Syn::Layers(LayerSyn::Size);
     BackgroundRepeat, "background-repeat", background_repeat, false, Syn::Layers(LayerSyn::Repeat);
     BackgroundOrigin, "background-origin", background_origin, false, Syn::Layers(LayerSyn::Box);
@@ -502,8 +568,10 @@ properties! {
     BorderImageWidth, "border-image-width", border_image_width, false, Syn::BorderEdges(true);
     BorderImageOutset, "border-image-outset", border_image_outset, false, Syn::BorderEdges(false);
     BorderImageRepeat, "border-image-repeat", border_image_repeat, false, Syn::BorderRepeat;
+    BackgroundBlendMode, "background-blend-mode", background_blend_mode, false, Syn::Layers(LayerSyn::Blend);
     MaskImage, "mask-image", mask_image, false, Syn::Layers(LayerSyn::Image);
-    MaskPosition, "mask-position", mask_position, false, Syn::Layers(LayerSyn::Position);
+    MaskPositionX, "-webkit-mask-position-x", mask_position_x, false, Syn::Layers(LayerSyn::Axis(false));
+    MaskPositionY, "-webkit-mask-position-y", mask_position_y, false, Syn::Layers(LayerSyn::Axis(true));
     MaskSize, "mask-size", mask_size, false, Syn::Layers(LayerSyn::Size);
     MaskRepeat, "mask-repeat", mask_repeat, false, Syn::Layers(LayerSyn::Repeat);
     MaskOrigin, "mask-origin", mask_origin, false, Syn::Layers(LayerSyn::MaskBox);
@@ -518,6 +586,11 @@ properties! {
     TextUnderlineOffset, "text-underline-offset", inherited.text.underline_offset, true, Syn::AutoLp;
     LineClamp, "line-clamp", line_clamp, false, Syn::LineClamp;
     WebkitLineClamp, "-webkit-line-clamp", webkit_line_clamp, false, Syn::LineClamp;
+    WebkitBoxAlign, "-webkit-box-align", webkit_box_align, false, kw!(BoxAlign);
+    WebkitBoxPack, "-webkit-box-pack", webkit_box_pack, false, kw!(BoxPack);
+    WebkitBoxDirection, "-webkit-box-direction", inherited.text.webkit_box_direction, true, kw!(BoxDirection);
+    WebkitBoxFlex, "-webkit-box-flex", webkit_box_flex, false, Syn::NumNN;
+    WebkitBoxOrdinalGroup, "-webkit-box-ordinal-group", webkit_box_ordinal_group, false, Syn::IntFrom1;
     WebkitBoxOrient, "-webkit-box-orient", webkit_box_orient, false, kw!(BoxOrient);
     VerticalAlign, "vertical-align", vertical_align, false, Syn::VAlign;
     TextOverflow, "text-overflow", text_overflow, false, kw!(TextOverflow);
@@ -533,10 +606,10 @@ properties! {
     FlexGrow, "flex-grow", flex_grow, false, Syn::NumNN;
     FlexShrink, "flex-shrink", flex_shrink, false, Syn::NumNN;
     FlexBasis, "flex-basis", flex_basis, false, Syn::Size;
-    JustifyContent, "justify-content", justify_content, false, kw!(JustifyContent);
-    AlignItems, "align-items", align_items, false, kw!(AlignItems);
-    AlignSelf, "align-self", align_self, false, kw!(AlignSelf);
-    AlignContent, "align-content", align_content, false, kw!(AlignContent);
+    JustifyContent, "justify-content", justify_content, false, Syn::Align(AlignUse::Content { inline: true });
+    AlignItems, "align-items", align_items, false, Syn::Align(AlignUse::Items { inline: false });
+    AlignSelf, "align-self", align_self, false, Syn::Align(AlignUse::Own { inline: false });
+    AlignContent, "align-content", align_content, false, Syn::Align(AlignUse::Content { inline: false });
     RowGap, "row-gap", row_gap, false, Syn::Gap;
     ColumnGap, "column-gap", column_gap, false, Syn::Gap;
     ColumnCount, "column-count", column_count, false, Syn::ColumnCount;
@@ -552,8 +625,8 @@ properties! {
     Orphans, "orphans", inherited.text.orphans, true, Syn::Lines;
     Widows, "widows", inherited.text.widows, true, Syn::Lines;
     Order, "order", order, false, Syn::Int;
-    JustifyItems, "justify-items", justify_items, false, kw!(JustifyItems);
-    JustifySelf, "justify-self", justify_self, false, kw!(JustifySelf);
+    JustifyItems, "justify-items", justify_items, false, Syn::Align(AlignUse::Items { inline: true });
+    JustifySelf, "justify-self", justify_self, false, Syn::Align(AlignUse::Own { inline: true });
     GridTemplateColumns, "grid-template-columns", grid_template_columns, false, Syn::Tracks;
     GridTemplateRows, "grid-template-rows", grid_template_rows, false, Syn::Tracks;
     GridTemplateAreas, "grid-template-areas", grid_template_areas, false, Syn::Areas;
@@ -566,7 +639,7 @@ properties! {
     GridColumnEnd, "grid-column-end", grid_column_end, false, Syn::GridLine;
     TableLayout, "table-layout", table_layout, false, kw!(TableLayout);
     OutlineWidth, "outline-width", outline_width, false, Syn::BorderWidth;
-    OutlineStyle, "outline-style", outline_style, false, Syn::Kw(|s| s == "auto" || border_style_kw(s).is_some());
+    OutlineStyle, "outline-style", outline_style, false, Syn::Kw(|s| s == "auto" || (s != "hidden" && border_style_kw(s).is_some()));
     OutlineColor, "outline-color", outline_color, false, Syn::Color;
     OutlineOffset, "outline-offset", outline_offset, false, Syn::Len;
     BoxShadow, "box-shadow", box_shadow, false, Syn::Shadows;
@@ -587,6 +660,10 @@ properties! {
     Scale, "scale", scale, false, Syn::Scale;
     Perspective, "perspective", perspective, false, Syn::Perspective;
     PerspectiveOrigin, "perspective-origin", perspective_origin, false, Syn::Position2;
+    OffsetPath, "offset-path", motion.path, false, Syn::OffsetPath;
+    OffsetDistance, "offset-distance", motion.distance, false, Syn::Lp;
+    OffsetRotate, "offset-rotate", motion.rotate, false, Syn::OffsetRotate;
+    OffsetAnchor, "offset-anchor", motion.anchor, false, Syn::OffsetAnchor;
     TransformStyle, "transform-style", transform_style, false, kw!(TransformStyle);
     BackfaceVisibility, "backface-visibility", backface_visibility, false, kw!(BackfaceVisibility);
     Content, "content", content, false, Syn::Content;
@@ -602,6 +679,7 @@ properties! {
     PositionTryFallbacks, "position-try-fallbacks", anchor.tries, false, Syn::Anchor(AnchorSyn::Tries);
     PositionTryOrder, "position-try-order", anchor.order, false, Syn::Anchor(AnchorSyn::Order);
     PositionVisibility, "position-visibility", anchor.visibility, false, Syn::Anchor(AnchorSyn::Visibility);
+    BoxDecorationBreak, "box-decoration-break", box_decoration_break, false, kw!(BoxDecorationBreak);
     ObjectFit, "object-fit", object_fit, false, kw!(ObjectFit);
     ImageRendering, "image-rendering", image_rendering, true, kw!(ImageRendering);
     ImageOrientation, "image-orientation", inherited.image_orientation, true, kw!(ImageOrientation);
@@ -613,19 +691,20 @@ properties! {
     TransitionTimingFunction, "transition-timing-function", transition_timing_function, false, Syn::Items(ItemSyn::Easing);
     TransitionBehavior, "transition-behavior", transition_behavior, false, Syn::Items(ItemSyn::Kw(|s| TransitionBehavior::from_kw(s).is_some()));
     AnimationName, "animation-name", animation_name, false, Syn::Items(ItemSyn::AnimationName);
-    AnimationDuration, "animation-duration", animation_duration, false, Syn::Items(ItemSyn::TimeNN);
+    AnimationDuration, "animation-duration", animation_duration, false, Syn::Items(ItemSyn::Duration);
     AnimationDelay, "animation-delay", animation_delay, false, Syn::Items(ItemSyn::Time);
     AnimationTimingFunction, "animation-timing-function", animation_timing_function, false, Syn::Items(ItemSyn::Easing);
     AnimationIterationCount, "animation-iteration-count", animation_iteration_count, false, Syn::Items(ItemSyn::Count);
     AnimationDirection, "animation-direction", animation_direction, false, Syn::Items(ItemSyn::Kw(|s| AnimationDirection::from_kw(s).is_some()));
     AnimationFillMode, "animation-fill-mode", animation_fill_mode, false, Syn::Items(ItemSyn::Kw(|s| AnimationFillMode::from_kw(s).is_some()));
+    AnimationComposition, "animation-composition", animation_composition, false, Syn::Items(ItemSyn::Kw(|s| AnimationComposition::from_kw(s).is_some()));
     AnimationPlayState, "animation-play-state", animation_play_state, false, Syn::Items(ItemSyn::Kw(|s| AnimationPlayState::from_kw(s).is_some()));
     UnicodeBidi, "unicode-bidi", unicode_bidi, false, kw!(UnicodeBidi);
     Color, "color", color, true, Syn::Color;
     FontFamily, "font-family", font_family, true, Syn::Families;
     FontSize, "font-size", font_size, true, Syn::FontSize;
     FontWeight, "font-weight", font_weight, true, Syn::FontWeight;
-    FontStyle, "font-style", font_style, true, kw!(FontStyle);
+    FontStyle, "font-style", font_style, true, Syn::FontStyle;
     FontStretch, "font-stretch", inherited.font.stretch, true, Syn::FontStretch;
     FontVariantLigatures, "font-variant-ligatures", inherited.font.ligatures, true, Syn::Words(&["normal", "none"], LIGATURES);
     FontVariantCaps, "font-variant-caps", inherited.font.caps, true, Syn::Words(&["normal"], CAPS);
@@ -650,6 +729,10 @@ properties! {
     RubyPosition, "ruby-position", ruby_position, true, Syn::RubyPosition;
     RubyAlign, "ruby-align", ruby_align, true, kw!(RubyAlign);
     TextEmphasisStyle, "text-emphasis-style", inherited.text.emphasis_style, true, Syn::Emphasis;
+    TextStrokeWidth, "-webkit-text-stroke-width", inherited.text.stroke_width, true, Syn::StrokeWidth;
+    TextStrokeColor, "-webkit-text-stroke-color", inherited.text.stroke_color, true, Syn::Color;
+    TextSecurity, "-webkit-text-security", inherited.text.security, true, kw!(TextSecurity);
+    UserDrag, "-webkit-user-drag", user_drag, false, kw!(UserDrag);
     TextFillColor, "-webkit-text-fill-color", inherited.text_fill_color, true, Syn::Color;
     TextEmphasisColor, "text-emphasis-color", inherited.text.emphasis_color, true, Syn::Color;
     TextBoxTrim, "text-box-trim", text_box_trim, false, kw!(TextBoxTrim);
@@ -672,8 +755,9 @@ properties! {
     ListStylePosition, "list-style-position", list_style_position, true, kw!(ListStylePosition);
     ListStyleImage, "list-style-image", list_style_image, true, Syn::Image;
     Quotes, "quotes", quotes, true, Syn::Quotes;
-    Cursor, "cursor", cursor, true, kw!(Cursor);
+    Cursor, "cursor", cursor, true, Syn::Cursor;
     Visibility, "visibility", visibility, true, kw!(Visibility);
+    EmptyCells, "empty-cells", inherited.text.empty_cells, true, kw!(EmptyCells);
     BorderCollapse, "border-collapse", border_collapse, true, kw!(BorderCollapse);
     BorderSpacing, "border-spacing", border_spacing, true, Syn::BorderSpacing;
     CaptionSide, "caption-side", caption_side, true, kw!(CaptionSide);
@@ -736,6 +820,14 @@ properties! {
     FloodColor, "flood-color", rarer.svg.flood_color, false, Syn::Svg("flood-color");
     FloodOpacity, "flood-opacity", rarer.svg.flood_opacity, false, Syn::Svg("flood-opacity");
     LightingColor, "lighting-color", rarer.svg.lighting_color, false, Syn::Svg("lighting-color");
+    Cx, "cx", rarer.svg.cx, false, Syn::Svg("cx");
+    Cy, "cy", rarer.svg.cy, false, Syn::Svg("cy");
+    X, "x", rarer.svg.x, false, Syn::Svg("x");
+    Y, "y", rarer.svg.y, false, Syn::Svg("y");
+    R, "r", rarer.svg.r, false, Syn::Svg("r");
+    Rx, "rx", rarer.svg.rx, false, Syn::Svg("rx");
+    Ry, "ry", rarer.svg.ry, false, Syn::Svg("ry");
+    D, "d", rarer.svg.d, false, Syn::PathData;
     StopColor, "stop-color", stop_color, false, Syn::Svg("stop-color");
     StopOpacity, "stop-opacity", stop_opacity, false, Syn::Svg("stop-opacity");
 }
@@ -849,7 +941,8 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
             vec![
                 P::BackgroundColor,
                 P::BackgroundImage,
-                P::BackgroundPosition,
+                P::BackgroundPositionX,
+                P::BackgroundPositionY,
                 P::BackgroundSize,
                 P::BackgroundRepeat,
                 P::BackgroundOrigin,
@@ -857,8 +950,10 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
                 P::BackgroundAttachment,
             ]
         }
+        "background-position" => vec![P::BackgroundPositionX, P::BackgroundPositionY],
+        "mask-position" => vec![P::MaskPositionX, P::MaskPositionY],
         "marker" => vec![P::MarkerStart, P::MarkerMid, P::MarkerEnd],
-        "mask" => vec![P::MaskImage, P::MaskPosition, P::MaskSize, P::MaskRepeat, P::MaskOrigin, P::MaskClip, P::MaskComposite, P::MaskMode],
+        "mask" => vec![P::MaskImage, P::MaskPositionX, P::MaskPositionY, P::MaskSize, P::MaskRepeat, P::MaskOrigin, P::MaskClip, P::MaskComposite, P::MaskMode],
         "font" => vec![
             P::FontStyle,
             P::FontWeight,
@@ -898,6 +993,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "list-style" => vec![P::ListStyleType, P::ListStylePosition, P::ListStyleImage],
         "outline" => vec![P::OutlineWidth, P::OutlineStyle, P::OutlineColor],
         "container" => vec![P::ContainerName, P::ContainerType],
+        "offset" => vec![P::OffsetPath, P::OffsetDistance, P::OffsetRotate, P::OffsetAnchor],
         "columns" => vec![P::ColumnWidth, P::ColumnCount],
         // The old names are shorthands (CSS Fragmentation 3, section 3.4). They are not in `SHORTHANDS`: a
         // declaration block shows the longhands.
@@ -906,6 +1002,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "column-rule" => vec![P::ColumnRuleWidth, P::ColumnRuleStyle, P::ColumnRuleColor],
         "text-decoration" => vec![P::TextDecorationLine, P::TextDecorationThickness, P::TextDecorationStyle, P::TextDecorationColor],
         "text-box" => vec![P::TextBoxTrim, P::TextBoxEdge],
+        "-webkit-text-stroke" => vec![P::TextStrokeWidth, P::TextStrokeColor],
         "text-emphasis" => vec![P::TextEmphasisStyle, P::TextEmphasisColor],
         "transition" => TRANSITION.to_vec(),
         "animation" => ANIMATION.to_vec(),
@@ -928,13 +1025,13 @@ const NUMERIC: &[&[&str]] =
     &[&["lining-nums", "oldstyle-nums"], &["proportional-nums", "tabular-nums"], &["diagonal-fractions", "stacked-fractions"], &["ordinal"], &["slashed-zero"]];
 const EAST_ASIAN: &[&[&str]] = &[&["jis78", "jis83", "jis90", "jis04", "simplified", "traditional"], &["full-width", "proportional-width"], &["ruby"]];
 
-pub const SHORTHANDS: [&str; 70] = [
-    "animation", "background", "border", "border-block", "border-block-color", "border-block-end", "border-block-start",
+pub const SHORTHANDS: [&str; 74] = [
+    "-webkit-text-stroke", "animation", "background", "background-position", "border", "border-block", "border-block-color", "border-block-end", "border-block-start",
     "border-block-style", "border-block-width", "border-bottom", "border-color", "border-image", "border-inline",
     "border-inline-color", "border-inline-end", "border-inline-start", "border-inline-style", "border-inline-width", "border-left", "border-radius",
     "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "contain-intrinsic-size", "container", "flex", "flex-flow", "font", "font-synthesis", "font-variant", "gap",
     "grid", "grid-area", "grid-column", "grid-row", "grid-template", "inset", "inset-block", "inset-inline", "list-style",
-    "margin", "margin-block", "margin-inline", "marker", "mask", "outline", "overflow", "overscroll-behavior", "padding",
+    "margin", "margin-block", "margin-inline", "marker", "mask", "mask-position", "offset", "outline", "overflow", "overscroll-behavior", "padding",
     "padding-block", "padding-inline", "place-content", "place-items", "place-self", "position-try", "scroll-margin", "scroll-margin-block",
     "scroll-margin-inline", "scroll-padding", "scroll-padding-block", "scroll-padding-inline", "text-box", "text-decoration", "text-emphasis", "text-wrap", "transition", "white-space",
 ];
@@ -971,41 +1068,42 @@ pub fn standard_name(name: &str) -> Option<String> {
     if name.starts_with("--") {
         return Some(name.to_string());
     }
-    let name = match name {
-        "-webkit-margin-start" => "margin-inline-start",
-        "-webkit-margin-end" => "margin-inline-end",
-        "-webkit-margin-before" => "margin-block-start",
-        "-webkit-margin-after" => "margin-block-end",
-        "-webkit-padding-start" => "padding-inline-start",
-        "-webkit-padding-end" => "padding-inline-end",
+    let name = match flow_alias(name).unwrap_or(name) {
         name if LOGICAL_LONGHANDS.contains(&name) => name,
         name => canonical_name(name),
     };
-    let known = LOGICAL_LONGHANDS.contains(&name) || Prop::from_name(name).is_some() || shorthand(name).is_some();
+    let known = name == "all" || LOGICAL_LONGHANDS.contains(&name) || Prop::from_name(name).is_some() || shorthand(name).is_some();
     known.then(|| name.to_string())
 }
 
-/// The group of a longhand that has a flow-relative form (CSS Logical 1, "logical property group"), as a number.
+/// The groups of longhands that have flow-relative forms (CSS Logical 1, "logical property group").
+const LOGICAL_GROUPS: [&[Prop]; 15] = [
+    &SCROLL_PADDING,
+    &SCROLL_MARGIN,
+    &[P::OverscrollBehaviorX, P::OverscrollBehaviorY],
+    &[P::ContainIntrinsicWidth, P::ContainIntrinsicHeight],
+    &MARGIN,
+    &PADDING,
+    &INSET,
+    &BORDER_WIDTH,
+    &BORDER_STYLE,
+    &BORDER_COLOR,
+    &RADIUS,
+    &[P::Width, P::Height],
+    &[P::MinWidth, P::MinHeight],
+    &[P::MaxWidth, P::MaxHeight],
+    &[P::OverflowX, P::OverflowY],
+];
+
+/// The longhands of the group of a longhand.
+pub(super) fn group_of(prop: Prop) -> Option<&'static [Prop]> {
+    LOGICAL_GROUPS.iter().copied().find(|g| g.contains(&prop))
+}
+
+/// The number of the group of a longhand.
 pub fn logical_group(name: &str) -> Option<usize> {
     let prop = Prop::from_name(canonical_name(name))?;
-    let groups: [&[Prop]; 15] = [
-        &SCROLL_PADDING,
-        &SCROLL_MARGIN,
-        &[P::OverscrollBehaviorX, P::OverscrollBehaviorY],
-        &[P::ContainIntrinsicWidth, P::ContainIntrinsicHeight],
-        &MARGIN,
-        &PADDING,
-        &INSET,
-        &BORDER_WIDTH,
-        &BORDER_STYLE,
-        &BORDER_COLOR,
-        &RADIUS,
-        &[P::Width, P::Height],
-        &[P::MinWidth, P::MinHeight],
-        &[P::MaxWidth, P::MaxHeight],
-        &[P::OverflowX, P::OverflowY],
-    ];
-    groups.iter().position(|g| g.contains(&prop))
+    LOGICAL_GROUPS.iter().position(|g| g.contains(&prop))
 }
 
 thread_local! {
@@ -1069,14 +1167,13 @@ pub fn parse_with_sources(name: &str, text: &str) -> Option<(Vec<(Prop, PValue)>
     ok.then_some((out, sources))
 }
 
-/// Changes an alias or a name with a vendor prefix to the standard name.
 /// True for a declaration that an `@position-try` rule accepts: insets, margins, sizes, the alignment of the box
 /// itself, `position-anchor`, and `position-area` (CSS Anchor Positioning, section 6.4).
 pub(crate) fn position_try_takes(decl: &Decl) -> bool {
     match decl {
         Decl::Longhand(prop, _) => position_try_property(prop.name()),
         Decl::WithVar(name, ..) => position_try_property(name),
-        Decl::Custom(..) => false,
+        Decl::Custom(..) | Decl::All(_) => false,
     }
 }
 
@@ -1091,31 +1188,77 @@ pub(crate) fn position_try_property(name: &str) -> bool {
     Prop::from_name(canonical_name(name)).is_some_and(|p| takes(&p)) || shorthand(name).is_some_and(|l| l.iter().all(takes))
 }
 
+/// The other names of properties with the prefix `-webkit-`, as Chrome has them, in lexicographical order.
+const WEBKIT_ALIASES: [&str; 111] = [
+    "-webkit-align-content", "-webkit-align-items", "-webkit-align-self", "-webkit-animation", "-webkit-animation-delay",
+    "-webkit-animation-direction", "-webkit-animation-duration", "-webkit-animation-fill-mode", "-webkit-animation-iteration-count",
+    "-webkit-animation-name", "-webkit-animation-play-state", "-webkit-animation-timing-function", "-webkit-appearance",
+    "-webkit-backface-visibility", "-webkit-background-clip", "-webkit-background-origin", "-webkit-background-size", "-webkit-border-after",
+    "-webkit-border-after-color", "-webkit-border-after-style", "-webkit-border-after-width", "-webkit-border-before", "-webkit-border-before-color",
+    "-webkit-border-before-style", "-webkit-border-before-width", "-webkit-border-bottom-left-radius", "-webkit-border-bottom-right-radius",
+    "-webkit-border-end", "-webkit-border-end-color", "-webkit-border-end-style", "-webkit-border-end-width", "-webkit-border-image",
+    "-webkit-border-radius", "-webkit-border-start", "-webkit-border-start-color", "-webkit-border-start-style", "-webkit-border-start-width",
+    "-webkit-border-top-left-radius", "-webkit-border-top-right-radius", "-webkit-box-decoration-break", "-webkit-box-shadow", "-webkit-box-sizing",
+    "-webkit-clip-path", "-webkit-column-break-after", "-webkit-column-break-before", "-webkit-column-break-inside", "-webkit-column-count",
+    "-webkit-column-gap", "-webkit-column-rule", "-webkit-column-rule-color", "-webkit-column-rule-style", "-webkit-column-rule-width",
+    "-webkit-column-span", "-webkit-column-width", "-webkit-columns", "-webkit-filter", "-webkit-flex", "-webkit-flex-basis",
+    "-webkit-flex-direction", "-webkit-flex-flow", "-webkit-flex-grow", "-webkit-flex-shrink", "-webkit-flex-wrap", "-webkit-font-feature-settings",
+    "-webkit-hyphenate-character", "-webkit-justify-content", "-webkit-line-break", "-webkit-logical-height", "-webkit-logical-width",
+    "-webkit-margin-after", "-webkit-margin-before", "-webkit-margin-end", "-webkit-margin-start", "-webkit-mask", "-webkit-mask-clip",
+    "-webkit-mask-composite", "-webkit-mask-image", "-webkit-mask-origin", "-webkit-mask-position", "-webkit-mask-repeat", "-webkit-mask-size",
+    "-webkit-max-logical-height", "-webkit-max-logical-width", "-webkit-min-logical-height", "-webkit-min-logical-width", "-webkit-opacity",
+    "-webkit-order", "-webkit-padding-after", "-webkit-padding-before", "-webkit-padding-end", "-webkit-padding-start", "-webkit-perspective",
+    "-webkit-perspective-origin", "-webkit-ruby-position", "-webkit-shape-margin", "-webkit-shape-outside", "-webkit-text-emphasis",
+    "-webkit-text-emphasis-color", "-webkit-text-emphasis-position", "-webkit-text-emphasis-style", "-webkit-text-orientation", "-webkit-transform",
+    "-webkit-transform-origin", "-webkit-transform-style", "-webkit-transition", "-webkit-transition-delay", "-webkit-transition-duration",
+    "-webkit-transition-property", "-webkit-transition-timing-function", "-webkit-user-select", "-webkit-writing-mode",
+];
+
+/// The names of all properties in the members of a style object (CSSOM, "camel-cased attribute"), in lexicographical
+/// order.
+pub(crate) fn member_names() -> &'static [String] {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let others = ["all", "word-wrap", "grid-gap", "grid-row-gap", "grid-column-gap", "page-break-after", "page-break-before", "page-break-inside"];
+        let names = Prop::ALL.iter().map(|p| p.name()).chain(LOGICAL_LONGHANDS).chain(SHORTHANDS).chain(WEBKIT_ALIASES).chain(others);
+        let member = |name: &str| {
+            let words = name.trim_start_matches('-').split('-').enumerate();
+            words.map(|(i, w)| if i == 0 { w.to_string() } else { w[..1].to_ascii_uppercase() + &w[1..] }).collect::<String>()
+        };
+        let mut names: Vec<String> = names.map(member).chain(["cssFloat".to_string()]).collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    })
+}
+
+/// Changes an alias or a name with a vendor prefix to the standard name.
 pub fn canonical_name(name: &str) -> &str {
-    let name = match name {
+    let name = match flow_alias(name).unwrap_or(name) {
         "word-wrap" => "overflow-wrap",
         "font-width" => "font-stretch",
         // Not `line-clamp`: the two have different rules (`ComputedStyle::clamp`).
         "-webkit-line-clamp" => return name,
-        "-webkit-hyphens" | "-moz-hyphens" | "-ms-hyphens" => "hyphens",
+        "-webkit-hyphens" => "hyphens",
+        "-webkit-box-decoration-break" => "box-decoration-break",
         "-webkit-line-break" => "line-break",
         "-webkit-text-emphasis" => "text-emphasis",
         "-webkit-text-emphasis-style" => "text-emphasis-style",
         "-webkit-text-emphasis-color" => "text-emphasis-color",
         "-webkit-text-emphasis-position" => "text-emphasis-position",
-        "-webkit-user-select" | "-moz-user-select" | "-ms-user-select" => "user-select",
+        "-webkit-user-select" => "user-select",
         "grid-gap" => "gap",
         "grid-row-gap" => "row-gap",
         "grid-column-gap" => "column-gap",
         "page-break-inside" | "-webkit-column-break-inside" => "break-inside",
         "-webkit-column-break-before" => "break-before",
         "-webkit-column-break-after" => "break-after",
-        "margin-inline-start" | "-webkit-margin-start" => "margin-left",
-        "margin-inline-end" | "-webkit-margin-end" => "margin-right",
-        "margin-block-start" | "-webkit-margin-before" => "margin-top",
-        "margin-block-end" | "-webkit-margin-after" => "margin-bottom",
-        "padding-inline-start" | "-webkit-padding-start" => "padding-left",
-        "padding-inline-end" | "-webkit-padding-end" => "padding-right",
+        "margin-inline-start" => "margin-left",
+        "margin-inline-end" => "margin-right",
+        "margin-block-start" => "margin-top",
+        "margin-block-end" => "margin-bottom",
+        "padding-inline-start" => "padding-left",
+        "padding-inline-end" => "padding-right",
         "padding-block-start" => "padding-top",
         "padding-block-end" => "padding-bottom",
         "inset-inline-start" => "left",
@@ -1158,16 +1301,12 @@ pub fn canonical_name(name: &str) -> &str {
         "scroll-padding-inline-end" => "scroll-padding-right",
         "scroll-padding-block-start" => "scroll-padding-top",
         "scroll-padding-block-end" => "scroll-padding-bottom",
-        _ => name,
+        name => name,
     };
-    for prefix in ["-webkit-", "-moz-", "-ms-"] {
-        if let Some(rest) = name.strip_prefix(prefix) {
-            if Prop::from_name(rest).is_some() || shorthand(rest).is_some() {
-                return rest;
-            }
-        }
+    match name.strip_prefix("-webkit-") {
+        Some(rest) if WEBKIT_ALIASES.binary_search(&name).is_ok() => rest,
+        _ => name,
     }
-    name
 }
 
 pub(super) fn ident_in(input: &mut Parser, ok: impl Fn(&str) -> bool) -> PR<String> {
@@ -1195,7 +1334,8 @@ fn parse_svg_math(name: &str, input: &mut Parser) -> PR<Sv> {
     };
     match name {
         "stroke-width" => length(input, 0.0),
-        "stroke-dashoffset" | "baseline-shift" => length(input, f32::NEG_INFINITY),
+        "stroke-dashoffset" | "baseline-shift" | "cx" | "cy" | "x" | "y" => length(input, f32::NEG_INFINITY),
+        "r" | "rx" | "ry" => length(input, 0.0),
         "stroke-dasharray" => {
             let mut list = Vec::new();
             while !input.is_exhausted() && list.len() < crate::svg::style::MAX_DASHES {
@@ -1207,9 +1347,51 @@ fn parse_svg_math(name: &str, input: &mut Parser) -> PR<Sv> {
             if list.is_empty() { Err(()) } else { Ok(Sv::List(list)) }
         }
         "fill-opacity" | "stroke-opacity" | "stop-opacity" | "flood-opacity" => parse_number_or_percent(input).map(|n| Sv::Num(n.clamp(0.0, 1.0))),
-        "stroke-miterlimit" => parse_number_in(input, 1.0, f32::INFINITY).map(Sv::Num),
+        "stroke-miterlimit" => parse_number_in(input, 0.0, f32::INFINITY).map(Sv::Num),
         _ => Err(()),
     }
+}
+
+/// Parses `display`. A value with more than one word gets the one word of CSS 2 for it, if there is one (CSS Display 3,
+/// section 2).
+fn parse_display(input: &mut Parser) -> PR<String> {
+    let first = parse_ident(input)?;
+    let mut words = vec![first];
+    while let Ok(word) = input.try_parse(parse_ident) {
+        words.push(word);
+    }
+    if let [word] = &words[..] {
+        return match word.as_str() {
+            "flow" => Ok("block".to_string()),
+            word if Display::from_kw(word).is_some() => Ok(word.to_string()),
+            _ => Err(()),
+        };
+    }
+    let mut take = |list: &[&str]| words.iter().position(|w| list.contains(&w.as_str())).map(|i| words.remove(i));
+    let item = take(&["list-item"]);
+    let outside = take(&["block", "inline"]);
+    let inside = take(&["flow", "flow-root", "table", "flex", "grid", "ruby"]);
+    if !words.is_empty() {
+        return Err(());
+    }
+    let inline = outside.as_deref() == Some("inline");
+    Ok(match (item.is_some(), inline, inside.as_deref().unwrap_or("flow")) {
+        (true, false, "flow") => "list-item",
+        (true, ..) => return Err(()),
+        (_, false, "flow") => "block",
+        (_, false, "flow-root") => "flow-root",
+        (_, false, "table") => "table",
+        (_, false, "flex") => "flex",
+        (_, false, "grid") => "grid",
+        (_, true, "flow") => "inline",
+        (_, true, "flow-root") => "inline-block",
+        (_, true, "table") => "inline-table",
+        (_, true, "flex") => "inline-flex",
+        (_, true, "grid") => "inline-grid",
+        (_, false, "ruby") if outside.is_some() => "block ruby",
+        _ => "ruby",
+    }
+    .to_string())
 }
 
 fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
@@ -1217,6 +1399,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         |input: &mut Parser, words: &[&str]| ident_in(input, |s| words.contains(&s)).map(Sv::Kw);
     match syn {
         Syn::Kw(ok) => ident_in(input, ok).map(Sv::Kw),
+        Syn::Display => parse_display(input).map(Sv::Kw),
         Syn::Svg(name) => {
             let (start, state) = (input.position(), input.state());
             while input.next().is_ok() {}
@@ -1226,7 +1409,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 return Err(());
             }
             // The parser of SVG does not know the font size of the root element.
-            let root = matches!(name, "stroke-width" | "stroke-dashoffset" | "stroke-dasharray" | "baseline-shift") && text.to_ascii_lowercase().contains("rem");
+            let root = matches!(name, "stroke-width" | "stroke-dashoffset" | "stroke-dasharray" | "baseline-shift" | "cx" | "cy" | "x" | "y" | "r" | "rx" | "ry") && text.to_ascii_lowercase().contains("rem");
             if !root && crate::svg::style::is_valid(name, text) {
                 return Ok(Sv::Str(text.to_string()));
             }
@@ -1271,7 +1454,6 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 "-webkit-min-content",
                 "-webkit-max-content",
                 "-webkit-fit-content",
-                "-moz-fit-content",
                 "-webkit-fill-available",
                 "stretch",
             ],
@@ -1307,6 +1489,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 parse_anchor_len(input, if matches!(syn, Syn::Inset) { AnchorUse::Inset } else { AnchorUse::Size }, false).map(Sv::Len)
             })
         }
+        Syn::Align(of) => Alignment::parse(of, input).map(Sv::Align),
         Syn::Anchor(syn) => crate::style::parse_anchor(syn, input).map(Sv::Anchor),
         Syn::Color => parse_color(input).map(Sv::Color),
         Syn::ColorScheme => parse_color_scheme(input).map(Sv::Kw),
@@ -1316,6 +1499,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             parse_number_in(input, 0.0, f32::INFINITY).map(Sv::Num)
         }
         Syn::Int => parse_integer(input, i32::MIN).map(|i| Sv::Num(i as f32)),
+        Syn::IntFrom1 => parse_integer(input, 1).map(|i| Sv::Num(i as f32)),
         Syn::ZIndex => kw(input, &["auto"]).or_else(|_| parse_integer(input, i32::MIN).map(|i| Sv::Num(i as f32))),
         Syn::LineHeight => kw(input, &["normal"]).or_else(|_| {
             input
@@ -1334,6 +1518,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 "x-large",
                 "xx-large",
                 "xxx-large",
+                "-webkit-xxx-large",
                 "smaller",
                 "larger",
             ],
@@ -1351,9 +1536,38 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 })
                 .map(Sv::Len)
         }),
+        Syn::FontStyle => kw(input, &["normal", "italic"]).or_else(|_| {
+            ident_in(input, |s| s == "oblique")?;
+            let Ok(angle) = input.try_parse(|i| if i.try_parse(|i| i.expect_number()).is_ok() { Err(()) } else { parse_angle(i) }) else {
+                return Ok(Sv::Oblique(FontStyle::OBLIQUE));
+            };
+            if (-90.0..=90.0).contains(&angle) { Ok(Sv::Oblique(angle)) } else { Err(()) }
+        }),
+        Syn::Cursor => {
+            // The images come first, each with the point that the user points with. A keyword is at the end.
+            let mut list = Vec::new();
+            let image = |i: &mut Parser| parse_image(i).and_then(|image| if matches!(image, BgImage::Url(_) | BgImage::Set(_)) { Ok(image) } else { Err(()) });
+            while let Ok(image) = input.try_parse(image) {
+                list.push(Sv::Image(image));
+                if input.try_parse(parse_number).is_ok() {
+                    parse_number(input)?;
+                }
+                input.expect_comma().map_err(|_| ())?;
+            }
+            let word = ident_in(input, |s| Cursor::from_kw(s).is_some()).map(Sv::Kw)?;
+            if list.is_empty() {
+                return Ok(word);
+            }
+            list.push(word);
+            Ok(Sv::List(list))
+        }
         Syn::FontWeight => kw(input, &["normal", "bold", "bolder", "lighter"]).or_else(|_| {
             parse_number_in(input, 1.0, 1000.0).map(Sv::Num)
         }),
+        Syn::StrokeWidth => match kw(input, &["thin", "medium", "thick"]) {
+            Ok(Sv::Kw(k)) => Ok(Sv::Len(Len::Em(match k.as_str() { "thin" => 1.0, "medium" => 3.0, _ => 5.0 } / 48.0))),
+            _ => parse_len_nonneg(input, false).map(Sv::Len),
+        },
         Syn::BorderWidth => kw(input, &["thin", "medium", "thick"]).or_else(|_| {
             parse_len_nonneg(input, false)
                 .or_else(|_| {
@@ -1366,7 +1580,8 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 .map(Sv::Len)
         }),
         Syn::Spacing => {
-            kw(input, &["normal"]).or_else(|_| parse_len(input, false, false).map(Sv::Len))
+            // A percentage is a part of the font size (CSS Text 4, section 10.1).
+            kw(input, &["normal"]).or_else(|_| parse_len(input, true, false).map(Sv::Len))
         }
         Syn::Image => parse_image(input).map(Sv::Image),
         Syn::Layers(layer) => {
@@ -1439,6 +1654,32 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             Ok(Sv::Shadows(list))
         }
         Syn::Shape(outside) => super::shape::parse(input, outside).map(Sv::Shape),
+        // The text has absolute commands. Each element has a copy of its value.
+        Syn::PathData => {
+            if ident_in(input, |s| s == "none").is_ok() {
+                return Ok(Sv::Str("none".to_string()));
+            }
+            let text = super::serialize::path_data(&super::shape::form(input)?).ok_or(())?;
+            if text.len() > 16 * 1024 { Err(()) } else { Ok(Sv::Str(text)) }
+        }
+        Syn::OffsetPath => match parse_longhand(Syn::PathData, input, quirk)? {
+            Sv::Str(text) => Ok(Sv::Motion((text != "none").then(|| MotionPath::new(text.into())))),
+            _ => Err(()),
+        },
+        Syn::OffsetRotate => {
+            let direction = |i: &mut Parser| ident_in(i, |s| matches!(s, "auto" | "reverse"));
+            let mut word = direction(input).ok();
+            let angle = input.try_parse(parse_angle).ok();
+            if word.is_none() {
+                word = direction(input).ok();
+            }
+            if word.is_none() && angle.is_none() {
+                return Err(());
+            }
+            let turn = if word.as_deref() == Some("reverse") { 180.0 } else { 0.0 };
+            Ok(Sv::OffsetRotate(word.is_some(), angle.unwrap_or(0.0) + turn))
+        }
+        Syn::OffsetAnchor => kw(input, &["auto"]).or_else(|_| parse_longhand(Syn::Position2, input, quirk)),
         Syn::ClipRect => parse_clip_rect(input, quirk).map(Sv::ClipRect),
         Syn::BorderSlice => {
             let fill = |i: &mut Parser| i.try_parse(|i| kw(i, &["fill"])).ok();
@@ -1502,6 +1743,10 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 i.try_parse(|i| -> PR<[f32; 3]> { Ok([parse_number(i)?, parse_number(i)?, parse_number(i)?]) })
             };
             let before = axis(input);
+            // A zero without a unit is not an angle here.
+            if input.try_parse(|i| i.expect_number()).is_ok() {
+                return Err(());
+            }
             let angle = parse_angle(input)?;
             let axis = before.or_else(|_| axis(input)).unwrap_or([0.0, 0.0, 1.0]);
             Ok(Sv::Transform(vec![TransformOp::Rotate3(axis, angle)]))
@@ -1559,11 +1804,11 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             Ok(Sv::Quotes(pairs))
         }),
         Syn::Ratio => {
-            let ratio = |i: &mut Parser| -> PR<f32> {
+            let ratio = |i: &mut Parser| -> PR<[f32; 2]> {
                 let side = |i: &mut Parser| parse_number_in(i, 0.0, f32::INFINITY);
                 let w = side(i)?;
                 let h = if i.try_parse(|i| i.expect_delim('/')).is_ok() { side(i)? } else { 1.0 };
-                Ok(w / h)
+                Ok([w, h])
             };
             let mut auto = ident_in(input, |s| s == "auto").is_ok();
             let r = input.try_parse(ratio).ok();
@@ -1571,8 +1816,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 auto = ident_in(input, |s| s == "auto").is_ok();
             }
             match r {
-                // A ratio with a zero or with an infinite value behaves as `auto`.
-                Some(v) => Ok(Sv::Ratio(auto, Some(v).filter(|v| v.is_finite() && *v > 0.0))),
+                Some(v) => Ok(Sv::Ratio(auto, Some(v))),
                 None if auto => Ok(Sv::Ratio(true, None)),
                 None => Err(()),
             }
@@ -1600,9 +1844,13 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             while let Ok(s) = ident_in(input, |s| {
                 matches!(s, "underline" | "overline" | "line-through" | "blink")
             }) {
-                bits |= decor_bit(&s);
+                let bit = decor_bit(&s);
+                if bits & bit != 0 {
+                    return Err(());
+                }
+                bits |= bit;
             }
-            if bits == 0 && !input.is_exhausted() {
+            if bits == 0 {
                 return Err(());
             }
             Ok(Sv::DecorLines(bits))
@@ -1925,14 +2173,11 @@ fn parse_content(input: &mut Parser) -> PR<Vec<ContentItem>> {
     if items.is_empty() {
         return Err(());
     }
-    // The text for speech after `/` is read and dropped.
+    // The text for speech.
     if input.try_parse(|i| i.expect_delim('/')).is_ok() {
-        let mut any = false;
-        while input.try_parse(|i| i.expect_string_cloned()).is_ok() {
-            any = true;
-        }
-        if !any {
-            return Err(());
+        items.push(ContentItem::Alt(input.expect_string_cloned().map_err(|_| ())?.to_string()));
+        while let Ok(text) = input.try_parse(|i| i.expect_string_cloned()) {
+            items.push(ContentItem::Alt(text.to_string()));
         }
     }
     Ok(items)
@@ -1943,39 +2188,41 @@ fn decor_bit(s: &str) -> u8 {
         "underline" => DecorLines::UNDERLINE,
         "overline" => DecorLines::OVERLINE,
         "line-through" => DecorLines::LINE_THROUGH,
+        "blink" => DecorLines::BLINK,
         _ => 0,
     }
+}
+
+/// True for the name of a generic font family, in each case.
+fn is_generic(name: &str) -> bool {
+    const NAMES: [&str; 14] = [
+        "serif", "sans-serif", "monospace", "cursive", "fantasy", "math", "system-ui", "ui-sans-serif", "ui-serif", "ui-monospace", "ui-rounded",
+        "-apple-system", "blinkmacsystemfont", "-webkit-body",
+    ];
+    NAMES.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
 fn parse_families(input: &mut Parser) -> PR<Vec<String>> {
     let mut out = Vec::new();
     loop {
         if let Ok(s) = input.try_parse(|i| i.expect_string_cloned()) {
-            out.push(s.to_string());
+            // The quotation marks stay at the name of a generic family: it is the name of a font.
+            out.push(if is_generic(&s) { format!("\"{s}\"") } else { s.to_string() });
         } else {
             let mut name = input.expect_ident().map_err(|_| ())?.to_string();
             while let Ok(more) = input.try_parse(|i| i.expect_ident_cloned()) {
                 name.push(' ');
                 name.push_str(&more);
             }
+            if is_wide_keyword(&name) {
+                return Err(());
+            }
             // A generic name is in lower case, so that the host can compare it.
-            let lower = name.to_ascii_lowercase();
-            let generic = matches!(
-                lower.as_str(),
-                "serif"
-                    | "sans-serif"
-                    | "monospace"
-                    | "cursive"
-                    | "fantasy"
-                    | "system-ui"
-                    | "ui-sans-serif"
-                    | "ui-serif"
-                    | "ui-monospace"
-                    | "ui-rounded"
-                    | "-apple-system"
-                    | "blinkmacsystemfont"
-            );
-            out.push(if generic { lower } else { name });
+            out.push(match is_generic(&name) {
+                true if name.eq_ignore_ascii_case("BlinkMacSystemFont") => "system-ui".to_string(),
+                true => name.to_ascii_lowercase(),
+                false => name,
+            });
         }
         if input.try_parse(|i| i.expect_comma()).is_err() {
             break;
@@ -1992,7 +2239,28 @@ fn parse_layer(layer: LayerSyn, input: &mut Parser) -> PR<Sv> {
 fn parse_layer_value(layer: LayerSyn, input: &mut Parser) -> PR<Sv> {
     match layer {
         LayerSyn::Image => parse_image(input).map(Sv::Image),
-        LayerSyn::Position => parse_position(input, 4).map(|(x, y)| Sv::Pair(x, y)),
+        LayerSyn::Position => {
+            let start = input.position();
+            let (x, y) = parse_position(input, 4)?;
+            SOURCES.with(|s| {
+                if let Some(list) = s.borrow_mut().as_mut() {
+                    let (a, b) = super::serialize::position_axes(input.slice_from(start));
+                    list.extend([(Sv::Len(x.clone()), a), (Sv::Len(y.clone()), b)]);
+                }
+            });
+            Ok(Sv::Pair(x, y))
+        }
+        LayerSyn::Axis(vertical) => {
+            let ends = if vertical { ["top", "bottom"] } else { ["left", "right"] };
+            let Ok(word) = ident_in(input, |s| s == "center" || ends.contains(&s)) else { return parse_len(input, true, false).map(Sv::Len) };
+            let offset = if word == "center" { None } else { input.try_parse(|i| parse_len(i, true, false)).ok() };
+            Ok(Sv::Len(match (word.as_str(), offset) {
+                ("center", _) => Len::Pct(0.5),
+                (word, offset) if word == ends[0] => offset.unwrap_or(Len::Pct(0.0)),
+                (_, Some(offset)) => Len::Calc(Box::new(super::math::Calc::from_end(&[offset]))),
+                _ => Len::Pct(1.0),
+            }))
+        }
         LayerSyn::Size => parse_longhand(Syn::BgSize, input, false),
         LayerSyn::Repeat => {
             if let Ok(s) = ident_in(input, |s| matches!(s, "repeat-x" | "repeat-y")) {
@@ -2028,6 +2296,7 @@ fn parse_layer_value(layer: LayerSyn, input: &mut Parser) -> PR<Sv> {
                 _ => s,
             }))
         }
+        LayerSyn::Blend => ident_in(input, |s| crate::paint::BlendMode::from_kw(s).is_some()).map(Sv::Kw),
         LayerSyn::MaskMode => ident_in(input, |s| MaskMode::from_kw(s).is_some()).map(Sv::Kw),
         LayerSyn::Attachment => ident_in(input, |s| BgAttachment::from_kw(s).is_some()).map(Sv::Kw),
     }
@@ -2049,25 +2318,28 @@ fn parse_image(input: &mut Parser) -> PR<BgImage> {
             .parse_nested_block(|i| parse_image_set(i).map_err(|_| i.new_custom_error::<(), ()>(())))
             .map_err(|_| ());
     }
-    let (base, repeating) = match name.strip_prefix("repeating-") {
-        Some(rest) => (rest, true),
-        None => (name.as_str(), false),
-    };
-    type Parts = (GradientKind, Vec<GradientStop>);
-    let parse: fn(&mut Parser) -> PR<Parts> = match base {
-        "linear-gradient" => |i| Ok((parse_linear_direction(i, false)?, parse_stops(i, false)?)),
-        "-webkit-linear-gradient" if !repeating => |i| Ok((parse_linear_direction(i, true)?, parse_stops(i, false)?)),
-        "radial-gradient" => |i| Ok((parse_radial_shape(i)?, parse_stops(i, false)?)),
-        "conic-gradient" => |i| Ok((parse_conic_shape(i)?, parse_stops(i, true)?)),
+    let (webkit, name) = name.strip_prefix("-webkit-").map_or((false, name.as_str()), |rest| (true, rest));
+    let (repeating, base) = name.strip_prefix("repeating-").map_or((false, name), |rest| (true, rest));
+    let parse: fn(&mut Parser, &mut Option<Interpolation>) -> PR<GradientKind> = match (base, webkit) {
+        ("linear-gradient", false) => |i, m| parse_linear_direction(i, m, false),
+        ("linear-gradient", true) => |i, m| parse_linear_direction(i, m, true),
+        ("radial-gradient", false) => parse_radial_shape,
+        ("radial-gradient", true) => |i, _| parse_webkit_radial(i),
+        ("conic-gradient", false) => parse_conic_shape,
         _ => return Err(()),
     };
+    let conic = base == "conic-gradient";
     input
         .parse_nested_block(|i| {
-            let r = parse(i).and_then(|v| i.expect_exhausted().map(|_| v).map_err(|_| ()));
+            let mut method = None;
+            let r = parse(i, &mut method).and_then(|kind| {
+                let stops = parse_stops(i, conic, webkit)?;
+                i.expect_exhausted().map(|_| Gradient { kind, stops, repeating, method, webkit }).map_err(|_| ())
+            });
             r.map_err(|_| i.new_custom_error::<(), ()>(()))
         })
         .map_err(|_| ())
-        .map(|(kind, stops)| BgImage::Gradient(Rc::new(Gradient { kind, stops, repeating })))
+        .map(|g| BgImage::Gradient(Rc::new(g)))
 }
 
 /// Parses the options of `image-set()`. An option is an image or a string, with a resolution and a type.
@@ -2117,7 +2389,8 @@ fn parse_resolution(input: &mut Parser) -> PR<f32> {
 }
 
 /// Parses the shape, the size, and the center of a radial gradient, with the comma after them.
-fn parse_radial_shape(input: &mut Parser) -> PR<GradientKind> {
+fn parse_radial_shape(input: &mut Parser, method: &mut Option<Interpolation>) -> PR<GradientKind> {
+    *method = input.try_parse(Interpolation::parse).ok();
     let mut ellipse: Option<bool> = None;
     let mut extent: Option<RadialSize> = None;
     let mut lengths: Vec<Len> = Vec::new();
@@ -2152,7 +2425,10 @@ fn parse_radial_shape(input: &mut Parser) -> PR<GradientKind> {
         i.expect_ident_matching("at").map_err(|_| ())?;
         parse_position(i, 4)
     });
-    let any = ellipse.is_some() || extent.is_some() || !lengths.is_empty() || at.is_ok();
+    if method.is_none() {
+        *method = input.try_parse(Interpolation::parse).ok();
+    }
+    let any = ellipse.is_some() || extent.is_some() || !lengths.is_empty() || at.is_ok() || method.is_some();
     let size = match (lengths.len(), ellipse) {
         // One length is the radius of a circle. A percentage has no base there.
         (1, Some(true)) => return Err(()),
@@ -2173,17 +2449,63 @@ fn parse_radial_shape(input: &mut Parser) -> PR<GradientKind> {
     Ok(GradientKind::Radial { ellipse, size, at: [x, y] })
 }
 
+/// Parses the old syntax of a radial gradient, with the commas: `[<position>,]? [<shape> || <size>,]?`.
+fn parse_webkit_radial(input: &mut Parser) -> PR<GradientKind> {
+    let at = input.try_parse(|i| {
+        let at = parse_position(i, 2)?;
+        i.expect_comma().map(|_| at).map_err(|_| ())
+    });
+    let shape = input.try_parse(|i| -> PR<(bool, RadialSize)> {
+        if let Ok(x) = i.try_parse(|i| parse_len_nonneg(i, true)) {
+            let y = parse_len_nonneg(i, true)?;
+            i.expect_comma().map_err(|_| ())?;
+            return Ok((true, RadialSize::Ellipse(x, y)));
+        }
+        let (mut ellipse, mut size) = (None, None);
+        while let Ok(word) = ident_in(i, |_| true) {
+            match word.as_str() {
+                "circle" | "ellipse" if ellipse.is_none() => ellipse = Some(word == "ellipse"),
+                "closest-side" | "contain" if size.is_none() => size = Some(RadialSize::ClosestSide),
+                "farthest-side" if size.is_none() => size = Some(RadialSize::FarthestSide),
+                "closest-corner" if size.is_none() => size = Some(RadialSize::ClosestCorner),
+                "farthest-corner" | "cover" if size.is_none() => size = Some(RadialSize::FarthestCorner),
+                _ => return Err(()),
+            }
+        }
+        if ellipse.is_none() && size.is_none() {
+            return Err(());
+        }
+        i.expect_comma().map_err(|_| ())?;
+        Ok((ellipse.unwrap_or(true), size.unwrap_or(RadialSize::FarthestCorner)))
+    });
+    let (x, y) = at.unwrap_or((Len::Pct(0.5), Len::Pct(0.5)));
+    let (ellipse, size) = shape.unwrap_or((true, RadialSize::FarthestCorner));
+    Ok(GradientKind::Radial { ellipse, size, at: [x, y] })
+}
+
+/// Parses an angle. A zero of a gradient has no unit.
+fn angle_or_zero(input: &mut Parser) -> PR<f32> {
+    input.try_parse(parse_angle).or_else(|()| match input.next() {
+        Ok(cssparser::Token::Number { value: 0.0, .. }) => Ok(0.0),
+        _ => Err(()),
+    })
+}
+
 /// Parses the start angle and the center of a conic gradient, with the comma after them.
-fn parse_conic_shape(input: &mut Parser) -> PR<GradientKind> {
+fn parse_conic_shape(input: &mut Parser, method: &mut Option<Interpolation>) -> PR<GradientKind> {
+    *method = input.try_parse(Interpolation::parse).ok();
     let from = input.try_parse(|i| {
         i.expect_ident_matching("from").map_err(|_| ())?;
-        parse_angle(i)
+        angle_or_zero(i)
     });
     let at = input.try_parse(|i| {
         i.expect_ident_matching("at").map_err(|_| ())?;
         parse_position(i, 4)
     });
-    if from.is_ok() || at.is_ok() {
+    if method.is_none() {
+        *method = input.try_parse(Interpolation::parse).ok();
+    }
+    if from.is_ok() || at.is_ok() || method.is_some() {
         input.expect_comma().map_err(|_| ())?;
     }
     let (x, y) = at.unwrap_or((Len::Pct(0.5), Len::Pct(0.5)));
@@ -2192,7 +2514,7 @@ fn parse_conic_shape(input: &mut Parser) -> PR<GradientKind> {
 
 /// Parses the list of the stops of a gradient: colors with zero, one, or two positions, and color hints.
 /// The position of a stop of a conic gradient is an angle or a percentage; the result is a part of one turn.
-fn parse_stops(input: &mut Parser, conic: bool) -> PR<Vec<GradientStop>> {
+fn parse_stops(input: &mut Parser, conic: bool, webkit: bool) -> PR<Vec<GradientStop>> {
     let position = |i: &mut Parser| -> PR<Len> {
         if !conic {
             return parse_len(i, true, false);
@@ -2200,7 +2522,7 @@ fn parse_stops(input: &mut Parser, conic: bool) -> PR<Vec<GradientStop>> {
         if let Ok(p) = i.try_parse(parse_percentage) {
             return Ok(Len::Pct(p));
         }
-        parse_angle(i).map(|degrees| Len::Pct(degrees / 360.0))
+        angle_or_zero(i).map(|degrees| Len::Pct(degrees / 360.0))
     };
     let mut stops = Vec::new();
     let mut colors = 0;
@@ -2228,17 +2550,19 @@ fn parse_stops(input: &mut Parser, conic: bool) -> PR<Vec<GradientStop>> {
             break;
         }
     }
-    if colors < 2 || !matches!(stops.last(), Some(GradientStop::Color(..))) {
+    if colors < if webkit { 2 } else { 1 } || !matches!(stops.last(), Some(GradientStop::Color(..))) {
         return Err(());
     }
     Ok(stops)
 }
 
 /// Parses the direction of a linear gradient, with the comma after it.
-fn parse_linear_direction(input: &mut Parser, legacy: bool) -> PR<GradientKind> {
+fn parse_linear_direction(input: &mut Parser, method: &mut Option<Interpolation>, legacy: bool) -> PR<GradientKind> {
+    let interpolation = |i: &mut Parser| if legacy { None } else { i.try_parse(Interpolation::parse).ok() };
+    *method = interpolation(input);
     let mut angle = GradientAngle::Degrees(180.0);
     let direction = input.try_parse(|i| -> PR<GradientAngle> {
-        if let Ok(a) = i.try_parse(parse_angle) {
+        if let Ok(a) = i.try_parse(angle_or_zero) {
             // In the old syntax, 0deg is right and the angle grows counter-clockwise.
             let a = if legacy { 90.0 - a } else { a };
             return Ok(GradientAngle::Degrees(a));
@@ -2267,8 +2591,11 @@ fn parse_linear_direction(input: &mut Parser, legacy: bool) -> PR<GradientKind> 
         }
         Ok(GradientAngle::Corner(x, y))
     });
-    if let Ok(d) = direction {
-        angle = d;
+    if method.is_none() {
+        *method = interpolation(input);
+    }
+    if direction.is_ok() || method.is_some() {
+        angle = direction.unwrap_or(angle);
         input.expect_comma().map_err(|_| ())?;
     }
     Ok(GradientKind::Linear(angle))
@@ -2405,7 +2732,9 @@ fn parse_shadow(input: &mut Parser, text: bool) -> PR<ShadowSv> {
             if let Ok(x) = input.try_parse(|i| parse_len(i, false, false)) {
                 lengths.push(x);
                 while lengths.len() < 4 {
-                    match input.try_parse(|i| parse_len(i, false, false)) {
+                    // The third length is the blur radius.
+                    let blur = lengths.len() == 2;
+                    match input.try_parse(|i| if blur { parse_len_nonneg(i, false) } else { parse_len(i, false, false) }) {
                         Ok(l) => lengths.push(l),
                         Err(()) => break,
                     }
@@ -2530,7 +2859,7 @@ fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
                     Ok(match name.as_str() {
                         "translate" => {
                             let x = parse_len(i, true, false)?;
-                            let y = if comma(i) || !i.is_exhausted() {
+                            let y = if comma(i) {
                                 parse_len(i, true, false)?
                             } else {
                                 Len::ZERO
@@ -2553,7 +2882,7 @@ fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
                         "translatez" => TransformOp::Translate3(Len::ZERO, Len::ZERO, parse_len(i, false, false)?),
                         "scale" => {
                             let x = parse_number_or_percent(i)?;
-                            let y = if comma(i) || !i.is_exhausted() {
+                            let y = if comma(i) {
                                 parse_number_or_percent(i)?
                             } else {
                                 x
@@ -2597,7 +2926,7 @@ fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
                         }
                         "skew" => {
                             let x = parse_angle(i)?;
-                            let y = if comma(i) || !i.is_exhausted() {
+                            let y = if comma(i) {
                                 parse_angle(i)?
                             } else {
                                 0.0
@@ -2610,7 +2939,7 @@ fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
                             let mut m = [0.0; 6];
                             for (k, slot) in m.iter_mut().enumerate() {
                                 if k > 0 {
-                                    comma(i);
+                                    i.expect_comma().map_err(|_| ())?;
                                 }
                                 *slot = parse_number(i)?;
                             }
@@ -2841,6 +3170,7 @@ fn parse_item_value(item: ItemSyn, input: &mut Parser) -> PR<Sv> {
     match item {
         ItemSyn::Time => parse_time(input, f32::NEG_INFINITY).map(Sv::Num),
         ItemSyn::TimeNN => parse_time(input, 0.0).map(Sv::Num),
+        ItemSyn::Duration => ident_in(input, |s| s == "auto").map(|_| Sv::Num(AUTO_DURATION)).or_else(|_| parse_time(input, 0.0).map(Sv::Num)),
         ItemSyn::Easing => parse_easing(input).map(Sv::Easing),
         ItemSyn::TransitionProperty => {
             let name = input.expect_ident().map_err(|_| ())?.clone();
@@ -2957,6 +3287,11 @@ fn parse_animation(input: &mut Parser, out: &mut Out) -> PR<()> {
                     found = true;
                     continue;
                 }
+                if item[DURATION].is_none() && ident_in(input, |s| s == "auto").is_ok() {
+                    item[DURATION] = Some(Sv::Num(AUTO_DURATION));
+                    found = true;
+                    continue;
+                }
             }
             for (at, prop) in ANIMATION.iter().enumerate() {
                 if at == DURATION || at == DELAY || item[at].is_some() {
@@ -2976,7 +3311,7 @@ fn parse_animation(input: &mut Parser, out: &mut Out) -> PR<()> {
             return Err(());
         }
         let defaults = [
-            Sv::Num(0.0),
+            Sv::Num(AUTO_DURATION),
             Sv::Easing(Easing::EASE),
             Sv::Num(0.0),
             Sv::Num(1.0),
@@ -2996,6 +3331,9 @@ fn parse_animation(input: &mut Parser, out: &mut Out) -> PR<()> {
     out.extend(ANIMATION.into_iter().zip(lists.map(Sv::List)));
     Ok(())
 }
+
+/// The number of the keyword `auto` of `animation-duration`. It is zero, and only its sign is not the sign of `0s`.
+pub(super) const AUTO_DURATION: f32 = -0.0;
 
 type Out = Vec<(Prop, Sv)>;
 
@@ -3090,6 +3428,28 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             out.push((prop, Sv::Kw(if word == "always" { "page".into() } else { word })));
             Ok(())
         }
+        // The position of `offset-position` has no effect on a `path()`, and it does not parse.
+        "offset" => {
+            let path = input.try_parse(|i| parse_longhand(Syn::OffsetPath, i, quirk)).or_else(|_| {
+                // The initial value of `offset-position` and no path.
+                ident_in(input, |s| s == "normal").map(|_| Sv::Motion(None))
+            })?;
+            let (mut distance, mut rotate) = (None, None);
+            for _ in 0..2 {
+                if distance.is_none() {
+                    distance = input.try_parse(|i| parse_longhand(Syn::Lp, i, quirk)).ok();
+                }
+                if rotate.is_none() {
+                    rotate = input.try_parse(|i| parse_longhand(Syn::OffsetRotate, i, quirk)).ok();
+                }
+            }
+            let anchor = if input.try_parse(|i| i.expect_delim('/')).is_ok() { parse_longhand(Syn::OffsetAnchor, input, quirk)? } else { Sv::Kw("auto".to_string()) };
+            out.push((P::OffsetPath, path));
+            out.push((P::OffsetDistance, distance.unwrap_or(Sv::Len(Len::ZERO))));
+            out.push((P::OffsetRotate, rotate.unwrap_or(Sv::OffsetRotate(true, 0.0))));
+            out.push((P::OffsetAnchor, anchor));
+            Ok(())
+        }
         "columns" => {
             // `<'column-width'> || <'column-count'>`. `auto` is a value of each of the two.
             let (mut width, mut count, mut autos) = (None, None, 0);
@@ -3121,7 +3481,16 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         }
         "place-items" => two(input, P::AlignItems, P::JustifyItems, out),
         "place-self" => two(input, P::AlignSelf, P::JustifySelf, out),
-        "place-content" => two(input, P::AlignContent, P::JustifyContent, out),
+        "place-content" => {
+            let align = parse_longhand(P::AlignContent.syntax(), input, quirk)?;
+            let justify = input.try_parse(|i| parse_longhand(P::JustifyContent.syntax(), i, quirk));
+            // `justify-content` has no baseline.
+            let baseline = matches!(&align, Sv::Align(a) if matches!(a.kind, AlignKind::Baseline | AlignKind::LastBaseline));
+            let justify = justify.unwrap_or(if baseline { Sv::Align(Alignment::new(AlignKind::Start)) } else { align.clone() });
+            out.push((P::AlignContent, align));
+            out.push((P::JustifyContent, justify));
+            Ok(())
+        }
         "grid-row" | "grid-column" | "grid-area" => {
             // An omitted line is the name of the line before it, or `auto`.
             let mut lines = vec![grid::parse_grid_line(input)?];
@@ -3307,6 +3676,14 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             Ok(())
         }
         "background" => parse_background(input, out),
+        "background-position" | "mask-position" => {
+            let mut list = vec![parse_layer(LayerSyn::Position, input)?];
+            while input.try_parse(|i| i.expect_comma()).is_ok() {
+                list.push(parse_layer(LayerSyn::Position, input)?);
+            }
+            push_positions(if name == "mask-position" { P::MaskPositionX } else { P::BackgroundPositionX }, list, out);
+            Ok(())
+        }
         "border-image" => parse_border_image(input, out),
         "marker" => {
             let value = parse_longhand(P::MarkerStart.syntax(), input, false)?;
@@ -3353,13 +3730,16 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
                 }
                 break;
             }
-            let size = parse_longhand(Syn::FontSize, input, false)?;
+            const SYSTEM: [&str; 6] = ["caption", "icon", "menu", "message-box", "small-caption", "status-bar"];
+            let none_before = style.is_none() && weight.is_none() && caps.is_none() && width.is_none();
+            let system = none_before && ident_in(input, |s| SYSTEM.contains(&s)).is_ok();
+            let size = if system { kwv("medium") } else { parse_longhand(Syn::FontSize, input, false)? };
             let line_height = if input.try_parse(|i| i.expect_delim('/')).is_ok() {
                 parse_longhand(Syn::LineHeight, input, false)?
             } else {
                 kwv("normal")
             };
-            let family = parse_longhand(Syn::Families, input, false)?;
+            let family = if system { Sv::Families(vec!["system-ui".to_string()]) } else { parse_longhand(Syn::Families, input, false)? };
             out.push((P::FontStyle, style.unwrap_or(kwv("normal"))));
             out.push((P::FontWeight, weight.unwrap_or(kwv("normal"))));
             out.push((P::FontSize, size));
@@ -3514,16 +3894,24 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             if !any {
                 return Err(());
             }
+            // One `none` is for the image if another word is the type.
+            if matches!(&ty, Some(Sv::Kw(k)) if k == "none") && image.is_none() {
+                if let Ok(v) = input.try_parse(|i| parse_longhand(P::ListStyleType.syntax(), i, false)) {
+                    ty = Some(v);
+                }
+            }
             out.push((P::ListStyleType, ty.unwrap_or(kwv("disc"))));
             out.push((P::ListStylePosition, pos.unwrap_or(kwv("outside"))));
             out.push((P::ListStyleImage, image.unwrap_or(Sv::Image(BgImage::None))));
             Ok(())
         }
-        "text-emphasis" => {
+        "text-emphasis" | "-webkit-text-stroke" => {
+            let stroke = name == "-webkit-text-stroke";
+            let syn = if stroke { Syn::StrokeWidth } else { Syn::Emphasis };
             let (mut style, mut color) = (None, None);
             loop {
                 if style.is_none() {
-                    style = input.try_parse(|i| parse_longhand(Syn::Emphasis, i, false)).ok();
+                    style = input.try_parse(|i| parse_longhand(syn, i, false)).ok();
                     if style.is_some() {
                         continue;
                     }
@@ -3539,8 +3927,12 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             if style.is_none() && color.is_none() {
                 return Err(());
             }
-            out.push((P::TextEmphasisStyle, style.unwrap_or(kwv("none"))));
-            out.push((P::TextEmphasisColor, color.unwrap_or(Sv::Color(CssColor::Current))));
+            let color = color.unwrap_or(Sv::Color(CssColor::Current));
+            if stroke {
+                out.extend([(P::TextStrokeWidth, style.unwrap_or(Sv::Len(Len::Px(0.0)))), (P::TextStrokeColor, color)]);
+            } else {
+                out.extend([(P::TextEmphasisStyle, style.unwrap_or(kwv("none"))), (P::TextEmphasisColor, color)]);
+            }
             Ok(())
         }
         "text-decoration" => {
@@ -3623,7 +4015,7 @@ fn parse_background(input: &mut Parser, out: &mut Out) -> PR<()> {
         out,
         &[
             (P::BackgroundImage, LayerSyn::Image, Sv::Image(BgImage::None)),
-            (P::BackgroundPosition, LayerSyn::Position, Sv::Pair(Len::Pct(0.0), Len::Pct(0.0))),
+            (P::BackgroundPositionX, LayerSyn::Position, Sv::Pair(Len::Pct(0.0), Len::Pct(0.0))),
             (P::BackgroundSize, LayerSyn::Size, Sv::SizePair(Box::new(kwv("auto")), Box::new(kwv("auto")))),
             (P::BackgroundRepeat, LayerSyn::Repeat, Sv::Repeat(RepeatMode::Repeat, RepeatMode::Repeat)),
             (P::BackgroundOrigin, LayerSyn::Box, kwv("padding-box")),
@@ -3643,7 +4035,7 @@ fn parse_mask(input: &mut Parser, out: &mut Out) -> PR<()> {
         out,
         &[
             (P::MaskImage, LayerSyn::Image, Sv::Image(BgImage::None)),
-            (P::MaskPosition, LayerSyn::Position, Sv::Pair(Len::Pct(0.0), Len::Pct(0.0))),
+            (P::MaskPositionX, LayerSyn::Position, Sv::Pair(Len::Pct(0.0), Len::Pct(0.0))),
             (P::MaskSize, LayerSyn::Size, Sv::SizePair(Box::new(kwv("auto")), Box::new(kwv("auto")))),
             (P::MaskRepeat, LayerSyn::Repeat, Sv::Repeat(RepeatMode::Repeat, RepeatMode::Repeat)),
             (P::MaskOrigin, LayerSyn::MaskBox, kwv("border-box")),
@@ -3654,6 +4046,14 @@ fn parse_mask(input: &mut Parser, out: &mut Out) -> PR<()> {
         false,
     )?;
     Ok(())
+}
+
+/// Gives the two longhands of a list of positions their values. `x` is the longhand of the horizontal axis.
+fn push_positions(x: Prop, list: Vec<Sv>, out: &mut Out) {
+    let y = if x == P::MaskPositionX { P::MaskPositionY } else { P::BackgroundPositionY };
+    let split = |v| if let Sv::Pair(x, y) = v { (Sv::Len(x), Sv::Len(y)) } else { (Sv::Len(Len::Pct(0.0)), Sv::Len(Len::Pct(0.0))) };
+    let (xs, ys) = list.into_iter().map(split).unzip();
+    out.extend([(x, Sv::List(xs)), (y, Sv::List(ys))]);
 }
 
 /// Parses the layers of `background` or `mask`. `props` has the longhands with their initial values: the position,
@@ -3712,10 +4112,39 @@ fn parse_layers(input: &mut Parser, out: &mut Out, props: &[(Prop, LayerSyn, Sv)
             break;
         }
     }
-    for ((prop, _, _), list) in props.iter().zip(lists) {
-        out.push((*prop, Sv::List(list)));
+    for (k, ((prop, _, _), list)) in props.iter().zip(lists).enumerate() {
+        if k == POSITION {
+            push_positions(*prop, list, out);
+        } else {
+            out.push((*prop, Sv::List(list)));
+        }
     }
     Ok(found)
+}
+
+/// Parses a CSS-wide keyword that is the full value.
+fn parse_wide(input: &mut Parser) -> PR<PValue> {
+    let v = match parse_ident(input)?.as_str() {
+        "inherit" => PValue::Inherit,
+        "initial" => PValue::Initial,
+        "unset" => PValue::Unset,
+        "revert" => PValue::Revert,
+        "revert-layer" => PValue::RevertLayer,
+        _ => return Err(()),
+    };
+    input.expect_exhausted().map_err(|_| ())?;
+    Ok(v)
+}
+
+/// The value of the shorthand `all`. `None`: the text is not a value of it.
+pub fn parse_all(text: &str) -> Option<PValue> {
+    let mut input = ParserInput::new(text);
+    parse_wide(&mut Parser::new(&mut input)).ok()
+}
+
+/// True for a longhand that the shorthand `all` sets (CSS Cascade 5, section 3.2).
+pub fn all_sets(prop: Prop) -> bool {
+    !matches!(prop, P::Direction | P::UnicodeBidi)
 }
 
 /// Parses the value of one property (a longhand or a shorthand) and adds the longhands to `out`.
@@ -3733,21 +4162,7 @@ pub fn parse_property(
     if longhands.is_none() && prop.is_none() {
         return Err(());
     }
-    // The CSS-wide keywords.
-    let wide = input.try_parse(|i| {
-        let s = parse_ident(i)?;
-        let v = match s.as_str() {
-            "inherit" => PValue::Inherit,
-            "initial" => PValue::Initial,
-            "unset" => PValue::Unset,
-            "revert" => PValue::Revert,
-            "revert-layer" => PValue::RevertLayer,
-            _ => return Err(()),
-        };
-        i.expect_exhausted().map_err(|_| ())?;
-        Ok(v)
-    });
-    if let Ok(v) = wide {
+    if let Ok(v) = input.try_parse(parse_wide) {
         match (prop, longhands) {
             (Some(p), _) => out.push((p, v)),
             (None, Some(list)) => out.extend(list.into_iter().map(|p| (p, v.clone()))),
@@ -3759,6 +4174,9 @@ pub fn parse_property(
     match prop {
         Some(p) => {
             let v = parse_longhand(p.syntax(), input, quirk)?;
+            if matches!(&v, Sv::Kw(k) if !takes_keyword(p, k)) {
+                return Err(());
+            }
             values.push((p, v));
         }
         None => parse_shorthand(name, input, quirk, &mut values)?,
@@ -3766,6 +4184,17 @@ pub fn parse_property(
     input.expect_exhausted().map_err(|_| ())?;
     out.extend(values.into_iter().map(|(p, v)| (p, PValue::Value(v))));
     Ok(())
+}
+
+/// False for a keyword of a size that is not a keyword of this property: the properties for sizes share one syntax.
+fn takes_keyword(p: Prop, k: &str) -> bool {
+    match p {
+        P::Width | P::Height | P::MinWidth | P::MinHeight => !matches!(k, "content" | "none"),
+        P::MaxWidth | P::MaxHeight => !matches!(k, "content" | "auto"),
+        P::FlexBasis => k != "none" && !k.starts_with("-webkit-"),
+        P::OutlineStyle => k != "hidden",
+        _ => true,
+    }
 }
 
 /// True if layout or paint reads the value of a declaration that parsed. `decls` is the result of the parser.
@@ -3776,6 +4205,8 @@ pub fn parse_property(
 pub fn has_effect(decls: &[Declaration]) -> bool {
     use crate::host::FontAbilities as A;
     decls.iter().all(|d| match &d.decl {
+        // `font: initial`: the longhands that the host does not read have no part in the answer.
+        Decl::Longhand(_, v) if decls.len() > 1 && !matches!(v, PValue::Value(_)) => true,
         // The initial value is in the shorthands, and it needs no ability of the host.
         Decl::Longhand(p, PValue::Value(Sv::Kw(k))) if FONT_ABILITIES.iter().any(|(list, _)| list.contains(p)) && matches!(k.as_str(), "normal" | "auto") => true,
         // The page itself selects the width of a web font.
@@ -3786,6 +4217,8 @@ pub fn has_effect(decls: &[Declaration]) -> bool {
         // Only an element of the document is a filter, a clip path, or a mask element.
         Decl::Longhand(P::Filter | P::BackdropFilter, PValue::Value(Sv::Filters(list))) => !list.iter().any(|f| matches!(f, FilterFn::Url(u) if !u.starts_with('#'))),
         Decl::Longhand(P::ClipPath, PValue::Value(Sv::Shape(Some(shape)))) => !matches!(&shape.form, crate::shape::Form::Url(u) if !u.starts_with('#')),
+        // The host shows no image as the cursor: the keyword at the end has the effect.
+        Decl::Longhand(P::Cursor, PValue::Value(Sv::List(_))) => false,
         // Only an image from a URL is a list marker.
         Decl::Longhand(P::ListStyleImage, PValue::Value(Sv::Image(BgImage::Gradient(_)))) => false,
         Decl::Longhand(p, PValue::Value(Sv::Kw(k))) => !matches!(
@@ -3797,15 +4230,9 @@ pub fn has_effect(decls: &[Declaration]) -> bool {
                 // The breaks have an effect only for columns.
                 | (
                     P::BreakBefore | P::BreakAfter,
-                    "avoid-page" | "avoid-region" | "page" | "left" | "right" | "recto" | "verso" | "region"
+                    "avoid-page" | "page" | "left" | "right" | "recto" | "verso"
                 )
-                | (P::BreakInside, "avoid-page" | "avoid-region")
-                | (
-                    P::Width | P::Height | P::MinWidth | P::MinHeight | P::MaxWidth | P::MaxHeight | P::FlexBasis,
-                    "content"
-                )
-                | (P::Width | P::Height | P::MinWidth | P::MinHeight | P::FlexBasis, "none")
-                | (P::MaxWidth | P::MaxHeight, "auto")
+                | (P::BreakInside, "avoid-page")
         ),
         _ => true,
     })

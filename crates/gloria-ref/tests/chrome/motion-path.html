@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<meta charset=utf-8>
+<!-- The motion path of CSS: `offset-path: path()` with its distance, its rotation, and its anchor, for a box and for an element of SVG. -->
+<link rel=stylesheet href=base.css>
+<style>
+#c { position: relative; width: 300px; height: 200px; padding: 7px 11px; border: 3px solid }
+#b { width: 40px; height: 20px; margin: 13px 17px }
+svg { display: block }
+</style>
+<body>
+<div id=c><div id=b></div></div>
+<div id=host></div>
+<script>
+const out = [];
+const b = document.getElementById('b'), host = document.getElementById('host');
+const place = (e, o) => { const r = e.getBoundingClientRect(), p = o.getBoundingClientRect(); return [r.x - p.x, r.y - p.y, r.width, r.height].map((v) => +v.toFixed(1)).join(','); };
+for (const css of [
+    '',
+    'offset-distance:30px',
+    'offset-position:10px 10px',
+    'offset-position:auto;position:absolute;offset-path:path("M 0 0 H 100")',
+    'offset-path:path("M 0 0 H 100")',
+    'offset-path:path("M 5 9 H 100")',
+    'offset-path:path("M 5 9 H 100 V 50");offset-distance:30px',
+    'offset-path:path("M 5 9 H 100 V 50");offset-distance:50%',
+    'offset-path:path("M 5 9 H 100 V 50");offset-distance:100%',
+    'offset-path:path("M 5 9 H 100 V 50");offset-distance:150%',
+    'offset-path:path("M 5 9 H 100 V 50");offset-distance:-10%',
+    'offset-path:path("M 5 9 H 100 V 50 Z");offset-distance:150%',
+    'offset-path:path("M 5 9 H 100 V 50 Z");offset-distance:-10%',
+    'offset-path:path("M 5 9 H 100 V 50 Z");offset-distance:100%',
+    'offset-path:path("M 5 9 H 100 V 50 Z");offset-distance:0%',
+    'offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-rotate:0deg',
+    'offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-rotate:reverse',
+    'offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-rotate:auto 45deg',
+    'offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-rotate:30deg',
+    'offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-anchor:0 0',
+    'offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-anchor:10px 30%',
+    'offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;transform-origin:0 0',
+    'offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;transform-origin:0 0;offset-anchor:center',
+    'offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-position:20px 30px',
+    'offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-position:auto',
+    'offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-position:20px 30px;offset-anchor:auto;position:absolute;left:50px;top:30px',
+    'offset-path:path("M 5 9 H 100 V 50");offset-distance:100%;offset-position:normal;position:absolute;left:50px;top:30px',
+    'offset-path:path("M 5 9 H 100 V 50");offset-distance:40px;translate:10px 20px;rotate:20deg;scale:2;transform:translateX(5px) rotate(10deg)',
+    'offset-path:path("M 5 9 H 100 M 200 200 V 250");offset-distance:80%',
+    'offset-path:path("M 5 9");offset-distance:50%',
+    'offset-path:path("M 5 9 H 100 Z M 200 200 V 250");offset-distance:110%',
+    'offset-path:path("M 5 9 H 100 V 50 H 5 V 9");offset-distance:110%',
+    'offset-path:path("M 5 9 H 100");offset-distance:10%;display:inline-block',
+]) {
+    b.style.cssText = css;
+    out.push(`${css} => ${place(b, b.parentNode)} ${getComputedStyle(b).transform} ${getComputedStyle(b).offsetPath}`);
+}
+b.style.cssText = 'offset-path: path("M 5 9 H 100")';
+b.innerHTML = '<i style="position: fixed; left: 0; top: 0">x</i>';
+out.push('fixed ' + place(b.firstChild, b).split(',').slice(0, 2));
+
+const T = 'offset-path:path("M 5 9 H 100 V 50");';
+for (const css of ['', 'offset-distance:50%', 'offset-distance:100%', 'offset-distance:100%;transform-origin:center;transform-box:fill-box', 'offset-distance:100%;transform-origin:center',
+    'offset-distance:100%;transform-origin:10px 20px;offset-anchor:5px 6px;transform:scale(2)', 'offset-distance:30px;zoom:2', 'offset-distance:30px;offset-rotate:30deg;translate:5px']) {
+    host.innerHTML = `<svg width=200 height=100><rect x=10 y=20 width=40 height=20 style='${T}${css}'></rect></svg>`;
+    out.push(`svg ${css} => ${place(host.querySelector('rect'), host)}`);
+}
+host.innerHTML = '<div style="width: 40px; height: 20px"></div>';
+const e = host.firstChild;
+for (const [p, from, to] of [['offsetDistance', '0%', '50px'], ['offsetRotate', 'auto 10deg', 'auto 50deg'], ['offsetRotate', '10deg', 'auto 50deg'], ['offsetPath', 'path("M0 0H10V5")', 'path("M10 0H20V15")'],
+    ['offsetPath', 'none', 'path("M10 0H20V15")'], ['offsetAnchor', 'auto', '10px 10px'], ['offsetAnchor', '0px 10%', '10px 10px']]) {
+    const animation = e.animate([{ [p]: from }, { [p]: to }], 1000);
+    animation.pause();
+    out.push(`between ${p} ${from} ${to}: ${[250, 500].map((t) => { animation.currentTime = t; return getComputedStyle(e)[p]; }).join(' ; ')}`);
+    animation.cancel();
+}
+for (const text of ['path("M0 0H5") 10px', 'path("M0 0H5") 45deg 10%', 'path("M0 0H5") 10% auto / center', 'path("M0 0H5") reverse', 'path("M0 0H5") 0px auto', 'none', 'normal', 'none / 1px 2px', 'path("M0 0H5") 10px 10px', 'path("M0 0H5") /']) {
+    e.style.cssText = '';
+    e.style.offset = text;
+    out.push(`${text} => ${e.style.cssText} | ${e.style.offsetRotate} | ${getComputedStyle(e).offset}`);
+}
+document.getElementById('c').remove();
+host.remove();
+const pre = document.createElement('pre');
+pre.id = 'out';
+pre.textContent = out.join('\n');
+document.body.append(pre);
+</script>

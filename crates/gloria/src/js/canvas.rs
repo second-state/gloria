@@ -760,14 +760,6 @@ fn detached_style(size: f32, weight: u16) -> crate::style::ComputedStyle {
     style
 }
 
-fn family_text(name: &str) -> String {
-    if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        name.to_string()
-    } else {
-        format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
-    }
-}
-
 fn get_font(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     let text = cx(vm, this)?.state.font.text.clone();
     Ok(vm.str(&text))
@@ -789,7 +781,7 @@ fn set_font(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         let Some(style) = crate::css::cascade::canvas_font(&text, &parent, ctx) else { return Ok(Value::UNDEFINED) };
         style
     };
-    let italic = style.font_style != crate::style::FontStyle::Normal;
+    let italic = style.font_style.is_slanted();
     let mut out = String::new();
     if italic {
         out.push_str("italic ");
@@ -799,9 +791,9 @@ fn set_font(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         700 => out.push_str("bold "),
         weight => out.push_str(&format!("{weight} ")),
     }
-    let families: Vec<String> = style.font_family.iter().map(|f| family_text(f)).collect();
+    let families = crate::css::serialize::families_text(&style.font_family);
     // A size has four digits after the point at most.
-    out.push_str(&format!("{}px {}", (style.font_size as f64 * 1e4).round() / 1e4, families.join(", ")));
+    out.push_str(&format!("{}px {}", (style.font_size as f64 * 1e4).round() / 1e4, families));
     cx(vm, this)?.state.font = Font { text: out, families: style.font_family.clone(), size: style.font_size, weight: style.font_weight, italic };
     Ok(Value::UNDEFINED)
 }

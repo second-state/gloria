@@ -37,7 +37,7 @@ fn the_style_attribute_expands_a_shorthand() {
         ("width: .5em; height: 1in", "width,height", "width: 0.5em; height: 1in;"),
         ("width:calc( 1px+2px ); width: calc(1px + 2px)", "width", "width: calc(3px);"),
         ("word-wrap: anywhere", "overflow-wrap", "overflow-wrap: anywhere;"),
-        ("font-family: Foo Bar, 'Baz', serif", "font-family", "font-family: Foo Bar, \"Baz\", serif;"),
+        ("font-family: Foo Bar, 'Baz', serif", "font-family", "font-family: \"Foo Bar\", Baz, serif;"),
         ("color: red; color: nonsense; color: blue", "color", "color: blue;"),
         ("color: red !important; color: blue", "color", "color: red !important;"),
         ("color: red; width: 1px; color: blue", "width,color", "width: 1px; color: blue;"),
@@ -50,7 +50,7 @@ fn the_style_attribute_expands_a_shorthand() {
         assert_eq!(text(&mut h, "return a.style.cssText"), out, "{css}");
         assert_eq!(text(&mut h, "return a.getAttribute('style')"), out, "{css}");
     }
-    assert_eq!(eval(&mut h, "a.style.cssText = 'margin: 1px'; return [a.style[0], a.style[4], a.style.item(4), 1 in a.style, 4 in a.style, Object.keys(a.style).slice(0, 5)]"), r#"["margin-top",null,"",true,false,["0","1","2","3"]]"#);
+    assert_eq!(eval(&mut h, "a.style.cssText = 'margin: 1px'; return [a.style[0], a.style[4], a.style.item(4), 1 in a.style, 4 in a.style, Object.keys(a.style).slice(0, 5)]"), r#"["margin-top",null,"",true,false,["0","1","2","3","accentColor"]]"#);
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn the_shorthands_of_a_style_attribute_serialize_from_the_longhands() {
         ("border: 1px solid red", "border-color", "red"),
         ("border: 1px solid red", "border-left-width", "1px"),
         ("border: solid", "border", "solid"),
-        ("border: none", "border", "none"),
+        ("border: none", "border", ""),
         ("border: 0", "border", "0px"),
         ("border: 1px solid; border-left-width: 2px", "border", ""),
         ("border: 1px solid; border-left-width: 2px", "border-width", "1px 1px 1px 2px"),
@@ -82,7 +82,7 @@ fn the_shorthands_of_a_style_attribute_serialize_from_the_longhands() {
         ("border-radius: 1px 2px / 3px", "border-radius", "1px 2px / 3px"),
         ("border-radius: 1px 2px", "border-top-right-radius", "2px"),
         ("border-top-left-radius: 1px 2px; border-top-right-radius: 1px 2px; border-bottom-left-radius: 1px 2px; border-bottom-right-radius: 1px 2px", "border-radius", "1px / 2px"),
-        ("outline: 1px dotted blue", "outline", "blue dotted 1px"),
+        ("outline: 1px dotted blue", "outline", "1px dotted blue"),
         ("background: red", "background", "red"),
         ("background: none", "background", "none"),
         ("background: none", "background-color", "transparent"),
@@ -90,7 +90,7 @@ fn the_shorthands_of_a_style_attribute_serialize_from_the_longhands() {
         ("background: url(http://portal.test/a.png), red none", "background", "IMG, red"),
         ("background: url(http://portal.test/a.png), red none", "background-image", "IMG, none"),
         ("background: left top / cover", "background", "left top / cover"),
-        ("background-image: none, none; background-color: red; background-position: 0 0; background-size: auto; background-repeat: repeat; background-origin: padding-box; background-clip: border-box; background-attachment: scroll", "background", ""),
+        ("background-image: none, none; background-color: red; background-position: 0 0; background-size: auto; background-repeat: repeat; background-origin: padding-box; background-clip: border-box; background-attachment: scroll", "background", "0px 0px, red"),
         ("mask: url(http://portal.test/a.png) 1px 2px no-repeat", "mask", "IMG 1px 2px no-repeat"),
         ("mask: none", "mask", "none"),
         ("font: italic bold 12px/1.5 Arial, serif", "font", "italic bold 12px / 1.5 Arial, serif"),
@@ -136,9 +136,9 @@ fn the_shorthands_of_a_style_attribute_serialize_from_the_longhands() {
         ("transition: all 0s", "transition", "all"),
         ("transition: opacity 1s ease-in 2s, width .5s", "transition-delay", "2s, 0s"),
         ("transition-property: a, b; transition-duration: 1s; transition-delay: 0s; transition-timing-function: ease; transition-behavior: normal", "transition", ""),
-        ("animation: Spin 2s linear infinite", "animation", "2s linear infinite Spin"),
-        ("animation: none", "animation", "none"),
-        ("animation: 1s both, b 2s 3s", "animation", "1s both, 2s 3s b"),
+        ("animation: Spin 2s linear infinite", "animation", "2s linear 0s infinite normal none running Spin"),
+        ("animation: none", "animation", "0s ease 0s 1 normal none running none"),
+        ("animation: 1s both, b 2s 3s", "animation", "1s ease 0s 1 normal both running none, 2s ease 3s 1 normal none running b"),
         ("margin: var(--x) 1px", "margin", "var(--x) 1px"),
         ("margin: var(--x) 1px", "margin-top", ""),
         ("margin: var(--x) 1px; margin-top: 2px", "margin", ""),
@@ -157,7 +157,7 @@ fn css_text_uses_the_shorthands_that_keep_the_meaning() {
     for (css, out) in [
         ("border: 1px solid red", "border: 1px solid red;"),
         ("border: 1px; border-top: 1px !important", "border-right: 1px; border-bottom: 1px; border-left: 1px; border-image: none; border-top: 1px !important;"),
-        ("outline-width: 2px; outline-style: dotted; outline-color: blue", "outline: blue dotted 2px;"),
+        ("outline-width: 2px; outline-style: dotted; outline-color: blue", "outline: 2px dotted blue;"),
         ("margin: 1px; margin-top: 2px", "margin: 2px 1px 1px;"),
         ("margin: var(--a)", "margin: var(--a);"),
         ("margin: var(--a); margin-left: 1px", "margin: var(--a); margin-left: 1px;"),
@@ -222,18 +222,18 @@ fn a_computed_style_gives_each_shorthand() {
         ("border-style: solid dotted", "border-style", "solid dotted"),
         ("border-radius: 1px 2px / 3px", "border-radius", "1px 2px / 3px"),
         ("border-radius: 50%", "border-radius", "50%"),
-        ("", "outline", "rgb(1, 2, 3) none 0px"),
-        ("", "background", "rgba(0, 0, 0, 0)"),
-        ("background: url(a.png) no-repeat red", "background", "IMG no-repeat rgb(255, 0, 0)"),
-        ("background: url(a.png), url(a.png) 1px 2px / cover", "background", "IMG, IMG 1px 2px / cover rgba(0, 0, 0, 0)"),
-        ("background-image: url(a.png), none", "background", ""),
+        ("", "outline", "3px none rgb(1, 2, 3)"),
+        ("", "background", "rgba(0, 0, 0, 0) none repeat scroll 0% 0% / auto padding-box border-box"),
+        ("background: url(a.png) no-repeat red", "background", "rgb(255, 0, 0) IMG no-repeat scroll 0% 0% / auto padding-box border-box"),
+        ("background: url(a.png), url(a.png) 1px 2px / cover", "background", "IMG repeat scroll 0% 0% / auto padding-box border-box, rgba(0, 0, 0, 0) IMG repeat scroll 1px 2px / cover padding-box border-box"),
+        ("background-image: url(a.png), none", "background", "IMG repeat scroll 0% 0% / auto padding-box border-box, rgba(0, 0, 0, 0) none repeat scroll 0% 0% / auto padding-box border-box"),
         ("mask: url(a.png) 1px 2px", "mask", "IMG 1px 2px"),
         ("", "mask", "none"),
         ("font: italic bold 12px/18px Arial, serif", "font", "italic 700 12px / 18px Arial, serif"),
         ("", "flex", "0 1 auto"),
         ("flex: 1", "flex", "1 1 0%"),
         ("flex-flow: column wrap", "flex-flow", "column wrap"),
-        ("", "flex-flow", "row"),
+        ("", "flex-flow", "row nowrap"),
         ("", "gap", "normal"),
         ("gap: 1px 2px", "gap", "1px 2px"),
         ("place-items: center", "place-items", "center"),
@@ -245,17 +245,17 @@ fn a_computed_style_gives_each_shorthand() {
         ("", "grid-template", "none"),
         ("grid-template: 10px 1fr / [x] minmax(1px, 2em)", "grid-template", "10px 1fr / [x] minmax(1px, 40px)"),
         ("grid-template: 'a .' 10px 'a b' / 1fr 2fr", "grid-template", "\"a .\" 10px \"a b\" / 1fr 2fr"),
-        ("grid: auto-flow dense / 1fr", "grid", "auto-flow dense / 1fr"),
-        ("", "grid", "none"),
+        ("grid: auto-flow dense / 1fr", "grid", "none / 1fr / none / dense / auto / auto"),
+        ("", "grid", "none / none / none / row / auto / auto"),
         ("overflow: scroll hidden", "overflow", "scroll hidden"),
         ("overflow: auto", "overflow", "auto"),
         ("white-space: pre", "white-space", "pre"),
         ("text-wrap: balance", "text-wrap", "balance"),
-        ("", "list-style", "disc"),
+        ("", "list-style", "outside none disc"),
         ("list-style: inside url(a.png) square", "list-style", "inside IMG square"),
         ("columns: 2 100px", "columns", "100px 2"),
         ("", "columns", "auto"),
-        ("", "column-rule", "0px none rgb(1, 2, 3)"),
+        ("", "column-rule", "3px rgb(1, 2, 3)"),
         ("text-decoration: underline", "text-decoration", "underline"),
         ("text-decoration: underline red", "text-decoration", "underline rgb(255, 0, 0)"),
         ("text-emphasis: open dot", "text-emphasis", "open dot rgb(1, 2, 3)"),
@@ -354,14 +354,22 @@ fn a_computed_style_gives_each_longhand() {
 #[test]
 fn a_computed_style_enumerates_the_longhands() {
     let mut h = page();
-    // `length` and `item` give each longhand in lexicographical order. There is no shorthand in the list, and
+    // `length` and `item` give each longhand in lexicographical order, with the names with a prefix at
+    // the end, as in Chrome. There is no shorthand in the list, and
     // each name has a value. `cssText` is empty (CSSOM, section 6.6).
     assert_eq!(
         eval(&mut h, "a.style.cssText = '--mine: 1'; const c = getComputedStyle(a); const list = [...c];
-            return [c.length === list.length, c.length > 150, c[0] === c.item(0), c.item(0) === list[0], list.every((n, i) => i === 0 || list[i - 1] < n),
+            return [c.length === list.length, c.length > 150, c[0] === c.item(0), c.item(0) === list[0], list.every((n, i) => i === 0 || (n[0] === '-') > (list[i - 1][0] === '-') || list[i - 1] < n),
                 list.includes('margin-left'), list.includes('margin-inline-start'), list.includes('margin'), list.includes('border'),
                 list.filter((n) => c.getPropertyValue(n) === ''), c.item(100000), c[100000], c.cssText, Object.keys(c).slice(0, 2), c.getPropertyValue('--mine')]"),
         r#"[true,true,true,true,true,true,true,false,false,[],"",null,"",["0","1"],"1"]"#
+    );
+    // Each style object has a member for each property, with the names of CSSOM.
+    let names = "const names = (o) => { const out = []; for (const k in o) out.push(k); return ['accentColor', 'webkitTransform', 'margin', 'inlineSize', 'float', 'cssFloat', 'wordWrap', 'WebkitTransform', 'margin-left', 'webkitWidth'].map((n) => out.includes(n)); };
+        a.style.cssText = 'color: red'; return [names(a.style), names(getComputedStyle(a)), Object.keys(a.style).slice(0, 2), 'webkitWidth' in a.style, CSS.supports('-webkit-width', '1px'), CSS.supports('-webkit-border-after', '1px solid')]";
+    assert_eq!(
+        eval(&mut h, names),
+        r#"[[true,true,true,true,true,true,true,false,false,false],[true,true,true,true,true,true,true,false,false,false],["0","accentColor"],false,false,true]"#
     );
     // Each shorthand has a value too.
     assert_eq!(

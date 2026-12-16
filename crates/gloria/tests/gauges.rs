@@ -205,5 +205,5 @@ fn the_engine_supports_the_values_that_it_shows() {
     let mut h = harness(PLAIN);
     let code = "[['appearance','none'],['-webkit-appearance','none'],['-moz-appearance','textfield'],['appearance','auto'],['appearance','blue'],['accent-color','red'],
         ['accent-color','auto'],['accent-color','none']].map((p) => +CSS.supports(p[0], p[1])).join('')";
-    assert_eq!(eval(&mut h, code), "11110110");
+    assert_eq!(eval(&mut h, code), "11010110");
 }

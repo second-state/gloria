@@ -173,8 +173,22 @@ pub(super) fn fill(template: &str, numbers: &[f32]) -> String {
     out
 }
 
+/// The path data of the text `path("...")`.
+pub(crate) fn path_string(text: &str) -> Option<&str> {
+    text.strip_prefix("path(\"")?.strip_suffix("\")")
+}
+
 /// The text between two values of a property of CSS. `None`: the texts around their numbers are different.
 pub(crate) fn text_between(a: &str, b: &str, t: f32) -> Option<String> {
+    if let Some((a, b)) = path_string(a).zip(path_string(b)) {
+        let ((text, x), (other, y)) = (template(a, true, 8000)?, template(b, true, 8000)?);
+        let numbers: Vec<f32> = x.iter().zip(&y).map(|(x, y)| x + (y - x) * t).collect();
+        return (text == other).then(|| {
+            // A space is around each command, as in the text of a computed value.
+            let spaced: String = text.chars().flat_map(|c| [c, ' ']).collect();
+            format!("path(\"{}\")", fill(spaced.trim_ascii_end(), &numbers).replace("  ", " "))
+        });
+    }
     let ((text, x), (other, y)) = (template(a, false, 1000)?, template(b, false, 1000)?);
     let numbers: Vec<f32> = x.iter().zip(&y).map(|(x, y)| x + (y - x) * t).collect();
     // `template` takes the unit `px` away.

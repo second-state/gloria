@@ -958,6 +958,7 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
                 vm.set_checked(o, false);
             }
             vm.set_checked(a, if radio { true } else { !was });
+            super::node::set_indeterminate(vm, a, false);
             undo = Some((was, other));
         }
     }
@@ -1016,6 +1017,10 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
             (false, Some((was, _))) => {
                 if vm.checked(a) != was && vm.is_connected(a) {
                     fire(vm, a.value(), "Event", "input", true, false, checkpoint)?;
+                    // A click of a script is not a change by the user.
+                    if with_event(vm, event, |e| e.trusted) {
+                        vm.set_state(a, ElementState::USER_VALIDITY, true);
+                    }
                     fire(vm, a.value(), "Event", "change", true, false, checkpoint)?;
                 }
             }

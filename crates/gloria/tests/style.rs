@@ -129,7 +129,7 @@ fn cascade_order() {
     assert_eq!(b.background_image, Layers::one(BgImage::Url("a.png".to_string())));
     assert_eq!(b.background_repeat, Layers::one(BgRepeat::NO_REPEAT));
     assert_eq!(b.background_size, Layers::one(BgSize::Cover));
-    assert_eq!(b.background_position, Layers::one([LP::percent(0.5), LP::percent(0.5)]));
+    assert_eq!([b.background_position_x.clone(), b.background_position_y.clone()], [Layers::one(LP::percent(0.5)), Layers::one(LP::percent(0.5))]);
     assert_eq!(b.font_style, FontStyle::Italic);
     assert_eq!(b.font_weight, 700);
     assert_eq!(b.font_size, 20.0);
@@ -252,7 +252,7 @@ fn a_source_element_gives_the_size_of_the_image() {
         <picture><source srcset=other.png><img id=j src=small.png width=25 height=25></picture>";
     let wide = styled(page, 800.0);
     assert_eq!((style(&wide, "i").width.clone(), style(&wide, "i").height.clone()), (Size::Lp(LP::px(84.0)), Size::Lp(LP::px(29.0))));
-    assert_eq!(style(&wide, "i").aspect_ratio.ratio, Some(84.0 / 29.0));
+    assert_eq!(style(&wide, "i").aspect_ratio.ratio(), Some(84.0 / 29.0));
     // A source without the attributes leaves the size of the `img`.
     assert_eq!(style(&wide, "j").width, Size::Lp(LP::px(25.0)));
     // The source does not match in a narrow viewport.
@@ -323,7 +323,7 @@ fn grid_properties_parse_to_computed_values() {
     assert_eq!(g.grid_template_areas.areas[0].columns, (0, 2));
     assert_eq!(g.grid_auto_flow, GridAutoFlow { column: true, dense: true });
     assert_eq!(g.grid_auto_rows.len(), 2);
-    assert_eq!((g.align_items, g.justify_items), (AlignItems::Center, JustifyItems::End));
+    assert_eq!((g.align_items.kind, g.justify_items.kind), (AlignKind::Center, AlignKind::End));
     // A grid item is a block box.
     let i = style(&dom, "i");
     assert_eq!(i.display, Display::Block);
@@ -354,7 +354,6 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("width", "fit-content"),
         ("width", "var(--w)"),
         ("position", "sticky"),
-        ("position", "-webkit-sticky"),
         ("text-overflow", "ellipsis"),
         ("content", "counter(n, lower-roman) \": \" attr(title) open-quote url(a.png)"),
         ("counter-reset", "a b 2"),
@@ -423,6 +422,11 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("mix-blend-mode", "color-dodge"),
         ("isolation", "isolate"),
         ("display", "ruby"),
+        ("flex-basis", "content"),
+        ("background-blend-mode", "multiply"),
+        ("background-image", "radial-gradient(red)"),
+        ("background-image", "-webkit-radial-gradient(center, red, blue)"),
+        ("background-image", "linear-gradient(in oklch, red, blue)"),
     ] {
         assert!(supports_declaration(name, value), "{name}: {value}");
     }
@@ -438,17 +442,14 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("text-wrap", "pretty"),
         ("hyphens", "auto"),
         ("line-break", "tight"),
-        ("flex-basis", "content"),
         ("width", "none"),
         ("max-width", "auto"),
-        ("background-image", "radial-gradient(red)"),
         ("background-image", "radial-gradient(circle 50%, red, blue)"),
         ("background-image", "radial-gradient(ellipse 10px, red, blue)"),
         ("background-image", "conic-gradient(from 10px, red, blue)"),
         ("background-image", "linear-gradient(red, 20%, 30%, blue)"),
         ("background-image", "linear-gradient(20%, red, blue)"),
         ("background-image", "linear-gradient(red, blue, 20%)"),
-        ("background-image", "-webkit-radial-gradient(center, red, blue)"),
         ("background", "red, url(a.png)"),
         ("background-position", "left 10px right 5px"),
         ("background-position", "left right"),
@@ -478,9 +479,7 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("clip-path", "polygon(0 0, 10px)"),
         ("clip-path", "inset()"),
         ("mix-blend-mode", "plus-lighter"),
-        ("background-blend-mode", "multiply"),
         ("filter", "url(f.svg#f)"),
-        ("background-image", "linear-gradient(in oklch, red, blue)"),
         ("mask-clip", "text"),
         ("mask-origin", "no-clip"),
         ("-webkit-mask-composite", "destination-out"),
@@ -535,6 +534,7 @@ fn generated_content_properties_parse_to_computed_values() {
             ContentItem::NoOpenQuote,
             ContentItem::NoCloseQuote,
             ContentItem::Image(name("i.png")),
+            ContentItem::Alt(name("alt")),
         ]
     );
     let a = style(&dom, "a");
@@ -653,14 +653,14 @@ fn comparison_functions_and_ratios_parse_to_computed_values() {
     assert_eq!((max.resolve(1000.0), max.resolve(400.0)), (500.0, 300.0));
     let Size::Lp(min) = &a.min_width else { panic!("min-width is a length") };
     assert_eq!((min.resolve(1000.0), min.resolve(200.0)), (210.0, 110.0));
-    assert_eq!(a.aspect_ratio, AspectRatio { auto: false, ratio: Some(16.0 / 9.0) });
+    assert_eq!(a.aspect_ratio, AspectRatio { auto: false, sides: Some([16.0, 9.0]) });
     assert_eq!(a.object_position, [LP::percent(1.0), LP::px(10.0)]);
     let b = style(&dom, "b");
-    assert_eq!(b.aspect_ratio, AspectRatio { auto: true, ratio: Some(2.0) });
+    assert_eq!(b.aspect_ratio, AspectRatio { auto: true, sides: Some([2.0, 1.0]) });
     assert_eq!(b.object_position, [LP::percent(0.25), LP::percent(0.75)]);
-    assert_eq!(style(&dom, "c").aspect_ratio, AspectRatio { auto: true, ratio: None });
+    assert_eq!(style(&dom, "c").aspect_ratio, AspectRatio { auto: true, sides: None });
     // A ratio with a zero behaves as `auto`.
-    assert_eq!(style(&dom, "d").aspect_ratio.ratio, None);
+    assert_eq!(style(&dom, "d").aspect_ratio.ratio(), None);
 }
 
 #[test]
@@ -686,9 +686,9 @@ fn background_layers_parse_to_lists() {
     assert!(matches!(a.background_image.0[1], BgImage::Gradient(_)));
     assert_eq!(a.background_image.0[2], BgImage::None);
     // `right 10px` is 100% - 10px.
-    assert_eq!(a.background_position.0[0], [LP::new(-10.0, 1.0), LP::new(-5.0, 1.0)]);
+    assert_eq!([a.background_position_x.0[0].clone(), a.background_position_y.0[0].clone()], [LP::new(-10.0, 1.0), LP::new(-5.0, 1.0)]);
     // The initial value is `0% 0%`.
-    assert_eq!(a.background_position.0[1], [LP::percent(0.0), LP::percent(0.0)]);
+    assert_eq!([a.background_position_x.0[1].clone(), a.background_position_y.0[1].clone()], [LP::percent(0.0), LP::percent(0.0)]);
     assert_eq!(a.background_size.0[0], BgSize::Explicit(Size::Lp(LP::px(20.0)), Size::Auto));
     assert_eq!(a.background_repeat.0[..2], [BgRepeat::NO_REPEAT, BgRepeat { x: RepeatMode::Space, y: RepeatMode::Round }]);
     assert_eq!(a.background_attachment.0[..], [BgAttachment::Fixed, BgAttachment::Scroll, BgAttachment::Scroll]);
@@ -702,7 +702,7 @@ fn background_layers_parse_to_lists() {
     assert_eq!(*b.background_repeat.get(0), BgRepeat { x: RepeatMode::Repeat, y: RepeatMode::NoRepeat });
     assert_eq!(*b.background_repeat.get(1), BgRepeat { x: RepeatMode::Round, y: RepeatMode::Round });
     assert_eq!(b.background_repeat.get(2), b.background_repeat.get(0));
-    assert_eq!(*b.background_position.get(2), [LP::px(10.0), LP::px(20.0)]);
+    assert_eq!([b.background_position_x.get(2).clone(), b.background_position_y.get(2).clone()], [LP::px(10.0), LP::px(20.0)]);
     assert_eq!(*b.background_size.get(1), BgSize::Explicit(Size::Lp(LP::percent(0.5)), Size::Auto));
     assert_eq!((*b.background_clip.get(2), *b.background_origin.get(1)), (BgBox::ContentBox, BgBox::ContentBox));
     assert_eq!(*b.background_attachment.get(1), BgAttachment::Local);
@@ -717,7 +717,7 @@ fn background_layers_parse_to_lists() {
     let BgImage::Gradient(g) = &d.background_image.0[0] else { panic!("a gradient") };
     assert_eq!(g.kind, GradientKind::Radial { ellipse: false, size: RadialSize::FarthestSide, at: [Len::Pct(0.25), Len::Px(10.0)] });
     assert!(matches!(g.stops[..], [GradientStop::Color(_, None), GradientStop::Hint(Len::Pct(_)), GradientStop::Color(_, Some(Len::Px(80.0)))]));
-    assert_eq!(d.background_position.0[0], [LP::percent(1.0), LP::px(3.0)]);
+    assert_eq!([d.background_position_x.0[0].clone(), d.background_position_y.0[0].clone()], [LP::percent(1.0), LP::px(3.0)]);
     let e = style(&dom, "e");
     let BgImage::Gradient(g) = &e.background_image.0[0] else { panic!("a gradient") };
     assert_eq!(g.kind, GradientKind::Conic { from: 90.0, at: [Len::Px(0.0), Len::Px(0.0)] });

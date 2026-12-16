@@ -41,8 +41,9 @@ fn the_mask_properties_have_the_texts_of_the_standard() {
         ("mask-origin", "padding-box", "padding-box"),
         ("mask-origin", "fill-box", "content-box"),
     ] {
-        // The computed value has the layers of `mask-image`, so each list has its own length here.
-        let code = format!("e.style.cssText = ''; e.style.setProperty('{name}', '{value}'); getComputedStyle(e).getPropertyValue('{name}')");
+        // A list has at most the number of the layers of `mask-image`.
+        let images = vec!["none"; value.split(',').count()].join(", ");
+        let code = format!("e.style.cssText = 'mask-image: {images}'; e.style.setProperty('{name}', '{value}'); getComputedStyle(e).getPropertyValue('{name}')");
         assert_eq!(js(&mut h, &code), computed, "{name}: {value}");
     }
     for (value, text) in [
