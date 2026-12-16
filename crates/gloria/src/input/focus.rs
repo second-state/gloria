@@ -168,6 +168,15 @@ impl Page {
         }
     }
 
+    /// Moves the focus for a press at a place on the screen. The user sees this place already, so the view does not go to the
+    /// start of a large element or frame. A text control comes into the view: the on-screen keyboard can cover it.
+    pub(crate) fn focus_by_press(&mut self, node: Option<NodeId>, ring: bool) {
+        self.focus_element(node, ring);
+        if node.is_some_and(|n| self.dom.document_data().focus == Some(n) && text_control_kind(&self.dom, n).is_none()) {
+            self.input.reveal_focus = false;
+        }
+    }
+
     /// The work of the page after the focus moved. The user or a script (`focus()`, `blur()`) moved it.
     pub(crate) fn sync_focus(&mut self) {
         let now = self.dom.document_data().focus;

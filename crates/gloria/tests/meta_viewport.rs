@@ -94,8 +94,14 @@ fn the_tag_limits_the_scale() {
         ("width=800, user-scalable=no", 0.5, 0.5),
         ("width=device-width, maximum-scale=1", 1.0, 1.0),
         ("width=device-width, maximum-scale=3", 1.0, 3.0),
-        ("width=device-width, maximum-scale=10", 1.0, 5.0),
+        ("width=device-width, maximum-scale=10", 1.0, 10.0),
+        ("width=2000, maximum-scale=20", 0.25, 10.0),
+        ("width=device-width, minimum-scale=10", 5.0, 5.0),
+        ("width=device-width, minimum-scale=10, maximum-scale=2", 10.0, 10.0),
         ("width=device-width, minimum-scale=2, maximum-scale=1", 2.0, 2.0),
+        // A text without a number is the number 0, which is 0.1 after the limits.
+        ("width=800, maximum-scale=x", 0.25, 0.25),
+        ("minimum-scale=x, initial-scale=no", 0.1, 5.0),
     ] {
         let h = load(Some(tag), false, "");
         let v = h.page.visual_viewport();

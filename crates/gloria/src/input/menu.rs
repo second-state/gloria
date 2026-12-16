@@ -108,7 +108,7 @@ impl Page {
         }
         let control = text_control_kind(&self.dom, to).is_some();
         let focus = self.focus_target(to);
-        self.focus_element(focus, control);
+        self.focus_by_press(focus, control);
         if !self.dom.is_connected(to) {
             return;
         }
@@ -215,7 +215,7 @@ impl Page {
         let old = self.dom.document_data().focus.is_some_and(|n| text_control_kind(&self.dom, n).is_some());
         if control || host || old {
             let focus = if control || host { self.focus_target(target) } else { None };
-            self.focus_element(focus, control);
+            self.focus_by_press(focus, control);
             self.update_layout();
             if !self.dom.is_connected(target) || !self.still_at(target, at) {
                 return;

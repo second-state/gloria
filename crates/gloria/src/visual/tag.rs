@@ -4,7 +4,7 @@
 use crate::dom::{Dom, DomTree, NodeId};
 use crate::geom::Size;
 
-/// The scales that a page permits without a tag, as in Chrome on Android.
+/// The limits of the scale without limits in the tag, as in Chrome on Android. A tag permits 0.1 to 10.
 const MIN_SCALE: f32 = 0.25;
 pub(super) const MAX_SCALE: f32 = 5.0;
 
@@ -120,15 +120,12 @@ impl Tag {
         if screen.width <= 0.0 || screen.height <= 0.0 {
             return Fit { layout: screen, initial: 1.0, min: 1.0, max: MAX_SCALE };
         }
-        let in_limits = |s: f32| s.clamp(MIN_SCALE, MAX_SCALE);
-        let min = self.min.map(in_limits);
-        let max = self.max.map(|m| in_limits(m).max(min.unwrap_or(0.0)));
-        let zoom = self.initial.map(|z| in_limits(z).min(max.unwrap_or(MAX_SCALE)).max(min.unwrap_or(0.0)));
+        // The limits of the tag replace the usual ones. Only `maximum-scale` permits more than `MAX_SCALE`.
+        let min = self.min.unwrap_or(MIN_SCALE).min(self.max.map_or(MAX_SCALE, |_| f32::MAX));
+        let max = self.max.unwrap_or(MAX_SCALE).max(min);
+        let zoom = self.initial.map(|z| z.clamp(min, max));
         // The width that the screen shows at the largest scale that the tag gives for the start.
-        let shown = match (zoom, max) {
-            (Some(a), Some(b)) => Some(screen.width / a.min(b)),
-            (a, b) => a.or(b).map(|s| screen.width / s),
-        };
+        let shown = zoom.or(self.max.map(|_| max)).map(|s| screen.width / s);
         let wanted = match self.width {
             Some(Width::Device) => Some(screen.width),
             Some(Width::DeviceHeight) => Some(screen.height),
@@ -140,19 +137,19 @@ impl Tag {
             (Some(a), Some(b)) => a.max(b),
             (a, b) => a.or(b).unwrap_or(screen.width),
         };
-        let width = width.max(screen.width / MAX_SCALE);
+        let width = width.max(screen.width / max);
         let layout = if (width - screen.width).abs() < 0.01 {
             screen
         } else {
             // Chrome cuts the numbers.
-            Size::new(width.floor().max(1.0), (width * screen.height / screen.width).floor().max(1.0))
+            Size::new(width.floor().max(1.0), (width * screen.height / screen.width).floor().clamp(1.0, 1e7))
         };
         let fills = screen.width / layout.width;
         let (low, high) = if self.locked {
             let only = zoom.unwrap_or(fills);
             (only, only)
         } else {
-            (min.unwrap_or(MIN_SCALE), max.unwrap_or(MAX_SCALE))
+            (min, max)
         };
         let low = low.max(fills);
         let high = high.max(low);
@@ -170,7 +167,8 @@ fn scale(value: &str) -> Option<f32> {
         "yes" => 1.0,
         "no" => 0.0,
         "device-width" | "device-height" => 10.0,
-        _ => number(value)?,
+        // As in Chrome, a text without a number is 0.
+        _ => number(value).unwrap_or(0.0),
     };
     (v >= 0.0).then(|| v.clamp(0.1, 10.0))
 }

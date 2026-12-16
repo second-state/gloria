@@ -38,7 +38,7 @@ type Event = (u32, u64, NodeId, bool);
 pub(crate) struct Fullscreen {
     supported: bool,
     /// The host shows the page on the full screen, and the document of the page has an element there.
-    on: bool,
+    pub on: bool,
     /// The host has a request without an answer.
     asked: bool,
     answer: Option<bool>,
@@ -222,7 +222,7 @@ impl Page {
             let done = match ask.node {
                 _ if !shown => None,
                 None => Some(ask.ok && self.exit_fullscreen(ask.frame, false)),
-                Some(_) if !ask.ok || answer == Some(false) => Some(false),
+                Some(_) if !ask.ok || answer == Some(false) || !self.c.fullscreen.supported => Some(false),
                 Some(n) if self.c.fullscreen.on || answer == Some(true) => Some(self.show_fullscreen(ask.frame, n)),
                 Some(_) => {
                     self.c.fullscreen.asks[at].waits = true;
