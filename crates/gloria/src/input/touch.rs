@@ -22,10 +22,10 @@ pub(super) struct Finger {
     id: u32,
     /// `Touch.identifier`: the smallest number that no other finger has.
     slot: u32,
-    pointer: Pointer,
+    pub(super) pointer: Pointer,
     /// The frame and the document that the finger touched (`Core::doc_id`).
-    frame: u32,
-    doc: u64,
+    pub(super) frame: u32,
+    pub(super) doc: u64,
     /// The place of the viewport of the frame in the viewport of the page at the start.
     origin: Point,
     /// The places in the viewport of the page.
@@ -77,6 +77,10 @@ enum Gesture {
     Slider(u32),
     /// The finger scrolls.
     Scroll { finger: u32, axes: Axes, scroller: Scroller },
+    /// The finger after a long press. A move extends the selection or starts a drag. No scroll and no tap follows.
+    Held(u32),
+    /// The finger drags an element (`drag`).
+    Drag(u32),
     /// Two fingers that can zoom the page. The events belong to the page until the fingers move out of their slop.
     Pair([u32; 2]),
     /// Two fingers zoom the page.
@@ -112,6 +116,8 @@ pub(crate) struct TouchState {
     fingers: Vec<Finger>,
     gesture: Gesture,
     pub tap: Option<Tap>,
+    /// The time at which the finger that does not move is a long press.
+    press_at: Option<f64>,
     /// A tap that waits for a second one (`gesture`).
     pub(super) waiting: Option<super::gesture::Waiting>,
 }
@@ -119,7 +125,7 @@ pub(crate) struct TouchState {
 impl TouchState {
     pub fn new() -> TouchState {
         // The mouse is the pointer 1.
-        TouchState { next_pointer: 2, fingers: Vec::new(), gesture: Gesture::Tap, tap: None, waiting: None }
+        TouchState { next_pointer: 2, fingers: Vec::new(), gesture: Gesture::Tap, tap: None, press_at: None, waiting: None }
     }
 }
 
@@ -143,6 +149,37 @@ impl Page {
     /// True while fingers scroll or zoom the page.
     pub(crate) fn touch_moves_page(&self) -> bool {
         self.touch_scrolls() || matches!(self.touch.gesture, Gesture::Pinch(_))
+    }
+
+    /// True after a long press of the finger that is on the screen.
+    pub(super) fn touch_holds(&self) -> bool {
+        matches!(self.touch.gesture, Gesture::Held(_))
+    }
+
+    /// The time of the long press, while it can come.
+    pub(super) fn long_press_at(&self) -> Option<f64> {
+        self.touch.press_at.filter(|_| self.touch.gesture == Gesture::Tap && self.touch.fingers.len() == 1)
+    }
+
+    /// The finger that does not move and that no listener took, if the time of its long press is over.
+    pub(super) fn take_long_press(&mut self) -> Option<Finger> {
+        if self.touch.press_at.is_none_or(|t| t > self.c.hosts.clock.now()) {
+            return None;
+        }
+        self.touch.press_at = None;
+        let [f] = self.touch.fingers[..] else { return None };
+        (self.touch.gesture == Gesture::Tap && f.live && !f.no_default).then_some(f)
+    }
+
+    /// The element below the finger, if it is in the document that the finger touched, and the point in its viewport.
+    pub(super) fn touched(&mut self, f: &Finger) -> Option<(NodeId, Point)> {
+        let (frame, target, at) = self.touch_hit(f.start);
+        let same = frame == f.frame && self.shown_document(frame).map(|d| d.0) == Some(f.doc);
+        target.filter(|_| same).map(|n| (n, at))
+    }
+
+    pub(super) fn hold_finger(&mut self, f: &Finger) {
+        self.touch.gesture = Gesture::Held(f.id);
     }
 
     /// Handles one finger at a point of the screen. The current frame is the frame of the page.
@@ -169,7 +206,7 @@ impl Page {
     }
 
     /// Runs a function in the document that a finger touched. `None`: the frame shows another document now.
-    fn in_document<T>(&mut self, frame: u32, doc: u64, f: impl FnOnce(&mut Page) -> T) -> Option<T> {
+    pub(super) fn in_document<T>(&mut self, frame: u32, doc: u64, f: impl FnOnce(&mut Page) -> T) -> Option<T> {
         if self.shown_document(frame).map(|d| d.0) != Some(doc) {
             return None;
         }
@@ -213,6 +250,7 @@ impl Page {
         let permits = if popup { 0 } else { target.map_or(TouchAction::AUTO.0, |n| self.permits(frame, n)) };
         let finger = Finger { id, slot, pointer, frame, doc, origin: minus(at, local), start: at, at, screen_start: screen, screen, live: live && target.is_some(), no_mouse: false, no_default: false, permits };
         self.touch.fingers.push(finger);
+        self.touch.press_at = (first && finger.live).then(|| self.c.hosts.clock.now() + super::gesture::LONG_PRESS_TIME);
         self.pair_fingers();
         let Some(target) = target.filter(|_| live) else { return };
         let result = self.in_document(frame, doc, |page| {
@@ -336,6 +374,12 @@ impl Page {
                 }
                 return;
             }
+            Gesture::Drag(of) => {
+                if of == id {
+                    self.drag_event(&InputEvent::PointerMove { x: at.x, y: at.y });
+                }
+                return;
+            }
             _ => {}
         }
         let d = minus(finger.screen_start, screen);
@@ -369,7 +413,30 @@ impl Page {
             Gesture::Undecided if finger.no_default => self.touch.gesture = Gesture::Page,
             Gesture::Undecided if go => self.decide(finger, d),
             Gesture::Pair(ids) if go => self.decide_pinch(ids),
+            Gesture::Held(of) if go && of == id => self.held_finger_moves(&finger, at, local),
             _ => {}
+        }
+    }
+
+    /// A finger moves after its long press.
+    fn held_finger_moves(&mut self, f: &Finger, at: Point, local: Point) {
+        let drags = self.in_document(f.frame, f.doc, |page| {
+            page.update_layout();
+            if !page.start_drag(local) {
+                page.drag_selection(local.x, local.y);
+                page.document_drag(local.x, local.y);
+                return false;
+            }
+            // The operation has the finger now.
+            page.cancel_finger(f);
+            true
+        });
+        if drags == Some(true) {
+            self.touch.gesture = Gesture::Drag(f.id);
+            if let Some(f) = self.finger(f.id) {
+                f.live = false;
+            }
+            self.drag_step(at);
         }
     }
 
@@ -614,6 +681,16 @@ impl Page {
                 return;
             }
             Gesture::Pair(ids) if ids.contains(&id) => self.touch.gesture = Gesture::Page,
+            Gesture::Held(of) if of == id => {
+                self.touch.gesture = Gesture::Page;
+                self.in_document(f.frame, f.doc, |page| (page.input.press, page.input.drag, page.input.doc_drag) = (None, None, None));
+            }
+            Gesture::Drag(of) if of == id => {
+                self.touch.gesture = Gesture::Page;
+                let (x, y) = (f.at.x, f.at.y);
+                let button = PointerButton::Primary;
+                self.drag_event(&if at.is_some() { InputEvent::PointerUp { x, y, button } } else { InputEvent::PointerCancel });
+            }
             _ => {}
         }
         if self.touch_scrolls() || slider {

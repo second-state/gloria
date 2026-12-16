@@ -98,7 +98,7 @@ impl DragContent {
 
 /// What a press can drag.
 #[derive(Clone, Copy, PartialEq)]
-enum What {
+pub(super) enum What {
     /// An element with `draggable=true`.
     Element,
     Link,
@@ -120,6 +120,10 @@ impl Press {
     /// True if the press changes no selection.
     pub(crate) fn keeps_selection(&self) -> bool {
         matches!(self.what, What::Element | What::Selection | What::Control)
+    }
+
+    pub(super) fn is_element(&self) -> bool {
+        self.what == What::Element
     }
 
     /// The distance that starts the drag, as in Chrome: a click on a link can move more.
@@ -244,7 +248,7 @@ impl Page {
     }
 
     /// The target of the `dragstart` event if the point is on selected text.
-    fn selection_hit(&mut self, to: NodeId, at: Point) -> Option<(NodeId, What)> {
+    pub(super) fn selection_hit(&mut self, to: NodeId, at: Point) -> Option<(NodeId, What)> {
         if let Some(kind) = text_control_kind(&self.dom, to) {
             let selected = self.dom.document_data().focus == Some(to) && kind != TextInputKind::Password;
             return (selected && self.in_control_selection(to, at)).then_some((to, What::Control));
@@ -348,8 +352,11 @@ impl Page {
             next: self.c.hosts.clock.now() + STEP_TIME,
             held: Vec::new(),
         });
-        // The press ends without a click: the operation has the pointer now. The operation keeps its nodes.
-        self.handle_local(InputEvent::PointerCancel);
+        // The press ends without a click: the operation has the pointer now. The operation keeps its nodes. The
+        // events of a finger end in `touch_move`.
+        if !self.touch_holds() {
+            self.handle_local(InputEvent::PointerCancel);
+        }
         true
     }
 

@@ -242,7 +242,12 @@ impl DomEvent {
             .with("screenX", EventField::Number(x as f64))
             .with("screenY", EventField::Number(y as f64))
             .with("button", EventField::Number(number))
-            .with("buttons", EventField::Number(if pressed { 1.0 } else { 0.0 }))
+            .with("buttons", EventField::Number(match (pressed, button) {
+                (false, _) => 0.0,
+                (_, PointerButton::Primary) => 1.0,
+                (_, PointerButton::Secondary) => 2.0,
+                (_, PointerButton::Middle) => 4.0,
+            }))
             .with("detail", EventField::Number(if kind == "click" || kind == "mousedown" || kind == "mouseup" { 1.0 } else { 0.0 }));
         if interface == "PointerEvent" {
             e.with("pointerId", EventField::Number(1.0)).with("pointerType", EventField::Text("mouse".to_string())).with("isPrimary", EventField::Bool(true))
@@ -6039,6 +6044,7 @@ impl Page {
                 if button == PointerButton::Primary {
                     self.count_press(x, y);
                 }
+                let popup = self.input.popup.is_some();
                 let go = self.fire_mouse(hit, "down", Point::new(x, y), button, true);
                 self.light_dismiss(true, hit, Point::new(x, y));
                 self.update_layout();
@@ -6053,6 +6059,9 @@ impl Page {
                     self.set_chain(old, ElementState::ACTIVE, false);
                     self.set_chain(to, ElementState::ACTIVE, true);
                     self.dom.document_data_mut().active = to;
+                }
+                if button == PointerButton::Secondary && !popup {
+                    self.mouse_menu(x, y);
                 }
             }
             InputEvent::PointerUp { x, y, button } => {
@@ -6109,7 +6118,9 @@ impl Page {
                 // ==== default action ====
                 if go {
                     self.update_layout();
-                    self.default_key_action(&key, modifiers);
+                    if !self.menu_key(&key, modifiers) {
+                        self.default_key_action(&key, modifiers);
+                    }
                 }
             }
             InputEvent::KeyUp { key, modifiers } => {

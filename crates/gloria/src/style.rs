@@ -271,6 +271,7 @@ keywords!(Appearance {
     SquareButton = "square-button", Textarea = "textarea",
 });
 keywords!(UserSelect { Auto = "auto", Text = "text", None = "none", All = "all", Contain = "contain" });
+keywords!(TouchCallout { Default = "default", None = "none" });
 keywords!(PointerEvents {
     Auto = "auto", VisiblePainted = "visiblepainted", VisibleFill = "visiblefill", VisibleStroke = "visiblestroke", Visible = "visible",
     Painted = "painted", Fill = "fill", Stroke = "stroke", All = "all", None = "none",

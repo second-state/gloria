@@ -26,6 +26,7 @@ pub(crate) mod focus;
 pub(crate) mod gauge;
 mod gesture;
 mod history;
+mod menu;
 mod parts;
 pub(crate) mod picker;
 pub(crate) mod pointer;
@@ -37,6 +38,7 @@ pub(crate) mod touch;
 pub use drag::{DragContent, DropEffect};
 pub use focus::{is_focusable, labeled_control, sequential_focus_order};
 pub(crate) use picker::host_files;
+pub use menu::{ContextMenu, MenuSource};
 pub use picker::{PickedFile, PickerKind};
 
 use crate::dom::{DomTree, Dom, NodeId};
@@ -492,6 +494,9 @@ impl Page {
         let to = self.element_at(x, y);
         self.set_hover(to);
         if button != PointerButton::Primary {
+            if button == PointerButton::Secondary {
+                self.menu_pointer_down(to, x, y);
+            }
             return;
         }
         // A finger does not hit a thin bar: the tap is for the content.

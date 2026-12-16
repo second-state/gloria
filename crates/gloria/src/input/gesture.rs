@@ -1,6 +1,8 @@
-//! The double tap: a tap waits for a second one, and the two zoom the page to the block at the point
-//! (docs/browser-design.md, section 7, "Touch", "The double tap").
+//! The gestures of a finger that need the clock (docs/browser-design.md, section 7, "Touch"). The double tap: a tap
+//! waits for a second one, and the two zoom the page to the block at the point. The long press: the rest of it is in
+//! `menu`.
 
+use super::menu::AfterPress;
 use super::touch::Finger;
 use crate::dom::DomTree;
 use crate::geom::{Point, Rect};
@@ -9,6 +11,9 @@ use crate::style::TouchAction;
 
 /// The longest time in milliseconds between the end of a tap and the start of the second one.
 pub(super) const DOUBLE_TAP_TIME: f64 = 300.0;
+
+/// The time in milliseconds after which a finger that does not move is a long press.
+pub(super) const LONG_PRESS_TIME: f64 = 500.0;
 
 /// The largest distance in pixels of the screen between the two taps.
 const DOUBLE_TAP_DISTANCE: f32 = 100.0;
@@ -162,18 +167,61 @@ impl Page {
         (scale, Point::new(r.x, r.y))
     }
 
-    /// The work of `pump` for the fingers: the time of a tap that waits.
-    pub(crate) fn touch_tick(&mut self) {
-        if self.waiting_until().is_some_and(|t| t <= self.c.hosts.clock.now()) {
-            self.busy += 1;
-            self.give_waiting_tap();
-            self.busy -= 1;
-            self.run_later();
+    /// The long press of a finger: the `contextmenu` event, then the menu of the host and the selection of a word. The
+    /// release gives no click.
+    fn long_press(&mut self, f: Finger) {
+        // The tap before the long press was no part of a double tap.
+        self.give_waiting_tap();
+        let Some((target, at)) = self.touched(&f) else { return };
+        // A finger that rests on a slider moves its thumb later.
+        if self.in_document(f.frame, f.doc, |page| page.is_slider(target)) != Some(false) {
+            return;
         }
+        self.hold_finger(&f);
+        let after = self.in_document(f.frame, f.doc, |page| page.long_press_menu(target, at, f.pointer));
+        let Some(AfterPress::Select(target)) = after else { return };
+        // The commands of the host go to the document with the focus: each document around it gives the focus to its frame.
+        let mut around = Vec::new();
+        let mut id = f.frame;
+        while let Some(frame) = self.c.frames.iter().find(|x| x.id == id) {
+            let (parent, element) = (frame.parent, frame.element);
+            let Some((doc, _)) = self.shown_document(parent) else { return };
+            around.push((parent, doc, element));
+            id = parent;
+        }
+        for (parent, doc, element) in around.into_iter().rev() {
+            self.in_document(parent, doc, |page| {
+                if page.dom.is_connected(element) {
+                    page.focus_element(Some(element), false);
+                }
+            });
+        }
+        // The listeners of the focus can move the frame.
+        if self.touched(&f) == Some((target, at)) {
+            self.in_document(f.frame, f.doc, |page| page.long_press_select(target, at));
+        }
+    }
+
+    /// The work of `pump` for the fingers: the time of a long press, and the time of a tap that waits.
+    pub(crate) fn touch_tick(&mut self) {
+        let long = self.take_long_press();
+        let tap = self.waiting_until().is_some_and(|t| t <= self.c.hosts.clock.now());
+        if long.is_none() && !tap {
+            return;
+        }
+        self.busy += 1;
+        if tap {
+            self.give_waiting_tap();
+        }
+        if let Some(f) = long {
+            self.long_press(f);
+        }
+        self.busy -= 1;
+        self.run_later();
     }
 
     /// The time of the next call of `touch_tick` that has work.
     pub(crate) fn touch_next(&self) -> Option<f64> {
-        self.waiting_until()
+        [self.waiting_until(), self.long_press_at()].into_iter().flatten().reduce(f64::min)
     }
 }

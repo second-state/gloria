@@ -31,6 +31,8 @@ pub struct TextStyle {
     pub widows: Lines,
     pub box_edge: TextBoxEdge,
     pub hanging: HangingPunctuation,
+    /// `-webkit-touch-callout`: if a long press on a link or on an image gives a menu.
+    pub touch_callout: super::TouchCallout,
 }
 
 impl TextStyle {
@@ -51,6 +53,7 @@ impl TextStyle {
             widows: Lines(2),
             box_edge: TextBoxEdge::Auto,
             hanging: HangingPunctuation::NONE,
+            touch_callout: super::TouchCallout::Default,
         }
     }
 
@@ -70,6 +73,7 @@ impl TextStyle {
         s.emphasis_color = new.emphasis_color.clone();
         s.caret_color = new.caret_color.clone();
         s.scrollbar_color = new.scrollbar_color.clone();
+        s.touch_callout = new.touch_callout;
         s == *new
     }
 }

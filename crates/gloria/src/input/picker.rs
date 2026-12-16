@@ -228,7 +228,13 @@ impl Page {
 
     /// The border box of an element on the screen. The element can be in the document of a frame.
     fn rect_in_page(&mut self, node: NodeId) -> Option<Rect> {
-        let mut rect = self.box_of(node)?.rect;
+        let rect = self.box_of(node)?.rect;
+        self.on_screen(rect)
+    }
+
+    /// A rectangle of the viewport of the current frame on the screen.
+    pub(super) fn on_screen(&mut self, rect: Rect) -> Option<Rect> {
+        let mut rect = rect;
         let mut id = self.frame;
         while id != 0 {
             let (element, parent) = self.c.frames.iter().find(|f| f.id == id).map(|f| (f.element, f.parent))?;
