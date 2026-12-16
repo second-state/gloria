@@ -715,5 +715,5 @@ fn the_boxes_of_transforms_in_transforms_have_a_limit() {
     let groups = "<g>".repeat(400);
     let h = load(&format!("<style>g, rect {{ transform-box: fill-box; transform-origin: center; rotate: 1deg }}</style><svg id=a width=20 height=20>{groups}{}</svg>", "<rect width=9 height=9 />".repeat(200)), &[]);
     assert_eq!(px(drawing(&h, "a"), 19, 19)[3], 0);
-    assert!(start.elapsed() < std::time::Duration::from_secs(if cfg!(debug_assertions) { 40 } else { 5 }), "{:?}", start.elapsed());
+    assert!(std::env::var_os("GLORIA_GC_STRESS").is_some() || start.elapsed() < std::time::Duration::from_secs(if cfg!(debug_assertions) { 40 } else { 5 }), "{:?}", start.elapsed());
 }

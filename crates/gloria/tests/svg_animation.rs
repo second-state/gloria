@@ -180,7 +180,7 @@ fn survives(body: &str) {
     for ms in [16.0, 1000.0, 3_600_000.0, 16.0, 16.0] {
         wait(&mut h, ms);
     }
-    assert!(start.elapsed() < Duration::from_secs(if cfg!(debug_assertions) { 60 } else { 8 }), "{:?}", start.elapsed());
+    assert!(std::env::var_os("GLORIA_GC_STRESS").is_some() || start.elapsed() < Duration::from_secs(if cfg!(debug_assertions) { 60 } else { 8 }), "{:?}", start.elapsed());
 }
 
 #[test]
