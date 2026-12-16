@@ -168,6 +168,9 @@ pub struct FontMetrics { pub ascent: f32, pub descent: f32, pub line_gap: f32, p
 
 pub trait TextHost {
     fn font(&mut self, query: &FontQuery) -> FontId;
+    // The other font properties of CSS. The defaults are for a host that ignores them.
+    fn font_with(&mut self, query: &FontQuery, _settings: &FontSettings) -> FontId { self.font(query) }
+    fn font_abilities(&self) -> FontAbilities { FontAbilities::NONE }
     fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics;
     fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32;
     fn shape(&mut self, _font: FontId, _size: f32, _text: &str) -> Vec<Glyph> { Vec::new() }
@@ -177,6 +180,14 @@ pub trait TextHost {
     fn remove_font(&mut self, _font: WebFontId) {}
     // The text of a canvas. The default is for a host that gives no outlines.
     fn outline(&mut self, _font: FontId, _size: f32, _text: &str, _letter_spacing: f32, _word_spacing: f32) -> Option<Vec<OutlineCommand>> { None }
+}
+
+pub struct FontSettings {
+    pub width: f32,                        // font-stretch in percent
+    pub features: Vec<([u8; 4], u32)>,     // font-feature-settings, font-variant, font-kerning
+    pub variations: Vec<([u8; 4], f32)>,   // font-variation-settings
+    pub optical_size: bool,                // font-optical-sizing
+    pub synthesis: FontSynthesis,          // font-synthesis: weight, style, small_caps
 }
 
 pub enum OutlineCommand { MoveTo(f32, f32), LineTo(f32, f32), QuadTo(f32, f32, f32, f32), CurveTo(f32, f32, f32, f32, f32, f32), Close }
@@ -198,6 +209,19 @@ The contract:
 - The page calls `measure` many times in one layout. The page caches the results for one layout only: a host
   with slow shaping keeps its own cache.
 - The page does not call `shape` now. Do not implement it.
+
+The other font properties are optional too (`font_with`, `font_abilities`). The page calls `font_with` in place of `font`
+only for a style that uses such a property. A host that implements it does this:
+
+- `font_abilities` gives the parts of `FontSettings` that the host reads, joined with `with`: `WIDTH`, `FEATURES`,
+  `VARIATIONS`, `OPTICAL_SIZE`, `SYNTHESIS`. `CSS.supports` is true only for the properties of these parts.
+- The same query with the same settings must return the same id. `measure`, `outline`, and the drawing of text with this
+  id use the settings.
+- A later entry of a tag in `features` and `variations` replaces an earlier one.
+- If a font has no small capitals (`smcp`, `c2sc`), the host can make them from smaller capitals. `synthesis.small_caps` says if
+  the style permits it. `synthesis.weight` and `synthesis.style` say it for bold and oblique glyphs.
+- The host uses the ids below 2^31. The page uses the others, and the host does not see them.
+- A host that wraps a `TextHost` in another type must forward the two functions.
 
 Web fonts (`@font-face`) are optional. A host that does not implement the three functions shows each text in
 the fonts that it has, and the page asks for no font file. A host that implements them does this:
@@ -1297,6 +1321,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | Part | State |
 |---|---|
 | `TextHost` (`font`, `metrics`, `measure`) | Expected to stay. |
+| `TextHost::font_with`, `font_abilities`, `FontSettings`, `FontAbilities`, `FontSynthesis` | New. `FontSettings` can get fields. |
 | `TextHost::shape`, `Glyph` | Expected to change: not used now. A glyph run item can replace it. |
 | `TextHost::font_formats`, `add_font`, `remove_font`, `FontQuery::web_fonts` | New. `WebFontFace` can get fields when `@font-face` gets descriptors. |
 | `TextHost::outline`, `OutlineCommand` | New. It can get the web fonts of the page. |

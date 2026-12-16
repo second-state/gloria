@@ -40,7 +40,7 @@ pub(super) fn cell_mark(cx: &mut LayoutCx, b: &LayoutBox) -> Option<Mark> {
 
 /// The mark that a style asks for.
 pub(super) fn mark(cx: &mut LayoutCx, style: &Rc<ComputedStyle>) -> Option<Mark> {
-    let text = match &style.inherited.text_emphasis_style {
+    let text = match &style.inherited.text.emphasis_style {
         TextEmphasisStyle::None => return None,
         TextEmphasisStyle::Shape { open, shape } => {
             let c = match (TextEmphasisStyle::used_shape(*shape, style.writing_mode), *open) {
@@ -69,10 +69,10 @@ pub(super) fn mark(cx: &mut LayoutCx, style: &Rc<ComputedStyle>) -> Option<Mark>
     let physical = style.physical.as_ref().unwrap_or(style);
     let mut s = ComputedStyle::anonymous(physical, Display::Inline);
     s.font_size = physical.font_size / 2.0;
-    s.color = physical.inherited.text_emphasis_color.resolve(physical.color);
+    s.color = physical.inherited.text.emphasis_color.resolve(physical.color);
     s.inherited.color_wide = None;
     s.inherited.text_fill_color = crate::css::values::CssColor::Current;
-    s.inherited.text_emphasis_style = TextEmphasisStyle::None;
+    s.inherited.text.emphasis_style = TextEmphasisStyle::None;
     if !s.decorations.is_empty() {
         s.decorations = Rc::from([]);
     }

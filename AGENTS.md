@@ -542,6 +542,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   are in the group `inherited.text` (`style/text.rs`). A tab is a unit of its own (`linebreak::TAB`), and its width
   comes from its place in the line: a new loop that adds the widths of units calls `tab_width`. The place of a
   character in a text fragment has `TextFrag::justify` and `TextFrag::spread`.
+- The font properties of CSS Fonts 4 are done (`style/font.rs`, `docs/browser-design.md`, section 6, "Font properties"; tests:
+  `crates/gloria/tests/font_props.rs`, `crates/gloria-ref/pages/text.html`). They go to the host as `FontSettings`
+  (`TextHost::font_with`), and only if one is not initial. `TextHost::font_abilities` says what the host reads, and
+  `CSS.supports` follows it. Code that needs the font of a style calls `font::font_of`, never `TextHost::font`. The page applies
+  `font-size-adjust` itself (`PageText::adjusted`): a new display list item with a font must be in `PageText::finish`.
 - Subgrid is done for columns and rows (`crates/gloria/src/layout/grid.rs`; `docs/browser-design.md`, section 6,
   "Grid layout", has the rules and the limits). The grid that owns the tracks collects the contributions of the
   items of its subgrids (`column_spans`, `row_spans`), and it gives each subgrid its tracks before the layout

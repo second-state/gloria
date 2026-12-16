@@ -72,6 +72,8 @@ pub struct FontFaceRule {
     pub weight: (u16, u16),
     /// True for `font-style: italic` and `oblique`.
     pub italic: bool,
+    /// The range of `font-stretch` in percent.
+    pub width: (f32, f32),
     /// The ranges of `unicode-range`, each with its first and its last code point. The default is all code points.
     pub ranges: Vec<(u32, u32)>,
     pub display: FontDisplay,
@@ -88,6 +90,7 @@ impl FontFaceRule {
             sources: Vec::new(),
             weight: (400, 400),
             italic: false,
+            width: (100.0, 100.0),
             ranges: vec![(0, 0x10FFFF)],
             display: FontDisplay::Auto,
             media,
@@ -128,6 +131,14 @@ impl FontFaceRule {
                         "italic" | "oblique" => self.italic = true,
                         _ => {}
                     }
+                }
+            }
+            "font-stretch" => {
+                if let Some(first) = parse_stretch(&mut parser) {
+                    let second = parse_stretch(&mut parser).unwrap_or(first);
+                    self.width = (first.min(second), first.max(second));
+                } else if parser.try_parse(|i| i.expect_ident_matching("auto")).is_ok() {
+                    self.width = (100.0, 100.0);
                 }
             }
             "unicode-range" => {
@@ -184,6 +195,7 @@ impl FontFaceRule {
             sources: Vec::new(),
             weight: (400, 400),
             italic: false,
+            width: (100.0, 100.0),
             ranges: vec![(0, 0x10FFFF)],
             display: FontDisplay::Auto,
             media: Vec::new(),
@@ -221,6 +233,10 @@ impl FontFaceRule {
                 (low, high) if low == high => low.to_string(),
                 (low, high) => format!("{low} {high}"),
             },
+            "font-stretch" if self.width != (100.0, 100.0) => {
+                let one = |v: f32| format!("{}%", super::serialize::number(v));
+                if self.width.0 == self.width.1 { one(self.width.0) } else { format!("{} {}", one(self.width.0), one(self.width.1)) }
+            }
             "unicode-range" => {
                 let one = |(first, last): &(u32, u32)| if first == last { format!("U+{first:X}") } else { format!("U+{first:X}-{last:X}") };
                 self.ranges.iter().map(one).collect::<Vec<_>>().join(", ")
@@ -252,18 +268,10 @@ pub(crate) fn valid_descriptor(name: &str, value: &str) -> bool {
         }
         "unicode-range" => p.parse_comma_separated(|i| UnicodeRange::parse(i).map(|_| ()).map_err(cssparser::ParseError::<()>::from)).is_ok(),
         "font-feature-settings" => normal_or_list(&mut p, |i| {
-            opentype_tag(i)?;
-            let _: Result<(), cssparser::ParseError<()>> = i.try_parse(|i| match i.next()?.clone() {
-                Token::Number { int_value: Some(n), .. } if n >= 0 => Ok(()),
-                Token::Ident(word) if word.eq_ignore_ascii_case("on") || word.eq_ignore_ascii_case("off") => Ok(()),
-                _ => Err(i.new_custom_error(())),
-            });
-            Ok(())
+            feature_entry(i).map(|_| ())
         }),
         "font-variation-settings" => normal_or_list(&mut p, |i| {
-            opentype_tag(i)?;
-            i.expect_number()?;
-            Ok(())
+            variation_entry(i).map(|_| ())
         }),
         "font-display" => p.expect_ident_cloned().is_ok_and(|w| ["auto", "block", "swap", "fallback", "optional"].iter().any(|k| w.eq_ignore_ascii_case(k))),
         "ascent-override" | "descent-override" | "line-gap-override" => override_value(&mut p) && (p.is_exhausted() || override_value(&mut p)),
@@ -302,14 +310,31 @@ fn valid_style(p: &mut Parser) -> bool {
     }
 }
 
-/// `normal | <percentage [0,∞]>` and the keywords of `font-stretch`, for one value.
+/// The keywords of `font-stretch` with their widths in percent.
+pub(crate) const WIDTHS: [(&str, f32); 9] = [
+    ("normal", 100.0),
+    ("ultra-condensed", 50.0),
+    ("extra-condensed", 62.5),
+    ("condensed", 75.0),
+    ("semi-condensed", 87.5),
+    ("semi-expanded", 112.5),
+    ("expanded", 125.0),
+    ("extra-expanded", 150.0),
+    ("ultra-expanded", 200.0),
+];
+
+/// `normal | <percentage [0,∞]>` and the keywords of `font-stretch`, for one value: the width in percent.
+pub(crate) fn parse_stretch(p: &mut Parser) -> Option<f32> {
+    p.try_parse(|i| match i.next() {
+        Ok(Token::Ident(word)) => WIDTHS.iter().find(|(k, _)| word.eq_ignore_ascii_case(k)).map(|(_, v)| *v).ok_or(()),
+        Ok(Token::Percentage { unit_value, .. }) if *unit_value >= 0.0 => Ok(unit_value * 100.0),
+        _ => Err(()),
+    })
+    .ok()
+}
+
 fn stretch_value(p: &mut Parser) -> bool {
-    const WORDS: [&str; 9] = ["normal", "ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "semi-expanded", "expanded", "extra-expanded", "ultra-expanded"];
-    match p.next() {
-        Ok(Token::Ident(word)) => WORDS.iter().any(|k| word.eq_ignore_ascii_case(k)),
-        Ok(Token::Percentage { unit_value, .. }) => *unit_value >= 0.0,
-        _ => false,
-    }
+    parse_stretch(p).is_some()
 }
 
 /// `normal | <percentage [0,∞]>`: one value of `ascent-override`, `descent-override`, or `line-gap-override`.
@@ -322,13 +347,29 @@ fn override_value(p: &mut Parser) -> bool {
 }
 
 /// `<opentype-tag>`: a string of four characters from U+20 to U+7E.
-fn opentype_tag<'i>(p: &mut Parser<'i, '_>) -> Result<(), cssparser::ParseError<'i, ()>> {
+fn opentype_tag<'i>(p: &mut Parser<'i, '_>) -> Result<[u8; 4], cssparser::ParseError<'i, ()>> {
     let tag = p.expect_string()?.clone();
-    if tag.chars().count() == 4 && tag.chars().all(|c| (' '..='~').contains(&c)) {
-        Ok(())
-    } else {
-        Err(p.new_custom_error(()))
+    match <[u8; 4]>::try_from(tag.as_bytes()) {
+        Ok(tag) if tag.iter().all(|c| (b' '..=b'~').contains(c)) => Ok(tag),
+        _ => Err(p.new_custom_error(())),
     }
+}
+
+/// An entry of `font-feature-settings`: a tag, and an integer, `on`, or `off`.
+pub(crate) fn feature_entry<'i>(p: &mut Parser<'i, '_>) -> Result<([u8; 4], f32), cssparser::ParseError<'i, ()>> {
+    let tag = opentype_tag(p)?;
+    let value: Result<f32, cssparser::ParseError<()>> = p.try_parse(|i| match i.next()?.clone() {
+        Token::Number { int_value: Some(n), .. } if n >= 0 => Ok(n as f32),
+        Token::Ident(word) if word.eq_ignore_ascii_case("on") => Ok(1.0),
+        Token::Ident(word) if word.eq_ignore_ascii_case("off") => Ok(0.0),
+        _ => Err(i.new_custom_error(())),
+    });
+    Ok((tag, value.unwrap_or(1.0)))
+}
+
+/// An entry of `font-variation-settings`: a tag and a number.
+pub(crate) fn variation_entry<'i>(p: &mut Parser<'i, '_>) -> Result<([u8; 4], f32), cssparser::ParseError<'i, ()>> {
+    Ok((opentype_tag(p)?, p.expect_number()?))
 }
 
 /// `normal`, or a list with commas whose entries `entry` reads.

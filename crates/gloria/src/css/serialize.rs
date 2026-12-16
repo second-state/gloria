@@ -260,8 +260,13 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
     if let Some(text) = plain_text(value) {
         return text;
     }
+    if let (Syn::Tags(features), Sv::Tags(list)) = (syn, value) {
+        return tags_text(list, features);
+    }
     let text = normal(source, syntax_rules(syn));
     match syn {
+        // `ex-height` is the metric of a number without a name.
+        Syn::SizeAdjust => text.trim_start_matches("ex-height ").to_string(),
         // The color is first, and `inset` is last.
         Syn::Shadows | Syn::TextShadows => items(&text)
             .into_iter()
@@ -280,6 +285,15 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
         },
         _ => text,
     }
+}
+
+/// The text of OpenType tags with their values. The value 1 of a feature is not in the text.
+fn tags_text(list: &[([u8; 4], f32)], features: bool) -> String {
+    let one = |(tag, value): &([u8; 4], f32)| {
+        let tag = quoted(&String::from_utf8_lossy(tag));
+        if features && *value == 1.0 { tag } else { format!("{tag} {}", number(*value)) }
+    };
+    list.iter().map(one).collect::<Vec<_>>().join(", ")
 }
 
 /// The text of a value that has one form only, or `None`.
@@ -472,15 +486,30 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
             join(&[(v[0], "none"), (&slice, ""), (v[4], "stretch")], "none")
         }
         "font" => {
-            let (style, weight, size, line_height, family) = (v[0], v[1], v[2], v[3], v[4]);
+            let (style, weight, size, line_height, family, caps) = (v[0], v[1], v[2], v[3], v[4], v[6]);
             let weight = if weight == "400" { "normal" } else { weight };
-            let mut out: Vec<&str> = [style, weight].into_iter().filter(|v| *v != "normal").collect();
+            // The shorthand has only the keywords of `font-stretch`, and only `small-caps` of `font-variant`.
+            let percent = v[11].strip_suffix('%').and_then(|p| p.parse::<f32>().ok());
+            let width = percent.map_or(Some(v[11]), |p| super::font_face::WIDTHS.iter().find(|w| w.1 == p).map(|w| w.0))?;
+            let initial = |i: usize| v[i] == if matches!(i, 12 | 15) { "auto" } else if i == 16 { "none" } else { "normal" };
+            if !matches!(caps, "normal" | "small-caps") || ![5, 7, 8, 9, 10, 12, 13, 14, 15, 16].into_iter().all(initial) {
+                return None;
+            }
+            let mut out: Vec<&str> = [style, caps, weight, width].into_iter().filter(|v| *v != "normal").collect();
             out.push(size);
             if line_height != "normal" {
                 out.extend(["/", line_height]);
             }
             out.push(family);
             out.join(" ")
+        }
+        "font-variant" => match v {
+            ["none", rest @ ..] => return rest.iter().all(|w| *w == "normal").then(|| "none".to_string()),
+            _ => join(&v.iter().map(|w| (*w, "normal")).collect::<Vec<_>>(), "normal"),
+        },
+        "font-synthesis" => {
+            let on = ["weight", "style", "small-caps"].into_iter().zip(v).filter(|(_, v)| **v == "auto");
+            join(&on.map(|(word, _)| (word, "")).collect::<Vec<_>>(), "none")
         }
         "flex" => v.join(" "),
         "flex-flow" => join(&[(v[0], "row"), (v[1], "nowrap")], "row"),
@@ -1164,6 +1193,28 @@ impl Computed<'_> {
                 LineClamp(0) => "none".to_string(),
                 LineClamp(n) => n.to_string(),
             },
+            P::FontStretch => format!("{}%", number(s.inherited.font.stretch.0)),
+            P::FontVariantLigatures => s.inherited.font.ligatures.text(),
+            P::FontVariantCaps => s.inherited.font.caps.text(),
+            P::FontVariantAlternates => s.inherited.font.alternates.text(),
+            P::FontVariantNumeric => s.inherited.font.numeric.text(),
+            P::FontVariantEastAsian => s.inherited.font.east_asian.text(),
+            P::FontVariantPosition => s.inherited.font.position.text(),
+            P::FontKerning => kw(&s.inherited.font.kerning),
+            P::FontFeatureSettings | P::FontVariationSettings => {
+                let features = prop == P::FontFeatureSettings;
+                let tags = if features { &s.inherited.font.features } else { &s.inherited.font.variations };
+                tags.0.as_ref().map_or("normal".to_string(), |list| tags_text(list, features))
+            }
+            P::FontOpticalSizing => kw(&s.inherited.font.optical_sizing),
+            P::FontSizeAdjust => match s.inherited.font.size_adjust {
+                FontSizeAdjust::None => "none".to_string(),
+                FontSizeAdjust::FromFont => "from-font".to_string(),
+                FontSizeAdjust::ExHeight(v) => number(v),
+            },
+            P::FontSynthesisWeight => kw(&s.inherited.font.synthesis_weight),
+            P::FontSynthesisStyle => kw(&s.inherited.font.synthesis_style),
+            P::FontSynthesisSmallCaps => kw(&s.inherited.font.synthesis_small_caps),
             P::WebkitBoxOrient => kw(&s.webkit_box_orient),
             P::ColorScheme => s.inherited.color_scheme.text(),
             P::Fill => self.svg(prop, &s.inherited.fill),

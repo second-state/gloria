@@ -1,7 +1,8 @@
 //! The properties of text that few pages set: `TextStyle`, the group of the inherited ones, and the types of the
 //! text decorations.
 
-use super::{keywords, DecorLines, FromSv, Size};
+use super::{keywords, DecorLines, FromSv, Size, TextEmphasisStyle};
+use crate::css::color::CssColor;
 use crate::css::properties::Sv;
 use crate::css::values::{Ctx, LP};
 use crate::geom::Color;
@@ -18,6 +19,8 @@ pub struct TextStyle {
     /// `text-underline-offset`: `auto` or a length. A percentage is a part of the font size.
     pub underline_offset: Size,
     pub skip_ink: SkipInk,
+    pub emphasis_style: TextEmphasisStyle,
+    pub emphasis_color: CssColor,
 }
 
 impl TextStyle {
@@ -29,11 +32,17 @@ impl TextStyle {
             hyphenate_character: Hyphen(None),
             underline_offset: Size::Auto,
             skip_ink: SkipInk::Auto,
+            emphasis_style: TextEmphasisStyle::None,
+            emphasis_color: CssColor::Current,
         }
     }
 
     pub(super) fn list_bytes(&self) -> usize {
-        self.hyphenate_character.0.as_ref().map_or(0, |s| super::part(s, s.len()))
+        let emphasis = match &self.emphasis_style {
+            TextEmphasisStyle::Str(s) => super::part(s, s.len()),
+            _ => 0,
+        };
+        emphasis + self.hyphenate_character.0.as_ref().map_or(0, |s| super::part(s, s.len()))
     }
 
     /// True if the layout is the same with the two groups.
@@ -41,6 +50,7 @@ impl TextStyle {
         let mut s = self.clone();
         s.underline_offset = new.underline_offset;
         s.skip_ink = new.skip_ink;
+        s.emphasis_color = new.emphasis_color.clone();
         s == *new
     }
 }

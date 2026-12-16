@@ -724,7 +724,8 @@ Round 1 (this round):
 `min-height`, `max-width`, `max-height`, `margin-*`, `padding-*`, `border-*-width`, `border-*-style`, `border-*-color`,
 `border-*-radius`, `background-color`, `background-image` (`url()` and the six gradient functions), `background-position`, `background-size`,
 `background-repeat`, `background-origin`, `background-clip`, `background-attachment`, `border-image-source`, `border-image-slice`, `border-image-width`, `border-image-outset`, `border-image-repeat`, `color`, `opacity`, `visibility`, `overflow-x`, `overflow-y`, `z-index`, `font-family`, `font-size`,
-`font-weight`, `font-style`, `line-height`, `text-align`, `text-align-last`, `text-justify`, `text-decoration-line`, `text-decoration-style`,
+`font-weight`, `font-style`, `font-stretch` (also with the name `font-width`), the six `font-variant-*` properties, `font-kerning`, `font-feature-settings`,
+`font-variation-settings`, `font-optical-sizing`, `font-size-adjust`, the three `font-synthesis-*` properties, `line-height`, `text-align`, `text-align-last`, `text-justify`, `text-decoration-line`, `text-decoration-style`,
 `text-decoration-color`, `text-decoration-thickness`, `text-decoration-skip-ink`, `text-underline-offset`, `text-transform`, `tab-size`, `hyphenate-character`,
 `line-clamp`, `-webkit-line-clamp`, `-webkit-box-orient`,
 `white-space-collapse`, `text-wrap-mode`, `text-wrap-style`, `interpolate-size`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`,
@@ -780,7 +781,7 @@ hide the scroll bars of a box). The cascade computes the style of a
 pseudo-element only on an element that can use it, and only if a selector of an active rule has that pseudo-element.
 
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
-`border-style`, `border-color`, `border-radius`, `border-image`, `background`, `font`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
+`border-style`, `border-color`, `border-radius`, `border-image`, `background`, `font`, `font-variant`, `font-synthesis`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
 `outline`, `text-decoration`, `text-emphasis`, `inset`, `transition`, `animation`, `columns`, `column-rule`.
 `page-break-inside` and `-webkit-column-break-inside` are names of `break-inside`, and `-webkit-column-break-before`
 and `-webkit-column-break-after` are names of `break-before` and `break-after`.
@@ -862,6 +863,7 @@ a gradient in `list-style-image`, a list of `filter` or `backdrop-filter` with `
 `break-after`, and `break-inside` that are not for columns (`avoid` between boxes, and the values for pages and
 regions).
 `text-combine-upright: digits` does not parse.
+For the font properties, the answer depends on the host (section 6, "Font properties").
 A property that the engine does not know does not parse, so the answer is false (`ruby-merge`, and so on).
 When you map a new value to another value in the parser, add it to the list.
 
@@ -2149,6 +2151,30 @@ place of the attributes of the `img` (`srcset::dimension_source`).
 `image-rendering` is an inherited property. `pixelated` and `crisp-edges` give `Sampling::Nearest` in the `Image`
 item; `auto`, `smooth`, and `high-quality` give `Sampling::Smooth`. It applies to `img`, to background images, to
 list marker images, and to the images of `content`.
+
+### Font properties
+
+A `FontQuery` has the families, the weight, and the style. The other font properties are in the group
+`inherited.font` (`style/font.rs`). If one of them does not have its initial value, `font::font_of` gives the host a
+`FontSettings` (`TextHost::font_with`): the width, the OpenType features, the axes, the optical size, and the synthesis.
+A page that does not use them makes no settings, and a host that does not implement `font_with` ignores them.
+
+- `font-kerning` and the `font-variant-*` properties become features. `font-feature-settings` is last in the list, so
+  it has priority.
+- `TextHost::font_abilities` says which parts the host reads. `CSS.supports` is false for a property whose part the host
+  does not read (`properties::FONT_ABILITIES`). The abilities are those of the last page that the thread made.
+- `font-stretch` selects a face of the page (`@font-face` with `font-stretch`) before the style and the weight
+  (`font::rank`), so it has an effect also if the host does not read the width of its own fonts.
+- `font-size-adjust` is in the page: the x-height of `TextHost::metrics` gives a factor for the size. `PageText` gives
+  such text a font id of its own (from 2^31), and `PageText::finish` writes the font and the size of the host into
+  the display list. The computed `font-size` stays. `from-font` has no effect on the first font.
+- `font-synthesis` is not a longhand of `font`. The other properties are: `font` gives them their initial values.
+- The font of a 2D context of a canvas uses only the families, the weight, and the style.
+
+The reference backend reads the width, the features, and the synthesis. cosmic-text has no interface for the axes, and
+it makes no bold glyphs. The backend makes small capitals with 0.7 of the size for a font without `smcp` or `c2sc`.
+The tests are `crates/gloria/tests/font_props.rs`, `crates/gloria-ref/tests/render.rs`, and the page
+`crates/gloria-ref/pages/text.html`.
 
 ### Web fonts
 
@@ -5514,9 +5540,10 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - For vertical writing modes, the parts that are not done are in section 6, "Vertical writing". For bidirectional
   text, the parts of `direction: rtl` that are not done are in section 6, "Inline layout". The line breaker has no dictionary: no hyphenation of words, and no breaks in Thai, Lao, Khmer,
   and Myanmar text without spaces.
-- For web fonts: font collections in WOFF 2, `local()`, the parts of the CSS Font Loading API in section 6,
-  "Web fonts", the descriptors `font-stretch`, `font-feature-settings`, `ascent-override`, and `size-adjust`, and a font for the value of
-  a text control (section 6, "Web fonts"). `font-variant`, `font-stretch`, and font features.
+- For fonts: `font-variant-emoji`, `font-palette`, `font-language-override`, the functions of `font-variant-alternates`, and the
+  metrics of `font-size-adjust` other than `ex-height`. Font collections in WOFF 2, `local()`, the parts of the CSS Font Loading API in section 6,
+  "Web fonts", the descriptors `font-feature-settings`, `ascent-override`, and `size-adjust`, and a font for the value of
+  a text control (section 6, "Web fonts").
 - A generic `monospace` family does not make the default font size 13px.
 - Multi-column layout: the parts in the list at the end of section 6, "Multi-column layout" (a flex container, a
   grid, and a table do not break between columns; `orphans` and `widows`).

@@ -4689,6 +4689,8 @@ impl Page {
         let mut overlay = Vec::new();
         self.paint_overlay(&mut overlay);
         self.c.list.items.extend(overlay);
+        let core = &mut *self.c;
+        core.hosts.text.finish(&mut core.list.items);
         if top {
             // The list of the top frame has the items of all frames: a drawing that is not in it shows nowhere.
             let core = &mut *self.c;

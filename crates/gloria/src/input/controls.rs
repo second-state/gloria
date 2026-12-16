@@ -2,9 +2,9 @@
 //! Also the overlay of the page: the list of a drop-down `select` and the message of the form validation.
 
 use super::focus::is_details_summary;
-use super::text::font_of;
 use super::{labeled_control, text_control_kind, Popup};
 use crate::dom::{DomTree, NodeId};
+use crate::font::font_of;
 use crate::forms;
 use crate::geom::{Color, Edges, Point, Radii, Rect};
 use crate::host::{FontId, FontQuery};

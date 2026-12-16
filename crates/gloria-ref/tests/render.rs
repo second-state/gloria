@@ -1,7 +1,7 @@
 //! Tests of the rasterizer, the Text interface, and the file network. They make display lists by hand and read pixels.
 
 use gloria::geom::{Color, Edges, Point, Radii, Rect};
-use gloria::host::{FontId, FontQuery, Network, NetworkEvent, Request, RequestId, ResourceKind, TextHost};
+use gloria::host::{FontId, FontQuery, FontSettings, Network, NetworkEvent, Request, RequestId, ResourceKind, TextHost};
 use gloria::paint::{Backdrop, BlendMode, BorderStyle, DisplayItem, DisplayList, Filter, Gradient, GradientShape, Image, ImageId, Sampling};
 use gloria_ref::{CosmicText, FileNetwork, render, save_png};
 use tiny_skia::Pixmap;
@@ -40,6 +40,60 @@ fn rect(x: f32, y: f32, w: f32, h: f32, color: Color) -> DisplayItem {
 
 fn font(text: &mut CosmicText, family: &str) -> FontId {
     text.font(&FontQuery { families: &[family.to_string()], weight: 400, italic: false, web_fonts: &[] })
+}
+
+/// A font with settings, or `None` if the system does not have the family.
+fn font_with(text: &mut CosmicText, family: &str, italic: bool, change: impl FnOnce(&mut FontSettings)) -> Option<FontId> {
+    text.font_system().db().faces().find(|f| f.families.iter().any(|(n, _)| n == family))?;
+    let mut settings = FontSettings::default();
+    change(&mut settings);
+    Some(text.font_with(&FontQuery { families: &[family.to_string()], weight: 400, italic, web_fonts: &[] }, &settings))
+}
+
+#[test]
+fn the_features_of_a_font_change_the_text() {
+    let mut text = CosmicText::new();
+    let Some(plain) = font_with(&mut text, "Times New Roman", false, |_| {}) else { return };
+    let off = font_with(&mut text, "Times New Roman", false, |s| s.features = vec![(*b"kern", 0)]).expect("the font");
+    assert!(text.measure(off, 40.0, "AVAVAV") > text.measure(plain, 40.0, "AVAVAV") + 5.0);
+    // The same settings give the same font.
+    assert_eq!(font_with(&mut text, "Times New Roman", false, |_| {}), Some(plain));
+}
+
+#[test]
+fn a_family_has_fonts_of_more_than_one_width() {
+    let mut text = CosmicText::new();
+    let Some(wide) = font_with(&mut text, "Helvetica Neue", false, |_| {}) else { return };
+    let narrow = text.font_with(&FontQuery { families: &["Helvetica Neue".to_string()], weight: 700, italic: false, web_fonts: &[] }, &FontSettings { width: 75.0, ..FontSettings::default() });
+    assert!(text.measure(narrow, 40.0, "width") < text.measure(wide, 40.0, "width"));
+}
+
+#[test]
+fn the_host_makes_small_capitals_and_oblique_glyphs_only_if_the_style_permits_it() {
+    let mut text = CosmicText::new();
+    let small = |text: &mut CosmicText, features: &[&[u8; 4]], on: bool| {
+        font_with(text, "Monaco", false, |s| {
+            s.features = features.iter().map(|t| (**t, 1)).collect();
+            s.synthesis.small_caps = on;
+        })
+    };
+    let Some(caps) = small(&mut text, &[b"smcp"], true) else { return };
+    let plain = font_with(&mut text, "Monaco", false, |_| {}).expect("the font");
+    let width = text.measure(plain, 20.0, "A");
+    assert!((text.measure(caps, 20.0, "Abc") - width * 2.4).abs() < 0.1);
+    let all = small(&mut text, &[b"c2sc", b"smcp"], true).expect("the font");
+    assert!((text.measure(all, 20.0, "Abc") - width * 2.1).abs() < 0.1);
+    let none = small(&mut text, &[b"smcp"], false).expect("the font");
+    assert!((text.measure(none, 20.0, "Abc") - width * 3.0).abs() < 0.1);
+    // The glyphs are the ones of the capitals.
+    let capital = text.outline(plain, 14.0, "B", 0.0, 0.0);
+    assert_eq!(text.outline(caps, 20.0, "b", 0.0, 0.0), capital);
+    // Monaco has no italic face.
+    let upright = text.outline(plain, 20.0, "l", 0.0, 0.0);
+    let oblique = font_with(&mut text, "Monaco", true, |_| {}).expect("the font");
+    assert_ne!(text.outline(oblique, 20.0, "l", 0.0, 0.0), upright);
+    let refused = font_with(&mut text, "Monaco", true, |s| s.synthesis.style = false).expect("the font");
+    assert_eq!(text.outline(refused, 20.0, "l", 0.0, 0.0), upright);
 }
 
 /// The number of pixels in the rectangle that are not white.

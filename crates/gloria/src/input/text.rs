@@ -7,11 +7,12 @@
 use super::edit;
 use gloria_js::unicode;
 use crate::geom::{Color, Point, Radii, Rect};
-use crate::host::{FontId, FontQuery, TextHost};
+use crate::font::font_of;
+use crate::host::{FontId, TextHost};
 use crate::layout::linebreak::{plain_breaks, Tailor};
 use crate::linebreak::Break;
 use crate::paint::{BorderStyle, DisplayItem, Gradient, GradientShape};
-use crate::style::{ComputedStyle, Direction, FontStyle, OverflowWrap, TextAlign, UnicodeBidi, WordBreak};
+use crate::style::{ComputedStyle, Direction, OverflowWrap, TextAlign, UnicodeBidi, WordBreak};
 
 /// The character that a password field shows for each character of its value.
 const BULLET: char = '\u{2022}';
@@ -152,11 +153,6 @@ pub struct TextLayout {
     /// The range of the composition in the shown text.
     pub preedit: Option<(usize, usize)>,
     multiline: bool,
-}
-
-/// The font of a style.
-pub(crate) fn font_of(host: &mut dyn TextHost, style: &ComputedStyle) -> FontId {
-    host.font(&FontQuery { families: &style.font_family, weight: style.font_weight, italic: style.font_style == FontStyle::Italic, web_fonts: &[] })
 }
 
 impl TextLayout {

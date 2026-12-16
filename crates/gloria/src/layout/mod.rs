@@ -20,7 +20,7 @@ pub mod table;
 pub mod tree;
 
 use crate::geom::{Edges, Point, Rect, Size as GSize};
-use crate::host::{FontId, FontMetrics, FontQuery, TextHost};
+use crate::host::{FontId, FontMetrics, TextHost};
 use crate::style::*;
 use float::{FloatCtx, FloatRun};
 use fragment::{BoxContent, BoxFrag, FragKind, Fragment};
@@ -150,7 +150,7 @@ pub struct AbsPending<'a> {
 pub struct LayoutCx<'a> {
     pub text: &'a mut dyn TextHost,
     pub viewport: GSize,
-    fonts: HashMap<(usize, u16, bool), FontId>,
+    fonts: HashMap<(usize, u16, bool, usize), FontId>,
     metrics: HashMap<(FontId, u32), FontMetrics>,
     widths: HashMap<(FontId, u32), HashMap<String, f32>>,
     /// The bytes of `widths` that the layout pass counts (`meter`).
@@ -286,11 +286,11 @@ pub(super) fn parallel(b: &LayoutBox) -> bool {
 impl<'a> LayoutCx<'a> {
     pub fn font(&mut self, style: &ComputedStyle) -> FontId {
         let italic = style.font_style == FontStyle::Italic;
-        let key = (Rc::as_ptr(&style.font_family) as *const u8 as usize, style.font_weight, italic);
+        let key = (Rc::as_ptr(&style.font_family) as *const u8 as usize, style.font_weight, italic, style.inherited.font.address());
         if let Some(f) = self.fonts.get(&key) {
             return *f;
         }
-        let id = self.text.font(&FontQuery { families: &style.font_family, weight: style.font_weight, italic, web_fonts: &[] });
+        let id = crate::font::font_of(self.text, style);
         self.fonts.insert(key, id);
         id
     }

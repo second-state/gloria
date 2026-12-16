@@ -23,6 +23,58 @@ pub struct FontQuery<'a> {
     pub web_fonts: &'a [WebFontId],
 }
 
+/// The font properties of CSS that are not in `FontQuery` (`TextHost::font_with`). `default` has the initial values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontSettings {
+    /// The width of the glyphs in percent (`font-stretch`): 50 is ultra-condensed, and 100 is normal.
+    pub width: f32,
+    /// The OpenType features in order: the tag and the value. A later entry of a tag replaces an earlier one. The
+    /// list has the features of `font-kerning`, of `font-variant`, and of `font-feature-settings`.
+    pub features: Vec<([u8; 4], u32)>,
+    /// The axes of a variable font (`font-variation-settings`).
+    pub variations: Vec<([u8; 4], f32)>,
+    /// A variable font selects its optical size from the size of the text (`font-optical-sizing`).
+    pub optical_size: bool,
+    pub synthesis: FontSynthesis,
+}
+
+impl Default for FontSettings {
+    fn default() -> FontSettings {
+        let synthesis = FontSynthesis { weight: true, style: true, small_caps: true };
+        FontSettings { width: 100.0, features: Vec::new(), variations: Vec::new(), optical_size: true, synthesis }
+    }
+}
+
+/// What the host can make if a font does not have it (`font-synthesis`): bold glyphs, oblique glyphs, and small
+/// capitals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FontSynthesis {
+    pub weight: bool,
+    pub style: bool,
+    pub small_caps: bool,
+}
+
+/// The parts of `FontSettings` that a host reads (`TextHost::font_abilities`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct FontAbilities(pub u8);
+
+impl FontAbilities {
+    pub const NONE: FontAbilities = FontAbilities(0);
+    pub const WIDTH: FontAbilities = FontAbilities(1);
+    pub const FEATURES: FontAbilities = FontAbilities(2);
+    pub const VARIATIONS: FontAbilities = FontAbilities(4);
+    pub const OPTICAL_SIZE: FontAbilities = FontAbilities(8);
+    pub const SYNTHESIS: FontAbilities = FontAbilities(16);
+
+    pub fn contains(self, other: FontAbilities) -> bool {
+        other.0 != 0 && self.0 & other.0 == other.0
+    }
+
+    pub fn with(self, other: FontAbilities) -> FontAbilities {
+        FontAbilities(self.0 | other.0)
+    }
+}
+
 /// One font file of a page that the host has (`TextHost::add_font`). The host makes the id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WebFontId(pub u32);
@@ -115,6 +167,22 @@ pub trait TextHost {
     /// Selects a font. The same query must return the same id.
     /// The host does the fallback for characters that the first family does not have.
     fn font(&mut self, query: &FontQuery) -> FontId;
+    /// Selects a font with font properties that do not have their initial values. The same query with the same
+    /// settings must return the same id. The page calls it only if `font_abilities` is not empty. The default
+    /// ignores the settings.
+    fn font_with(&mut self, query: &FontQuery, _settings: &FontSettings) -> FontId {
+        self.font(query)
+    }
+    /// The parts of the settings that `font_with` reads. `CSS.supports` is false for a font property whose part is
+    /// not in the set. The default is the empty set.
+    fn font_abilities(&self) -> FontAbilities {
+        FontAbilities::NONE
+    }
+    /// The page implements this for `font-size-adjust`. A host does not.
+    #[doc(hidden)]
+    fn adjusted(&mut self, font: FontId, _ex_height: f32) -> FontId {
+        font
+    }
     /// The metrics of the first font of the selection at this size.
     fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics;
     /// The advance width of the text on one line. The text has no line breaks.

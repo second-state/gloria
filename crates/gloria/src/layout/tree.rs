@@ -337,8 +337,8 @@ fn modes(root: &mut LayoutBox, principal: Mode) {
             cell.text_indent = TextIndent::ZERO;
             cell.writing_mode = WritingMode::HorizontalTb;
             // The cell gets one mark from the line (`layout::inline::emphasis`).
-            if cell.inherited.text_emphasis_style != TextEmphasisStyle::None {
-                cell.inherited.text_emphasis_style = TextEmphasisStyle::None;
+            if cell.inherited.text.emphasis_style != TextEmphasisStyle::None {
+                cell.inherited.text.emphasis_style = TextEmphasisStyle::None;
             }
             let cell = Rc::new(cell);
             super::meter::add(3 * super::meter::STYLE + cell.group_bytes());

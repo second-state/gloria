@@ -8,8 +8,10 @@ pub use crate::paint::BorderStyle;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+mod font;
 mod text;
 
+pub use font::*;
 pub use text::*;
 
 /// Changes a specified value to the computed value of one property type.
@@ -1452,6 +1454,11 @@ impl<T> Shared<T> {
         Shared(Rc::new(value))
     }
 
+    /// The address of the group: a key for a table of one pass. Two styles with one address have the same values.
+    pub(crate) fn address(&self) -> usize {
+        Rc::as_ptr(&self.0) as *const u8 as usize
+    }
+
     /// The part of the group that one owner counts (`ComputedStyle::list_bytes`). `lists` gives the bytes that
     /// the group owns outside of the structure.
     fn bytes(&self, initial: &Shared<T>, lists: impl FnOnce(&T) -> usize) -> usize {
@@ -1636,8 +1643,6 @@ pub struct InheritedStyle {
     /// The value of `color` with its color space, if the value is not an sRGB color of the old forms
     /// (`color: oklch(...)`). `color` is this color in sRGB. Only the serialization reads this field.
     pub color_wide: Option<crate::css::color::AbsColor>,
-    pub text_emphasis_style: TextEmphasisStyle,
-    pub text_emphasis_color: CssColor,
     /// `-webkit-text-fill-color`: the color of the glyphs.
     pub text_fill_color: CssColor,
     /// `accent-color`. `auto` is `None`.
@@ -1647,6 +1652,7 @@ pub struct InheritedStyle {
     /// the color schemes of the document, and from the preference of the user (`ColorSchemes::is_dark`).
     pub dark: bool,
     pub text: Shared<TextStyle>,
+    pub font: Shared<FontProps>,
     // The presentation properties of SVG elements (`crate::svg::inline`).
     pub fill: SvgValue,
     pub stroke: SvgValue,
@@ -1845,13 +1851,10 @@ thread_local! {
 impl InheritedStyle {
     fn list_bytes(&self) -> usize {
         let svg = |v: &SvgValue| v.0.as_ref().map_or(0, |s| part(s, s.len()));
-        let emphasis = match &self.text_emphasis_style {
-            TextEmphasisStyle::Str(s) => part(s, s.len()),
-            _ => 0,
-        };
         // The group with the initial values counts nothing (`group_bytes`).
         let text = INITIAL.with(|initial| self.text.bytes(&initial.inherited.text, TextStyle::list_bytes));
-        emphasis + svg(&self.fill) + svg(&self.stroke) + svg(&self.stroke_dasharray) + text
+        let font = INITIAL.with(|initial| self.font.bytes(&initial.inherited.font, FontProps::list_bytes));
+        svg(&self.fill) + svg(&self.stroke) + svg(&self.stroke_dasharray) + text + font
     }
 }
 
@@ -2081,13 +2084,12 @@ impl ComputedStyle {
         };
         let inherited = InheritedStyle {
             color_wide: None,
-            text_emphasis_style: TextEmphasisStyle::None,
-            text_emphasis_color: CssColor::Current,
             text_fill_color: CssColor::Current,
             accent_color: None,
             color_scheme: ColorSchemes::default(),
             dark: false,
             text: Shared::new(TextStyle::new_initial()),
+            font: Shared::new(FontProps::new_initial()),
             fill: SvgValue::default(),
             stroke: SvgValue::default(),
             fill_opacity: SvgValue::default(),
@@ -2268,7 +2270,7 @@ impl ComputedStyle {
             return false;
         }
         // The layout makes the style of the emphasis marks from the style of the text (`layout::ruby::Mark`).
-        if self.inherited.text_emphasis_style != TextEmphasisStyle::None && self != new {
+        if self.inherited.text.emphasis_style != TextEmphasisStyle::None && self != new {
             return false;
         }
         let mut s = self.clone();
@@ -2281,8 +2283,8 @@ impl ComputedStyle {
             text_decoration_line text_decoration_color decorations text_underline_position
             appearance text_shadow interpolate_size image_rendering
         );
-        // The layout reads one property of this group, and the group `text`. The others are properties of paint.
-        if s.inherited.text_emphasis_style != new.inherited.text_emphasis_style {
+        // The layout reads the groups `font` and `text`. The other properties of this group are properties of paint.
+        if s.inherited.font != new.inherited.font {
             return false;
         }
         if s.inherited.text != new.inherited.text && !s.inherited.text.same_layout(&new.inherited.text) {

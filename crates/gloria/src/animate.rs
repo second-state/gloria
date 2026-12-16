@@ -182,6 +182,15 @@ trait Animate: Sized {
     fn from_value(v: &Value) -> Option<Self>;
 }
 
+impl Animate for FontStretch {
+    fn value(&self, _style: &ComputedStyle) -> Value {
+        Value::Num(self.0)
+    }
+    fn from_value(v: &Value) -> Option<Self> {
+        if let Value::Num(n) = v { Some(FontStretch(n.max(0.0))) } else { None }
+    }
+}
+
 impl Animate for DecorThickness {
     fn value(&self, _style: &ComputedStyle) -> Value {
         Value::Size(match self {
@@ -343,7 +352,7 @@ animatable! {
     OutlineWidth => outline_width,
     OutlineOffset => outline_offset,
     TextDecorationColor => text_decoration_color,
-    TextEmphasisColor => inherited.text_emphasis_color,
+    TextEmphasisColor => inherited.text.emphasis_color,
     TextFillColor => inherited.text_fill_color,
     FlexGrow => flex_grow,
     FlexShrink => flex_shrink,
@@ -369,6 +378,7 @@ animatable! {
     LineHeight => line_height,
     LetterSpacing => letter_spacing,
     WordSpacing => word_spacing,
+    FontStretch => inherited.font.stretch,
     TextIndent => text_indent.length,
     TextDecorationThickness => text_decoration_thickness,
     TextUnderlineOffset => inherited.text.underline_offset,

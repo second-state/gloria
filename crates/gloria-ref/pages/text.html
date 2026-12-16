@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Text properties</title>
+<style>
+  body { margin: 12px; font: 16px/24px Helvetica, Arial, sans-serif; width: 560px }
+  div { margin: 0 0 8px }
+  .row { display: flex; gap: 16px }
+  .card { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; width: 260px; background: #eef }
+  .big { font-size: 24px; line-height: 34px }
+</style>
+<div class="big" style="text-decoration: underline 3px #c33; text-underline-offset: 4px">Typography, jumpy gloves</div>
+<div>
+  <span style="text-decoration: underline wavy #c00">mispelled gyp</span>
+  <span style="text-decoration: underline dotted">dotted</span>
+  <span style="text-decoration: underline dashed 2px">dashed</span>
+  <span style="text-decoration: underline double">double</span>
+  <span style="text-decoration: line-through">through</span>
+  <span style="text-decoration: overline">over</span>
+</div>
+<div class="row">
+  <div class="card">The quick brown fox jumps over the lazy dog and then runs away from the bear that woke up late.</div>
+  <div class="card">中文网页经常使用两行截断的标题，后面的文字用省略号代替，这样卡片的高度就是固定的。</div>
+</div>
+<pre style="tab-size: 4; font: 14px/20px Menlo, monospace; margin: 0 0 8px">fn main() {
+	let a	= 1;
+	return;	// tab
+}</pre>
+<div style="text-align: justify; text-align-last: justify; width: 300px; background: #efe">The last line is justified</div>
+<div style="text-align: justify; width: 293px; background: #efe">中文的两端对齐需要在文字之间增加空间，所以每一行的右边是整齐的。</div>
+<div style="text-indent: 2em hanging; width: 260px; background: #fee">A hanging indent moves every line except the first one.</div>
+<div class="big" style="font-variant: small-caps">Small Caps 123</div>
+<div class="big" style="font-variant-caps: all-small-caps">All Small Caps 123</div>
+<div class="big" style="font-family: Times New Roman, serif">AVAVA <span style="font-kerning: none">AVAVA</span></div>
+<div class="big" style="font-family: Helvetica Neue, sans-serif; font-weight: 700">Width <span style="font-stretch: condensed">Width condensed</span></div>
+<div class="big" style="font-family: Georgia, serif">0123456789 <span style="font-variant-numeric: lining-nums">0123456789</span></div>
+<div class="big" style="font-family: Verdana, sans-serif">Size <span style="font-family: Times New Roman, serif">Size</span> <span style="font-family: Times New Roman, serif; font-size-adjust: 0.545">Size</span></div>

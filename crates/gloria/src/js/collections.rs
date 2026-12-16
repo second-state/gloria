@@ -814,7 +814,7 @@ fn transform_text(list: &[crate::style::TransformOp<crate::css::values::LP>], bo
 /// The computed value of `text-emphasis-style` as text. `filled` is the default, so it is not in the text.
 fn emphasis_text(s: &ComputedStyle) -> String {
     use crate::style::TextEmphasisStyle as T;
-    match &s.inherited.text_emphasis_style {
+    match &s.inherited.text.emphasis_style {
         T::None => "none".to_string(),
         T::Shape { open, shape } => {
             let shape = kebab(&format!("{:?}", T::used_shape(*shape, s.writing_mode)));
@@ -1001,7 +1001,7 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "ruby-align" => return kw(&s.ruby_align),
         "text-emphasis-style" => emphasis_text(s),
         "-webkit-text-fill-color" => color(&s.inherited.text_fill_color, s),
-        "text-emphasis-color" => color(&s.inherited.text_emphasis_color, s),
+        "text-emphasis-color" => color(&s.inherited.text.emphasis_color, s),
         "accent-color" => s.inherited.accent_color.as_ref().map_or("auto".to_string(), |c| color(c, s)),
         "text-emphasis-position" => {
             use crate::style::TextEmphasisPosition as T;
