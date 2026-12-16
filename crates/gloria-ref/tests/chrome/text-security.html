@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<!-- `-webkit-text-security`: each character has a mark, also a space that collapses, and no API of the layout gives the text. -->
+<link rel=stylesheet href=base.css><script src=lib.js></script>
+<style>.s { -webkit-text-security: disc; display: inline-block } .fl::first-line { text-transform: uppercase } .fl::first-letter { color: red }</style>
+<div id=a class=s>AB B</div><div id=b class=s>A
+   A</div><div id=c class=s style="white-space:pre">A	A
+B</div><div id=d class=s style="text-transform: uppercase">ab</div><div id=e class="s fl">abc def</div><div id=f class=s>A&shy;B&nbsp;A</div><div id=g class=s><br>A<b id=g1>B</b></div>
+<script>test(() => {
+ const one = round(el('#d').getBoundingClientRect().width / 2);
+ for (const e of document.querySelectorAll('[id]')) {
+  const t = e.firstChild, r = new Range(), w = [];
+  if (t && t.nodeType === 3) for (let i = 0; i < t.length; i++) { r.setStart(t, i); r.setEnd(t, i + 1); w.push(Math.round(r.getBoundingClientRect().width / one * 10) / 10); }
+  out(e.id, JSON.stringify(e.innerText), Math.round(e.getBoundingClientRect().width / one * 10) / 10, w.join());
+ }
+})</script>

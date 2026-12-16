@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<!-- The old flexible box (`display: -webkit-box`): the properties of the new one have no effect on its items. -->
+<link rel=stylesheet href=base.css><script src=lib.js></script>
+<style>.f { display: -webkit-box; width: 100px; height: 40px; position: relative } .v { -webkit-box-orient: vertical } .k > * { width: 20px } .g { -webkit-box-flex: 1 }</style>
+<div id=root></div>
+<script>test(() => {
+ const go = (cls, st, kids) => { el('#root').innerHTML = `<div class="${cls}" style="${st}">${kids}</div>`; const b = el('#root').firstChild; const o = b.getBoundingClientRect(); out(cls, st, kids.replace(/<[^>]*style="([^"]*)"[^>]*>/g, '[$1]').slice(0, 90), '=', [...b.children].map((c) => { const r = c.getBoundingClientRect(); return [r.x - o.x, r.y - o.y, r.width, r.height].map(round).join(',') }).join(' ')); };
+ for (const cls of ['f', 'f v']) { for (const s of ['align-self: center', 'flex-basis: 50px', 'flex-basis: 0', 'flex: 1', 'flex-grow: 1', 'flex-shrink: 1; width: 300px', 'min-width: 0; -webkit-box-flex: 1', '-webkit-box-flex: 1; width: 300px;height: 300px', '-webkit-box-flex: -1; width: 300px', 'order: 2', 'margin: auto', 'justify-self: end', 'width: 0', 'height: 0','-webkit-box-flex:0.5']) go(cls, '', `<div style="${s}">AA AA</div><div>B</div>`);
+ for (const s of ['flex-wrap: wrap', 'flex-wrap: wrap-reverse', 'align-content: center; flex-wrap: wrap', 'flex-flow: column wrap', '-webkit-box-align: end', 'width: auto', 'width: auto; height: auto', 'float: left; width: auto; height: auto', 'place-items: center', '-webkit-box-lines: multiple']) go(cls, s, '<div style="width: 70px; height: 30px">AA AA</div><div style="width: 70px; height: 30px">B</div>'); }
+ const K = '<div>A</div><div class=g>B</div><div style="-webkit-box-flex: 2; -webkit-box-ordinal-group: 0">AA</div>', L = '<div>A</div><div style="width:150px">B B B</div><div style="position:absolute">A</div><div style="order: -1; flex: 1; align-self: center">A</div>';
+ for (const st of ['', '-webkit-box-pack: center', '-webkit-box-pack: justify', '-webkit-box-pack: end; -webkit-box-align: end', '-webkit-box-align: center', '-webkit-box-align: baseline', '-webkit-box-direction: reverse', '-webkit-box-direction: reverse; -webkit-box-pack: end', 'align-items: center; justify-content: center; flex-direction: column; flex-wrap: wrap', 'direction: rtl', 'gap: 5px', '-webkit-line-clamp: 1'])
+  for (const cls of ['f', 'f v']) for (const k of [K, L]) go(cls + ' k', st, k);
+})</script>

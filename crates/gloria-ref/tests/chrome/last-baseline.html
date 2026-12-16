@@ -1,0 +1,8 @@
+<!DOCTYPE html>
+<!-- `baseline` and `last baseline` of the items of a flex container and of a grid. -->
+<link rel=stylesheet href=base.css><script src=lib.js></script>
+<div id=root></div><script>test(() => {
+for (const st of ['display:flex;height:50px', 'display:grid;height:50px', 'display:flex;height:50px;flex-wrap:wrap-reverse'])
+ for (const kid of ['font-size:20px', 'font-size:20px;line-height:20px','font-size:10px','padding:3px', 'height: 30px', 'font-size:10px;line-height:6px']) for (const a of ['last baseline','baseline']) { el('#root').innerHTML = `<div style="${st};align-items:${a}"><div style="${kid}">B<br>B</div><div>A</div></div>`; const b = el('#root').firstChild; const y = b.getBoundingClientRect().y; out(st, kid, a, [...b.children].map((c) => round(c.getBoundingClientRect().y - y)).join()); 
+ el('#root').innerHTML = `<div style="${st};align-items:${a}"><div style="${kid}">B<br>B</div></div>`; out('  one', round(el('#root').firstChild.firstChild.getBoundingClientRect().y - y)); }
+})</script>

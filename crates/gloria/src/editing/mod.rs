@@ -313,7 +313,10 @@ pub(crate) fn text_of(dom: &Dom, start: Pos, end: Pos) -> String {
             }
             let part = &text[from..to];
             let keep = dom.style(parent).is_some_and(|s| s.keeps_spaces());
+            // The marks of `-webkit-text-security` are the text that the user sees. White space between blocks has none.
+            let mark = mark_of(dom, parent).filter(|_| keep || !text.trim_ascii().is_empty() || (breaks == 0 && !out.is_empty()));
             for c in part.chars() {
+                let c = mark.unwrap_or(c);
                 let space = matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C');
                 if space && !keep {
                     // A collapsible space goes away at the start of a line and after a space.
@@ -363,6 +366,11 @@ pub(crate) fn text_of(dom: &Dom, start: Pos, end: Pos) -> String {
     out
 }
 
+/// The character that hides each character of the text of an element (`-webkit-text-security`).
+fn mark_of(dom: &Dom, n: NodeId) -> Option<char> {
+    dom.style(n)?.inherited.text.security.mark()
+}
+
 /// The HTML of a range for the clipboard: the nodes of the range, with the tags of the elements around a part
 /// of the range below the common ancestor of the range. It has no `script` element.
 pub(crate) fn html_of(dom: &Dom, start: Pos, end: Pos) -> String {
@@ -371,7 +379,10 @@ pub(crate) fn html_of(dom: &Dom, start: Pos, end: Pos) -> String {
         match dom.kind(n) {
             NodeKind::Text => {
                 if let Some(text) = dom.text(n) {
-                    crate::html::escape_text(&text[from..to], &mut out);
+                    match dom.flat_parent_element(n).and_then(|p| mark_of(dom, p)) {
+                        Some(mark) => out.extend(std::iter::repeat_n(mark, text[from..to].chars().count())),
+                        None => crate::html::escape_text(&text[from..to], &mut out),
+                    }
                 }
                 false
             }
@@ -385,7 +396,7 @@ pub(crate) fn html_of(dom: &Dom, start: Pos, end: Pos) -> String {
                     Step::Enter => {
                         // An element that the range has in full is one piece, if it has no script.
                         let whole = after(dom, n).is_some_and(|a| compare(dom, a, end) != Ordering::Greater);
-                        if whole && !dom.descendants(n).into_iter().any(|d| dom.is_html(d, "script")) {
+                        if whole && mark_of(dom, n).is_none() && !dom.descendants(n).into_iter().any(|d| dom.is_html(d, "script") || mark_of(dom, d).is_some()) {
                             crate::html::serialize_node(dom, n, &mut out);
                             return false;
                         }

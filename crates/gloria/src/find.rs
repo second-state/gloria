@@ -508,6 +508,8 @@ impl FrameFind {
         let keeps = value || style.keeps_spaces();
         let breaks = value || !matches!(style.white_space_collapse, WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::PreserveSpaces);
         let case = if query.folder.match_case && !value { style.text_transform.case } else { TextCase::None };
+        // A search must not tell what is behind the marks of `-webkit-text-security`.
+        let mark = style.inherited.text.security.mark();
         // The letter before this one is in the same word (`text-transform: capitalize`).
         let mut inside = false;
         let mut folded = String::new();
@@ -523,6 +525,11 @@ impl FrameFind {
                 return;
             }
             *work = work.saturating_sub(c.len_utf8());
+            if let Some(mark) = mark {
+                self.buffer.push(node, i, c.len_utf8(), mark.encode_utf8(&mut [0; 4]));
+                self.buffer.space = false;
+                continue;
+            }
             if c == '\n' && breaks {
                 // The lines are in one step: the value of a control is a copy for each step.
                 inside = false;
