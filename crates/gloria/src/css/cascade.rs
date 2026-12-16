@@ -895,6 +895,9 @@ impl RuleSet {
         cx.set_root(dom.style(root));
         (cx.ctx.cqw, cx.ctx.cqh) = (cx.ctx.vw, cx.ctx.vh);
         for node in todo.into_iter().take(room) {
+            if crate::layout::meter::over() {
+                break;
+            }
             if out.contains_key(&node) {
                 continue;
             }
@@ -1287,6 +1290,10 @@ impl ScopeRoots {
         let same_end = scope.end.as_ref().is_some_and(|end| !reads_root(end));
         while let Some(n) = todo.pop() {
             depth += 1;
+            // The selectors of the rule match against each root.
+            if !select::use_steps(32 + 32 * roots_of(&roots).count() as u64) {
+                return (None, 0);
+            }
             // `@scope` around the rule: a root must be in its scope, and the start can name its root.
             let outer = scope.outer.as_ref().map(|outer| self.find(matcher, dom, outer, owner, n, host).0);
             let mut hit = |list: &SelectorList<Impl>, root: Option<NodeId>| {
@@ -1377,6 +1384,7 @@ impl<'a> Cx<'a> {
         let mut style = self.compute(&decls, &parent, false);
         self.recycle(decls);
         style.note_parent(&parent);
+        crate::layout::meter::add(crate::layout::meter::STYLE + style.list_bytes());
         known.insert(node, Rc::new(style));
         true
     }
@@ -1939,6 +1947,9 @@ impl<'a> Cx<'a> {
         matched: &mut Matched<'a>,
     ) {
         for &i in list {
+            if !select::use_steps(1) {
+                break;
+            }
             let rule = &set.rules[i as usize];
             if rule.pseudo != pseudo || (!author && rule.origin == Origin::Author) || (rule.starting && !self.starting) {
                 continue;
@@ -1957,6 +1968,7 @@ impl<'a> Cx<'a> {
             if rule.container.as_deref().is_some_and(|c| !self.container_matches(c)) {
                 continue;
             }
+            select::use_steps(8 + 16 * rule.declarations.len() as u64);
             for d in rule.declarations.iter() {
                 let key = match (rule.origin, d.important) {
                     (Origin::UserAgent, false) => (UA, 0, 0, rule.layer, rule.specificity, 0, rule.order),
@@ -2152,7 +2164,11 @@ impl<'a> Cx<'a> {
         // No pass changes the tree, so the list stays correct while the pass computes one element.
         let mut candidates = std::mem::take(&mut self.candidates);
         if candidates.node != Some(node) {
-            rules.candidates(dom, node, &mut candidates.list);
+            // An SVG file has a limit for the work of its styles: no rule of a sheet matches after it.
+            candidates.list.clear();
+            if select::use_steps(1) {
+                rules.candidates(dom, node, &mut candidates.list);
+            }
             candidates.node = Some(node);
             candidates.pseudos = candidates.list.iter().filter_map(|&i| rules.rules[i as usize].pseudo).fold(0, |bits, p| bits | 1 << p as u32);
         }
@@ -2944,7 +2960,7 @@ fn fix_display(style: &mut ComputedStyle, is_root: bool, parent_display: Option<
 /// The presentation attributes of an SVG element as declarations (SVG 2, section 6.6), and the `width` and the
 /// `height` of an `svg` element.
 fn svg_hints(el: &crate::dom::ElementData) -> Vec<Declaration> {
-    use crate::svg::style::{parse_len, Len, PRESENTATION};
+    use crate::svg::style::{parse_len, parse_transform, Len, PRESENTATION};
     let mut out = Vec::new();
     for a in el.attrs.iter().filter(|a| a.name.ns.is_empty()) {
         let (name, value) = (&*a.name.local, a.value.as_str());
@@ -2960,6 +2976,12 @@ fn svg_hints(el: &crate::dom::ElementData) -> Vec<Declaration> {
         } else if matches!(name, "font-size" | "letter-spacing" | "word-spacing") && value.trim_ascii().parse::<f32>().is_ok_and(f32::is_finite) {
             // A length of an attribute needs no unit.
             out.extend(parse_declaration(name, &format!("{}px", value.trim_ascii()), false).unwrap_or_default());
+        } else if name == "transform" {
+            // The attribute has a syntax of its own. `svg::inline::spec_of` finds out if the value comes from it.
+            let t = parse_transform(value);
+            if t != crate::svg::Tf::IDENTITY {
+                out.extend(parse_declaration(name, &format!("matrix({}, {}, {}, {}, {}, {})", t.a, t.b, t.c, t.d, t.e, t.f), false).unwrap_or_default());
+            }
         } else if PRESENTATION.contains(&name) {
             out.extend(parse_declaration(name, value, false).unwrap_or_default());
         }

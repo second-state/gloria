@@ -396,7 +396,7 @@ impl FromSv for TransitionProperty {
 
 /// The value of `color-scheme` (CSS Color Adjustment 1, section 2.2), and the value of `<meta name=color-scheme>`.
 /// The default value is `normal`. The engine knows `light` and `dark`; it keeps no other name.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ColorSchemes(u8);
 
 impl ColorSchemes {
@@ -453,6 +453,13 @@ impl ColorSchemes {
             (_, dark) => dark,
         }
     }
+
+    /// True if `prefers-color-scheme` is `dark` in an SVG file that an element with this value shows as an image. The
+    /// file gets the used color scheme of the element. Without a list of the element and of the page, it gets the
+    /// scheme that the user prefers (as in Chrome).
+    pub fn image_is_dark(self, page: ColorSchemes, prefers: bool) -> bool {
+        if self.0 == 0 && page.0 == 0 { prefers } else { self.is_dark(page, prefers) }
+    }
 }
 
 impl FromSv for ColorSchemes {
@@ -469,9 +476,27 @@ impl FromSv for ColorSchemes {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct SvgValue(pub Option<Rc<str>>);
 
+/// The text of a length for the parser of SVG. `None`: the length has a function of a percentage.
+fn svg_length(sv: &Sv, ctx: &Ctx) -> Option<String> {
+    let Sv::Len(len) = sv else { return None };
+    let len = len.to_lp(ctx);
+    let percent = len.percent * 100.0;
+    Some(match (len.is_linear(), len.has_percent(), len.px) {
+        (false, ..) => return None,
+        (_, false, px) => format!("{px}px"),
+        (_, true, 0.0) => format!("{percent}%"),
+        (_, true, px) => format!("calc({percent}% {} {}px)", if px < 0.0 { '-' } else { '+' }, px.abs()),
+    })
+}
+
 impl FromSv for SvgValue {
     fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<SvgValue> {
+        let value = |text: String| Some(SvgValue(Some(text.into())));
         match sv {
+            Sv::Len(_) => svg_length(sv, ctx).and_then(value),
+            Sv::Num(n) => value(n.to_string()),
+            Sv::List(list) if !crate::css::select::use_steps(256 * list.len() as u64) => None,
+            Sv::List(list) => list.iter().map(|item| svg_length(item, ctx)).collect::<Option<Vec<_>>>().and_then(|l| value(l.join(", "))),
             Sv::Str(s) => Some(SvgValue(Some(match crate::css::color::scheme_text(s, ctx.dark) {
                 Some(color) => color.into(),
                 None => Rc::from(s.as_str()),

@@ -97,8 +97,6 @@ legend[align=right i] { justify-self: right; }
 iframe { border: 2px inset; }
 img, video, canvas, iframe, embed, object, svg { display: inline-block; }
 video { object-fit: contain; }
-svg:not(:root), symbol, marker, pattern { overflow: hidden; }
-g, path, rect, circle, ellipse, line, polyline, polygon, text, tspan, use, image, switch, clipPath, foreignObject { transform-origin: 0 0; }
 
 table { display: table; box-sizing: border-box; border-spacing: 2px; border-collapse: separate; text-indent: initial;
   border-color: gray; }
@@ -174,6 +172,15 @@ option { white-space: nowrap; padding: 0 2px; }
 optgroup { font-weight: bold; }
 "#;
 
+/// The rules for the elements of SVG, in a page and in an SVG file (`svg_sheet`). Only an `svg` element without an
+/// element of SVG around it has the middle of its box as the origin of its transforms.
+const SVG_CSS: &str = "
+svg:not(:root), symbol, marker, pattern { overflow: hidden; }
+g, path, rect, circle, ellipse, line, polyline, polygon, text, tspan, use, image, switch, clipPath, foreignObject, svg a,
+svg svg { transform-origin: 0 0; }
+foreignObject svg { transform-origin: 50% 50%; }
+";
+
 /// The rules of the user agent that apply only to a document in quirks mode.
 pub const QUIRKS_CSS: &str = "
 table { white-space: normal; line-height: normal; font-weight: normal; font-size: medium; font-style: normal;
@@ -181,11 +188,18 @@ table { white-space: normal; line-height: normal; font-weight: normal; font-size
 ";
 
 thread_local! {
-    static SHEET: Rc<Stylesheet> = Rc::new(parse_stylesheet(UA_CSS, false));
+    static SHEET: Rc<Stylesheet> = Rc::new(parse_stylesheet(&[UA_CSS, SVG_CSS].concat(), false));
+    static SVG_SHEET: Rc<Stylesheet> = Rc::new(parse_stylesheet(SVG_CSS, false));
 }
 
 /// The style sheet of the user agent. Nothing changes it, so the documents of a thread share one: a frame and a
 /// navigation do not parse it again.
 pub(crate) fn sheet() -> Rc<Stylesheet> {
     SHEET.with(Rc::clone)
+}
+
+/// The style sheet of the user agent for an SVG file that is an image. It is small: most files have few elements, and the
+/// cascade makes an index of the rules for each file.
+pub(crate) fn svg_sheet() -> Rc<Stylesheet> {
+    SVG_SHEET.with(Rc::clone)
 }

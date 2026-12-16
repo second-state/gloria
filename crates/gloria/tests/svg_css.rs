@@ -1,0 +1,131 @@
+//! The style sheets of an SVG file that the page shows as an image: the selectors, the cascade, the media queries,
+//! and the values. `svg_css/cases.txt` has the cases that need one file and one color.
+
+mod common;
+
+use common::{empty, Harness, ORIGIN, PLAIN};
+use gloria::host::ScriptedResponse;
+use gloria::page::Viewport;
+use gloria::paint::{DisplayItem, Image};
+
+const LIME: [u8; 3] = [0, 255, 0];
+const RED: [u8; 3] = [255, 0, 0];
+
+/// An SVG file of 20 by 20 units.
+fn file(css: &str, content: &str) -> String {
+    let content = content.replace('R', "<rect width='20' height='20'/>");
+    format!("<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><style>{}</style>{content}</svg>", css.replace('&', "&amp;").replace('<', "&lt;"))
+}
+
+fn load(html: &str, files: &[(&str, String)]) -> Harness {
+    let mut h = empty();
+    h.page.set_viewport(Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
+    for (path, body) in files {
+        h.net.respond("GET", &format!("{ORIGIN}{path}"), ScriptedResponse::new(200, "image/svg+xml", body.as_bytes()));
+    }
+    h.net.respond("GET", &format!("{ORIGIN}/page"), ScriptedResponse::html(&format!("<!doctype html>{PLAIN}<style>img, div {{ display: block }}</style>{html}")));
+    h.page.navigate(&format!("{ORIGIN}/page"));
+    h.settle();
+    h
+}
+
+fn images(h: &Harness) -> Vec<&Image> {
+    h.page.display_list().items.iter().filter_map(|i| if let DisplayItem::Image { image, .. } = i { h.page.image(*image) } else { None }).collect()
+}
+
+/// The color of a pixel on a white page.
+fn px(image: &Image, x: u32, y: u32) -> [u8; 3] {
+    let p = &image.rgba[((y * image.width + x) * 4) as usize..][..4];
+    let a = p[3] as u32;
+    [0, 1, 2].map(|i| ((p[i] as u32 * a + 255 * (255 - a) + 127) / 255) as u8)
+}
+
+/// The color at the center of each image of the page.
+fn centers(h: &Harness) -> Vec<[u8; 3]> {
+    images(h).into_iter().map(|i| px(i, i.width / 2, i.height / 2)).collect()
+}
+
+fn color(text: &str) -> [u8; 3] {
+    match text {
+        "lime" => LIME,
+        "red" => RED,
+        "white" => [255; 3],
+        "black" => [0; 3],
+        _ => {
+            let parts: Vec<u8> = text.trim_start_matches("rgb(").trim_end_matches(')').split(',').map(|p| p.parse().expect("a number")).collect();
+            [parts[0], parts[1], parts[2]]
+        }
+    }
+}
+
+#[test]
+fn the_cases_have_the_colors_of_chrome() {
+    let cases: Vec<Vec<&str>> = include_str!("svg_css/cases.txt").lines().filter(|l| !l.starts_with('#')).map(|l| l.rsplitn(3, " | ").collect()).collect();
+    assert!(cases.len() > 60);
+    let files: Vec<(String, String)> = cases.iter().enumerate().map(|(i, c)| (format!("/{i}.svg"), file(c[2], c[1]))).collect();
+    let html: String = files.iter().map(|(path, _)| format!("<img src='{path}' alt=''>")).collect();
+    let h = load(&html, &files.iter().map(|(p, f)| (&**p, f.clone())).collect::<Vec<_>>());
+    let got = centers(&h);
+    assert_eq!(got.len(), cases.len());
+    let mut wrong = Vec::new();
+    for (case, got) in cases.iter().zip(got) {
+        if got.iter().zip(color(case[0])).any(|(a, b)| a.abs_diff(b) > 2) {
+            wrong.push(format!("{} | {}: {got:?}, not {}", case[2], case[1], case[0]));
+        }
+    }
+    assert!(wrong.is_empty(), "{} cases are wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+#[test]
+fn the_media_attribute_and_the_type_of_a_style_element() {
+    let sheet = |attrs: &str, color: &str| format!("<style {attrs}>rect {{ fill: {color} }}</style>");
+    let sheets = [sheet("", "lime"), sheet("media='print'", "red"), sheet("type='text/plain'", "red"), sheet("type='text/css' media='(min-width: 1px)'", "#0f0")].concat();
+    let h = load("<img src='/a.svg' alt=''>", &[("/a.svg", format!("<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'>{sheets}<rect width='20' height='20'/></svg>"))]);
+    assert_eq!(centers(&h), [LIME]);
+}
+
+#[test]
+fn a_media_query_and_a_unit_of_the_viewport_read_the_size_of_the_image() {
+    let wide = file("rect { fill: red } @media (min-width: 70px) and (orientation: landscape) { rect { fill: lime } }", "R");
+    let line = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'><style>line { stroke: lime; stroke-width: 10vw }</style><line y1='14' x2='20' y2='14'/></svg>".to_string();
+    let html = "<img src='/a.svg' alt='' width=80 height=40><img src='/a.svg' alt='' width=60 height=40><img src='/a.svg' alt='' width=80 height=90>\
+        <div style='width: 80px; height: 40px; background: url(/a.svg) 0 0 / 100% 100%'></div><div style='width: 80px; height: 40px; background: url(/a.svg) 0 0 / 40px 40px'></div>\
+        <img src='/b.svg' alt='' width=40 height=40><img src='/b.svg' alt='' width=100 height=100>";
+    let mut h = load(html, &[("/a.svg", wide), ("/b.svg", line)]);
+    assert_eq!(centers(&h), [LIME, RED, RED, LIME, RED, RED, [255; 3], LIME]);
+    // The size changes.
+    h.page.eval("document.querySelector('img').width = 50; 0").unwrap();
+    h.settle();
+    assert_eq!(centers(&h)[0], RED);
+}
+
+#[test]
+fn the_color_scheme_of_an_element_goes_into_its_image() {
+    use gloria::css::sheet::ColorScheme;
+    let svg = file("rect { fill: red } @media (prefers-color-scheme: dark) { rect { fill: lime } }", "R");
+    let html = "<img src='/a.svg' alt=''><img src='/a.svg' alt='' style='color-scheme: light'><img src='/a.svg' alt='' style='color-scheme: dark'><img src='/a.svg' alt='' style='color-scheme: light dark'>\
+        <div style='width: 20px; height: 20px; color-scheme: dark; background: url(/a.svg)'></div>";
+    let mut h = load(html, &[("/a.svg", svg.clone())]);
+    assert_eq!(centers(&h), [RED, RED, LIME, RED, LIME]);
+    h.page.set_color_scheme(ColorScheme::Dark);
+    h.settle();
+    assert_eq!(centers(&h), [LIME, RED, LIME, LIME, LIME]);
+    let mut h = load(&format!("<meta name=color-scheme content=light>{html}"), &[("/a.svg", svg)]);
+    h.page.set_color_scheme(ColorScheme::Dark);
+    h.settle();
+    assert_eq!(centers(&h), [RED, RED, LIME, LIME, LIME]);
+}
+
+#[test]
+fn the_natural_size_of_a_file_does_not_read_its_sheets() {
+    let h = load("<img id=a src='/a.svg' alt=''>", &[("/a.svg", file("svg { width: 50px; height: 5px; padding: 3px }", "R"))]);
+    assert_eq!((h.rect("a").width, h.rect("a").height), (20.0, 20.0));
+}
+
+#[test]
+fn text_transform_changes_the_text_of_a_file() {
+    // The host draws a character as a rectangle of 0.5 em by 0.8 em. `\u{df}` in upper case is two letters.
+    let text = |css: &str| format!("<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><style>{css}</style><text y='15'>\u{df}</text></svg>");
+    let h = load("<img src='/a.svg' alt=''><img src='/b.svg' alt=''>", &[("/a.svg", text("text { text-transform: uppercase }")), ("/b.svg", text("text { }"))]);
+    assert_eq!(images(&h).into_iter().map(|i| px(i, 12, 10)).collect::<Vec<_>>(), [[0; 3], [255; 3]]);
+}

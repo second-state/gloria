@@ -1870,13 +1870,14 @@ impl<'a> Builder<'a> {
     }
 
     /// Adds an image item. For an SVG file, the image of the item is the drawing of the file at the size of `rect`.
-    fn image_item(&mut self, rect: Rect, id: super::ImageId, source: Rect, radii: Radii, sampling: super::Sampling) {
+    fn image_item(&mut self, rect: Rect, id: super::ImageId, source: Rect, radii: Radii, style: &ComputedStyle) {
         if self.hit.is_some() {
             return;
         }
+        let (sampling, schemes) = (style.image_rendering.sampling(), style.inherited.color_scheme);
         let drawing = match self.mask {
-            Some(color) => crate::svg::inline::Source::Mask(id, color),
-            None => crate::svg::inline::Source::File(id),
+            Some(color) => crate::svg::inline::Source::Mask(id, color, schemes),
+            None => crate::svg::inline::Source::File(id, schemes),
         };
         match (self.input.svg)(drawing, rect.width, rect.height) {
             None => self.items.push(DisplayItem::Image { rect, image: id, source, radii, sampling }),
@@ -1898,10 +1899,9 @@ impl<'a> Builder<'a> {
             return;
         }
         let whole = Rect::new(0.0, 0.0, pixels.0, pixels.1);
-        let sampling = style.image_rendering.sampling();
         let scale = match style.object_fit {
             ObjectFit::Fill => {
-                self.image_item(content, id, whole, radii, sampling);
+                self.image_item(content, id, whole, radii, style);
                 return;
             }
             ObjectFit::Contain => (content.width / iw).min(content.height / ih),
@@ -1917,7 +1917,7 @@ impl<'a> Builder<'a> {
         let dest = Rect::new(content.x + dx, content.y + dy, w, h);
         // The part of the image outside the content box is not drawn.
         self.push_clip(content, radii);
-        self.image_item(dest, id, whole, Radii::ZERO, sampling);
+        self.image_item(dest, id, whole, Radii::ZERO, style);
         self.pop_clip();
     }
 
@@ -2254,7 +2254,7 @@ impl<'a> Builder<'a> {
                 }
                 Tile::Image(info, _) if contains(&clip, &first) => {
                     let source = Rect::new(0.0, 0.0, info.width as f32, info.height as f32);
-                    self.image_item(first, info.id, source, clip_radii, style.image_rendering.sampling());
+                    self.image_item(first, info.id, source, clip_radii, style);
                     return;
                 }
                 Tile::Image(..) => {}
@@ -2278,7 +2278,7 @@ impl<'a> Builder<'a> {
                 match source {
                     Tile::Image(info, _) => {
                         let source = Rect::new(0.0, 0.0, info.width as f32, info.height as f32);
-                        self.image_item(rect, info.id, source, Radii::ZERO, style.image_rendering.sampling());
+                        self.image_item(rect, info.id, source, Radii::ZERO, style);
                     }
                     Tile::Gradient(g) => {
                         let gradient = resolve_gradient(g, style, rect);
@@ -2356,7 +2356,7 @@ impl<'a> Builder<'a> {
                 // keeps its ratio, so there is one scale.
                 let scale = (0..4).filter(|i| slices[*i] > 0.0).map(|i| widths[i] / slices[i]).fold(0.0, f32::max);
                 let scale = if scale > 0.0 && scale.is_finite() { scale } else { 1.0 };
-                let (id, w, h) = match (self.input.svg)(crate::svg::inline::Source::File(info.id), iw * scale, ih * scale) {
+                let (id, w, h) = match (self.input.svg)(crate::svg::inline::Source::File(info.id, style.inherited.color_scheme), iw * scale, ih * scale) {
                     None => (Some(info.id), info.width as f32, info.height as f32),
                     Some(Some((id, w, h))) => (Some(id), w as f32, h as f32),
                     Some(None) => (None, iw, ih),

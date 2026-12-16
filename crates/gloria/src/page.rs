@@ -3085,7 +3085,7 @@ impl Core {
     /// What a document of an `svg` element reads from this document.
     fn svg_surroundings<'a>(&'a self, dom: &Dom, picture: &'a dyn Fn(&str) -> Option<ImageInfo>) -> crate::svg::inline::Surroundings<'a> {
         let foreign = crate::frames::foreign_core(dom, self);
-        crate::svg::inline::Surroundings { picture, rules: self.rules.as_ref(), scopes: &self.scope_rules, held: &self.layout_held, foreign }
+        crate::svg::inline::Surroundings { picture, rules: self.rules.as_ref(), scopes: &self.scope_rules, held: &self.layout_held, foreign, device: self.device() }
     }
 
     /// Calls `f` with the clock of an outermost `svg` element and the time of the page. The page then paints the element
@@ -5240,7 +5240,7 @@ impl Page {
                 };
                 let (svgs, ratio) = (&core.svgs, core.viewport.device_pixel_ratio);
                 let image_size = |id: ImageId| svgs.borrow().natural(id).or_else(|| images.get(id.0 as usize).map(|i| (i.width, i.height)));
-                let around = crate::svg::inline::Surroundings { picture: &background, rules: core.rules.as_ref(), scopes: &core.scope_rules, held: &core.layout_held, foreign };
+                let around = crate::svg::inline::Surroundings { picture: &background, rules: core.rules.as_ref(), scopes: &core.scope_rules, held: &core.layout_held, foreign, device: core.device() };
                 let svg = |source, width: f32, height: f32| svgs.borrow_mut().request(&self.dom, source, width, height, ratio, &around);
                 let canvas = |node: NodeId| {
                     let (_, width, height, version) = crate::canvas::shown(&self.dom, node)?;

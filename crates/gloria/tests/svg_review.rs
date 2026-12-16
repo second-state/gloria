@@ -127,6 +127,58 @@ fn the_selectors_of_a_file_count_their_work() {
     });
 }
 
+/// Each case has many elements and a sheet that makes the work for each of them large.
+#[test]
+fn the_sheets_of_a_file_count_their_work() {
+    let g = |n: usize| "<g/>".repeat(n);
+    let deep = |n: usize, x: &str| format!("{}{x}{}", "<g>".repeat(n), "</g>".repeat(n));
+    let cases: Vec<(&str, String)> = vec![
+        ("many universal rules", format!("<style>{}</style>{}", "*{x:y;r:1}".repeat(100_000), g(90_000))),
+        ("many declarations", format!("<style>g{{{}}}</style>{}", "fill:red;stroke:red;".repeat(50_000), g(90_000))),
+        ("a long selector", format!("<style>:is({}g){{fill:red}}</style>{}", ":not(*),".repeat(120_000), g(90_000))),
+        ("a long attribute", format!("<style>{}</style><g x='{}'/>{}", "[x*=zzzzzzzzzzy]{fill:red}".repeat(30_000), "z".repeat(8_000_000), "<g x='zzzzzzzz'/>".repeat(40_000))),
+        ("many classes", format!("<style>{}</style><g class='{}'/>", (0..60_000).map(|i| format!(".a{i}.b{{fill:red}}")).collect::<String>(), (0..900_000).map(|i| format!("a{i} ")).collect::<String>())),
+        (":nth-child of a list", format!("<style>{}</style>{}", (0..2000).map(|i| format!(":nth-child({i}n + 1 of :nth-last-child({i}n + 2 of g)){{fill:red}}")).collect::<String>(), g(90_000))),
+        (":has()", format!("<style>{}</style>{}", (0..500).map(|i| format!("g:has(g ~ .a{i}){{fill:red}}")).collect::<String>(), deep(400, &g(80_000)))),
+        ("sibling combinators", format!("<style>{}</style>{}", (0..500).map(|i| format!(".a{i} ~ g ~ g{{fill:red}}")).collect::<String>(), g(90_000))),
+        ("nested rules", format!("<style>{}fill:red{}</style>{}", "g, g g{".repeat(500), "}".repeat(500), deep(400, &g(10_000)))),
+        ("a large value of var()", format!("<style>g{{--a:{};{}}} g g{{--c:var(--b9)var(--b9)}}</style>{}", "x ".repeat(5000), (0..10).map(|i| format!("--b{i}:var(--{0})var(--{0})var(--{0});", if i == 0 { "a".into() } else { format!("b{}", i - 1) })).collect::<String>(), deep(400, &g(50_000)))),
+        ("var() in each element", format!("<style>g{{--a:{};--b:var(--a)var(--a)}}</style>{}", "x ".repeat(400_000), "<g style='--c:var(--b)'/>".repeat(40_000))),
+        ("many @media rules", format!("<style>{}</style>{}", "@media (width > 1px) and (height > 1px) { * { fill: red } }".repeat(15_000), g(50_000))),
+        ("scopes", format!("<style>{}</style>{}", "@scope (g) to (a) { g g { fill: red } }".repeat(2000), deep(400, &g(50_000)))),
+        ("many style elements", format!("{}{}", "<style>g{fill:red}</style>".repeat(45_000), g(45_000))),
+        ("many style attributes", "<g style='fill:red;stroke:calc(1px + 2px)'/>".repeat(90_000)),
+        ("an inherited list", format!("<style>g{{stroke-dasharray:{}calc(1px + 1em)}}</style>{}", "1 ".repeat(400_000), deep(400, &g(90_000)))),
+        ("layers", format!("<style>{}</style>{}", (0..30_000).map(|i| format!("@layer a{i}.b{{g{{fill:red}}}}")).collect::<String>(), g(50_000))),
+    ];
+    for (name, content) in cases {
+        println!("{name}");
+        within(10, move || drop(file(&content)));
+    }
+}
+
+/// The document of the cascade has a price, so a file cannot make many of them.
+#[test]
+fn the_files_in_a_file_share_the_limit_for_their_styles() {
+    within(10, || {
+        let inner = "data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%229%22 height=%229%22%3E%3Cstyle%3Eg{fill:red}%3C/style%3E%3C/svg%3E";
+        file(&(0..45_000).map(|i| format!("<image width='9' height='9' href='{inner}%3C!--{i}--%3E'/>")).collect::<String>());
+    });
+}
+
+/// Each size of an image can need its own styles.
+#[test]
+fn the_looks_of_a_file_share_the_limits_of_the_page() {
+    within(15, || {
+        let css = "@media (min-width: 50px) { rect { fill: red } }".repeat(200);
+        let text = format!("<svg {NS} width='20' height='20'><style>{css}</style>{}</svg>", "<rect width='20' height='20'/>".repeat(20_000));
+        let images: String = (0..300).map(|i| format!("<img src=a.svg width={} height=20>", 20 + i)).collect();
+        let mut h = load(&images, &text);
+        wait(&mut h, 200.0);
+        assert!(h.page.layout_memory().0 <= 256 << 20);
+    });
+}
+
 #[test]
 fn a_usual_file_with_many_references_still_shows() {
     let uses: String = (0..1000).map(|i| format!("<use href='#p' x='{}' clip-path='url(#c)' fill='url(#g)'/>", i % 100)).collect();
@@ -305,6 +357,7 @@ impl Random {
             }
             "patternUnits" | "patternContentUnits" | "gradientUnits" | "maskUnits" | "primitiveUnits" | "filterUnits" | "clipPathUnits" => self.of(&["userSpaceOnUse", "objectBoundingBox"]).to_string(),
             "begin" | "end" => format!("{}.{}{}", self.next(12), self.of(&["begin", "end", "click", "repeat(1)"]), self.of(&["", "+1s", "-1e30s", "+1e30s"])) + self.of(&["", ";0", ";1s", ";-3e38s"]),
+            "style" => self.of(&["fill:calc(1px)", "stroke-width:calc(2px*3);stroke:red", "display:inline", "--a:1;opacity:var(--a)", "transform:translate(50%)", "all:unset", "font:inherit", "filter:blur(1e30px)", "fill:initial"]).to_string(),
             "dur" | "min" | "max" | "repeatDur" => format!("{}{}", self.number(), self.of(&["s", "ms", "h", ""])),
             "repeatCount" => self.of(&["indefinite", "1e30", "0.1", "3", "-1"]).to_string(),
             "values" | "keyTimes" | "keySplines" | "keyPoints" | "from" | "to" | "by" | "points" | "viewBox" | "stroke-dasharray" | "tableValues" | "kernelMatrix" | "dx" | "dy" | "rotate" | "stdDeviation" | "radius" | "baseFrequency" | "order" => self.numbers(),
@@ -365,6 +418,19 @@ impl Random {
     }
 }
 
+const SHEETS: &[&str] = &[
+    "#1, #2 > * { fill: calc(1px); stroke-width: calc(1px + 10%) }",
+    ":root { --a: 10px; --b: var(--c, red); --c: var(--b) } * { stroke-width: var(--a); fill: var(--b) }",
+    "@media (min-width: 60px) { * { stroke: blue; stroke-dasharray: calc(1vw * 3) 2% 1e30vw } }",
+    "@media (prefers-color-scheme: dark) { svg { background: rgb(0 0 0 / 50%); color-scheme: dark } }",
+    "g:has(rect) ~ :not(path):nth-child(2n + 1 of .x, g) { opacity: calc(0.5 * 1); transform: rotate(calc(1turn / 7)) scale(1e30) }",
+    "@layer a { * { fill: light-dark(red, blue) } } @layer b { g { & > * { stroke: color-mix(in oklab, currentColor, red) } } }",
+    "* { transform-box: fill-box; transform-origin: 50% 1e30px; translate: 10% 1px; scale: -1; mix-blend-mode: screen }",
+    ":root { transform: scale(0); display: none; width: 1px } svg svg { transform: none; overflow: visible }",
+    "@scope (g) to (rect) { :scope > * { visibility: hidden } } text { text-transform: uppercase; font: 1e30px/2 serif }",
+    "@property --p { syntax: '<length>'; inherits: true; initial-value: 4px } * { --p: 1em; stroke-dashoffset: var(--p) } * { font-size: 200% }",
+];
+
 /// Random drawings do not stop the process: as a file, as an element, with their animations, and with the geometry that a
 /// script asks for.
 #[test]
@@ -380,8 +446,9 @@ fn random_drawings_do_not_stop_the_process() {
         }
         let start = Instant::now();
         let root = format!("width='{}' height='{}' {}", 40 + random.next(100), 40 + random.next(100), if random.next(2) == 0 { format!("viewBox='{} {} {} {}'", random.number(), random.number(), random.number(), random.number()) } else { String::new() });
-        let text = format!("<svg {NS} {root}>{content}</svg>");
-        let mut h = load(&format!("<img src=a.svg><svg id=s {root}>{content}</svg><p style='filter:url(#1);clip-path:url(#2);mask:url(#3)'>x</p>"), &text);
+        let sheet: String = (0..random.next(4)).map(|_| random.of(SHEETS)).collect();
+        let text = format!("<svg {NS} {root}><style>{}</style>{content}</svg>", sheet.replace('&', "&amp;"));
+        let mut h = load(&format!("<img src=a.svg><img src=a.svg width=77 height=50 style='color-scheme:dark'><svg id=s {root}>{content}</svg><p style='filter:url(#1);clip-path:url(#2);mask:url(#3)'>x</p>"), &text);
         if std::env::var_os("GLORIA_SVG_SHOW").is_some() {
             println!("{seed} {:?} {text}", images(&h).iter().map(|i| (i.width, i.height, i.rgba.iter().filter(|v| **v > 0).count())).collect::<Vec<_>>());
         }

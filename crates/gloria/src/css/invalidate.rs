@@ -262,7 +262,7 @@ fn hint_reach(name: &str) -> Reach {
         // The `cellpadding` of a table sets the padding of its cells.
         "cellpadding" => Reach::Subtree,
         "width" | "height" | "bgcolor" | "text" | "color" | "face" | "size" | "align" | "valign" | "nowrap" | "border" | "cellspacing"
-        | "hspace" | "vspace" | "clear" | "frameborder" => Reach::Element,
+        | "hspace" | "vspace" | "clear" | "frameborder" | "transform" => Reach::Element,
         // The presentation attributes of an SVG element.
         _ if crate::svg::style::PRESENTATION.contains(&name) => Reach::Element,
         _ => Reach::None,

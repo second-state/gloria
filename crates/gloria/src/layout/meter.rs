@@ -55,6 +55,17 @@ pub(crate) fn end() -> (usize, bool) {
     })
 }
 
+/// Runs a pass in a pass, or a pass outside of the passes of the page: the cascade of an SVG file. The count around it
+/// goes on after it. Returns the result, the bytes that the result holds, and true if it held more than `limit`.
+pub(crate) fn within<T>(limit: usize, f: impl FnOnce() -> T) -> (T, usize, bool) {
+    let around = STATE.with(Cell::get);
+    begin(limit);
+    let out = f();
+    let (bytes, over) = end();
+    STATE.with(|s| s.set(around));
+    (out, bytes, over)
+}
+
 /// A value with `bytes` bytes exists now.
 #[inline]
 pub(crate) fn add(bytes: usize) {
@@ -89,6 +100,7 @@ pub(crate) fn over() -> bool {
 /// The substitution of `var()` made `bytes` bytes of text, or a parser reads them.
 pub(crate) fn text(bytes: usize) {
     crate::work::items(bytes as u64);
+    crate::css::select::use_steps(bytes as u64);
     STATE.with(|s| {
         let mut state = s.get();
         if state.active {
@@ -100,7 +112,8 @@ pub(crate) fn text(bytes: usize) {
 
 /// The largest size of the next text of the substitution of `var()`. A larger text has no value.
 pub(crate) fn text_room() -> usize {
-    STATE.with(|s| if s.get().text > PASS_TEXT || s.get().over { SMALL_TEXT } else { usize::MAX })
+    let out = !crate::css::select::use_steps(0);
+    STATE.with(|s| if out || s.get().text > PASS_TEXT || s.get().over { SMALL_TEXT } else { usize::MAX })
 }
 
 #[cfg(test)]

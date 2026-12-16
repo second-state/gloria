@@ -2789,7 +2789,8 @@ interfaces did not change: the host draws an `Image` item.
 | File | Content |
 |---|---|
 | `xml.rs` | The XML reader for an SVG file. It has no recursion. It does not load a DTD or an external entity. |
-| `style.rs` | Lengths, colors, paints, transforms, the presentation attributes, and the style sheets of an SVG file (selectors with a type, a class, an id, `*`, and the descendant and child combinators). |
+| `style.rs` | Lengths, colors, paints, transforms, and the presentation attributes. |
+| `sheet.rs` | The styles of an SVG file that has CSS. |
 | `path.rs` | Path data with all commands, arcs, the basic shapes, and the change of curves to lines. |
 | `stroke.rs` | The outline of a stroke: caps, joins, the miter limit, and dashes. |
 | `raster.rs` | The rasterizer: 16 lines for each row of pixels and an exact part of each pixel in the row. The fill rules are `nonzero` and `evenodd`. It has layers, masks, and gradients. |
@@ -2817,7 +2818,8 @@ interfaces did not change: the host draws an `Image` item.
    or the width from the ratio if the height is definite. An item that stretches in a row of a flex container with a
    definite height has the width from the ratio. The results were compared with headless Chrome for 24 kinds of
    containers and 19 styles of the element. An `svg` element with only a `viewBox` has the same rules. As a
-   background, the image has the size of `contain`. The file has its own style sheets (`<style>`); the styles of the page do not apply in it.
+   background, the image has the size of `contain`. The file has its own style sheets (`<style>`); the styles of the page do not apply in it
+   ("The styles of a file").
 2. An `svg` element in an HTML document. It is a replaced inline box. The `width` and `height` attributes are
    presentational hints, and the `viewBox` gives the ratio. The cascade of the page computes the styles of the
    elements in it: the presentation attributes are presentational hints, and the rules of the document, the
@@ -2836,12 +2838,36 @@ interfaces did not change: the host draws an `Image` item.
    does. The user agent style sheet gives the shapes the origin `0 0`, and these styles share one group of rare
    properties (`ComputedStyle::share_svg`). The percentages use the size of the viewport (`transform-box: view-box`, the
    initial value) or the bounding box of the element (`fill-box`, `content-box`). `border-box` and `stroke-box` are not done.
-   An SVG file has these properties in its style sheet too.
    A reference (`use`, a paint, a clip path, a mask, a marker, a filter) can name an element of another `svg` element of the same
    document, also one with `display: none`. In a shadow tree, it names an element of the same shadow tree, as in
    Chrome. The elements in an element with `display: none` have no style slot in the tree. The store computes the
    styles of the ones that a drawing shows (`RuleSet::hidden_styles`) one time for each version of the tree and of
    the rules, for at most 20 000 elements.
+
+**The styles of a file.** The cascade of the page (`css/`) computes the styles of an SVG file too. `svg/sheet.rs` makes a
+document of its own for the file: a DOM tree in a new heap, without bindings, so no script can run and no rule starts a
+request. The results are the computed styles, and `inline::spec_of` reads them as for an `svg` element of a page. So a
+file has each selector, `@layer`, `@media`, `@supports`, `@scope`, `@property`, nested rules, `var()`, and the math functions, and
+a new feature of CSS needs no code for files.
+
+- Only a file with CSS has this document: a `style` element, a `style` attribute, or a presentation attribute with a
+  function (`calc()`, `var()`, `light-dark()`, and the others; not `url()`, `rgb()`, and `hsl()`). For the other files, `style::apply_attributes`
+  reads the attributes. The document of a file costs 0.5 ms and 400 KB, and 1000 elements cost 2 ms more. The old small parser of
+  selectors needed less, but it had 4 kinds of selectors and no at-rule. The document goes away after the cascade.
+- The user agent style sheet of a file has only the rules for SVG (`ua::svg_sheet`).
+- The viewport of the media queries and of `vw` is the box of the image in CSS pixels, as in Chrome. `prefers-color-scheme` is the used
+  color scheme of the element that shows the image; if `color-scheme` is `normal` for it and for the page, it is the
+  scheme that the user prefers. The scheme changes nothing else in the file: `light-dark()` and `currentColor` follow
+  `color-scheme` of the file. The other media features have the values of the page.
+- One file can thus have more than one look (`inline::Look`). `Css::device_of` gives a feature that the sheets do not
+  read a fixed value, so the images of most files share one document. A look stays while a drawing of it shows, and it
+  holds a `Charge` of the layout limit. Without room, and while the drawings wait, the image shows the first look: the
+  natural size and the light scheme. A file in a file and a file in a canvas always show this look.
+- The natural size comes from the attributes only. `display` has no effect on the root element. `background-color` of the root fills the
+  image, and `transform` of the root moves the content, as in Chrome. Not done: `background-image`, the border, and `clip-path` of the root.
+- Not done: a `foreignObject`, and the geometry properties (see below).
+
+The tests are `crates/gloria/tests/svg_css.rs`. The colors of `svg_css/cases.txt` are the ones of Chrome.
 
 **Drawings.** The paint asks the store of the page (`svg::inline::Store`) for a drawing of a source at the size of
 its box in device pixels. The store keeps a drawing by its source and its size, so a new size or a new device pixel
@@ -2903,9 +2929,8 @@ another origin, and a file loads nothing. Not done: `writing-mode`, `unicode-bid
 **What it does not draw.** Each of these shows nothing; none of them is a wrong shape:
 
 - `foreignObject`.
-- `transform: none` of CSS on an element with the attribute `transform`: the attribute applies.
 - `shape-rendering`: each edge is soft.
-- In an SVG file: the selectors that the table above does not name (`:not()`, `:nth-child()`, `[name]`), and `@keyframes`.
+- In an SVG file: `@keyframes`.
 - A script in an SVG file, and each event handler attribute of a file: they never run.
 - A reference to another file (`use href="icons.svg#a"`, `fill="url(other.svg#g)"`, `@import`, an external entity).
   An SVG image starts no request.
@@ -3022,8 +3047,10 @@ last hit test until the tree or a style changes. The tests of the two parts are 
 | Open references (`use`, clip path, mask, pattern, marker, filter) | 24 | The reference does not show. A reference to an element around itself shows nothing. |
 | Layers at one time (groups with opacity, a clip path, or a mask, and the tiles of patterns) | 64, with 64 MiB of pixels | A deeper group does not show. |
 | The stops of a gradient, the length of a chain of `href` of gradients | 256 and 8 | |
-| The rules of the style sheets of a file, the numbers of a dash list, the functions of a transform | 1024, 64, 256 | |
-| The steps of the match of the rules of a file | 200 000 000 | The other rules do not apply. |
+| The numbers of a dash list, the functions of a transform, and the bytes of a value of a property of SVG | 64, 256, and 1024 | |
+| The bytes of the style sheets of a file. A run of more than 1000 letters does not count: it is the data of a font. | 1 MiB | The sheet has no effect. |
+| The steps of the cascade of a file, with the files in it (`select::with_steps`) | 200 000 000 | The other rules do not apply. |
+| The bytes of the styles of a file | 96 MiB | The other elements have only their attributes. |
 
 **The work of a page.** The limit of one drawing is not enough: a page can have many drawings, and an animation makes a
 new one for each frame.

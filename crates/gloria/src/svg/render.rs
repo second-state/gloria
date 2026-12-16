@@ -257,8 +257,7 @@ pub fn render<'a>(doc: &'a Document, env: Env<'a>, width: f32, height: f32, px_w
     }
     let tf = Tf::scale(w as f32 / width, h as f32 / height);
     let mut r = renderer(doc, env, (w, h), Viewport { w: width, h: height }, tf);
-    let state = r.base.clone();
-    r.node(0, tf, &state, r.outer, None, true);
+    r.file(tf);
     let image = match r.layers.pop() {
         Some(layer) => Image { width: w as u32, height: h as u32, rgba: layer.into_rgba() },
         None => empty(w, h),
@@ -475,6 +474,34 @@ impl<'a> Renderer<'a> {
         Tf::translate(ox, oy).then(&own).then(&Tf::translate(-ox, -oy))
     }
 
+    /// Draws the document from its root. `tf` moves the box of the document to pixels.
+    pub(super) fn file(&mut self, tf: Tf) {
+        let (doc, state, vp) = (self.doc, self.base.clone(), self.outer);
+        if doc.background.a > 0 {
+            // The background of the root covers the full box, with no effect of the other properties of the root.
+            let mut edges = Vec::new();
+            add_polygon(&mut edges, &[(0.0, 0.0), (vp.w, 0.0), (vp.w, vp.h), (0.0, vp.h)], &tf);
+            let Color { r, g, b, a } = doc.background;
+            if let Some(layer) = self.layers.last_mut() {
+                layer.fill(&mut edges, false, &Paint::Solid([r, g, b, a].map(|v| v as f32 / 255.0)), 1.0, &mut self.work);
+            }
+        }
+        // The box of the page has the transform of an `svg` element of a page.
+        let own = if doc.image { self.root_transform(vp) } else { Tf::IDENTITY };
+        self.node(0, tf.then(&own), &state, vp, None, true);
+    }
+
+    /// The transform of the root element of a file. Without CSS, the origin is the middle of the box.
+    fn root_transform(&mut self, vp: Viewport) -> Tf {
+        let root = &self.doc.tree.nodes[0];
+        let Some(text) = root.attr("transform").filter(|_| root.spec.transform.is_none()) else {
+            let base = self.base.clone();
+            return self.transform_of(0, &base, vp);
+        };
+        let (x, y) = (vp.w / 2.0, vp.h / 2.0);
+        Tf::translate(x, y).then(&parse_transform(text)).then(&Tf::translate(-x, -y))
+    }
+
     /// Draws one element and its descendants. `tf` moves the coordinates of the parent to pixels.
     pub(super) fn node(&mut self, id: u32, tf: Tf, parent: &State, vp: Viewport, size: Option<UseSize>, root: bool) {
         if crate::guard::stack_low() || !self.visit(id) {
@@ -486,7 +513,7 @@ impl<'a> Renderer<'a> {
             return;
         }
         let st = parent.with(&n.spec);
-        // The outermost `svg` element has no transform of its own: the box of the image places it.
+        // `file` applies the transform of the outermost `svg` element.
         let tf = if root { tf } else { tf.then(&self.transform_of(id, parent, vp)) };
         let opacity = n.spec.opacity.unwrap_or(1.0);
         if opacity <= 0.0 {

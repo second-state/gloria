@@ -128,8 +128,7 @@ impl<'a> Renderer<'a> {
             let outer = std::mem::replace(&mut self.outer, size);
             self.base = State::initial(file);
             self.files += 1;
-            let st = self.base.clone();
-            self.clipped(tf, [x, y, w, h], |r| r.node(0, tf.then(&place), &st, size, None, true));
+            self.clipped(tf, [x, y, w, h], |r| r.file(tf.then(&place)));
             self.files -= 1;
             (self.doc, self.base, self.open, self.outer) = (around, base, open, outer);
             return;

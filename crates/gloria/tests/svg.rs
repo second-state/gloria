@@ -682,6 +682,10 @@ fn the_transform_properties_of_css_move_the_elements_of_a_drawing() {
     // The functions of the DOM read the same transform.
     assert_eq!(eval(&mut h, "const r = document.querySelector('#a rect'); return [r.getCTM().e, r.getBoundingClientRect().x, document.elementFromPoint(25, 5) === r];"), "[20,20,true]");
     h.page.check_incremental().expect("the incremental update");
+    // The attribute is a presentational hint: `none` wins over it, and the box of an outermost element has it too.
+    eval(&mut h, "const r = document.querySelector('#e rect'); r.style.translate = 'none'; r.style.transform = 'none'; document.querySelector('#a rect').removeAttribute('class'); document.querySelector('#a rect').setAttribute('transform', 'translate(3)'); return 0;");
+    assert_eq!((full(&h, "e")[0], full(&h, "a")[0]), (0, 3));
+    h.page.check_incremental().expect("the incremental update");
     // A file has the same properties in its style sheet.
     let file = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='10'><style>.t { transform: translate(50%); transform-box: fill-box } .n { transform: none }</style><rect width='10' height='10' class='t'/><rect width='10' height='10' class='n' transform='translate(30)' fill='red'/></svg>";
     let h = load("<img id=i src='/a.svg' alt=a>", &[("/a.svg", "image/svg+xml", file)]);

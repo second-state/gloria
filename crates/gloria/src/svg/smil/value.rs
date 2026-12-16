@@ -445,6 +445,7 @@ fn below(doc: &Document, node: u32, name: &str) -> Value {
         Len::Px(v) => v.to_string(),
         Len::Percent(v) => format!("{v}%"),
         Len::Em(v) => format!("{v}em"),
+        Len::Sum(p, v) => format!("calc({p}% {} {}px)", if v < 0.0 { '-' } else { '+' }, v.abs()),
     };
     let number = |v: f32| v.to_string();
     let rgba = |c: &Color| format!("rgba({}, {}, {}, {})", c.r, c.g, c.b, c.a as f32 / 255.0);
