@@ -1393,7 +1393,7 @@ fn s28_nested_foreign_frames_have_one_part_together() {
     let heap = h.page.heap_memory();
     assert!(heap.foreign_bytes < 12 * MIB && heap.bytes > 28 * MIB, "{heap:?}");
     // The frame of b.test has what the page left: 64 MiB minus the heap of the page.
-    assert_eq!(h.page.eval_in_frame(1, "try { new Uint8Array(24 << 20); 'made' } catch (e) { e.name }").as_deref(), Ok("RangeError"));
+    assert_eq!(h.page.eval_in_frame(1, "try { new Uint8Array(29 << 20); 'made' } catch (e) { e.name }").as_deref(), Ok("RangeError"));
     assert_eq!(h.page.eval_in_frame(1, "var some = new Uint8Array(4 << 20); origin").as_deref(), Ok("http://b.test"));
 }
 
@@ -1437,7 +1437,7 @@ fn s29_a_foreign_frame_does_not_fill_the_realm_of_the_page() {
 fn s30_a_buffer_of_a_foreign_frame_that_does_not_fit_in_its_part_is_a_range_error() {
     let mut h = heap_pair("", "");
     assert_eq!(h.page.eval_in_frame(0, "try { new ArrayBuffer(40 << 20); 'made' } catch (e) { e.name + ': ' + e.message }").as_deref(), Ok("RangeError: Array buffer allocation failed"));
-    assert_eq!(h.page.eval_in_frame(0, "var hold = []; var stop = ''; try { for (;;) hold.push(new ArrayBuffer(4 << 20)); } catch (e) { stop = e.name; } stop + ' ' + hold.length").as_deref(), Ok("RangeError 6"));
+    assert_eq!(h.page.eval_in_frame(0, "var hold = []; var stop = ''; try { for (;;) hold.push(new ArrayBuffer(4 << 20)); } catch (e) { stop = e.name; } stop + ' ' + hold.length").as_deref(), Ok("RangeError 7"));
     let heap = h.page.heap_memory();
     assert!(heap.foreign_bytes > 24 * MIB && heap.foreign_bytes <= HEAP / 2, "{heap:?}");
     assert_eq!(h.page.eval("var mine = new ArrayBuffer(16 << 20); mine.byteLength").as_deref(), Ok("16777216"));

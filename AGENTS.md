@@ -230,9 +230,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `cargo run -p gloria-ref -- page.html --width 480 --height 800 --out page.png` paints a page.
 - The bindings are trusted code (`docs/browser-design.md`, section 9, "The bindings are trusted code";
   `docs/js-engine-design.md`, section 2c; tests: `crates/gloria/tests/bindings_hardening.rs`,
-  `crates/gloria-js/tests/trusted.rs`). The page compiles the files of `js/*.js` with `Vm::eval_trusted_script`
+  `crates/gloria-js/tests/trusted.rs`). The page compiles the files of `js/*.js` with `Vm::eval_shared_trusted_script`
   and calls `Vm::guard_realm` after them: the bindings do not see what a script changes in the built-in objects,
   in the interfaces, and in the global names. The rules for the author of a binding:
+  - The documents of a heap share the code of the bindings, and a function compiles at its first call
+    (`docs/js-engine-design.md`, section 2c, "One compilation for all realms"; `FunctionProto::later`). A file is one function
+    that the host calls: keep this form. `crates/gloria/tests/realm_size.rs` has limits for the bytes of a new document;
+    `cargo run --release -p gloria-ref --example realm_size` shows the parts (`docs/performance.md`, "The size of a new document").
   - Add the operations of a new binding to `OPERATIONS` of `tests/bindings_hardening.rs`. The first test of
     that file fails if a function of the bindings calls a function that a page can change.
   - An object that a script makes is not guarded. Read the internal state of an instance from a private name, from

@@ -109,7 +109,7 @@ fn shadow_realm_evaluate(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<V
     };
     // The code runs as an indirect eval: `var` makes a property of the global object, `let` and `const` are local.
     let old_origin = std::mem::replace(&mut vm.heap.origin, (0, 0, true));
-    let proto = crate::compiler::compile_program(&mut vm.heap, &program, std::rc::Rc::from(src.as_str()), true);
+    let proto = crate::compiler::compile_program(&mut vm.heap, &program, src.as_str().into(), true);
     vm.heap.origin = old_origin;
     let proto = match proto {
         Ok(p) => p,

@@ -298,7 +298,7 @@ impl Engine {
             Ok(p) => p,
             Err(e) => return Err(self.parse_error(e, source, None)),
         };
-        compiler::compile_program(&mut self.vm.heap, &program, std::rc::Rc::from(source), false).map_err(compile_error)
+        compiler::compile_program(&mut self.vm.heap, &program, source.into(), false).map_err(compile_error)
     }
 
     /// The `EngineError` of a parse failure. The position is in the script that `set_script_origin` names,
@@ -308,7 +308,7 @@ impl Engine {
             parser::ParseError::Syntax { name, message, pos } => {
                 let heap = &self.vm.heap;
                 let file = heap.referrer.to_string();
-                let (line, column) = bytecode::Origin::new(heap.origin.0, heap.origin.1, false).line_col(source, pos);
+                let (line, column) = bytecode::Origin::new(source.into(), "".into(), (heap.origin.0, heap.origin.1, false), Default::default()).line_col(pos);
                 EngineError::Parse { name: name.to_string(), message, pos: Some(SourcePos { file, line, column }) }
             }
             parser::ParseError::Unsupported(what) => EngineError::Unsupported(what),

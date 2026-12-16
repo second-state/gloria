@@ -34,9 +34,9 @@ impl Job {
 
 impl Vm {
     pub fn make_native_closure(&mut self, name: &str, length: u32, func: NativeFn, data: Vec<Value>) -> Value {
-        let f = self.heap.alloc_object(Value::obj(self.realm.function_proto), ObjectKind::NativeClosure { func, data });
+        let f = self.heap.alloc_function(Value::obj(self.realm.function_proto), ObjectKind::NativeClosure { func, data }, 2);
         self.heap.add_prop(f, PropKey::Atom(self.names.length), CONFIGURABLE, Value::int(length as i32), Value::UNDEFINED);
-        let n = self.heap.str_from(name);
+        let n = self.heap.name_value(name);
         self.heap.add_prop(f, PropKey::Atom(self.names.name), CONFIGURABLE, n, Value::UNDEFINED);
         Value::obj(f)
     }

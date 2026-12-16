@@ -117,18 +117,25 @@ pub fn bootstrap(heap: &mut Heap, shared: Option<&Realm>) -> Realm {
 
 impl Vm {
     pub fn make_native(&mut self, name: &str, length: u32, func: NativeFn, ctor: bool) -> ObjId {
-        let f = self.heap.alloc_object(Value::obj(self.realm.function_proto), ObjectKind::Native { func, ctor });
+        let f = self.heap.alloc_function(Value::obj(self.realm.function_proto), ObjectKind::Native { func, ctor }, if ctor { 3 } else { 2 });
         self.heap.add_prop(f, PropKey::Atom(self.names.length), CONFIGURABLE, Value::int(length as i32), Value::UNDEFINED);
-        let n = self.heap.str_from(name);
+        let n = self.heap.name_value(name);
         self.heap.add_prop(f, PropKey::Atom(self.names.name), CONFIGURABLE, n, Value::UNDEFINED);
         f
+    }
+    /// `make_native` for the getters and the setters of an interface: each realm makes them again, so their names
+    /// are interned names. `name` is a name of the engine or of the host, not a name of a script.
+    pub(crate) fn make_installed(&mut self, name: &str, length: u32, func: NativeFn) -> ObjId {
+        self.heap.atom(name);
+        self.make_native(name, length, func, false)
     }
     pub fn key(&mut self, name: &str) -> PropKey {
         self.heap.key_from_str(name)
     }
     pub fn method(&mut self, obj: ObjId, name: &str, length: u32, func: NativeFn) -> Value {
-        let f = Value::obj(self.make_native(name, length, func, false));
+        // The function uses the string of the interned name.
         let k = self.key(name);
+        let f = Value::obj(self.make_native(name, length, func, false));
         self.heap.add_prop(obj, k, WC, f, Value::UNDEFINED);
         f
     }
@@ -138,7 +145,7 @@ impl Vm {
         f
     }
     pub fn getter(&mut self, obj: ObjId, name: &str, func: NativeFn) {
-        let f = Value::obj(self.make_native(&format!("get {name}"), 0, func, false));
+        let f = Value::obj(self.make_installed(&format!("get {name}"), 0, func));
         let k = self.key(name);
         self.heap.add_prop(obj, k, CONFIGURABLE | ACCESSOR, f, Value::UNDEFINED);
     }
@@ -148,6 +155,7 @@ impl Vm {
     }
     /// Create a constructor, link it to its prototype, and attach it to the global object.
     pub fn make_ctor(&mut self, name: &str, length: u32, func: NativeFn, proto: ObjId) -> ObjId {
+        self.heap.atom(name);
         let c = self.make_native(name, length, func, true);
         self.heap.add_prop(c, PropKey::Atom(self.names.prototype), 0, Value::obj(proto), Value::UNDEFINED);
         self.heap.add_prop(proto, PropKey::Atom(self.names.constructor), WC, Value::obj(c), Value::UNDEFINED);
@@ -192,7 +200,7 @@ impl Vm {
         };
         let old = crate::module::enter_active_referrer(self);
         let old_origin = std::mem::replace(&mut self.heap.origin, (0, 0, true));
-        let proto = crate::compiler::compile_eval(&mut self.heap, &program, Rc::from(src), site);
+        let proto = crate::compiler::compile_eval(&mut self.heap, &program, src.into(), site);
         self.heap.referrer = old;
         self.heap.origin = old_origin;
         let proto = match proto {
@@ -231,6 +239,32 @@ impl Vm {
         r
     }
 
+    /// `eval_trusted_script` for a script that the host runs in each realm. The engine compiles `src` one time,
+    /// and all realms share the code (docs/js-engine-design.md, section 2c, "One compilation for all realms").
+    /// The code stays until the engine goes away, and it counts for the host account. The script has no name.
+    pub fn eval_shared_trusted_script(&mut self, src: &'static str) -> JsResult<Value> {
+        let proto = self.shared_code(src, true)?;
+        self.run_program(proto)
+    }
+
+    /// The code of a text of the program of the host. The address of a static text identifies it.
+    pub(crate) fn shared_code(&mut self, src: &'static str, trusted: bool) -> JsResult<Rc<crate::bytecode::FunctionProto>> {
+        let key = (src.as_ptr() as usize, src.len(), trusted);
+        if let Some(p) = self.shared_code.get(&key) {
+            return Ok(p.clone());
+        }
+        // A guest realm can be the first one that asks. The code is not its memory: it stays after the realm.
+        let guest = self.heap.enter_account(false);
+        self.next_trusted = trusted;
+        let name = self.heap.script_name("");
+        let proto = self.compile_source_at(crate::bytecode::SourceText::Static(src), Vec::new(), false, Some((name, 0, 0)));
+        self.next_trusted = false;
+        self.heap.enter_account(guest);
+        let proto = proto?;
+        self.shared_code.insert(key, proto.clone());
+        Ok(proto)
+    }
+
     /// Make each object of the current realm a guarded object (docs/js-engine-design.md, section 2c).
     /// The host calls this after it made its bindings and before the first script of a page.
     pub fn guard_realm(&mut self) {
@@ -242,15 +276,15 @@ impl Vm {
     /// A SyntaxError of the text is a thrown SyntaxError object with the position.
     pub fn compile_script_at(&mut self, src: &str, name: &str, line: u32, column: u32) -> JsResult<Rc<crate::bytecode::FunctionProto>> {
         let name = self.heap.script_name(name);
-        self.compile_source_at(src, Vec::new(), false, Some((name, line, column)))
+        self.compile_source_at(src.into(), Vec::new(), false, Some((name, line, column)))
     }
 
     fn eval_source_at(&mut self, src: &str, lone_surrogates: Vec<(u32, u16)>, is_eval: bool, at: Option<(Rc<str>, u32, u32)>) -> JsResult<Value> {
-        let proto = self.compile_source_at(src, lone_surrogates, is_eval, at)?;
+        let proto = self.compile_source_at(src.into(), lone_surrogates, is_eval, at)?;
         self.run_program(proto)
     }
 
-    fn compile_source_at(&mut self, src: &str, lone_surrogates: Vec<(u32, u16)>, is_eval: bool, at: Option<(Rc<str>, u32, u32)>) -> JsResult<Rc<crate::bytecode::FunctionProto>> {
+    fn compile_source_at(&mut self, src: crate::bytecode::SourceText, lone_surrogates: Vec<(u32, u16)>, is_eval: bool, at: Option<(Rc<str>, u32, u32)>) -> JsResult<Rc<crate::bytecode::FunctionProto>> {
         use crate::parser::{parse_eval, EvalOuter, ParseError};
         // Text that a script gives while it runs is the text of an `eval`. Text of the host is a script.
         let site = match at {
@@ -258,9 +292,9 @@ impl Vm {
             None if self.frames.is_empty() => Some((self.heap.referrer.clone(), self.heap.origin.0, self.heap.origin.1)),
             None => None,
         };
-        let program = match parse_eval(src, &EvalOuter { lone_surrogates, ..EvalOuter::default() }) {
+        let program = match parse_eval(&src, &EvalOuter { lone_surrogates, ..EvalOuter::default() }) {
             Ok(p) => p,
-            Err(ParseError::Syntax { message, pos, .. }) => return Err(self.syntax_error_at(&message, src, pos, site.clone())),
+            Err(ParseError::Syntax { message, pos, .. }) => return Err(self.syntax_error_at(&message, &src, pos, site.clone())),
             Err(ParseError::Unsupported(w)) => return self.unsupported(&w),
         };
         let old = crate::module::enter_active_referrer(self);
@@ -273,7 +307,7 @@ impl Vm {
             None => self.heap.origin = (0, 0, true),
         }
         self.heap.compile_trusted = std::mem::take(&mut self.next_trusted);
-        let proto = crate::compiler::compile_program(&mut self.heap, &program, Rc::from(src), is_eval);
+        let proto = crate::compiler::compile_program(&mut self.heap, &program, src, is_eval);
         self.heap.compile_trusted = false;
         self.heap.referrer = old;
         self.heap.origin = old_origin;
@@ -944,10 +978,10 @@ fn function_proto_to_string(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResu
     let Some(o) = this.as_obj() else { return vm.type_err("Function.prototype.toString requires that 'this' be a Function") };
     match &vm.heap.obj(o).kind {
         // A built-in function that is written in JavaScript must look like a native function.
-        ObjectKind::Closure(c) if *c.proto.source == *array::FROM_ASYNC => Ok(vm.str("function fromAsync() { [native code] }")),
+        ObjectKind::Closure(c) if *c.proto.origin.source == *array::FROM_ASYNC => Ok(vm.str("function fromAsync() { [native code] }")),
         ObjectKind::Closure(c) if !c.proto.trusted => {
             let (a, b) = c.proto.span;
-            let s = c.proto.source.get(a as usize..b as usize).unwrap_or("function () { [native code] }").to_string();
+            let s = c.proto.origin.source.get(a as usize..b as usize).unwrap_or("function () { [native code] }").to_string();
             Ok(vm.str(&s))
         }
         // A function of trusted code is a function of the host: it has no source text for a script.

@@ -298,7 +298,7 @@ pub fn add_source_record(vm: &mut Vm, name: &str, module: &Module, source: &str,
     let referrer = vm.heap.script_name(name);
     let old = std::mem::replace(&mut vm.heap.referrer, referrer);
     let old_origin = std::mem::replace(&mut vm.heap.origin, (origin.0, origin.1, false));
-    let compiled = compile_module(&mut vm.heap, module, Rc::from(source));
+    let compiled = compile_module(&mut vm.heap, module, source.into());
     vm.heap.referrer = old;
     vm.heap.origin = old_origin;
     let compiled = match compiled {
@@ -1252,7 +1252,7 @@ fn on_dynamic_rejected(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Va
 /// The caller compiles the code of an `eval` or a `Function` call, then puts the old value back.
 /// Thus an `import()` in that code has the same referrer as the code that made it.
 pub fn enter_active_referrer(vm: &mut Vm) -> Rc<str> {
-    let active = vm.frames.last().map_or_else(|| vm.heap.referrer.clone(), |f| f.proto.referrer.clone());
+    let active = vm.frames.last().map_or_else(|| vm.heap.referrer.clone(), |f| f.proto.origin.referrer.clone());
     std::mem::replace(&mut vm.heap.referrer, active)
 }
 

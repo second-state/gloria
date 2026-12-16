@@ -3,7 +3,8 @@
 //! A node is its JavaScript object (docs/browser-design.md, section 3). Thus a binding is a native function on a
 //! prototype object that reads the host data of `this`. The functions that are one step of the DOM tree are in Rust.
 //! The functions that are a composition of such steps are JavaScript source (`prelude.js`) that the page evaluates
-//! one time for each document, before the first script of the document.
+//! one time for each document, before the first script of the document. The engine compiles each source one time
+//! for all documents of a heap (`Vm::eval_shared_trusted_script`).
 
 pub(crate) mod animations;
 pub(crate) mod broadcast;
@@ -49,12 +50,12 @@ pub(crate) type R = JsResult<Value>;
 /// (`Vm::tick`): the step budget of a task stops a script that gives much work to Rust.
 pub(crate) const BYTES_PER_STEP: u64 = 64;
 
-const PRELUDE: &str = include_str!("prelude.js");
+static PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
-const PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("transfer.js", include_str!("transfer.js")), ("editing.js", include_str!("editing.js")), ("touch.js", include_str!("touch.js")), ("custom.js", include_str!("custom.js")), ("popover.js", include_str!("popover.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
+static PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("transfer.js", include_str!("transfer.js")), ("editing.js", include_str!("editing.js")), ("touch.js", include_str!("touch.js")), ("custom.js", include_str!("custom.js")), ("popover.js", include_str!("popover.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
 /// The parts of the bindings of the global scope of a worker, after the prelude.
-const WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
+static WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
 
 /// The interfaces of the global scope of a worker that have a prototype object made by Rust.
 const WORKER_INTERFACES: &[(&str, &str)] = &[
@@ -471,8 +472,8 @@ pub(crate) type Accessor = (&'static str, NativeFn, Option<NativeFn>);
 /// Defines methods and attributes on the prototype of an interface. They are enumerable, as WebIDL says.
 pub(crate) fn define(vm: &mut Vm, proto: ObjId, methods: &[Method], accessors: &[Accessor]) {
     for (name, length, func) in methods {
-        let f = Value::obj(vm.make_native(name, *length, *func, false));
         let key = vm.key(name);
+        let f = Value::obj(vm.make_native(name, *length, *func, false));
         vm.heap.add_prop(proto, key, WEC, f, Value::UNDEFINED);
     }
     for (name, get, set) in accessors {
@@ -688,12 +689,12 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
 }
 
 /// Evaluates the prelude and the parts after it, and keeps the state of the bindings.
-fn run_parts(vm: &mut Vm, anchor: ObjId, internal: ObjId, protos: HashMap<&'static str, ObjId>, elements: HashMap<&'static str, ObjId>, trampoline: Value, parts: &[(&str, &str)]) -> Result<(), String> {
+fn run_parts(vm: &mut Vm, anchor: ObjId, internal: ObjId, protos: HashMap<&'static str, ObjId>, elements: HashMap<&'static str, ObjId>, trampoline: Value, parts: &[(&str, &'static str)]) -> Result<(), String> {
     // The native functions that the prelude calls at its start need the state of the bindings.
     dom::state_mut(vm).js = Some(Box::new(Js { protos, elements, hooks: internal, trampoline, observing: false, custom: false, names: (u64::MAX, Vec::new()) }));
     // The text of the bindings has no name. Without this, it gets the name of the last script of the engine:
     // in a frame, that is the URL of another document, and `error.stack` shows it to the scripts of the frame.
-    let hooks = match vm.eval_trusted_script(PRELUDE, "").and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal)])) {
+    let hooks = match vm.eval_shared_trusted_script(PRELUDE).and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal)])) {
         Ok(h) => h.as_obj().ok_or("the prelude does not return an object")?,
         Err(e) => {
             let (name, message) = vm.error_info(e);
@@ -705,7 +706,7 @@ fn run_parts(vm: &mut Vm, anchor: ObjId, internal: ObjId, protos: HashMap<&'stat
     let key = vm.key("shared");
     let shared = vm.get(hooks, key, Value::obj(hooks)).unwrap_or(Value::UNDEFINED);
     for (name, source) in parts {
-        let result = vm.eval_trusted_script(source, "").and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal), Value::obj(hooks), shared]));
+        let result = vm.eval_shared_trusted_script(source).and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal), Value::obj(hooks), shared]));
         if let Err(e) = result {
             let (error, message) = vm.error_info(e);
             return Err(format!("{name} failed: {error:?}: {message}"));
@@ -714,4 +715,22 @@ fn run_parts(vm: &mut Vm, anchor: ObjId, internal: ObjId, protos: HashMap<&'stat
     // From here, the bindings do not see what a script of the page changes in the objects that exist now.
     vm.guard_realm();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// Most functions of the bindings compile at their first call (docs/js-engine-design.md, section 2c). The load
+    /// of a file finds each syntax error. This test finds an error of the compiler in a function that no test calls.
+    #[test]
+    fn each_function_of_the_bindings_compiles() {
+        let mut e = gloria_js::Engine::new();
+        let prelude = [("prelude.js", super::PRELUDE)];
+        let files = super::PARTS.iter().chain(super::WORKER_PARTS).chain(&prelude);
+        for (name, text) in files {
+            assert!(e.vm().eval_shared_trusted_script(text).is_ok(), "{name}");
+            let count = e.vm().compile_shared_code();
+            assert!(count.is_ok(), "{name}: {count:?}");
+        }
+        assert!(e.vm().compile_shared_code().unwrap() > 3000);
+    }
 }

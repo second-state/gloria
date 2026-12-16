@@ -1246,7 +1246,7 @@ pub fn install_from_async(vm: &mut Vm) {
     };
     let (object, type_error, array) = (global(vm, g, "Object"), global(vm, g, "TypeError"), global(vm, g, "Array"));
     let (sym_async, sym_iter) = (Value::sym(vm.realm.sym_async_iterator), Value::sym(vm.realm.sym_iterator));
-    let Ok(factory) = vm.eval_source(FROM_ASYNC, false) else { return };
+    let Ok(factory) = vm.shared_code(FROM_ASYNC, false).and_then(|code| vm.run_program(code)) else { return };
     let Ok(f) = vm.call(factory, Value::UNDEFINED, &[helper, apply, object, type_error, sym_async, sym_iter]) else { return };
     if let (Some(c), Some(fo)) = (array.as_obj(), f.as_obj()) {
         // A built-in function has `Function.prototype` as its prototype, also when it is async.

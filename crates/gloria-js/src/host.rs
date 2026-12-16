@@ -144,9 +144,9 @@ impl Vm {
 
     /// Define an accessor property with native functions. Without `set`, the property is read-only.
     pub fn accessor(&mut self, obj: ObjId, name: &str, get: NativeFn, set: Option<NativeFn>) {
-        let g = Value::obj(self.make_native(&format!("get {name}"), 0, get, false));
+        let g = Value::obj(self.make_installed(&format!("get {name}"), 0, get));
         let s = match set {
-            Some(f) => Value::obj(self.make_native(&format!("set {name}"), 1, f, false)),
+            Some(f) => Value::obj(self.make_installed(&format!("set {name}"), 1, f)),
             None => Value::UNDEFINED,
         };
         let k = self.key(name);

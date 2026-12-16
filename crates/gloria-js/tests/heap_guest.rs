@@ -127,7 +127,7 @@ fn the_values_of_the_host_realm_do_not_count_for_the_guest() {
     let with = e.vm().guest_heap_bytes();
     assert!(with >= empty + 8 * MIB && with < empty + 8 * MIB + 65536, "{with}");
     // The host realm fills the heap: the guest gets what is free, and not more.
-    e.eval_script("held.push(new Uint8Array(4 << 20)); 0").unwrap();
+    e.eval_script("held.push(new Uint8Array(6 << 20)); 0").unwrap();
     assert_eq!(run_in(&mut e, guest, "try { new Uint8Array(4 << 20); 'made' } catch (err) { err.name }").unwrap(), "RangeError");
 }
 

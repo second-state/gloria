@@ -2021,8 +2021,8 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("parseFragment", 2, parse_fragment),
     ];
     for (name, length, func) in list {
-        let f = Value::obj(vm.make_native(name, *length, *func, false));
         let key = vm.key(name);
+        let f = Value::obj(vm.make_native(name, *length, *func, false));
         vm.heap.add_prop(internal, key, WEC, f, Value::UNDEFINED);
     }
 }

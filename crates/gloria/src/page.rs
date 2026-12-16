@@ -3299,6 +3299,15 @@ impl Page {
         HeapMemory { bytes: engine.heap_bytes(), peak: engine.heap_bytes_peak(), limit: self.heap_limit, foreign_bytes, foreign_peak, foreign_limit: self.heap_limit / 2, worker_bytes, worker_peak, worker_limit: self.worker_heap_limit }
     }
 
+    /// The bytes of the heap of the documents by part, after two full collections (the second one frees the
+    /// empty blocks of slots). It is for measurements.
+    pub fn heap_parts(&mut self) -> gloria_js::heap::HeapParts {
+        let vm = self.dom.engine().vm();
+        vm.gc();
+        vm.gc();
+        vm.heap_parts()
+    }
+
     /// Sets the largest number of frames (`iframe` elements with a document) of the page. The default is 32.
     /// Each frame has a realm of its own, and the page makes it in the task that adds the element: a host on a
     /// small device sets a smaller number, and a host that needs more frames sets a larger one. A frame above the limit is an empty box (`PageEvent::FrameBlocked`).

@@ -316,7 +316,9 @@ pub struct Vm {
     pub output: Vec<String>,
     /// The global declaration table: top-level `let`, `const`, and classes. The value and "is it const".
     pub global_lex: HashMap<Atom, (Value, bool)>,
-    templates: HashMap<(u32, u32), Value>,
+    templates: HashMap<(u32, u32, u16), Value>,
+    /// The code that all realms share, by the address, the length, and the trust of its static text (`Vm::shared_code`).
+    pub(crate) shared_code: HashMap<(usize, usize, bool), Rc<FunctionProto>>,
     /// The values of the legacy static properties of RegExp (`RegExp.$1`, `RegExp.lastMatch`, ...).
     pub(crate) regexp_legacy: crate::builtins::regexp::LegacyStatics,
     /// The module records and the module loader of the host.
@@ -433,6 +435,7 @@ impl Vm {
             output: Vec::new(),
             global_lex: HashMap::new(),
             templates: HashMap::new(),
+            shared_code: HashMap::new(),
             regexp_legacy: Default::default(),
             modules: Default::default(),
             cross_construct: (usize::MAX, 0),
@@ -881,10 +884,8 @@ impl Vm {
         } else {
             self.realm.function_proto
         };
-        let f = self.heap.alloc_object(
-            Value::obj(fp),
-            ObjectKind::Closure(Closure { proto: p, upvalues, home, fields: Value::UNDEFINED }),
-        );
+        let props = if is_gen || is_ctor { 3 } else { 2 };
+        let f = self.heap.alloc_function(Value::obj(fp), ObjectKind::Closure(Closure { proto: p, upvalues, home, fields: Value::UNDEFINED }), props);
         self.heap.add_prop(f, PropKey::Atom(self.names.length), CONFIGURABLE, Value::int(length as i32), Value::UNDEFINED);
         let n = self.heap.atom_value(name);
         self.heap.add_prop(f, PropKey::Atom(self.names.name), CONFIGURABLE, n, Value::UNDEFINED);
@@ -905,6 +906,45 @@ impl Vm {
         self.frames.last().map(|f| f.base + f.proto.nregs as usize).unwrap_or(0)
     }
 
+    /// The compiled code of the closure `func`, whose function compiles at its first call. The closure gets the
+    /// code, so its next call does not come here.
+    #[cold]
+    #[inline(never)]
+    fn code_of(&mut self, func: ObjId, proto: &FunctionProto) -> JsResult<Rc<FunctionProto>> {
+        // All realms share the code, so it is not memory of a guest (docs/js-engine-design.md, section 2b).
+        let guest = self.heap.enter_account(false);
+        let r = crate::compiler::compile_later(&mut self.heap, proto);
+        self.heap.enter_account(guest);
+        let code = match r {
+            Ok(p) => p,
+            // The parser and the compiler need more stack than the call has.
+            Err(w) if w == crate::compiler::TOO_DEEP => return self.range_err("Maximum call stack size exceeded"),
+            Err(w) => return self.unsupported(&w),
+        };
+        if let ObjectKind::Closure(c) = &mut self.heap.obj_mut(func).kind {
+            c.proto = code.clone();
+        }
+        Ok(code)
+    }
+
+    /// Compile each function of the shared code that waits for its first call, and return the number of all its
+    /// functions. A test uses it to find an error of the compiler in a function that no test calls.
+    pub fn compile_shared_code(&mut self) -> Result<usize, String> {
+        let mut work: Vec<Rc<FunctionProto>> = self.shared_code.values().cloned().collect();
+        let mut n = 0;
+        while let Some(p) = work.pop() {
+            n += 1;
+            work.extend(p.protos.iter().cloned());
+            if p.later.is_some() {
+                let guest = self.heap.enter_account(false);
+                let r = crate::compiler::compile_later(&mut self.heap, &p);
+                self.heap.enter_account(guest);
+                work.extend(r?.protos.iter().cloned());
+            }
+        }
+        Ok(n)
+    }
+
     /// Push the frame of a bytecode function. The arguments are already on the stack: `argc` slots that start at `base`.
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
@@ -913,6 +953,7 @@ impl Vm {
             ObjectKind::Closure(c) => (c.proto.clone(), c.upvalues.clone()),
             _ => unreachable!(),
         };
+        let proto = if proto.later.is_some() { self.code_of(func, &proto)? } else { proto };
         if proto.is_class_ctor && !is_construct {
             return self.type_err("Class constructor cannot be invoked without 'new'");
         }
@@ -1333,7 +1374,7 @@ impl Vm {
         let Some(s) = x.as_str() else { return Ok(x) };
         let src = self.heap.str_data(s).clone();
         let f = &self.frames[fi];
-        let site = f.proto.eval_sites[idx as usize].clone();
+        let site = f.proto.rare.as_ref().expect("the function has the call site").eval_sites[idx as usize].clone();
         let mut cells = Vec::with_capacity(site.captures.len());
         for d in &site.captures {
             let c = if d.from_local { self.stack[f.base + d.index as usize].as_cell() } else { Some(f.upvalues[d.index as usize]) };
@@ -1452,7 +1493,7 @@ impl Vm {
             let mut in_use = self.realm_stack.clone();
             in_use.push(self.heap.realm_id);
             // A template object lives as long as its realm.
-            let templates: Vec<((u32, u32), u16, Value)> = self.templates.iter().map(|(k, v)| (*k, self.heap.obj(v.as_obj().unwrap()).realm, *v)).collect();
+            let templates: Vec<((u32, u32, u16), Value)> = self.templates.iter().map(|(k, v)| (*k, *v)).collect();
             let (realms, current) = (&self.realms, (&self.realm, &self.global_lex, &self.modules));
             let current_id = self.heap.realm_id;
             let (freed, seen) = self.heap.collect_realms(roots, &in_use, &mut |id, work| {
@@ -1463,11 +1504,11 @@ impl Vm {
                 } else if let Some(Some(p)) = realms.get(id as usize) {
                     p.trace(work);
                 }
-                work.extend(templates.iter().filter(|t| t.1 == id).map(|t| t.2));
+                work.extend(templates.iter().filter(|t| t.0 .2 == id).map(|t| t.1));
             });
             let seen = |id: u16| seen.get(id as usize).copied().unwrap_or(false);
-            for (key, realm, _) in templates {
-                if !seen(realm) {
+            for (key, _) in templates {
+                if !seen(key.2) {
                     self.templates.remove(&key);
                 }
             }
@@ -1507,6 +1548,13 @@ impl Vm {
         }
         let args: usize = self.frames.iter().map(|f| f.args.capacity()).sum();
         self.heap.extra_bytes = (self.stack.capacity() + args) * 8 + self.jobs.capacity() * std::mem::size_of::<crate::builtins::promise::Job>() + self.external_bytes;
+    }
+
+    /// The bytes of the heap by part. It is for measurements: it reads each item. Code that only a suspended
+    /// run holds is in `HeapParts::rest`.
+    pub fn heap_parts(&self) -> crate::heap::HeapParts {
+        let shared: Vec<Rc<FunctionProto>> = self.shared_code.values().cloned().collect();
+        self.heap.parts(&shared)
     }
 
     /// The host holds `bytes` bytes of memory for the page that are not in the heap: the heap limit counts
@@ -2157,8 +2205,8 @@ impl Vm {
                     Instr::LoadInt { dst, v } => reg!(dst) = Value::int(v),
                     Instr::LoadNum { dst, idx } => reg!(dst) = Value::num(proto.nums[idx as usize]),
                     Instr::LoadStr { dst, atom } => reg!(dst) = self.heap.atom_value(atom),
-                    Instr::LoadBigInt { dst, idx } => reg!(dst) = self.heap.alloc_bigint(proto.bigints[idx as usize].clone()),
-                    Instr::NewRegExp { dst, idx } => reg!(dst) = crate::builtins::regexp::from_literal(self, &proto.regexps[idx as usize]),
+                    Instr::LoadBigInt { dst, idx } => reg!(dst) = self.heap.alloc_bigint(proto.rare.as_ref().unwrap().bigints[idx as usize].clone()),
+                    Instr::NewRegExp { dst, idx } => reg!(dst) = crate::builtins::regexp::from_literal(self, &proto.rare.as_ref().unwrap().regexps[idx as usize]),
                     Instr::LoadUndef { dst } => reg!(dst) = Value::UNDEFINED,
                     Instr::LoadNull { dst } => reg!(dst) = Value::NULL,
                     Instr::LoadBool { dst, v } => reg!(dst) = Value::bool(v),
@@ -3021,9 +3069,9 @@ impl Vm {
                     Instr::ImportCall { dst, spec, has_options, phase } => {
                         let s = reg!(spec);
                         let o = if has_options { Some(reg!(spec + 1)) } else { None };
-                        reg!(dst) = tri!(crate::module::import_call(self, &proto.referrer, s, o, phase));
+                        reg!(dst) = tri!(crate::module::import_call(self, &proto.origin.referrer, s, o, phase));
                     }
-                    Instr::ImportMeta { dst } => reg!(dst) = tri!(crate::module::import_meta(self, &proto.referrer)),
+                    Instr::ImportMeta { dst } => reg!(dst) = tri!(crate::module::import_meta(self, &proto.origin.referrer)),
 
                     Instr::PushHandler { target, dst } => self.handlers.push(Handler { frame: fi, pc: target, dst }),
                     Instr::PopHandler => {
@@ -3033,7 +3081,7 @@ impl Vm {
                     Instr::Closure { dst, idx } => {
                         let p = proto.protos[idx as usize].clone();
                         let mut ups = Vec::with_capacity(p.upvals.len());
-                        for d in &p.upvals {
+                        for d in p.upvals.iter() {
                             ups.push(if d.from_local {
                                 reg!(d.index).as_cell().expect("variable needed by the closure is not in a box")
                             } else {
@@ -3247,7 +3295,8 @@ impl Vm {
                         }
                     }
                     Instr::GetTemplate { dst, cooked, raw, idx } => {
-                        let key = (proto.id, idx);
+                        // The realms share the code of the bindings: each realm has its own template objects.
+                        let key = (proto.id, idx, self.heap.realm_id);
                         reg!(dst) = match self.templates.get(&key) {
                             Some(v) => *v,
                             None => {

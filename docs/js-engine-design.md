@@ -138,7 +138,7 @@ of the allocator for each block (the count adds an estimate of 16 bytes for each
 | Map, Set, WeakMap, WeakSet | The capacity of the entries and of the buckets |
 | BigInt | The digits |
 | RegExp | The program, the names of the groups, and the source text |
-| Functions | The bytecode, the constants, the position table, and the cache cells of each function that the compiler made, from the compilation until the function goes away (`bytecode::CodeBytes`). The source text of a compilation counts one time for all its functions. The mark phase does not read the code |
+| Functions | The bytecode, the constants, the position table, and the cache cells of each function that the compiler made, from the compilation until the function goes away (`bytecode::CodeCounters`). The source text of a compilation counts one time for all its functions. A static text of the host does not count. The mark phase does not read the code |
 | Closures and environments | The slot of the closure, its list of cells, and the slot of each cell |
 | Generators and async functions that wait | The registers and the arguments of the frame that is saved |
 | The register stack, the arguments of the active calls, the job queue | The capacity |
@@ -255,7 +255,8 @@ with their strings, and the registered symbols. They count for the account that 
 (`Guest::fixed`). A full collection that frees a shape or the name of a script takes its bytes from that account
 (`Heap::sweep_shapes`, `Heap::sweep_script_names`); the property names and the registered symbols stay until the
 heap goes away. The bytes of code count for the account that compiled
-the code (`CodeBytes` has the counter of the guest account).
+the code (`CodeCounters` has the counter of the guest account). The code that the realms share counts for the host
+account (section 2c, "One compilation for all realms").
 
 A host that starts a call for a guest realm asks `Vm::guest_heap_full()` first. The heap limit ends a call
 only at a safepoint of the interpreter after a collection is due, and the Rust code of the host can put memory
@@ -504,6 +505,48 @@ The code is in `heap.rs` (`view`, `before_change`, `keep`, `change_kept`, `guard
   without this rule, `return o.m()` in a binding was a call of the script. Code that is not trusted has proper
   tail calls in strict code, as the standard says.
 
+### One compilation for all realms
+
+A page makes a realm for each document and runs the same bindings in each one. `Vm::eval_shared_trusted_script`
+is `eval_trusted_script` for a text of the program of the host (`&'static str`). The tests are
+`crates/gloria-js/tests/shared_code.rs`.
+
+- **The code.** `Vm::shared_code` holds the compiled program for each text (the key is its address). The second
+  realm of the heap runs the same program. The text is not in the heap.
+- **Why realms can share it.** A `FunctionProto` has no value of a realm. A closure takes the realm, the variables,
+  and the prototype when an instruction makes it. An entry of an inline cache names a shape and an epoch of the
+  heap, so it is correct for each realm; the prototype is in the shape, so objects of two realms have different
+  shapes. A template object belongs to one realm: its key is the function, the number of the template, and the
+  realm (`Vm::templates`).
+- **The account.** The code counts for the host account, also when a guest realm is the first one that uses it. The
+  code stays until the heap goes away.
+
+**Functions that compile at the first call.** An empty document calls less than one tenth of the functions of the
+bindings. Thus the compiler makes no code for a function in a shared text. It makes a `LaterCode`
+(`FunctionProto::later`): the variables of the outer functions that the function names (`scope::outer_names`), and
+its place in the text. `Vm::push_frame`, the one place that starts a function, calls `compile_later` for it.
+
+- `parser::parse_function_at` parses the function again, and the compiler gets the variables from the `LaterCode`,
+  in the same order. The closure gets the code, and the `LaterCode` keeps it for the other closures and realms.
+- The first parse reads the full text, so it finds each syntax error at the load. An error of the compiler shows
+  at the first call only: `Vm::compile_shared_code` compiles each function, and the test
+  `each_function_of_the_bindings_compiles` of `gloria` calls it for each file.
+- These functions compile at once: a program and the functions directly in it (a file of the bindings is one function
+  that the host calls), a function with a direct `eval`, a function in a default value of a parameter, a function
+  that is not strict, and a function with less than 40 bytes of text.
+- A guest realm can be the first one that calls a function. The code counts for the host account. Its size has
+  an upper limit: the code of all functions of the text, which the page held from its start before this rule.
+- The parser and the compiler need more stack than a call: 32 KB for the function of the bindings that needs most
+  (release build). With less stack, the first call of a function gives the RangeError that each call gives at the
+  limit of the stack, and a later call compiles the function. The case `call-dom-in-recursion` of
+  `stack_probe.rs` makes such calls.
+- A script can measure if a function of the bindings ran before in the heap, because its first call takes about
+  10 microseconds more (the mean of all functions). This also tells a frame of another origin which bindings the
+  page used. The clock of a script has steps of 0.1 ms (docs/browser-design.md, section 9, "The precision of time").
+- Scripts of a page compile at once. Their text is in the heap, and their functions are visible.
+
+### The cost and the limits
+
 The cost: one byte of each object (it was padding), one test of that byte in the slow paths of the property
 operations and at a write through an inline cache, and the mode at each change of the frame. A write of a named
 property through a cache does not read the mode: no code writes a guarded object or an object with a kept copy
@@ -547,6 +590,11 @@ Shape:
 - The attributes of a property (writable, enumerable, configurable, accessor) are in the shape, not in the object.
 - If a property is deleted, an attribute changes, or there are too many properties, the object changes to its own "dictionary shape". It does not share this shape.
 - Array elements are not in the shape. Dense indexes are in a `Vec<Value>`. A hole is the "empty" value. Only sparse indexes and indexes with attributes go into the shape.
+
+The lookup table. A shape records one property and its parent. A shape whose number of properties is a multiple of 8
+(`TABLE_STEP`) also has a table of all its properties. A lookup reads at most 7 shapes, then the table of the
+nearest parent. Before, each shape with 8 properties or more had a table: the shapes of a realm with the bindings
+of a page held 1221 KB, now 343 KB. A shape with one transition has it without a hash map (`Transitions`).
 
 Inline cache:
 
@@ -636,7 +684,8 @@ active calls.
   the instruction index in a local variable. The general code writes it to the frame before it runs an
   instruction, because that instruction can make an error. This is one store for an instruction that is not in
   the fast loop.
-- **Lines and columns.** `Origin` holds where the source text of one compilation is in its file: the lines
+- **Lines and columns.** `Origin` holds the source text of one compilation, the name of its file, and where it is
+  in the file: the lines
   before it and the UTF-16 code units before it in its first line (an inline script of an HTML document), and
   whether it is the text of an `eval`. All functions of the compilation share it. The first report that needs
   a line makes the list of the line starts (`OnceCell`). A line and a column start at 1. A column counts
@@ -1114,8 +1163,8 @@ Not now. This section says what the design keeps ready for it.
 ## 7. Not done
 
 - Interned property names are not collected. The heap limit counts these bytes (section 2b): a script that makes
-  property names without end comes to the limit, and its memory stays until the heap goes away. A shape with more than
-  8 properties has a lookup table of all its properties, so an object that gets its properties one at a time
+  property names without end comes to the limit, and its memory stays until the heap goes away. Each eighth shape
+  of a chain has a lookup table of all its properties, so an object that gets its properties one at a time
   leaves tables whose total size grows with the square of the number of properties (up to 64 properties).
 - String concatenation copies the full string. There are no ropes.
 - Temporal: the Chinese and Dangi calendars outside of the years of their tables.
