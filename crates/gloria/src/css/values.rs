@@ -11,7 +11,8 @@ pub type PR<T> = Result<T, ()>;
 /// A computed length with a percentage part: `px + percent * base`. `percent` is a fraction (50% is 0.5).
 /// `lo` and `hi` are limits in pixels. They hold a `min()`, a `max()`, or a `clamp()` that compares a percentage
 /// with lengths: `min(100%, 600px)` is 100% with `hi` 600. If `lo` is NaN, the length has a step: the low bits of
-/// `lo` are the code of the `Step`, and `hi` is the size of the step in pixels (`round(down, 100%, 1px)`).
+/// `lo` are the code of the `Step`, and `hi` is the size of the step in pixels (`round(down, 100%, 1px)`). Each other
+/// function of the base is a formula: the code is 7, and the bits after it are the id of the formula (`math`).
 #[derive(Clone, Copy, Debug)]
 pub struct LP {
     pub px: f32,
@@ -62,11 +63,28 @@ impl LP {
     }
     pub fn resolve(&self, base: f32) -> f32 {
         let v = self.px + self.percent * base;
-        if let Some((step, by)) = self.step() {
-            let v = step.apply(f64::from(v), f64::from(by)) as f32;
-            return if v.is_finite() { v } else { 0.0 };
+        if self.lo.is_nan() {
+            return self.resolve_function(v, base);
         }
         v.min(self.hi).max(self.lo)
+    }
+    #[cold]
+    fn resolve_function(&self, v: f32, base: f32) -> f32 {
+        if let Some(id) = self.formula_id() {
+            return super::math::formula_at(id, base);
+        }
+        let Some((step, by)) = self.step() else { return v };
+        let v = step.apply(f64::from(v), f64::from(by)) as f32;
+        if v.is_finite() { v } else { 0.0 }
+    }
+    /// The largest id of a formula.
+    pub(super) const MAX_FORMULA: u32 = (1 << 19) - 1;
+    /// A length with a formula.
+    pub(super) fn formula(id: u32) -> LP {
+        LP { px: 0.0, percent: 1.0, lo: f32::from_bits(f32::NAN.to_bits() | id << 3 | 7), hi: f32::INFINITY }
+    }
+    pub(crate) fn formula_id(&self) -> Option<u32> {
+        (self.lo.is_nan() && self.lo.to_bits() & 7 == 7).then(|| self.lo.to_bits() >> 3 & LP::MAX_FORMULA)
     }
     /// The length with a step: `round()`, `mod()`, or `rem()` of a percentage.
     pub fn stepped(self, step: Step, by: f32) -> LP {
@@ -81,7 +99,7 @@ impl LP {
     }
     /// The same length with other limits. A length without a percentage has no limits: it is one number.
     pub fn limited(self, lo: f32, hi: f32) -> LP {
-        if self.percent == 0.0 {
+        if self.percent == 0.0 && !self.lo.is_nan() {
             LP::px(self.px.min(hi).max(lo))
         } else {
             LP { lo, hi, ..self }

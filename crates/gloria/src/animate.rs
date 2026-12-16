@@ -474,7 +474,7 @@ fn set(p: Prop, s: &mut ComputedStyle, v: &Value) {
             p.copy(s, &w.style);
         }
     } else if non_negative(p) {
-        let lp = |l: LP| if l.percent == 0.0 { LP::px(l.px.max(0.0)) } else { l };
+        let lp = |l: LP| if !l.has_percent() { LP::px(l.px.max(0.0)) } else { l };
         let v = match v {
             Value::Num(n) => Value::Num(n.max(0.0)),
             Value::Lp(l) => Value::Lp(lp(*l)),
@@ -494,10 +494,16 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// True for a length without limits, a step, or a formula.
+fn linear(l: &LP) -> bool {
+    l.lo == f32::NEG_INFINITY && l.hi == f32::INFINITY
+}
+
 pub(crate) fn lp_mix(a: &LP, b: &LP, t: f32) -> Option<LP> {
-    // A length with the limits of `min()` or `max()` has no value between two ends.
-    let plain = |l: &LP| l.lo == f32::NEG_INFINITY && l.hi == f32::INFINITY;
-    (plain(a) && plain(b)).then(|| LP::new(lerp(a.px, b.px, t), lerp(a.percent, b.percent, t)))
+    if linear(a) && linear(b) {
+        return Some(LP::new(lerp(a.px, b.px, t), lerp(a.percent, b.percent, t)));
+    }
+    if a.is_normal() || b.is_normal() { None } else { crate::css::math::combine(a, 1.0 - t, b, t) }
 }
 
 pub(crate) fn color_mix(a: Color, b: Color, t: f32) -> Color {
@@ -839,8 +845,15 @@ fn matrix_mix(a: [f32; 6], b: [f32; 6], t: f32) -> [f32; 6] {
 // ---- The composite operations ----
 
 pub(crate) fn lp_add(a: &LP, b: &LP) -> Option<LP> {
-    let plain = |l: &LP| l.lo == f32::NEG_INFINITY && l.hi == f32::INFINITY;
-    (plain(a) && plain(b)).then(|| LP::new(a.px + b.px, a.percent + b.percent))
+    lp_sum(a, b, 1.0)
+}
+
+/// `a + b * n`.
+fn lp_sum(a: &LP, b: &LP, n: f32) -> Option<LP> {
+    if linear(a) && linear(b) {
+        return Some(LP::new(a.px + b.px * n, a.percent + b.percent * n));
+    }
+    if a.is_normal() || b.is_normal() { None } else { crate::css::math::combine(a, 1.0, b, n) }
 }
 
 /// The sum of `a` and `n` times `b`. The channels add with the alpha multiplied in (CSS Color 4, section 12.3).
@@ -857,7 +870,7 @@ pub(crate) fn color_add(a: Color, b: Color, n: f32) -> Color {
 /// The value that `n` accumulations of `v` add (`iterationComposite: accumulate`): `v` with each number
 /// multiplied by `n`. A number whose value without an effect is 1 keeps that 1. `None`: the value has no sum.
 fn scaled(v: &Value, n: f32) -> Option<Value> {
-    let lp = |l: &LP| lp_add(l, l).map(|_| LP::new(l.px * n, l.percent * n));
+    let lp = |l: &LP| lp_sum(&LP::ZERO, l, n);
     let one = |x: f32| 1.0 + (x - 1.0) * n;
     let color = |c: &CssColor| CssColor::Rgba(color_add(Color::TRANSPARENT, c.resolve(Color::BLACK), n));
     Some(match v {

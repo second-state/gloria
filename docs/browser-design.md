@@ -755,10 +755,12 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
   `z-index: calc(1.5)` is 2. NaN is zero. An infinite length is 33554432px, as in Chrome.
 - **Percentages.** The layout knows the base of a percentage, so the computed value must be a function of the base.
   `LP` holds `px + percent * base` with one lower and one upper limit (`min()`, `max()`, `clamp()` of one percentage and
-  lengths), or with one step (`round()`, `mod()`, `rem()` of a percentage and a length). A function that `LP` cannot
-  hold does not parse, and `CSS.supports` is false for it: `abs(10% - 5px)`, `calc(round(down, 100%, 7px) + 5px)`.
-  There are two approximations: `min()` and `max()` of two percentages that also have lengths compare only the lengths,
-  and a sum of two percentages loses the limits.
+  lengths), or with one step (`round()`, `mod()`, `rem()` of a percentage and a length). Each other function of the base
+  is a formula: `abs(10% - 5px)`, `min(50% + 10px, 100% - 20px)`, `calc(1px * sign(10% - 5px))`. `LP` has the id of the
+  formula, and a table of the thread has the simplified tree (`math::Formulas`). One text has one id. A formula has at
+  most 256 parts; with more parts, the value does not parse. The table has at most 65536 parts: then the formula with the
+  oldest use goes away, and a length without its formula is zero. An animation between two lengths that are not linear
+  makes a formula for each frame (`math::combine`). A column of a table whose width is a formula is an `auto` column.
 - **The text.** A specified value is the simplified calculation (section 10.12 and 10.13): `calc(2px + 1em)` gives
   `calc(1em + 2px)`, and `calc(1px + 2px)` gives `calc(3px)`.
 - A component of a color uses the same functions (`math::calculate`) with its own list of steps ("Colors").
@@ -872,7 +874,7 @@ style, or `symbols()` ("Counter styles" below).
 
 A length can be `min()`, `max()`, or `clamp()`. If one argument has a percentage, the computed value keeps the other
 arguments as limits (`LP::lo` and `LP::hi`), and layout compares them when it knows the base. If two or more arguments
-have a percentage, the function compares only their pixel parts.
+have a percentage, the computed value is a formula ("The math functions").
 
 The logical properties map to the physical properties for the writing mode and the direction of the element:
 `margin-`, `padding-`, `inset-`, and `border-` with `inline`, `block`, `inline-start`, `inline-end`, `block-start`, and
@@ -1129,7 +1131,9 @@ not trusted: without limits, `--a1: var(--a0) var(--a0); --a2: var(--a1) var(--a
   for the parser of a syntax counts as 16). After 256 MiB in one pass, a result with more than 1 KiB has no value. A result up to 1 KiB
   always works, so a page with usual values has no limit. A value of a registered list has at most 16384 items.
 
-`env()` knows no variable: its fallback is the value. The tests are `crates/gloria/tests/css_var_limits.rs`. They read the
+`env()` knows the variables `safe-area-inset-*`, `safe-area-max-inset-*`, and `keyboard-inset-*`. Their value is `0px`,
+because the host gives a viewport without a cut and without its keyboard. For each other name, the fallback is the value.
+The tests are `crates/gloria/tests/css_var_limits.rs`. They read the
 counters of the memory and of the work (`gloria::work::items_done`).
 
 ### Counter styles
@@ -6213,7 +6217,6 @@ Not implemented. The style system ignores the declaration, or the stage does the
   `attr()` gives a string only. The marker of `list-style-image` has the natural size of the image.
 - `aspect-ratio` does not change the automatic minimum size of a flex item or a grid item, and it does not give a width to a
   block in normal flow.
-- `min()`, `max()`, and `clamp()` with a percentage in two or more arguments compare only the pixel parts.
 - Canvas, not supported: the list of section 6, "Canvas" (WebGL, for example).
 - Images, not supported: the parts of SVG in the list of section 6, "SVG" (text, for example); animated images (a GIF,
   an animated PNG, and an animated WebP show one frame); AVIF and the ICO format (no published `zune-*` crate decodes them); JPEG XL and HEIC (browsers do

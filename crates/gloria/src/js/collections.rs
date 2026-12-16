@@ -737,9 +737,7 @@ fn color(c: &crate::css::values::CssColor, s: &ComputedStyle) -> String {
 
 fn size(s: Size) -> String {
     match s {
-        Size::Lp(lp) if lp.percent == 0.0 => crate::css::serialize::lp(lp),
-        Size::Lp(lp) if lp.px == 0.0 => format!("{}%", lp.percent * 100.0),
-        Size::Lp(lp) => format!("calc({}% + {})", lp.percent * 100.0, px(lp.px)),
+        Size::Lp(lp) => crate::css::serialize::lp(lp),
         Size::Auto => "auto".to_string(),
         Size::FitContentFn(lp) => format!("fit-content({})", size(Size::Lp(lp))),
         Size::Calc(c) => {
@@ -806,7 +804,6 @@ fn border_edges(edges: &[crate::style::BorderImageEdge; 4]) -> String {
     let text = |e: &E| match e {
         E::Auto => "auto".to_string(),
         E::Number(n) => number_text(*n),
-        E::Lp(l) if l.px == 0.0 && l.percent != 0.0 => number_text(l.percent * 100.0) + "%",
         E::Lp(l) => lp_text(*l),
     };
     edges[..count].iter().map(text).collect::<Vec<_>>().join(" ")

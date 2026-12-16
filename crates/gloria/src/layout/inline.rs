@@ -652,7 +652,7 @@ fn baseline_shift(style: &ComputedStyle, own: &FontMetrics, own_lh: f32, parent:
         VerticalAlign::Middle => parent.x_height / 2.0 - (own.ascent - own.descent) / 2.0,
         VerticalAlign::TextTop => parent.ascent - leaded(own, own_lh).0,
         VerticalAlign::TextBottom => leaded(own, own_lh).1 - parent.descent,
-        VerticalAlign::Length(lp) => lp.px + lp.percent * own_lh,
+        VerticalAlign::Length(lp) => lp.resolve(own_lh),
     }
 }
 
@@ -1585,7 +1585,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     VerticalAlign::Baseline => Some(pshift + own_baseline),
                     VerticalAlign::Sub => Some(pshift - 0.2 * psize + own_baseline),
                     VerticalAlign::Super => Some(pshift + 0.34 * psize + own_baseline),
-                    VerticalAlign::Length(lp) => Some(pshift + lp.px + lp.percent * cx.line_height(&ab.style) + own_baseline),
+                    VerticalAlign::Length(lp) => Some(pshift + lp.resolve(cx.line_height(&ab.style)) + own_baseline),
                     VerticalAlign::Middle => Some(pshift + pm.x_height / 2.0 + h / 2.0),
                     VerticalAlign::TextTop => Some(pshift + pm.ascent),
                     VerticalAlign::TextBottom => Some(pshift - pm.descent + h),

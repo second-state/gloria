@@ -1,0 +1,29 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css><style>#w{position:relative;width:200px;height:100px}#d{height:10px;font-size:10px}</style>
+<div id=w><div id=d></div></div><div id=h style="display:none"></div><div id=z style="width:200px"><div id=y style="zoom:2;height:5px"></div></div>
+<script src=lib.js></script><script>
+test(() => {
+    const d = el('#d'), h = el('#h'), y = el('#y');
+    for (const v of ['abs(10% - 50px)', 'abs(10% - 5px)', 'calc(abs(10% - 50px) + sign(10% - 50px)*5px)', 'calc(round(down, 100%, 7px) + 5px)', 'max(abs(10% - 50px), 40px)', 'calc(100px * sign(50% - 1px))',
+        'calc(sign(10% - 5px) * 1px)', 'hypot(10%, 5px)', 'clamp(1px, abs(10% - 2px), 2%)', 'atan2(10%, 5px)', 'calc(1px * sin(atan2(10%, 5px)))', 'min(50% + 10px, 100% - 20px)', 'max(50% - 10px, 10% + 20px, 3em)',
+        'calc(min(100%, 150px) + min(50%, 30px))', 'calc(min(100%, 150px) - max(50%, 30px))', 'round(10% + 3px, 5% + 1px)', 'mod(100%, 7% + 1px)', 'calc(-1 * round(50%, 7px))', 'calc(1px * abs(sign(1% - 5px)))',
+        'calc(2 * abs(10% - 5em))', 'calc((abs(10% - 5px) + 1px) / 2)', 'calc(10% * sign(1%))', 'abs(10% - 3vw)', 'round(up, 33%, 10px)', 'calc(50% - abs(-5px))', 'min(10%, 5%, 30px)']) {
+        d.style.width = h.style.width = y.style.width = '';
+        d.style.width = h.style.width = y.style.width = v;
+        out(v, CSS.supports('width', v), d.style.width, rect(d), getComputedStyle(h).width, y.getBoundingClientRect().width);
+    }
+    for (const v of ['sign(10% - 5px)', 'calc(2 * sign(10px - 5px))']) out(v, CSS.supports('margin-left', 'calc(1px * ' + v + ')'));
+    d.style.width = '50px';
+    for (const p of ['margin-left', 'padding-top', 'left', 'transform', 'text-indent']) {
+        d.style.position = p === 'left' ? 'absolute' : '';
+        d.style[p] = p === 'transform' ? 'translateX(abs(10% - 50px))' : 'abs(10% - 50px)';
+        out(p, rect(d), getComputedStyle(d)[p]);
+        d.style[p] = '';
+    }
+    for (const [a, b] of [['min(100%, 150px)', '50px'], ['abs(10% - 50px)', '100%'], ['10px', 'abs(10% - 50px)'], ['max(10%, 50px)', 'min(50% + 10px, 100% - 20px)']]) {
+        const m = d.animate([{ width: a }, { width: b }], { duration: 1000, fill: 'both' });
+        m.pause();
+        for (const t of [0, 250, 500, 1000]) { m.currentTime = t; out(a, b, t, d.getBoundingClientRect().width.toFixed(2)); }
+        m.cancel();
+    }
+});
+</script>

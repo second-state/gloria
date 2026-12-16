@@ -6,10 +6,13 @@
 //! The parser calculates nothing: the specified value needs the units. `Calc::text` simplifies the tree.
 //!
 //! A computed length is `LP`. It can hold a linear function of the percentage base, one lower and one upper limit, or
-//! one step. A math function that gives another function of the base has no value here: the parser refuses it.
+//! one step. Each other function of the base is a formula: a tree in a table of the thread (`Formulas`).
 
 use super::values::{Cq, Ctx, Len, LP, PR};
 use cssparser::{Parser, Token};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 /// The step of `round()`, `mod()`, and `rem()`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -464,7 +467,8 @@ impl Reader {
             }
             Fun::Sin | Fun::Cos | Fun::Tan if ty == angle => number,
             Fun::Asin | Fun::Acos | Fun::Atan if numbers => angle,
-            Fun::Atan2 if same => angle,
+            // The type of the two sides must be the type of a length without a percentage.
+            Fun::Atan2 if same && !args.iter().any(Node::has_percent) => angle,
             Fun::Pow | Fun::Sqrt | Fun::Log | Fun::Exp if numbers => number,
             Fun::Sign if same => number,
             _ => return Err(()),
@@ -614,9 +618,7 @@ impl Val {
             (_, Limit::Range(lo, hi)) if !self.based => Limit::Range(lo + self.v, hi + self.v),
             (Limit::Step(..), _) if !other.based && other.v == 0.0 => self.limit,
             (_, Limit::Step(..)) if !self.based && self.v == 0.0 => other.limit,
-            (Limit::Step(..), _) | (_, Limit::Step(..)) => return None,
-            // The limits of two values with a percentage are not kept.
-            _ => Limit::None,
+            _ => return None,
         };
         Some(Val { v: self.v + other.v, percent: self.percent + other.percent, based: self.based || other.based, limit })
     }
@@ -624,7 +626,7 @@ impl Val {
 
 /// The least or the largest of some values. One value can have a percentage: the lengths become its limits, and the
 /// layout compares them when it knows the base. With two percentages or more, the function compares the percentages if
-/// the values have no other part. If not, it compares only the pixel parts.
+/// the values have no other part. If not, the result is a formula.
 fn pick(values: &[Val], least: bool) -> Option<Val> {
     let better = |a: f64, b: f64| if least { a < b } else { a > b };
     if values.len() > 1 && values.iter().any(|v| matches!(v.limit, Limit::Step(..))) {
@@ -643,7 +645,10 @@ fn pick(values: &[Val], least: bool) -> Option<Val> {
             None => based,
         });
     }
-    let percents = values.iter().all(|v| v.based && v.v == 0.0);
+    let percents = values.iter().all(|v| v.based && v.v == 0.0 && v.limit == Limit::None);
+    if !percents && values.len() > 1 && values.iter().any(|v| v.based) {
+        return None;
+    }
     let key = |v: &Val| if percents { v.percent } else { v.v };
     let mut best = *values.first()?;
     for v in values {
@@ -723,6 +728,46 @@ impl Node {
                 }
             }
         })
+    }
+
+    /// The number of parts.
+    fn count(&self) -> usize {
+        1 + match self {
+            Node::Leaf(..) | Node::Size => 0,
+            Node::Sum(items) | Node::Product(items) | Node::Call(_, items) => items.iter().map(Node::count).sum(),
+            Node::Negate(a) | Node::Invert(a) => a.count(),
+        }
+    }
+
+    /// The same calculation with only pixels, percentages, and numbers. `scale` multiplies each length.
+    fn resolved(&self, ctx: &Ctx, scale: f64) -> Node {
+        let all = |items: &[Node]| items.iter().map(|i| i.resolved(ctx, scale)).collect();
+        match self {
+            Node::Leaf(_, unit) => match unit.base {
+                Base::Percent | Base::Number | Base::Deg | Base::Second | Base::Fraction => self.clone(),
+                _ => Node::Leaf(self.value(ctx, 0.0).map_or(0.0, |v| v.v) * scale, &PX),
+            },
+            Node::Size => Node::Leaf(0.0, &PX),
+            Node::Sum(items) => Node::Sum(all(items)),
+            Node::Product(items) => Node::Product(all(items)),
+            Node::Call(fun, items) => Node::Call(*fun, all(items)),
+            Node::Negate(a) => Node::Negate(Box::new(a.resolved(ctx, scale))),
+            Node::Invert(a) => Node::Invert(Box::new(a.resolved(ctx, scale))),
+        }
+    }
+
+    /// The result of a calculation that `resolved` gave.
+    fn at(&self, base: f64) -> f64 {
+        match self {
+            Node::Leaf(v, unit) if unit.base == Base::Percent => v * base,
+            Node::Leaf(v, _) => *v,
+            Node::Size => 0.0,
+            Node::Sum(items) => items.iter().map(|i| i.at(base)).sum(),
+            Node::Product(items) => items.iter().map(|i| i.at(base)).product(),
+            Node::Negate(a) => -a.at(base),
+            Node::Invert(a) => 1.0 / a.at(base),
+            Node::Call(fun, items) => calculate(*fun, &items.iter().map(|i| i.at(base)).collect::<Vec<_>>()),
+        }
     }
 
     /// True if the tree has the keyword `size`. `None`: the tree is not of the form `size * a + b`.
@@ -917,12 +962,145 @@ fn simplify_product(items: &[Node]) -> Node {
     if factor != 1.0 {
         out.insert(0, Node::Leaf(factor, &NUMBER));
     }
+    // The numbers and the units come before the functions.
+    out.sort_by_key(|n| !matches!(n, Node::Leaf(..) | Node::Invert(_)));
     Node::Product(out)
 }
 
 /// A number that a computed value can hold: NaN is zero, and an infinite number is the largest number.
 fn finite(v: f64, most: f64) -> f32 {
     if v.is_nan() { 0.0 } else { v.clamp(-most, most) as f32 }
+}
+
+/// The largest number of parts of a formula, and of all formulas in the table of a thread.
+const FORMULA_PARTS: usize = 256;
+const TABLE_PARTS: usize = 1 << 16;
+
+/// A formula in the table.
+struct Formula {
+    node: Rc<Node>,
+    key: Rc<str>,
+    parts: usize,
+    /// The number of the last use.
+    used: u64,
+}
+
+/// The formulas of a thread. An `LP` has the id of its formula. Two formulas with one text have one id. A full table
+/// removes the formula with the oldest use, and a length without its formula is zero.
+#[derive(Default)]
+struct Formulas {
+    list: HashMap<u32, Formula>,
+    ids: HashMap<Rc<str>, u32>,
+    parts: usize,
+    next: u32,
+    uses: u64,
+}
+
+thread_local! {
+    static FORMULAS: RefCell<Formulas> = RefCell::default();
+}
+
+impl Formulas {
+    fn add(&mut self, node: Node) -> Option<u32> {
+        let parts = node.count();
+        if parts > FORMULA_PARTS {
+            return None;
+        }
+        self.uses += 1;
+        let key: Rc<str> = format!("{node:?}").into();
+        if let Some(id) = self.ids.get(&key) {
+            if let Some(f) = self.list.get_mut(id) {
+                f.used = self.uses;
+            }
+            return Some(*id);
+        }
+        while self.parts + parts > TABLE_PARTS {
+            let old = self.list.iter().min_by_key(|f| f.1.used).map(|f| *f.0)?;
+            let old = self.list.remove(&old)?;
+            self.ids.remove(&old.key);
+            self.parts -= old.parts;
+        }
+        let id = self.next;
+        self.next = (id + 1) & LP::MAX_FORMULA;
+        // After a full turn of the ids, the oldest formula with the same id goes away.
+        if let Some(old) = self.list.remove(&id) {
+            self.ids.remove(&old.key);
+            self.parts -= old.parts;
+        }
+        self.parts += parts;
+        self.ids.insert(key.clone(), id);
+        self.list.insert(id, Formula { node: Rc::new(node), key, parts, used: self.uses });
+        Some(id)
+    }
+
+    fn get(&mut self, id: u32) -> Option<Rc<Node>> {
+        self.uses += 1;
+        let f = self.list.get_mut(&id)?;
+        f.used = self.uses;
+        Some(f.node.clone())
+    }
+}
+
+/// The length with a formula.
+fn formula(node: Node) -> Option<LP> {
+    let id = FORMULAS.with_borrow_mut(|f| f.add(node))?;
+    Some(LP::formula(id))
+}
+
+fn formula_node(id: u32) -> Option<Rc<Node>> {
+    FORMULAS.with_borrow_mut(|f| f.get(id))
+}
+
+/// The value of a formula in pixels.
+pub(super) fn formula_at(id: u32, base: f32) -> f32 {
+    formula_node(id).map_or(0.0, |n| finite(n.at(f64::from(base)), MAX_LENGTH))
+}
+
+/// The text of a formula.
+pub(super) fn formula_text(id: u32) -> String {
+    formula_node(id).map_or_else(|| "0px".to_string(), |n| function_text(&n))
+}
+
+/// A formula with each length multiplied by a factor.
+pub(crate) fn scale_formula(id: u32, factor: f32) -> LP {
+    let node = formula_node(id).map(|n| n.resolved(&Ctx::new(16.0, 16.0, 0.0, 0.0), f64::from(factor)));
+    node.and_then(formula).unwrap_or(LP::ZERO_PERCENT)
+}
+
+/// `a * x + b * y`, for two lengths that have limits, steps, or formulas.
+pub(crate) fn combine(a: &LP, x: f32, b: &LP, y: f32) -> Option<LP> {
+    let part = |l: &LP, n: f32| Some(Node::Product(vec![l.node()?, Node::Leaf(f64::from(n), &NUMBER)]));
+    let node = match (part(a, x)?, part(b, y)?) {
+        (a, _) if y == 0.0 || *b == LP::ZERO => a,
+        (_, b) if x == 0.0 || *a == LP::ZERO => b,
+        (a, b) => Node::Sum(vec![a, b]),
+    };
+    let calc = Calc { node: node.simplify(), non_negative: false };
+    Some(calc.length(&Ctx::new(16.0, 16.0, 0.0, 0.0), 0.0))
+}
+
+impl LP {
+    /// The calculation of the length. `None`: the formula is not in the table.
+    fn node(&self) -> Option<Node> {
+        if let Some(id) = self.formula_id() {
+            return formula_node(id).map(|n| (*n).clone());
+        }
+        let px = |v: f32| Node::Leaf(f64::from(v), &PX);
+        let linear = match (self.has_percent(), self.px) {
+            (false, v) => return Some(px(v)),
+            (true, 0.0) => Node::Leaf(f64::from(self.percent), &PERCENT),
+            (true, v) => Node::Sum(vec![Node::Leaf(f64::from(self.percent), &PERCENT), px(v)]),
+        };
+        if let Some((step, by)) = self.step() {
+            return Some(Node::Call(Fun::Step(step), vec![linear, px(by)]));
+        }
+        Some(match (self.lo.is_finite(), self.hi.is_finite()) {
+            (false, false) => linear,
+            (true, false) => Node::Call(Fun::Max, vec![linear, px(self.lo)]),
+            (false, true) => Node::Call(Fun::Min, vec![linear, px(self.hi)]),
+            (true, true) => Node::Call(Fun::Clamp, vec![px(self.lo), linear, px(self.hi)]),
+        })
+    }
 }
 
 /// The largest length of a math function, in pixels. Larger lengths make the sums of the layout infinite.
@@ -937,14 +1115,17 @@ pub struct Calc {
 }
 
 impl Calc {
-    /// Parses a math function after its name. The result has one of the types in `kinds`. An error also for a length
-    /// that `LP` cannot hold.
+    /// Parses a math function after its name. The result has one of the types in `kinds`. An error also for a formula
+    /// with too many parts.
     pub fn parse(name: &str, input: &mut Parser, percent: Percent, kinds: &[Kind]) -> PR<(Calc, Kind)> {
         let (node, ty) = input.parse_nested_block(|i| Reader { percent, size: false }.call(name, i).map_err(|_| i.new_custom_error::<(), ()>(()))).map_err(|_| ())?;
         let kind = Kind::of(ty).filter(|k| kinds.contains(k)).ok_or(())?;
         if node.has_percent() {
             // The form of a value does not depend on the element, if no unit is zero.
-            node.value(&Ctx { lh: 18.0, rlh: 19.0, cqw: 1100.0, cqh: 900.0, ..Ctx::new(16.0, 17.0, 1700.0, 1300.0) }, 0.0).ok_or(())?;
+            let value = node.value(&Ctx { lh: 18.0, rlh: 19.0, cqw: 1100.0, cqh: 900.0, ..Ctx::new(16.0, 17.0, 1700.0, 1300.0) }, 0.0);
+            if value.is_none() && (kind != Kind::Length || node.count() > FORMULA_PARTS) {
+                return Err(());
+            }
         }
         Ok((Calc { node, non_negative: false }, kind))
     }
@@ -990,7 +1171,9 @@ impl Calc {
 
     /// The length with the keyword `size` as `size` pixels.
     pub fn length(&self, ctx: &Ctx, size: f32) -> LP {
-        let Some(val) = self.node.value(ctx, f64::from(size)) else { return LP::ZERO };
+        let Some(val) = self.node.value(ctx, f64::from(size)) else {
+            return formula(self.node.resolved(ctx, 1.0).simplify()).unwrap_or(LP::ZERO_PERCENT);
+        };
         let px = finite(val.v, MAX_LENGTH);
         if !val.based {
             return LP::px(if self.non_negative { px.max(0.0) } else { px });
@@ -1017,8 +1200,13 @@ pub fn text(input: &mut Parser) -> Option<String> {
             i.parse_nested_block(|i| Reader { percent: Percent::OfLength, size: true }.call(&name, i).map_err(|_| i.new_custom_error::<(), ()>(()))).map_err(|_| ())
         })
         .ok()
-        .map(|(node, _)| match node.simplify() {
-            node @ Node::Call(..) => node.text(),
-            node => format!("calc({})", node.text()),
-        })
+        .map(|(node, _)| function_text(&node.simplify()))
+}
+
+/// The text of a calculation with its function.
+fn function_text(node: &Node) -> String {
+    match node {
+        Node::Call(..) => node.text(),
+        node => format!("calc({})", node.text()),
+    }
 }

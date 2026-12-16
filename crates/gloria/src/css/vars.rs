@@ -25,8 +25,18 @@ enum Op {
     /// Adds the value of a custom property and goes to the operation with the index. Without a value the next operation
     /// runs: the fallback.
     Var(Rc<str>, u32),
+    /// Adds `0px`: an environment variable of the edges of the screen or of the on-screen keyboard.
+    Zero,
     /// The reference has no value and no fallback.
     Missing,
+}
+
+/// True for an environment variable that is zero: the viewport is a rectangle without a cut, and the host makes the
+/// viewport smaller for its on-screen keyboard. The names are the names of Chrome, in lower case.
+fn is_zero_env(name: &str) -> bool {
+    let side = |s: &str| matches!(s, "top" | "right" | "bottom" | "left");
+    name.strip_prefix("safe-area-inset-").or_else(|| name.strip_prefix("safe-area-max-inset-")).is_some_and(side)
+        || name.strip_prefix("keyboard-inset-").is_some_and(|s| side(s) || matches!(s, "width" | "height"))
 }
 
 /// The text of a value, and the references in it.
@@ -142,11 +152,14 @@ fn reference(input: &mut Parser, text: &str, ops: &mut Vec<Op>, custom: bool) ->
         _ => return Err(invalid(input)),
     };
     let at = ops.len();
+    let mut zero = !custom && is_zero_env(&name);
     if custom {
         ops.push(Op::Var(name, 0));
     } else {
-        // `env(name 0 1)`: the engine knows no environment variable, so the fallback is the value.
-        while input.try_parse(|i| i.expect_integer()).is_ok() {}
+        // `env(name 0 1)`: the engine knows no environment variable with an index.
+        while input.try_parse(|i| i.expect_integer()).is_ok() {
+            zero = false;
+        }
     }
     if input.is_exhausted() {
         ops.push(Op::Missing);
@@ -160,6 +173,10 @@ fn reference(input: &mut Parser, text: &str, ops: &mut Vec<Op>, custom: bool) ->
         let end = input.position().byte_index();
         let end = from + text[from..end].trim_ascii_end().len();
         push_text(ops, from, end);
+    }
+    if zero {
+        ops.truncate(at);
+        ops.push(Op::Zero);
     }
     // An empty fallback of `env()` must leave an operation: a text without operations has no reference.
     if !custom && ops.len() == at {
@@ -201,6 +218,11 @@ impl Substitution {
         while let Some(op) = text.ops.get(self.at) {
             match op {
                 Op::Text(from, to) => self.push(&text.text[*from as usize..*to as usize]),
+                Op::Zero => {
+                    self.seam = true;
+                    self.push("0px");
+                    self.seam = true;
+                }
                 Op::Missing => self.failed = true,
                 Op::Var(name, end) => match find(name) {
                     Found::Later => return false,
@@ -320,6 +342,12 @@ mod tests {
             ("env(nope,)", "", Some("")),
             ("env(x 0 1, 2)", "", Some("2")),
             ("env(nope)", "", None),
+            ("env(safe-area-inset-top)", "", Some("0px")),
+            ("calc(1px + env(safe-area-max-inset-left, 5px))", "", Some("calc(1px + 0px)")),
+            ("env(keyboard-inset-height, var(--c))", "", Some("0px")),
+            ("a env(safe-area-inset-top)a", "", Some("a 0px/**/a")),
+            ("env(safe-area-inset-top 0, 5px)", "", Some("5px")),
+            ("env(SAFE-AREA-INSET-TOP, 5px)", "", Some("5px")),
             // Two tokens stay two tokens.
             ("var(--b)px", "x", Some("x/**/px")),
             ("var(--b)(1)", "x", Some("x/**/(1)")),
@@ -339,7 +367,7 @@ mod tests {
 
     #[test]
     fn a_reference_with_bad_syntax_makes_the_declaration_invalid() {
-        for text in ["var()", "var(b)", "var(--b c)", "var(--)", "env()", "env(x y)", "f(var())", "var(--a, var())"] {
+        for text in ["var()", "var(b)", "var(--b c)", "var(--)", "env()", "env(x y)", "env(safe-area-inset-top, var())", "f(var())", "var(--a, var())"] {
             assert!(VarText::new(text).is_none(), "{text}");
         }
     }

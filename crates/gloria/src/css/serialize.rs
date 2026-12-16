@@ -1014,6 +1014,9 @@ fn tracks_text<L>(list: &[TrackEntry<L>], len: &dyn Fn(&L) -> String) -> String 
 /// A computed length with a percentage.
 pub fn lp(v: LP) -> String {
     let px = |v: f32| format!("{}px", number((v * 1000.0).round() / 1000.0));
+    if let Some(id) = v.formula_id() {
+        return super::math::formula_text(id);
+    }
     if v.percent == 0.0 {
         return if v.percent.is_sign_negative() && v.px == 0.0 { "0%".to_string() } else { px(v.px) };
     }
