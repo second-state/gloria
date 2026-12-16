@@ -1661,7 +1661,15 @@ impl<'a> Cx<'a> {
     /// from the style of the parent without the zoom, and then it gets its own zoom (`crate::zoom`).
     fn compute_with(&self, decls: &[(Key, Found<Declaration>)], parent: &ComputedStyle, is_root: bool, effects: &Effects) -> ComputedStyle {
         let around = parent.used_zoom();
-        let (mut style, propagates) = if around == 1.0 { self.compute_plain(decls, parent, is_root, effects) } else { self.compute_plain(decls, &parent.without_zoom(), is_root, effects) };
+        let bare;
+        let plain = if around == 1.0 {
+            parent
+        } else {
+            bare = parent.without_zoom();
+            &bare
+        };
+        let mut style = ComputedStyle::inherit(plain);
+        let propagates = self.compute_plain(&mut style, decls, plain, is_root, effects);
         let zoom = style.zoom.used(around);
         if zoom != 1.0 {
             style.apply_zoom(zoom);
@@ -1675,11 +1683,10 @@ impl<'a> Cx<'a> {
         style
     }
 
-    /// The style without a zoom and without its decorations, and true if the decorations of the parent apply to it.
+    /// Puts the declarations into a style that has only the inherited properties (`ComputedStyle::inherit`): without a
+    /// zoom, and without the decorations. Returns true if the decorations of the parent apply to it.
     #[inline(never)]
-    fn compute_plain(&self, decls: &[(Key, Found<Declaration>)], parent: &ComputedStyle, is_root: bool, effects: &Effects) -> (ComputedStyle, bool) {
-        let mut style = ComputedStyle::inherit(parent);
-
+    fn compute_plain(&self, style: &mut ComputedStyle, decls: &[(Key, Found<Declaration>)], parent: &ComputedStyle, is_root: bool, effects: &Effects) -> bool {
         // Step 1: the custom properties.
         let mut declared: Vec<(&str, &str)> = Vec::new();
         let custom = |i: usize| match &decls[i].1.decl {
@@ -1736,11 +1743,11 @@ impl<'a> Cx<'a> {
             style.custom = values(&customs);
         }
 
-        self.apply_declarations(&mut style, decls, parent, is_root, None, cycle);
+        self.apply_declarations(style, decls, parent, is_root, None, cycle);
 
         // Step 5: the values that depend on other properties.
         match style.display {
-            Display::WebkitBox | Display::WebkitInlineBox => old_flexible_box(&mut style),
+            Display::WebkitBox | Display::WebkitInlineBox => old_flexible_box(style),
             _ => {}
         }
         let propagates = !(style.is_floating()
@@ -1762,7 +1769,7 @@ impl<'a> Cx<'a> {
             style.float = Float::None;
         }
         style.opacity = style.opacity.clamp(0.0, 1.0);
-        (style, propagates)
+        propagates
     }
 
     /// The used color scheme of the element is dark: a registered custom property with a color needs it before the
@@ -1913,7 +1920,13 @@ impl<'a> Cx<'a> {
         // change of the flow-relative longhands: a `revert` of `margin-left` finds a declaration of
         // `margin-inline-start` only if that is the left side for the element.
         let first = |p: Prop| matches!(p, Prop::FontSize | Prop::FontWeight | Prop::Direction | Prop::WritingMode | Prop::ColorScheme);
-        let reverts = longhands.iter().any(|l| matches!(*l.value, PValue::Revert | PValue::RevertLayer));
+        // Most elements have none of these declarations, and then the steps for them have no work.
+        let (mut reverts, mut some_first, mut some_line) = (false, false, false);
+        for l in &longhands {
+            reverts |= matches!(*l.value, PValue::Revert | PValue::RevertLayer);
+            some_first |= first(l.prop);
+            some_line |= l.prop == Prop::LineHeight;
+        }
         let key = |l: &Longhand| decls[l.from as usize].key().copied();
         if reverts {
             roll_back_longhands(&mut longhands, key, first);
@@ -1929,7 +1942,7 @@ impl<'a> Cx<'a> {
             ctx.rem = self.initial.font_size;
             ctx.rlh = ctx.rem * NORMAL_LINE_HEIGHT;
         }
-        for l in &longhands {
+        for l in if some_first { &longhands[..] } else { &[] } {
             match (&l.prop, &*l.value) {
                 (Prop::FontSize, PValue::Value(sv)) => {
                     style.font_size = font_size(sv, parent.font_size, &ctx)
@@ -1977,8 +1990,10 @@ impl<'a> Cx<'a> {
             ctx.rem = style.font_size;
         }
         // The line height is before the lengths in `lh`.
-        for l in longhands.iter().filter(|l| l.prop == Prop::LineHeight) {
-            self.apply(style, l.prop, &l.value, parent, &ctx);
+        if some_line {
+            for l in longhands.iter().filter(|l| l.prop == Prop::LineHeight) {
+                self.apply(style, l.prop, &l.value, parent, &ctx);
+            }
         }
         ctx.lh = line_height(style);
         if is_root {

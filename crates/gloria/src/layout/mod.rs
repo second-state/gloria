@@ -150,7 +150,9 @@ pub struct AbsPending<'a> {
 pub struct LayoutCx<'a> {
     pub text: &'a mut dyn TextHost,
     pub viewport: GSize,
-    fonts: HashMap<(usize, u16, bool, usize), FontId>,
+    fonts: HashMap<FontKey, FontId>,
+    /// The last answer of `font`: the boxes and the words that follow each other usually have one font.
+    last_font: Option<(FontKey, FontId)>,
     metrics: HashMap<(FontId, u32), FontMetrics>,
     widths: HashMap<(FontId, u32), HashMap<String, f32>>,
     /// The bytes of `widths` that the layout pass counts (`meter`).
@@ -190,6 +192,10 @@ pub struct LayoutCx<'a> {
     root: *const LayoutBox,
 }
 
+/// The properties that select a font: the address of the family list, the weight, the style, and the address of the
+/// other font properties.
+type FontKey = (usize, u16, bool, usize);
+
 /// The input of `layout_box`: the box, the content-box width, the containing block, the height, and the mode (a layout that only measures does not record the boxes out of flow, and a layout for an intrinsic
 /// width does not place the floats of inline content), and the number of the tracks that a subgrid got from its
 /// parent (zero for other boxes). The numbers are bit patterns.
@@ -207,6 +213,7 @@ pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn
         text,
         viewport,
         fonts: HashMap::new(),
+        last_font: None,
         metrics: HashMap::new(),
         widths: HashMap::new(),
         widths_bytes: 0,
@@ -299,11 +306,18 @@ impl<'a> LayoutCx<'a> {
     pub fn font(&mut self, style: &ComputedStyle) -> FontId {
         let italic = style.font_style == FontStyle::Italic;
         let key = (Rc::as_ptr(&style.font_family) as *const u8 as usize, style.font_weight, italic, style.inherited.font.address());
-        if let Some(f) = self.fonts.get(&key) {
-            return *f;
+        if let Some((_, font)) = self.last_font.filter(|(k, _)| *k == key) {
+            return font;
         }
-        let id = crate::font::font_of(self.text, style);
-        self.fonts.insert(key, id);
+        let id = match self.fonts.get(&key) {
+            Some(f) => *f,
+            None => {
+                let id = crate::font::font_of(self.text, style);
+                self.fonts.insert(key, id);
+                id
+            }
+        };
+        self.last_font = Some((key, id));
         id
     }
 
