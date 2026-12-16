@@ -69,6 +69,7 @@ fn syntax_rules(syn: Syn) -> Rules {
         | Syn::BgSize
         | Syn::Radius
         | Syn::BorderSpacing
+        | Syn::ScrollPadding
         | Syn::Shadows
         | Syn::TextShadows
         | Syn::Origin
@@ -271,10 +272,11 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
             .collect::<Vec<_>>()
             .join(", "),
         Syn::BgSize | Syn::Layers(LayerSyn::Size) => items(&text).into_iter().map(|size| size.strip_suffix(" auto").unwrap_or(size)).collect::<Vec<_>>().join(", "),
-        Syn::Radius | Syn::BorderSpacing => match components(&text)[..] {
+        Syn::Radius | Syn::BorderSpacing | Syn::SnapAlign => match components(&text)[..] {
             [a, b] if a == b => a.to_string(),
             _ => text,
         },
+        Syn::SnapType => text.strip_suffix(" proximity").unwrap_or(&text).to_string(),
         _ => text,
     }
 }
@@ -418,7 +420,7 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
         if shown.is_empty() { none_text.to_string() } else { shown.join(" ") }
     };
     Some(match name {
-        "margin" | "padding" | "inset" | "border-width" | "border-style" | "border-color" => sides(v),
+        "margin" | "padding" | "inset" | "scroll-margin" | "scroll-padding" | "border-width" | "border-style" | "border-color" => sides(v),
         "border-radius" => {
             let corners: Vec<Vec<&str>> = v.iter().map(|c| components(c)).collect();
             let h: Vec<&str> = corners.iter().filter_map(|c| c.first().copied()).collect();
@@ -431,7 +433,7 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
         }
         "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "inset-inline" | "inset-block" | "border-inline-width"
         | "border-inline-style" | "border-inline-color" | "border-block-width" | "border-block-style" | "border-block-color" | "gap"
-        | "overflow" | "place-items" | "place-self" | "place-content" => pair(v[0], v[1]),
+        | "overflow" | "overscroll-behavior" | "scroll-margin-inline" | "scroll-margin-block" | "scroll-padding-inline" | "scroll-padding-block" | "place-items" | "place-self" | "place-content" => pair(v[0], v[1]),
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-inline" | "border-block" | "border-inline-start"
         | "border-inline-end" | "border-block-start" | "border-block-end" | "outline" | "column-rule" => {
             // `border` sets the border image to its initial value, so it cannot represent another one.

@@ -1087,6 +1087,26 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "transform-style" if s.transform_style == crate::style::TransformStyle::Preserve3d => "preserve-3d".to_string(),
         "transform-style" => "flat".to_string(),
         "backface-visibility" => return kw(&s.backface_visibility),
+        "scroll-behavior" => return kw(&s.scroll_behavior),
+        "overscroll-behavior-x" => return kw(&s.overscroll_behavior_x),
+        "overscroll-behavior-y" => return kw(&s.overscroll_behavior_y),
+        "scroll-snap-stop" => return kw(&s.scroll_snap_stop),
+        "scroll-snap-type" => {
+            let axis = kw(&s.scroll_snap_type.axis)?;
+            if s.scroll_snap_type.mandatory { axis + " mandatory" } else { axis }
+        }
+        "scroll-snap-align" => {
+            let [block, inline] = s.scroll_snap_align;
+            if block == inline { return kw(&block) } else { format!("{} {}", kw(&block)?, kw(&inline)?) }
+        }
+        "scroll-padding-top" => size(s.scroll_padding_top),
+        "scroll-padding-right" => size(s.scroll_padding_right),
+        "scroll-padding-bottom" => size(s.scroll_padding_bottom),
+        "scroll-padding-left" => size(s.scroll_padding_left),
+        "scroll-margin-top" => px(s.scroll_margin_top),
+        "scroll-margin-right" => px(s.scroll_margin_right),
+        "scroll-margin-bottom" => px(s.scroll_margin_bottom),
+        "scroll-margin-left" => px(s.scroll_margin_left),
         "clip" => s.clip.map_or("auto".to_string(), |edges| {
             let edge = |e: Option<f32>| e.map_or("auto".to_string(), |v| lp_text(crate::css::values::LP::px(v)));
             format!("rect({})", edges.map(edge).join(", "))

@@ -32,6 +32,7 @@ pub mod input;
 pub mod layout;
 pub mod linebreak;
 mod matrix;
+mod scroll;
 pub mod microsyntax;
 pub mod navigate;
 pub mod net;

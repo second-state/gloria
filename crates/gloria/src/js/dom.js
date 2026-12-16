@@ -468,23 +468,25 @@
   };
   // The arguments of `scrollTo` and of the functions like it: two numbers, or `ScrollToOptions`. A member that
   // is not there stays `undefined`.
+  // The place and the behavior of the arguments of a scroll function: 0 for `auto`, 1 for `instant`, 2 for `smooth`.
+  const BEHAVIORS = ['auto', 'instant', 'smooth'];
   const scrollPoint = (x, y) => {
     if (x !== null && typeof x === 'object') {
-      const o = x;
+      const o = x, behavior = enumMember(o, 'behavior', BEHAVIORS);
       x = member(o, 'left');
       x = x === undefined ? undefined : num(x);
       y = member(o, 'top');
-      return [x, y === undefined ? undefined : num(y)];
+      return [x, y === undefined ? undefined : num(y), behavior === undefined ? 0 : BEHAVIORS.indexOf(behavior)];
     }
-    return [x === undefined ? undefined : num(x), y === undefined ? undefined : num(y)];
+    return [x === undefined ? undefined : num(x), y === undefined ? undefined : num(y), 0];
   };
   // `el` is null for the viewport.
-  const scrollTarget = (el, [x, y], by) => {
+  const scrollTarget = (el, [x, y, behavior], by) => {
     const viewport = el === null || isViewportElement(el);
     const [left, top] = viewport ? $.viewport().slice(3, 5) : $.scroll(el);
     x = x === undefined ? left : by ? left + x : x;
     y = y === undefined ? top : by ? top + y : y;
-    if (viewport) $.scrollTo(x, y); else $.setScroll(el, x, y);
+    if (viewport) $.scrollTo(x, y, behavior, by); else $.setScroll(el, x, y, behavior, by);
   };
   // The size and the sides of an inline box are zero.
   const clientSize = (el, i) => {
@@ -509,9 +511,11 @@
     get scrollTop() { return isViewportElement(this) ? $.viewport()[4] : $.scroll(this)[1]; },
     set scrollTop(v) { v = num(v); if (isViewportElement(this)) $.scrollTo($.viewport()[3], v); else $.setScroll(this, $.scroll(this)[0], v); },
     scrollIntoView(arg) {
+      let behavior = 0;
       // `(boolean or ScrollIntoViewOptions)`. The engine scrolls the start of the element to the start of the view.
       if (arg !== null && (typeof arg === 'object' || typeof arg === 'function')) {
-        enumMember(arg, 'behavior', ['auto', 'instant', 'smooth']);
+        const b = enumMember(arg, 'behavior', BEHAVIORS);
+        if (b !== undefined) behavior = BEHAVIORS.indexOf(b);
         enumMember(arg, 'container', ['all', 'nearest']);
       }
       // `true` and no argument: the top edge. `false`: the bottom edge. The default of the inline axis is `nearest`.
@@ -522,7 +526,7 @@
         if (b !== undefined) block = names.indexOf(b);
         if (i !== undefined) inline = names.indexOf(i);
       }
-      $.scrollIntoView(this, block, inline);
+      $.scrollIntoView(this, block, inline, behavior);
     },
     scroll(x, y) { scrollTarget(this, scrollPoint(x, y), false); },
     scrollTo(x, y) { scrollTarget(this, scrollPoint(x, y), false); },

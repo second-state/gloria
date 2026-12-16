@@ -355,6 +355,10 @@ impl Page {
             if axis(&range) {
                 end = end.or(Some(found));
             }
+            let (stop_x, stop_y) = self.overscroll_stops(Some(n));
+            if if d.x != 0.0 { stop_x } else { stop_y } {
+                return Some((end.unwrap_or(found), false));
+            }
         }
         let range = self.viewport_scroll_range();
         let old = self.c.scroll;
@@ -380,7 +384,7 @@ impl Page {
                 }
                 (ScrollerKind::Element, Some(n)) => {
                     let range = page.user_range(n, page.c.scroll_area(n));
-                    page.scroll_box(n, range, dx, dy);
+                    page.scroll_box(n, range, dx, dy, true);
                 }
                 _ => {}
             }

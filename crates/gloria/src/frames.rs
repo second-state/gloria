@@ -1009,6 +1009,7 @@ impl Page {
         for entry in dom::state(&self.dom).frames.values() {
             let c = &entry.core;
             held.extend(crate::page::held_nodes(&c.scripts, &c.image_waiters, &c.resource_events, &c.actions, &c.dynamic_scripts, &c.animator, [&c.scrolled, &c.scroll_ends]));
+            held.extend(c.motion.nodes());
         }
         held
     }

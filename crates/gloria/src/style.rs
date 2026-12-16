@@ -1171,6 +1171,36 @@ pub fn paint_filters(list: &[FilterFn<f32>], current: Color) -> Option<Vec<crate
 
 keywords!(Isolation { Auto = "auto", Isolate = "isolate" });
 keywords!(TransformStyle { Flat = "flat", Preserve3d = "preserve-3d" });
+keywords!(ScrollBehavior { Auto = "auto", Smooth = "smooth" });
+keywords!(OverscrollBehavior { Auto = "auto", Contain = "contain", None = "none" });
+keywords!(ScrollSnapStop { Normal = "normal", Always = "always" });
+keywords!(SnapAlign { None = "none", Start = "start", End = "end", Center = "center" });
+keywords!(SnapAxis { None = "none", X = "x", Y = "y", Block = "block", Inline = "inline", Both = "both" });
+
+/// `scroll-snap-type`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SnapType {
+    pub axis: SnapAxis,
+    pub mandatory: bool,
+}
+
+impl FromSv for SnapType {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<SnapType> {
+        let Sv::Kw(s) = sv else { return None };
+        let axis = s.strip_suffix(" mandatory");
+        Some(SnapType { axis: SnapAxis::from_kw(axis.unwrap_or(s))?, mandatory: axis.is_some() })
+    }
+}
+
+/// `scroll-snap-align`: the block axis and the inline axis.
+impl FromSv for [SnapAlign; 2] {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<[SnapAlign; 2]> {
+        let Sv::Kw(s) = sv else { return None };
+        let (block, inline) = s.split_once(' ').unwrap_or((s, s));
+        Some([SnapAlign::from_kw(block)?, SnapAlign::from_kw(inline)?])
+    }
+}
+
 keywords!(BackfaceVisibility { Visible = "visible", Hidden = "hidden" });
 // `allow-keywords`: `auto` and a content keyword of `width` or `height` interpolate with a length (`crate::animate`).
 keywords!(InterpolateSize { NumericOnly = "numeric-only", AllowKeywords = "allow-keywords" });
@@ -1763,6 +1793,20 @@ pub struct RarerStyle {
     /// Not a property: the box above this one in the flat tree has a `perspective`, or `transform-style:
     /// preserve-3d` (`ComputedStyle::note_parent`).
     pub in_space: bool,
+    pub scroll_behavior: ScrollBehavior,
+    pub overscroll_behavior_x: OverscrollBehavior,
+    pub overscroll_behavior_y: OverscrollBehavior,
+    pub scroll_snap_type: SnapType,
+    pub scroll_snap_align: [SnapAlign; 2],
+    pub scroll_snap_stop: ScrollSnapStop,
+    pub scroll_padding_top: Size,
+    pub scroll_padding_right: Size,
+    pub scroll_padding_bottom: Size,
+    pub scroll_padding_left: Size,
+    pub scroll_margin_top: f32,
+    pub scroll_margin_right: f32,
+    pub scroll_margin_bottom: f32,
+    pub scroll_margin_left: f32,
 }
 
 /// The part of `bytes` that one owner of a shared value counts.
@@ -1998,6 +2042,20 @@ impl ComputedStyle {
             transform_style: TransformStyle::Flat,
             backface_visibility: BackfaceVisibility::Visible,
             in_space: false,
+            scroll_behavior: ScrollBehavior::Auto,
+            overscroll_behavior_x: OverscrollBehavior::Auto,
+            overscroll_behavior_y: OverscrollBehavior::Auto,
+            scroll_snap_type: SnapType { axis: SnapAxis::None, mandatory: false },
+            scroll_snap_align: [SnapAlign::None; 2],
+            scroll_snap_stop: ScrollSnapStop::Normal,
+            scroll_padding_top: Size::Auto,
+            scroll_padding_right: Size::Auto,
+            scroll_padding_bottom: Size::Auto,
+            scroll_padding_left: Size::Auto,
+            scroll_margin_top: 0.0,
+            scroll_margin_right: 0.0,
+            scroll_margin_bottom: 0.0,
+            scroll_margin_left: 0.0,
         };
         let rare = RareStyle {
             border_top_left_radius: [LP::ZERO; 2],
@@ -2282,7 +2340,7 @@ impl ComputedStyle {
                 transition_property transition_duration transition_delay transition_timing_function transition_behavior
                 animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
                 animation_direction animation_fill_mode animation_play_state stop_color stop_opacity
-                perspective_origin backface_visibility in_space
+                perspective_origin backface_visibility in_space scroll_behavior overscroll_behavior_x overscroll_behavior_y
             );
             // These two make a containing block too, and they change seldom.
             if to.perspective.is_some() == from.perspective.is_some() {

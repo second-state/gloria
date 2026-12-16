@@ -1625,6 +1625,11 @@ impl Page {
         }
     }
 
+    fn scroll_to_place(&mut self, y: f32) {
+        let to = Point::new(self.c.scroll.x, y);
+        self.c.move_scroll(&mut self.dom, None, to, crate::scroll::Behavior::Auto, crate::scroll::Intent::End);
+    }
+
     /// The work of `pump` after style and layout: the scroll to the target of the fragment, the scroll offset of
     /// a history entry, and the `LoadFinished` event.
     pub(crate) fn nav_after_update(&mut self) {
@@ -1633,17 +1638,21 @@ impl Page {
         }
         if std::mem::take(&mut self.nav.scroll_to_target) {
             match self.nav.target.and_then(|n| self.dom.layout_rect(n)) {
-                Some(rect) => self.scroll_to(self.c.scroll.x, rect.y),
+                Some(rect) => {
+                    let margin = self.nav.target.and_then(|n| self.dom.style(n)).map_or(0.0, |s| s.scroll_margin_top);
+                    let port = self.c.scroll_style(&self.dom, None).and_then(|s| self.c.snapport(&self.dom, None, &s)).map_or(0.0, |r| r.y);
+                    self.scroll_to_place(rect.y - margin - port);
+                }
                 // An empty fragment and `#top` name the top of the document.
                 None => {
                     if matches!(fragment_of(&self.c.url), Some("" | "top")) {
-                        self.scroll_to(self.c.scroll.x, 0.0);
+                        self.scroll_to_place(0.0);
                     }
                 }
             }
         }
         if let Some(to) = self.nav.restore_scroll {
-            self.scroll_to(to.x, to.y);
+            self.c.scroll_to(to.x, to.y);
             // An image that loads later can make the page longer: the offset stays until the load is complete.
             if self.c.loads.is_empty() {
                 self.nav.restore_scroll = None;

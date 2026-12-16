@@ -711,7 +711,8 @@ Round 1 (this round):
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `perspective`, `perspective-origin`, `transform-style`, `backface-visibility` (section 7, "3D transforms"),
 `translate`, `rotate`, `scale`, `content`, `word-break`,
-`overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `touch-action`, `-webkit-text-fill-color`, `accent-color`, `appearance`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
+`overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `touch-action`, `scroll-behavior`, `overscroll-behavior`, `scroll-snap-type`, `scroll-snap-align`,
+`scroll-snap-stop`, `scroll-padding`, `scroll-margin` (section 6, "Scroll snapping and smooth scrolling"), `-webkit-text-fill-color`, `accent-color`, `appearance`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
 `transition-timing-function`, `transition-behavior`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
 `animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
@@ -1963,8 +1964,8 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   gives no event, because no script can read its offset. The tests are `crates/gloria/tests/scroll_events.rs`.
 - `scrollIntoView` moves each scroll container around the element and then the viewport (`$.scrollIntoView` in
   `js/window.rs`). `block` and `inline` take `start`, `center`, `end`, and `nearest`; the defaults are `start` and
-  `nearest`. The start of the inline axis is the right edge of a scrollport from right to left. The move has no
-  animation (`behavior` is read and not used), and a box with `position: fixed` gets no special case.
+  `nearest`. The start of the inline axis is the right edge of a scrollport from right to left. A box with
+  `position: fixed` gets no special case.
 - The display list has the scroll bars (`Builder::scrollbars` in `paint/build.rs`). They are overlay scroll bars:
   they take no space in layout, and they are above the content of their box. An axis with `overflow: scroll` always
   has a track and a thumb. An axis with `overflow: auto` has a thumb if the content is larger than the box. `hidden`
@@ -1976,6 +1977,35 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   the bars. `scrollbar-width: thin` makes them 4 pixels thick. `Page::set_scrollbars(false)` removes all bars for a
   host that draws its own.
 - The bars do not take pointer events: a drag of the thumb is not implemented.
+
+### Scroll snapping and smooth scrolling
+
+`scroll.rs` has CSS Scroll Snap 1 and the smooth scrolls of CSSOM View. The tests are
+`crates/gloria/tests/scroll_snap.rs`; the numbers are the results of Chrome.
+
+- **One function.** `Core::move_scroll` is the scroll of a script (`scrollTo`, `scrollTop`, `scrollIntoView`), of the
+  focus, of a fragment, and of a key. It puts the end of the scroll into the range and at a snap position. Then it
+  writes the offset, or it starts a smooth scroll. The wheel, a finger, and `Page::scroll_to` write the offset at
+  once, and they call `Core::user_scrolled`.
+- **The areas.** The walk goes through the flat tree of the container, and it stops at an inner scroll container. An
+  area is the border box after the transforms, with `scroll-margin`. The snapport is the scrollport without
+  `scroll-padding`. The viewport has the properties of the root element; the properties of `body` do not go to it.
+- **The snap position.** A scroll to a position ends at the nearest snap position. A scroll by a distance ends at a
+  position in its direction, and `scroll-snap-stop: always` stops only such a scroll. `proximity` snaps if the
+  position is nearer than a third of the snapport (the value of Chrome). An area that is larger than the snapport
+  has each offset at which it fills the snapport as a snap position. An area must show on the other axis after the snap.
+- **The user.** A container with snap positions follows the wheel and the finger. 150 ms after the last scroll it
+  goes to a snap position with a smooth scroll (`scroll::REST`). `scrollend` waits for the end.
+- **A change of the layout** keeps the areas of each container (`Core::snap_again`): the offset follows the area. A
+  container that did not scroll goes to its nearest snap position.
+- **A smooth scroll** has the clock of the host, and `Page::pump` moves the offset. The time is between 50 ms and 1.5
+  seconds: it grows more slowly than the distance. A script that reads `scrollTop` in the scroll gets the offset of
+  the last frame. Each other scroll of the container ends it. The scroll gives a `scroll` event for each frame and one
+  `scrollend`. `scroll-behavior` does not change the scroll of the user.
+- **`overscroll-behavior`** `contain` and `none` are the same: the rest of a wheel or of a finger does not go to the
+  containers around the box, and for the viewport of a frame it does not go to the document around the frame. The
+  page has no effect at the end of a scroll range, so it does not tell the host the value of the top document.
+- **The cost.** A page without `scroll-snap-type` does one test for each scroll container after a layout.
 
 ### Replaced elements
 
@@ -3109,7 +3139,7 @@ a navigation cannot leave a handle of an old heap.
   page made it: pages use `'ontouchstart' in window` to find a phone. Without the setting, a finger gives the
   pointer events and the mouse events and no touch events.
 - Not implemented: `getCoalescedEvents`, `getPredictedEvents`, the size and the pressure of a finger,
-  `overscroll-behavior`, and pinch zoom.
+  and pinch zoom.
 
 ### The selection of a document
 

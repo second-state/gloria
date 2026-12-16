@@ -383,6 +383,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   A change of a scroll offset goes only through `Core::scroll_node` (an element) or `Core::scroll_to` (the viewport):
   they record the container, and the next `pump` dispatches `scroll` and `scrollend` one time
   (`Page::scroll_events`; `docs/browser-design.md`, section 6; tests: `crates/gloria/tests/scroll_events.rs`).
+  Scroll snapping, `scroll-behavior`, and `overscroll-behavior` are done (`scroll.rs`; `docs/browser-design.md`,
+  section 6, "Scroll snapping and smooth scrolling"; tests: `tests/scroll_snap.rs`). A new scroll of a script or of
+  the page calls `Core::move_scroll`, and a new scroll of the user calls `Core::user_scrolled` after its write.
   After them `Page::media_events` dispatches `change` at the `MediaQueryList` objects if `Core::device` changed: a new
   setting that a media query reads must be a field of `css::sheet::Device` (tests: `tests/media_query_list.rs`).
   `gloria-ref --touch --do "swipe 200,600 200,200; tap 50,50; shot a.png"` operates a page with a finger.

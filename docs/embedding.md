@@ -907,6 +907,9 @@ impl Page {
   container until the finger leaves the screen. The host does the inertia with `Wheel` events.
 - `scroll_to` and `scroll_by` move only the viewport. The next `pump` dispatches `scroll` and
   `scrollend`, one time for all scrolls since the last one.
+- A document can have snap positions (`scroll-snap-type`). 150 ms after the last wheel, finger, or `scroll_to`, the
+  page moves the container to one of them in some frames: `Pump::next_timer` asks for these frames, also for a smooth
+  scroll of a script. Thus a host that does the inertia sends its events without a longer pause.
 - The scroll origin is the start of the content, as in CSSOM View. In a document from left to right the range of
   `x` is from 0 to `content_size().width - viewport().width`. In a document from right to left (`direction: rtl`
   on the `body` element, or on the root element if there is no `body` element) the content overflows to the left:

@@ -886,6 +886,7 @@ frame_core! {
     resource_events: Vec<(NodeId, bool)> = Vec::new(),
     scrolled: ScrollTargets = Default::default(),
     scroll_ends: ScrollTargets = Default::default(),
+    motion: crate::scroll::Motion = Default::default(),
     media_device: Option<Device> = None,
     sheet_done: Vec<(usize, bool)> = Vec::new(),
     image_done: Vec<(String, bool)> = Vec::new(),
@@ -1056,6 +1057,12 @@ impl ScrollTargets {
             self.order.push_back(target);
         }
         new
+    }
+
+    /// Returns false if the list did not have the target.
+    fn remove(&mut self, target: Option<NodeId>) -> bool {
+        self.order.retain(|t| *t != target);
+        self.known.remove(&target)
     }
 
     fn take(&mut self) -> Option<Option<NodeId>> {
@@ -1314,6 +1321,8 @@ pub(crate) struct Core {
     pub(crate) scrolled: ScrollTargets,
     /// The scroll containers that had `scroll` and did not have `scrollend`.
     pub(crate) scroll_ends: ScrollTargets,
+    /// The smooth scrolls that run, and the snap positions of the scroll containers.
+    pub(crate) motion: crate::scroll::Motion,
     /// The device of the last evaluation of the media query lists of scripts (`Page::media_events`).
     pub(crate) media_device: Option<Device>,
     /// The style sheets of `link` elements and the images whose load ended: the slot or the URL, and the result.
@@ -2242,6 +2251,11 @@ impl Core {
         self.scroll_areas.get(&n).copied().unwrap_or_default()
     }
 
+    /// The elements whose content overflows.
+    pub(crate) fn scroll_containers(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.scroll_areas.keys().copied()
+    }
+
     /// Puts the scroll offset of each scroll container into its range. The range changes with the layout.
     fn limit_scrolls(&mut self, dom: &mut Dom) {
         let mut moved = Vec::new();
@@ -2431,6 +2445,7 @@ impl Core {
             self.measure_content();
             self.limit_scrolls(dom);
             self.scroll_to(self.scroll.x, self.scroll.y);
+            self.snap_again(dom);
             self.paint_dirty = true;
             self.load_used_fonts();
         }
@@ -2984,6 +2999,7 @@ impl Page {
             resource_dispatch: Vec::new(),
             scrolled: Default::default(),
             scroll_ends: Default::default(),
+            motion: Default::default(),
             media_device: None,
             sheet_done: Vec::new(),
             image_done: Vec::new(),
@@ -3131,6 +3147,7 @@ impl Page {
     fn held_nodes(&self) -> Vec<NodeId> {
         let c = &self.c;
         let mut held = held_nodes(&c.scripts, &c.image_waiters, &c.resource_events, &c.actions, &c.dynamic_scripts, &c.animator, [&c.scrolled, &c.scroll_ends]);
+        held.extend(c.motion.nodes());
         held.extend(self.input.nodes());
         held.extend(self.nav.target);
         held.extend(self.c.resource_dispatch.iter().map(|(n, _)| *n));
@@ -3677,6 +3694,7 @@ impl Page {
         core.resource_dispatch.clear();
         core.scrolled = Default::default();
         core.scroll_ends = Default::default();
+        core.motion = Default::default();
         core.media_device = None;
         core.sheet_done.clear();
         core.image_done.clear();
@@ -4161,13 +4179,14 @@ impl Page {
         // The messages that the tasks of this call sent go to the host now.
         self.c.drive_sockets();
         let next_timer = self.min_over_frames(|page| {
-            let scrolled = !page.c.scrolled.order.is_empty() || (!page.c.scroll_ends.order.is_empty() && !page.touch_scrolls());
+            let scrolled = !page.c.scrolled.order.is_empty() || (!page.touch_scrolls() && page.c.scroll_ends.order.iter().any(|t| !page.c.motion.moves(*t)));
             let script_timer = if page.c.frame_requested || scrolled || page.c.media_device.is_some_and(|d| d != page.c.device()) { Some(page.c.clock_now()) } else { page.c.timers.values().map(|t| t.due).reduce(f64::min) };
             // While a transition or an animation runs, the page asks for the next frame.
             // The effects sample at a time with a precision of 0.1 ms (`Core::script_clock`): the page wakes at the
             // next step of that time, so that a sample at the wake time sees it.
             let effect_timer = page.c.animator.next_wake().map(|t| page.c.time.wake_for(t));
-            [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer].into_iter().flatten().reduce(f64::min)
+            let scroll_timer = page.c.motion.next_wake(page.c.clock_now());
+            [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer, scroll_timer].into_iter().flatten().reduce(f64::min)
         });
         // A message to a window of another origin or to a `BroadcastChannel`, and the event of a violation of a
         // policy, wait for the next call.
@@ -4260,6 +4279,8 @@ impl Page {
         self.resource_events();
         self.advance();
         self.run_timers();
+        let finger = self.touch_scrolls();
+        self.c.tick_scrolls(&mut self.dom, finger);
         self.scroll_events();
         self.media_events();
         // The transitions and the animations get the time of the Clock, and their events are dispatched.
@@ -4305,21 +4326,31 @@ impl Page {
     fn scroll_events(&mut self) {
         // A target stays in `scroll_ends` between its two events: a root of the collector.
         if !self.touch_scrolls() {
-            self.scroll_end_events();
+            self.scroll_end_events(true);
         }
         for _ in 0..self.c.scrolled.order.len() {
             let Some(target) = self.c.scrolled.take() else { break };
             self.c.scroll_ends.add(target);
             self.fire_scroll(target, "scroll");
             if !self.touch_scrolls() {
-                self.scroll_end_events();
+                self.scroll_end_events(false);
             }
         }
     }
 
-    fn scroll_end_events(&mut self) {
-        while let Some(target) = self.c.scroll_ends.take() {
-            self.fire_scroll(target, "scrollend");
+    fn scroll_end_events(&mut self, start: bool) {
+        // A smooth scroll, and a container that snaps when the user rests, are not at the end. At the start of a
+        // frame, the `scroll` event of this frame comes first.
+        let targets: Vec<_> = std::iter::from_fn(|| self.c.scroll_ends.take()).collect();
+        let (moving, ended): (Vec<_>, Vec<_>) = targets.into_iter().partition(|t| self.c.motion.moves(*t) || (start && self.c.scrolled.known.contains(t)));
+        for target in moving.into_iter().chain(ended.iter().copied()) {
+            self.c.scroll_ends.add(target);
+        }
+        // A target stays in the list until its event: a root of the collector.
+        for target in ended {
+            if self.c.scroll_ends.remove(target) {
+                self.fire_scroll(target, "scrollend");
+            }
         }
     }
 
@@ -4789,9 +4820,14 @@ impl Page {
         (self.c.scroll_range.min, self.c.scroll_range.max)
     }
 
-    /// Moves the viewport. The page puts the offset into `scroll_range`. The next `pump` dispatches `scroll`.
+    /// Moves the viewport at once, as a scroll of the user. The page puts the offset into `scroll_range`. The next
+    /// `pump` dispatches `scroll`. If the document has snap positions, the viewport goes to one of them when the
+    /// host does not scroll for 150 ms.
     pub fn scroll_to(&mut self, x: f32, y: f32) {
+        let from = self.c.scroll;
         self.c.scroll_to(x, y);
+        let finger = self.touch_scrolls();
+        self.c.user_scrolled(&self.dom, None, from, finger, crate::scroll::Intent::End);
     }
 
     pub fn scroll_by(&mut self, dx: f32, dy: f32) {
@@ -4968,15 +5004,35 @@ impl Page {
         if self.popup_wheel(x, y, dy) || self.wheel_text(x, y, dx, dy) {
             return true;
         }
+        let (mut dx, mut dy) = (dx, dy);
         for (node, range) in self.scroll_boxes(x, y) {
-            if self.scroll_box(node, range, dx, dy) {
+            if self.scroll_box(node, range, dx, dy, false) {
+                return true;
+            }
+            // The rest of the scroll does not go to the containers around this one.
+            let (stop_x, stop_y) = self.overscroll_stops(Some(node));
+            (dx, dy) = (if stop_x { 0.0 } else { dx }, if stop_y { 0.0 } else { dy });
+            if dx == 0.0 && dy == 0.0 {
                 return true;
             }
         }
         let old = self.c.scroll;
         let to = self.viewport_scroll_range().clamp(Point::new(old.x + dx, old.y + dy));
-        self.scroll_to(to.x, to.y);
-        self.c.scroll != old
+        self.c.scroll_to(to.x, to.y);
+        if self.c.scroll == old {
+            // The frame around this document does not get the scroll.
+            let (stop_x, stop_y) = self.overscroll_stops(None);
+            return (dx != 0.0 || dy != 0.0) && (dx == 0.0 || stop_x) && (dy == 0.0 || stop_y);
+        }
+        self.c.user_scrolled(&self.dom, None, old, false, crate::scroll::Intent::Direction);
+        true
+    }
+
+    /// `overscroll-behavior` of a scroll container, or of the viewport: true for an axis whose scroll does not go
+    /// to the containers around it.
+    pub(crate) fn overscroll_stops(&self, target: Option<NodeId>) -> (bool, bool) {
+        use crate::style::OverscrollBehavior::Auto;
+        self.c.scroll_style(&self.dom, target).map_or((false, false), |s| (s.overscroll_behavior_x != Auto, s.overscroll_behavior_y != Auto))
     }
 
     /// The scroll containers at a point of the viewport, the innermost one first, each with the range that the
@@ -4987,13 +5043,16 @@ impl Page {
     }
 
     /// Scrolls one scroll container in its range. Returns true if its offset changed.
-    pub(crate) fn scroll_box(&mut self, node: NodeId, range: crate::paint::build::ScrollRange, dx: f32, dy: f32) -> bool {
+    /// `finger` is true while a finger scrolls.
+    pub(crate) fn scroll_box(&mut self, node: NodeId, range: crate::paint::build::ScrollRange, dx: f32, dy: f32, finger: bool) -> bool {
         let old = self.dom.scroll_offset(node);
         let new = range.clamp(Point::new(old.x + dx, old.y + dy));
         if new == old {
             return false;
         }
         self.c.scroll_node(&mut self.dom, node, new);
+        let intent = if finger { crate::scroll::Intent::End } else { crate::scroll::Intent::Direction };
+        self.c.user_scrolled(&self.dom, Some(node), old, finger, intent);
         true
     }
 
@@ -5186,18 +5245,20 @@ impl Page {
     pub(crate) fn scroll_key(&mut self, key: &Key) -> bool {
         let line = 40.0;
         let page = (self.c.viewport.height * 0.9).max(line);
-        let x = self.c.scroll.x;
-        match key {
-            Key::ArrowUp => self.scroll_by(0.0, -line),
-            Key::ArrowDown => self.scroll_by(0.0, line),
-            Key::ArrowLeft => self.scroll_by(-line, 0.0),
-            Key::ArrowRight => self.scroll_by(line, 0.0),
-            Key::PageUp => self.scroll_by(0.0, -page),
-            Key::PageDown | Key::Space => self.scroll_by(0.0, page),
-            Key::Home => self.scroll_to(x, 0.0),
-            Key::End => self.scroll_to(x, f32::MAX),
+        use crate::scroll::Intent;
+        let Point { x, y } = self.c.scroll;
+        let (x, y, intent) = match key {
+            Key::ArrowUp => (x, y - line, Intent::Direction),
+            Key::ArrowDown => (x, y + line, Intent::Direction),
+            Key::ArrowLeft => (x - line, y, Intent::Direction),
+            Key::ArrowRight => (x + line, y, Intent::Direction),
+            Key::PageUp => (x, y - page, Intent::Direction),
+            Key::PageDown | Key::Space => (x, y + page, Intent::Direction),
+            Key::Home => (x, 0.0, Intent::End),
+            Key::End => (x, f32::MAX, Intent::End),
             _ => return false,
-        }
+        };
+        self.c.move_scroll(&mut self.dom, None, Point::new(x, y), crate::scroll::Behavior::Instant, intent);
         true
     }
 }

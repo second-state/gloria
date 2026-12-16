@@ -8,6 +8,7 @@ use crate::geom::{Point, Rect};
 use crate::net::url::Url;
 use crate::page::{LogLevel, Timer};
 use crate::paint::build::Map;
+use crate::scroll::{Behavior, Intent};
 use crate::style::{ComputedStyle, Position};
 use gloria_js::{JsResult, ObjId, Value, Vm};
 use std::collections::HashMap;
@@ -184,11 +185,27 @@ fn viewport_size(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
 
 fn scroll_to(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let (x, y) = (vm.to_number(arg(args, 0))? as f32, vm.to_number(arg(args, 1))? as f32);
-    with_core(vm, |vm, c| {
+    let (behavior, intent) = scroll_kind(vm, arg(args, 2), arg(args, 3))?;
+    let to = Point::new(if x.is_finite() { x } else { 0.0 }, if y.is_finite() { y } else { 0.0 });
+    let steps = with_core(vm, |vm, c| {
         c.update_layout(vm);
-        c.scroll_to(if x.is_finite() { x } else { 0.0 }, if y.is_finite() { y } else { 0.0 });
+        c.move_scroll(vm, None, to, behavior, intent)
     });
+    vm.tick(steps.unwrap_or(0))?;
     Ok(Value::UNDEFINED)
+}
+
+/// The kind of a scroll of a script: 0 for `auto`, 1 for `instant`, and 2 for `smooth`; `by` is true for a distance.
+fn scroll_kind(vm: &mut Vm, behavior: Value, by: Value) -> JsResult<(Behavior, Intent)> {
+    let behavior = match behavior {
+        v if v.is_undefined() => Behavior::Auto,
+        v => match vm.to_number(v)? as u8 {
+            1 => Behavior::Instant,
+            2 => Behavior::Smooth,
+            _ => Behavior::Auto,
+        },
+    };
+    Ok((behavior, if vm.to_boolean(by) { Intent::Direction } else { Intent::End }))
 }
 
 /// How a node goes from the coordinates of the layout slots (the page, without scroll offsets) to the viewport.
@@ -357,19 +374,11 @@ fn contains_fixed(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(Value::bool(vm.contains_fixed(el)))
 }
 
-/// The range of the scroll offset of an element, for the current layout. An element that is not a scroll
-/// container has an empty range.
-fn scroll_range_of(vm: &mut Vm, el: NodeId) -> crate::paint::build::ScrollRange {
-    with_core(vm, |vm, c| {
-        c.update_layout(vm);
-        if vm.style(el).is_some_and(|s| s.clips_overflow()) { c.scroll_area(el) } else { Default::default() }
-    })
-    .unwrap_or_default()
-}
-
 /// `$.scroll(el)` and `$.setScroll(el, x, y)`: the scroll offset of a scroll container.
 fn scroll(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
+    // A layout can move the offset: the range changes, and a container stays at its snap areas.
+    with_core(vm, |vm, c| c.update_layout(vm));
     let s = vm.scroll_offset(el);
     Ok(numbers(vm, &[s.x, s.y]))
 }
@@ -418,8 +427,11 @@ fn scroll_into_view(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
     let block = vm.to_number(arg(args, 1))? as u8;
     let inline = vm.to_number(arg(args, 2))? as u8;
+    let (behavior, intent) = scroll_kind(vm, arg(args, 3), Value::FALSE)?;
     with_core(vm, |vm, c| c.update_layout(vm));
     let Some(target) = vm.layout_rect(el) else { return Ok(Value::UNDEFINED) };
+    let target = vm.style(el).map_or(target, |s| crate::scroll::with_margin(s, target));
+    let mut steps = 0;
     super::node::count_ancestors(vm, el)?;
     // The alignments on the horizontal axis and on the vertical axis for the writing mode and the direction
     // of a scrollport.
@@ -443,37 +455,41 @@ fn scroll_into_view(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let mut cur = vm.flat_parent_element(el);
     while let Some(p) = cur {
         cur = vm.flat_parent_element(p);
-        let Some((style, rect)) = vm.style(p).cloned().zip(vm.layout_rect(p)) else { continue };
+        let Some(style) = vm.style(p).cloned() else { continue };
         if !style.clips_overflow() {
             continue;
         }
-        let range = core(vm).map(|c| c.scroll_area(p)).unwrap_or_default();
-        let border = style.border_widths();
-        let port = rect.inset(&border);
+        let Some(port) = with_core(vm, |vm, c| c.snapport(vm, Some(p), &style)).flatten() else { continue };
         let now = vm.scroll_offset(p);
         let (how_x, how_y) = physical(crate::writing::Mode::of(style.writing_mode), rtl_of(&style));
         let x = into_view(how_x, target.x - port.x, target.width, port.width, now.x);
         let y = into_view(how_y, target.y - port.y, target.height, port.height, now.y);
-        let to = range.clamp(Point::new(x, y));
-        with_core(vm, |vm, c| c.scroll_node(vm, p, to));
+        steps += with_core(vm, |vm, c| c.move_scroll(vm, Some(p), Point::new(x, y), behavior, intent)).unwrap_or(0);
     }
     let rtl = crate::direction::principal(vm) == crate::style::Direction::Rtl;
     let (how_x, how_y) = physical(crate::direction::principal_mode(vm), rtl);
-    with_core(vm, |_, c| {
-        let (w, h) = (c.viewport.width, c.viewport.height);
-        let x = into_view(how_x, target.x, target.width, w, c.scroll.x);
-        let y = into_view(how_y, target.y, target.height, h, c.scroll.y);
-        c.scroll_to(x, y);
-    });
+    steps += with_core(vm, |vm, c| {
+        let Some(port) = c.scroll_style(vm, None).and_then(|s| c.snapport(vm, None, &s)) else { return 0 };
+        let x = into_view(how_x, target.x - port.x, target.width, port.width, c.scroll.x);
+        let y = into_view(how_y, target.y - port.y, target.height, port.height, c.scroll.y);
+        c.move_scroll(vm, None, Point::new(x, y), behavior, intent)
+    })
+    .unwrap_or(0);
+    vm.tick(steps)?;
     Ok(Value::UNDEFINED)
 }
 
 fn set_scroll(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
     let (x, y) = (vm.to_number(arg(args, 1))? as f32, vm.to_number(arg(args, 2))? as f32);
+    let (behavior, intent) = scroll_kind(vm, arg(args, 3), arg(args, 4))?;
     if x.is_finite() && y.is_finite() {
-        let range = scroll_range_of(vm, el);
-        with_core(vm, |vm, c| c.scroll_node(vm, el, range.clamp(Point::new(x, y))));
+        // An element that is not a scroll container keeps the offset zero.
+        let steps = with_core(vm, |vm, c| {
+            c.update_layout(vm);
+            if vm.style(el).is_some_and(|s| s.clips_overflow()) { c.move_scroll(vm, Some(el), Point::new(x, y), behavior, intent) } else { 0 }
+        });
+        vm.tick(steps.unwrap_or(0))?;
     }
     Ok(Value::UNDEFINED)
 }

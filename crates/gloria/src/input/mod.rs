@@ -39,6 +39,7 @@ use crate::host::Clipboard;
 use crate::layout::fragment::Fragment;
 use crate::page::{Key, Modifiers, Page, PointerButton};
 use crate::paint::{build, DisplayItem};
+use crate::scroll::Behavior;
 use crate::style::{ComputedStyle, Position};
 use std::collections::HashMap;
 
@@ -589,21 +590,24 @@ impl Page {
         if self.input.reveal_caret && self.c.fragment.is_some() && self.editing_focus().is_some() {
             self.input.reveal_caret = false;
             if let Some(rect) = self.document_caret_rect() {
-                self.scroll_rect_into_view(rect.translate(self.c.scroll.x, self.c.scroll.y));
+                self.scroll_rect_into_view(rect.translate(self.c.scroll.x, self.c.scroll.y), Behavior::Instant);
             }
         }
         if self.input.reveal_focus && self.c.fragment.is_some() {
             self.input.reveal_focus = false;
-            if let Some(rect) = self.dom.document_data().focus.and_then(|n| self.dom.layout_rect(n)) {
-                self.scroll_rect_into_view(rect);
+            if let Some((n, rect)) = self.dom.document_data().focus.and_then(|n| Some((n, self.dom.layout_rect(n)?))) {
+                let rect = self.dom.style(n).map_or(rect, |s| crate::scroll::with_margin(s, rect));
+                self.scroll_rect_into_view(rect, Behavior::Auto);
             }
         }
     }
 
     /// Scrolls the viewport by the smallest distance that shows a rectangle of the page.
-    pub(crate) fn scroll_rect_into_view(&mut self, rect: Rect) {
+    pub(crate) fn scroll_rect_into_view(&mut self, rect: Rect, behavior: Behavior) {
         let margin = 8.0;
-        let (w, h) = (self.c.viewport.width, self.c.viewport.height);
+        let full = Rect::new(0.0, 0.0, self.c.viewport.width, self.c.viewport.height);
+        let port = self.c.scroll_style(&self.dom, None).and_then(|s| self.c.snapport(&self.dom, None, &s)).unwrap_or(full);
+        let (rect, w, h) = (rect.translate(-port.x, -port.y), port.width, port.height);
         let axis = |start: f32, size: f32, scroll: f32, view: f32| {
             if start - margin < scroll || size + 2.0 * margin > view {
                 start - margin
@@ -614,7 +618,7 @@ impl Page {
             }
         };
         let to = Point::new(axis(rect.x, rect.width, self.c.scroll.x, w), axis(rect.y, rect.height, self.c.scroll.y, h));
-        self.scroll_to(to.x, to.y);
+        self.c.move_scroll(&mut self.dom, None, to, behavior, crate::scroll::Intent::End);
     }
 
     /// The time of the next change of the caret, if a caret shows.
