@@ -682,6 +682,49 @@ pub(crate) fn color_mix(a: Color, b: Color, t: f32) -> Color {
     Color { r: channel(a.r, b.r), g: channel(a.g, b.g), b: channel(a.b, b.b), a: (alpha * 255.0).round().clamp(0.0, 255.0) as u8 }
 }
 
+/// `a * x + b * y` for two lists of lengths or of numbers of SVG. The lists repeat up to the same length, as the list of
+/// dashes does (SVG 2, section 13.5.6). `None`: a text is not such a list.
+fn svg_sum(a: &str, b: &str, x: f32, y: f32) -> Option<Value> {
+    use crate::svg::style::{parse_len, Len};
+    let list = |text: &str| -> Option<Vec<(f32, f32)>> {
+        let one = |item: &str| match parse_len(item)? {
+            Len::Px(px) => Some((0.0, px)),
+            Len::Percent(p) => Some((p, 0.0)),
+            Len::Sum(p, px) => Some((p, px)),
+            Len::Em(_) => None,
+        };
+        // A list can have spaces between its items, and a `calc()` has spaces in it.
+        if text.contains('(') {
+            return text.split(", ").take(1001).map(one).collect();
+        }
+        text.split([',', ' ']).filter(|t| !t.is_empty()).take(1001).map(one).collect()
+    };
+    let (la, lb) = (list(a)?, list(b)?);
+    if la.is_empty() || lb.is_empty() {
+        return None;
+    }
+    let (mut n, mut rest) = (la.len(), lb.len());
+    while rest != 0 {
+        (n, rest) = (rest, n % rest);
+    }
+    let length = la.len() / n * lb.len();
+    if length > 1000 {
+        return None;
+    }
+    let unit = if a.ends_with(|c: char| c.is_ascii_digit()) && b.ends_with(|c: char| c.is_ascii_digit()) { "" } else { "px" };
+    let percent = a.contains('%') || b.contains('%');
+    let sum = |i: usize| {
+        let (a, b) = (la[i % la.len()], lb[i % lb.len()]);
+        let (p, px) = (a.0 * x + b.0 * y, a.1 * x + b.1 * y);
+        match (percent, px == 0.0) {
+            (false, _) => format!("{px}{unit}"),
+            (_, true) => format!("{p}%"),
+            _ => format!("calc({p}% {} {}px)", if px < 0.0 { '-' } else { '+' }, px.abs()),
+        }
+    };
+    Some(Value::Svg((0..length).map(sum).collect::<Vec<_>>().join(", ").into()))
+}
+
 /// The value between `a` and `b` at `t`, or `None` if the two values have no values between them.
 fn interpolate(a: &Value, b: &Value, t: f32) -> Option<Value> {
     Some(match (a, b) {
@@ -719,7 +762,7 @@ fn interpolate(a: &Value, b: &Value, t: f32) -> Option<Value> {
             let value = x.value.as_ref()?.mix(y.value.as_ref()?, t)?;
             Value::Custom(CustomValue { text: Some(value.text().into()), value: Some(value) })
         }
-        (Value::Svg(x), Value::Svg(y)) => Value::Svg(crate::svg::path::text_between(x, y, t)?.into()),
+        (Value::Svg(x), Value::Svg(y)) => svg_sum(x, y, 1.0 - t, t).or_else(|| Some(Value::Svg(crate::svg::path::text_between(x, y, t)?.into())))?,
         // `visibility`: the box is visible for the full time when one end is `visible`.
         (Value::Visibility(x), Value::Visibility(y)) if *x == Visibility::Visible || *y == Visibility::Visible => {
             Value::Visibility(if t <= 0.0 {
@@ -1174,6 +1217,7 @@ fn combine(prop: Prop, u: &Value, v: &Value, accumulate: bool) -> Value {
         (Value::OffsetRotate(a), Value::OffsetRotate(b)) if a.auto == b.auto => Some(Value::OffsetRotate(OffsetRotate { angle: a.angle + b.angle, ..*a })),
         (Value::LineHeight(LineHeight::Number(a)), Value::LineHeight(LineHeight::Number(b))) => Some(Value::LineHeight(LineHeight::Number(a + b))),
         (Value::LineHeight(LineHeight::Px(a)), Value::LineHeight(LineHeight::Px(b))) => Some(Value::LineHeight(LineHeight::Px(a + b))),
+        (Value::Svg(a), Value::Svg(b)) => svg_sum(a, b, 1.0, 1.0),
         (Value::Lp(a), Value::Lp(b)) => lp_add(a, b).map(Value::Lp),
         (Value::Size(Size::Lp(a)), Value::Size(Size::Lp(b))) => lp_add(a, b).map(|l| Value::Size(Size::Lp(l))),
         (Value::Color(a), Value::Color(b)) => Some(Value::Color(color_add(*a, *b, 1.0))),
@@ -1904,6 +1948,8 @@ pub(crate) struct Animator {
     now: f64,
     /// The time origin of the document on the clock of `now`: the zero of the document timeline.
     pub(crate) zero: f64,
+    /// The device pixels of a CSS pixel: the width of a line is a whole number of device pixels.
+    pixel_ratio: f32,
     anims: BTreeMap<AnimId, Anim>,
     elements: HashMap<Who, Element>,
     /// The animations by the target of their effect.
@@ -2240,7 +2286,8 @@ impl Animator {
     }
 
     /// The page starts an update of the styles and of the layout.
-    pub(crate) fn begin_update(&mut self, budget: &Rc<Budget>, foreign: bool) {
+    pub(crate) fn begin_update(&mut self, budget: &Rc<Budget>, foreign: bool, pixel_ratio: f32) {
+        self.pixel_ratio = pixel_ratio;
         self.budget = Some((budget.clone(), foreign));
         self.update = Update { animations: self.next_id, events: self.events.len(), ..Update::default() };
     }
@@ -2693,6 +2740,7 @@ impl Animator {
         }
         // The values that depend on other properties, as the cascade computes them.
         s.opacity = s.opacity.clamp(0.0, 1.0);
+        s.snap_lines(self.pixel_ratio);
         s.decorate_again();
         Some(s)
     }

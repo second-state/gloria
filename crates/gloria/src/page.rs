@@ -2826,7 +2826,7 @@ impl Core {
             }
         }
         let foreign = crate::frames::foreign_core(dom, self);
-        self.animator.begin_update(&self.layout_held, foreign);
+        self.animator.begin_update(&self.layout_held, foreign, self.device().device_pixel_ratio);
         if self.style_dirty {
             self.style_dirty = false;
             self.style_version += 1;

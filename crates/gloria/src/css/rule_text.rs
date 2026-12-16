@@ -596,10 +596,11 @@ fn condition_text(input: &mut Parser, out: &mut String) {
             out.push(' ');
         }
     };
-    while let Ok(token) = input.next_including_whitespace() {
+    while let Ok(token) = input.next_including_whitespace_and_comments() {
         let token = token.clone();
         match &token {
-            Token::WhiteSpace(_) => space(out),
+            // A comment ends a word: `screen/**/and (width)`.
+            Token::WhiteSpace(_) | Token::Comment(_) => space(out),
             Token::Colon | Token::Comma => {
                 out.truncate(out.trim_ascii_end().len());
                 out.push_str(if token == Token::Colon { ": " } else { ", " });
@@ -656,10 +657,10 @@ pub(super) fn descriptor_value(name: &str, value: &str) -> Option<String> {
             let mut input = ParserInput::new(value);
             let mut input = Parser::new(&mut input);
             let mut out = String::new();
-            while let Ok(token) = input.next_including_whitespace() {
+            while let Ok(token) = input.next_including_whitespace_and_comments() {
                 match token {
-                    Token::WhiteSpace(_) if out.ends_with(' ') => {}
-                    Token::WhiteSpace(_) => out.push(' '),
+                    Token::WhiteSpace(_) | Token::Comment(_) if out.ends_with(' ') => {}
+                    Token::WhiteSpace(_) | Token::Comment(_) => out.push(' '),
                     Token::Comma => {
                         out.truncate(out.trim_ascii_end().len());
                         out.push_str(", ");

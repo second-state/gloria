@@ -514,3 +514,73 @@ fn the_stroke_of_a_text_takes_each_outline_of_a_host() {
     let (thin, wide) = (count("1px"), count("1000px"));
     assert!(thin > 100_000 && wide < thin, "{thin} {wide}");
 }
+
+/// An empty query in a list matches nothing, and a comment is between two words. Chrome gives these answers.
+#[test]
+fn a_media_query_has_an_answer_for_unusual_text() {
+    let mut h = harness("<style id=s></style><p id=a>a</p>");
+    for (text, matches, normal) in [
+        ("print,", false, "print, not all"),
+        (",print", false, "not all, print"),
+        (",", false, "not all, not all"),
+        ("", true, ""),
+        ("screen/**/and/**/(width)", true, "screen and (width)"),
+        ("not (foo)", false, "not (foo)"),
+        ("(foo) or (width)", true, "(foo) or (width)"),
+        ("not print and (foo)", true, "not print and (foo)"),
+    ] {
+        let got = js(&mut h, &format!("{{ const m = matchMedia('{text}'); s.textContent = '@media {text} {{ p {{ --x: 1 }} }}'; m.matches + '|' + m.media + '|' + (getComputedStyle(a).getPropertyValue('--x') === '1') + '|' + s.sheet.cssRules[0].media.mediaText }}"));
+        assert_eq!(got, format!("{matches}|{normal}|{matches}|{normal}"), "{text}");
+    }
+}
+
+/// A comment can be between each two tokens of a declaration, and it can have a `!`. Chrome gives these answers.
+#[test]
+fn a_comment_does_not_change_a_declaration() {
+    let mut h = harness("<style id=s></style><p id=a>a</p>");
+    for (text, color, custom) in [
+        ("color: red/**/!/**/important", "red !important", ""),
+        ("color: red !important /* very important! */", "red !important", ""),
+        ("color: /* !important */ red", "red", ""),
+        ("color: red /* !important */", "red", ""),
+        ("color: red !/*!*/important /**/ ", "red !important", ""),
+        ("color: rgb(1,2,3)/**/!important", "rgb(1, 2, 3) !important", ""),
+        ("color: red !important !/**/important", "", ""),
+        ("--x: /**/2/**/", "", "2"),
+        ("--x: a/**/b/**/ /**/c/**/ !important", "", "a/**/b/**/ /**/c !important"),
+        ("--x: /**/", "", ""),
+        ("--x: {a/*}*/ b} /**/", "", "{a/*}*/ b}"),
+    ] {
+        let wanted = format!("{color}|{custom}|{}", custom.trim_end_matches(" !important"));
+        let read = |o: &str| format!("const t = {o}, f = (n) => t.getPropertyValue(n) + (t.getPropertyPriority(n) && ' !important'); f('color') + '|' + f('--x') + '|' + getComputedStyle(a).getPropertyValue('--x')");
+        let got = js(&mut h, &format!("{{ s.textContent = `p {{ {text} }}`; {} }}", read("s.sheet.cssRules[0].style")));
+        assert_eq!(got, wanted, "{text} in a rule");
+        let got = js(&mut h, &format!("{{ s.textContent = ''; a.style.cssText = `{text}`; const r = (() => {{ {} }})(); a.style.cssText = ''; r }}", read("a.style").replace("; f('color')", "; return f('color')")));
+        assert_eq!(got, wanted, "{text} in an attribute");
+    }
+}
+
+/// A length of SVG has values between a percentage and a number of pixels, and it adds to the value below it. An animated
+/// line has a whole number of device pixels, as a line without an animation. Chrome gives these values.
+#[test]
+fn the_animated_values_of_svg_lengths_and_of_lines() {
+    let mut h = harness("<style>#a { cx: 10px; stroke-width: 10%; border: 2px solid; outline: 2px solid }</style><svg><circle id=a r=3 /></svg>");
+    js(&mut h, "globalThis.el = document.getElementById('a'); 0");
+    for (frames, options, name, value) in [
+        ("{ cx: ['10%', '5px'] }", "", "cx", "calc(5% + 2.5px)"),
+        ("{ r: ['10px', '50%'] }", "", "r", "calc(25% + 5px)"),
+        ("{ strokeDasharray: ['1px 2px', '3px'] }", "", "strokeDasharray", "2px, 2.5px"),
+        ("{ strokeDasharray: ['1px', 'none'] }", "", "strokeDasharray", "none"),
+        ("{ cx: ['5px', '5px'] }", "composite: 'add'", "cx", "15px"),
+        ("{ strokeWidth: ['5px', '5px'] }", "composite: 'accumulate'", "strokeWidth", "calc(10% + 5px)"),
+        ("{ borderTopWidth: ['1px', '2.5px'] }", "", "borderTopWidth", "1px"),
+        ("{ borderTopWidth: ['0px', '1px'] }", "", "borderTopWidth", "1px"),
+        ("{ outlineOffset: ['-3px', '0px'] }", "", "outlineOffset", "-1px"),
+    ] {
+        let got = js(&mut h, &format!("{{ const a = el.animate({frames}, {{ duration: 1000, {options} }}); a.pause(); a.currentTime = 500; const v = getComputedStyle(el).{name}; a.cancel(); v }}"));
+        assert_eq!(got, value, "{frames}");
+    }
+    // Two long lists do not make a list with the length of their product.
+    js(&mut h, "el.animate({ strokeDasharray: [Array(999).fill('1px').join(), Array(1000).fill('1px').join()] }, 1000).currentTime = 500; 0");
+    h.settle();
+}
