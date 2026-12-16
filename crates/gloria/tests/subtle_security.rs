@@ -320,6 +320,8 @@ fn the_memory_of_keys_and_results_has_a_limit() {
     );
     assert_eq!(got, r#"["RangeError","RangeError","RangeError"]"#);
     h.page.take_events();
+    // This function collects all garbage. Else the garbage of the calls above decides how many copies fit.
+    h.page.heap_parts();
     let _ = h.page.eval("globalThis.keep = []; (async () => { const key = await s.generateKey({ name: 'HMAC', hash: 'SHA-1', length: 1 << 23 }, true, ['sign']); for (let i = 0; i < 1000; i++) keep.push(structuredClone(key)); })(); 0");
     h.settle();
     let held: u32 = h.page.eval("keep.length").unwrap().parse().unwrap();
