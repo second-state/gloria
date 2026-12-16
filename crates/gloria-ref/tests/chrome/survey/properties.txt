@@ -1,0 +1,503 @@
+all: = >  ¦ = >  ¦ = >  ¦ = >  ¦ = >  ¦ inherit >  ¦ - ¦ -
+accent-color: = ¦ = > rgb(255, 0, 0) ¦ red > rgb(255, 0, 0) ¦ = > rgba(0, 0, 0, 0) ¦ = > rgb(0, 0, 0) ¦ rgb(17, 34, 51) ¦ rgba(17, 34, 51, 0.267) ¦ rgb(17, 34, 51) ¦ rgba(17, 34, 51, 0.267) ¦ = ¦ rgba(1, 2, 3, 0.5) ¦ rgba(1, 2, 3, 0.5) ¦ rgb(64, 191, 64) ¦ rgba(64, 191, 64, 0.3) ¦ canvas > rgb(255, 255, 255) ¦ - ¦ -
+caret-color: = > rgb(0, 0, 0) ¦ = > rgb(255, 0, 0) ¦ red > rgb(255, 0, 0) ¦ = > rgba(0, 0, 0, 0) ¦ = > rgb(0, 0, 0) ¦ rgb(17, 34, 51) ¦ rgba(17, 34, 51, 0.267) ¦ rgb(17, 34, 51) ¦ rgba(17, 34, 51, 0.267) ¦ = ¦ rgba(1, 2, 3, 0.5) ¦ rgba(1, 2, 3, 0.5) ¦ rgb(64, 191, 64) ¦ rgba(64, 191, 64, 0.3) ¦ canvas > rgb(255, 255, 255) ¦ - ¦ -
+align-content: = ¦ - ¦ = ¦ = ¦ = ¦ = ¦ = > flow-start ¦ = > flow-end ¦ - ¦ - ¦ - ¦ - ¦ = ¦ baseline ¦ - ¦ = ¦ = ¦ = ¦ - ¦ = ¦ = ¦ = ¦ - ¦ - ¦ - ¦ - ¦ -
+align-items: = ¦ - ¦ = ¦ = ¦ = ¦ = ¦ = > flow-start ¦ = > flow-end ¦ = ¦ = ¦ - ¦ - ¦ = ¦ baseline ¦ = ¦ = ¦ = ¦ = ¦ - ¦ - ¦ - ¦ - ¦ - ¦ - ¦ - ¦ - ¦ -
+align-self: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = > flow-start ¦ = > flow-end ¦ = ¦ = ¦ - ¦ - ¦ = ¦ baseline ¦ = ¦ = ¦ = ¦ = ¦ - ¦ - ¦ - ¦ - ¦ - ¦ - ¦ = ¦ - ¦ -
+justify-content: = ¦ - ¦ = ¦ = ¦ = ¦ = ¦ = > flow-start ¦ = > flow-end ¦ - ¦ - ¦ = ¦ = ¦ - ¦ - ¦ - ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ - ¦ - ¦ - ¦ -
+justify-items: = ¦ - ¦ = ¦ = ¦ = ¦ = ¦ = > flow-start ¦ = > flow-end ¦ = ¦ = ¦ = ¦ = ¦ = ¦ baseline ¦ = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ - ¦ - ¦ = > normal ¦ = ¦ - ¦ - ¦ -
+justify-self: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = > flow-start ¦ = > flow-end ¦ = ¦ = ¦ = ¦ = ¦ = ¦ baseline ¦ = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ - ¦ - ¦ - ¦ - ¦ = ¦ - ¦ -
+place-content: = ¦ = ¦ = ¦ baseline start ¦ = ¦ baseline center ¦ - ¦ = ¦ =
+place-items: = ¦ = ¦ = ¦ = ¦ - ¦ - ¦ = > stretch normal ¦ = ¦ =
+place-self: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ =
+alignment-baseline: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ -
+anchor-name: = ¦ = ¦ = ¦ - ¦ =
+anchor-scope: = ¦ = ¦ = ¦ -
+animation: auto ease 0s 1 normal none running none > none ¦ 1s ease 0s 1 normal none running a > 1s a ¦ 1s ease 0s 1 normal none running a > 1s a ¦ 1s ease-in 2s 3 reverse both paused a ¦ 1s ease 0s 1 normal none running a, 2s linear 0s infinite normal none running b > 1s a, 2s linear infinite b ¦ 1s ease 0s 1 normal none running none > 1s ¦ 1s ease 0s infinite normal none running none > 1s infinite ¦ 1s ease 0s 1 normal none running ease > 1s ease ease ¦ 1s steps(2) 0s 1 normal none running a > 1s steps(2) a ¦ 1s ease 0s 1 normal none running a > 1s a ¦ = > none ¦ -
+animation-composition: = ¦ = ¦ = ¦ = ¦ -
+animation-delay: = ¦ = ¦ = > 0.1s ¦ = ¦ = ¦ = ¦ calc(1.1s) > 1.1s ¦ - ¦ -
+transition-delay: ^animation-delay
+animation-direction: = ¦ = ¦ = ¦ = ¦ = ¦ -
+animation-duration: = ¦ = ¦ = > 0.1s ¦ - ¦ = ¦ = ¦ calc(1.1s) > 1.1s ¦ - ¦ - ¦ = > 0s
+transition-duration: = ¦ = ¦ = > 0.1s ¦ - ¦ = ¦ = ¦ calc(1.1s) > 1.1s ¦ - ¦ - ¦ -
+animation-fill-mode: = ¦ = ¦ = ¦ = ¦ = ¦ -
+animation-iteration-count: = ¦ = ¦ = ¦ = ¦ - ¦ = ¦ calc(2) > 2
+animation-name: = ¦ = ¦ = ¦ a\ b ¦ = ¦ = ¦ = > none ¦ = ¦ - ¦ = ¦ =
+animation-play-state: = ¦ = ¦ = ¦ -
+animation-range: = ¦ = ¦ = ¦ = ¦ = ¦ contain
+animation-range-start: = ¦ = ¦ = ¦ = ¦ = ¦ =
+animation-range-end: ^animation-range-start
+animation-timeline: = ¦ = ¦ = ¦ = ¦ = ¦ scroll(root) ¦ =
+animation-timing-function: = ¦ = ¦ = ¦ = ¦ = ¦ = > steps(1, start) ¦ = > steps(1) ¦ = ¦ = ¦ steps(3) ¦ = ¦ = ¦ - ¦ = ¦ - ¦ linear(0 0%, 0.5 50%, 1 100%) ¦ linear(0 0%, 0.25 75%, 1 100%) ¦ =
+transition-timing-function: ^animation-timing-function
+animation-trigger: = ¦ = ¦ =
+app-region: = > no-drag ¦ = ¦ =
+appearance: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ - ¦ - ¦ - ¦ -
+aspect-ratio: = ¦ 1 / 1 ¦ = ¦ 16 / 9 ¦ = ¦ auto 1 / 2 ¦ = ¦ = ¦ 1.5 / 1 ¦ - ¦ calc(2) / 3 > 2 / 3 ¦ -
+backdrop-filter: = ¦ = > blur(0px) ¦ = ¦ - ¦ = > brightness(1) ¦ = > brightness(0.5) ¦ = ¦ - ¦ = ¦ = > drop-shadow(rgb(0, 0, 0) 1px 2px 0px) ¦ drop-shadow(red 1px 2px 3px) > drop-shadow(rgb(255, 0, 0) 1px 2px 3px) ¦ = > drop-shadow(rgb(255, 0, 0) 1px 2px 0px) ¦ = > grayscale(1) ¦ grayscale(1) ¦ = ¦ hue-rotate(0deg) ¦ = > hue-rotate(0deg) ¦ = > invert(1) ¦ opacity(0.5) ¦ = ¦ = ¦ url("#a") ¦ = > blur(1px) sepia(0.5) ¦ = > hue-rotate(360deg)
+filter: ^backdrop-filter
+backface-visibility: = ¦ = ¦ -
+background: = > rgba(0, 0, 0, 0) none repeat scroll 0% 0% / auto padding-box border-box ¦ = > rgb(255, 0, 0) none repeat scroll 0% 0% / auto padding-box border-box ¦ url("a.png") > rgba(0, 0, 0, 0) url("a.png") repeat scroll 0% 0% / auto padding-box border-box ¦ url("a.png") no-repeat > rgba(0, 0, 0, 0) url("a.png") no-repeat scroll 0% 0% / auto padding-box border-box ¦ url("a.png") center center / cover no-repeat fixed padding-box content-box red > rgb(255, 0, 0) url("a.png") no-repeat fixed 50% 50% / cover padding-box content-box ¦ url("a.png") 10px 20px > rgba(0, 0, 0, 0) url("a.png") repeat scroll 10px 20px / auto padding-box border-box ¦ = > rgba(0, 0, 0, 0) none repeat scroll 0% 0% / auto padding-box border-box ¦ 0px 0px > rgba(0, 0, 0, 0) none repeat scroll 0px 0px / auto padding-box border-box ¦ = > linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) repeat scroll 0% 0% / auto padding-box border-box, rgb(255, 0, 0) none repeat scroll 0% 0% / auto padding-box border-box ¦ - ¦ none > rgba(0, 0, 0, 0) none repeat scroll 0% 0% / auto padding-box border-box ¦ url("a.png") left 10px top 5px / 10px auto repeat-x > rgba(0, 0, 0, 0) url("a.png") repeat-x scroll 10px 5px / 10px auto padding-box border-box ¦ = > rgba(0, 0, 0, 0) none repeat scroll 0% 0% / auto border-box border-box ¦ center center > rgba(0, 0, 0, 0) none repeat scroll 50% 50% / auto padding-box border-box ¦ url("a.png"), blue > url("a.png") repeat scroll 0% 0% / auto padding-box border-box, rgb(0, 0, 255) none repeat scroll 0% 0% / auto padding-box border-box ¦ padding-box text red > rgb(255, 0, 0) none repeat scroll 0% 0% / auto padding-box text
+background-attachment: = ¦ = ¦ = ¦ = ¦ -
+background-blend-mode: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ -
+background-clip: = ¦ = ¦ = ¦ - ¦ - ¦ - ¦ - ¦ = ¦ - ¦ = ¦ = ¦ -
+-webkit-background-clip: = ¦ = ¦ - ¦ - ¦ -
+background-color: = > rgb(255, 0, 0) ¦ red > rgb(255, 0, 0) ¦ = > rgba(0, 0, 0, 0) ¦ = > rgb(0, 0, 0) ¦ rgb(17, 34, 51) ¦ rgba(17, 34, 51, 0.267) ¦ rgb(17, 34, 51) ¦ rgba(17, 34, 51, 0.267) ¦ = ¦ rgba(1, 2, 3, 0.5) ¦ rgba(1, 2, 3, 0.5) ¦ rgb(64, 191, 64) ¦ rgba(64, 191, 64, 0.3) ¦ canvas > rgb(255, 255, 255) ¦ - ¦ -
+color: ^background-color
+stop-color: ^background-color
+flood-color: ^background-color
+lighting-color: ^background-color
+text-decoration-color: ^background-color
+-webkit-tap-highlight-color: ^background-color
+-webkit-text-fill-color: ^background-color
+-webkit-text-stroke-color: ^background-color
+background-image: = ¦ url("a.png") ¦ = ¦ = > linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) ¦ = > radial-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) ¦ = > conic-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) ¦ image-set(url("a.png") 1x, url("b.png") 2x) > image-set(url("a.png") 1dppx, url("b.png") 2dppx) ¦ - ¦ = ¦ url("a.png"), linear-gradient(red, blue) > url("a.png"), linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) ¦ - ¦ - ¦ - ¦ = > image(rgb(255, 0, 0)) ¦ = ¦ = > -webkit-linear-gradient(top, rgb(255, 0, 0), rgb(0, 0, 255)) ¦ -webkit-linear-gradient(top, red, blue) > -webkit-linear-gradient(top, rgb(255, 0, 0), rgb(0, 0, 255)) ¦ -webkit-radial-gradient(center, red, blue) > -webkit-radial-gradient(center, rgb(255, 0, 0), rgb(0, 0, 255)) ¦ -webkit-gradient(linear, 0% 0%, 0% 100%, from(red), to(blue)) > -webkit-gradient(linear, 0% 0%, 0% 100%, from(rgb(255, 0, 0)), to(rgb(0, 0, 255))) ¦ image-set(url("a.png") 1x) > image-set(url("a.png") 1dppx) ¦ -webkit-cross-fade(url("a.png"), url("b.png"), 0.5) ¦ light-dark(url("a.png"), url("b.png")) > url("a.png") ¦ image-set(url("a.png") 1x type("image/png"), url("b.avif") 2dppx type("image/avif")) > image-set(url("a.png") 1dppx type("image/png"), url("b.avif") 2dppx type("image/avif")) ¦ url("")
+border-image-source: = ¦ url("a.png") ¦ = ¦ = > linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) ¦ = > radial-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) ¦ = > conic-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) ¦ image-set(url("a.png") 1x, url("b.png") 2x) > image-set(url("a.png") 1dppx, url("b.png") 2dppx) ¦ -
+mask-image: ^border-image-source
+list-style-image: ^border-image-source
+background-origin: = ¦ = ¦ = ¦ - ¦ - ¦ - ¦ - ¦ - ¦ -
+mask-origin: = ¦ = ¦ = ¦ - ¦ = ¦ = ¦ = ¦ - ¦ -
+background-position: center center > 50% 50% ¦ left center > 0% 50% ¦ center top > 50% 0% ¦ = > 100% 100% ¦ right bottom > 100% 100% ¦ 10px center > 10px 50% ¦ = ¦ = > 0% 10px ¦ = > 10px 5px ¦ = > calc(100% - 10px) 80% ¦ left 1em top 5px > 10px 5px ¦ = > 50% 0% ¦ 0px 0px ¦ - ¦ = > calc(10% + 2px) 10px ¦ center center, left center > 50% 50%, 0% 50% ¦ = ¦ = > 10px 50% ¦ = > 50% calc(100% - 5px)
+mask-position: center center > 50% 50% ¦ left center > 0% 50% ¦ center top > 50% 0% ¦ = > 100% 100% ¦ right bottom > 100% 100% ¦ 10px center > 10px 50% ¦ = ¦ = > 0% 10px ¦ = > 10px 5px ¦ = > calc(100% - 10px) 80% ¦ left 1em top 5px > 10px 5px ¦ = > 50% 0% ¦ 0px 0px ¦ - ¦ = > calc(10% + 2px) 10px ¦ center center, left center > 50% 50% ¦ = > 1px 2px ¦ - ¦ -
+object-position: center center > 50% 50% ¦ left center > 0% 50% ¦ center top > 50% 0% ¦ = > 100% 100% ¦ right bottom > 100% 100% ¦ 10px center > 10px 50% ¦ = ¦ = > 0% 10px ¦ = > 10px 5px ¦ = > calc(100% - 10px) 80% ¦ left 1em top 5px > 10px 5px ¦ = > 50% 0% ¦ 0px 0px ¦ - ¦ = > calc(10% + 2px) 10px
+perspective-origin: ^object-position
+background-position-x: = > 0% ¦ = > 50% ¦ = > 100% ¦ = ¦ = ¦ = > calc(100% - 10px) ¦ = > 10% ¦ - ¦ = > 0%, 5px ¦ = ¦ -
+-webkit-mask-position-x: = > 0% ¦ = > 50% ¦ = > 100% ¦ = ¦ = ¦ = > calc(100% - 10px) ¦ = > 10% ¦ - ¦ = > 0% ¦ = ¦ -
+background-position-y: = > 0% ¦ = > 50% ¦ = > 100% ¦ = ¦ = ¦ = > calc(100% - 10px) ¦ = > 10% ¦ - ¦ = > 0%, 5px
+-webkit-mask-position-y: = > 0% ¦ = > 50% ¦ = > 100% ¦ = ¦ = ¦ = > calc(100% - 10px) ¦ = > 10% ¦ - ¦ = > 0%
+background-repeat: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ repeat-x ¦ repeat-y ¦ = ¦ repeat ¦ = ¦ -
+mask-repeat: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ repeat-x ¦ repeat-y ¦ = ¦ repeat ¦ = > repeat-x ¦ -
+background-size: = ¦ = ¦ = ¦ 10px auto ¦ = ¦ = ¦ auto ¦ = ¦ 1px auto, cover ¦ - ¦ = > calc(10% + 1px) 50px
+mask-size: = ¦ = ¦ = ¦ 10px auto ¦ = ¦ = ¦ auto ¦ = ¦ 1px auto, cover > 1px auto ¦ - ¦ = > calc(10% + 1px) 50px
+baseline-shift: = > 0px ¦ = ¦ = ¦ = ¦ = ¦ = > 10px ¦ = ¦ - ¦ - ¦ - ¦ = > 5px
+baseline-source: = ¦ = ¦ =
+block-size: = ¦ - ¦ = ¦ = ¦ = ¦ - ¦ - ¦ = ¦ = > stretch ¦ = > fit-content ¦ - ¦ - ¦ calc-size(auto, 2 * size) ¦ calc-size(10px, 5px + size) ¦ - ¦ - ¦ = ¦ = ¦ -
+inline-size: ^block-size
+border:  > 0px none rgb(0, 0, 0) ¦ = > 1px solid rgb(255, 0, 0) ¦ = > 3px solid rgb(0, 0, 0) ¦ = > 0px none rgb(255, 0, 0) ¦ = > 0px none rgb(0, 0, 0) ¦ thick double > 5px double rgb(0, 0, 0) ¦ solid red > 3px solid rgb(255, 0, 0) ¦ - ¦ 0px > 0px none rgb(0, 0, 0) ¦  > 0px none rgb(0, 0, 0) ¦ = > 0px none rgb(0, 0, 0) ¦ = > 0px none rgb(255, 0, 0) ¦ -
+border-block: = > 1px solid rgb(255, 0, 0) ¦  > 0px none rgb(0, 0, 0) ¦ 2px dotted > 2px dotted rgb(0, 0, 0) ¦ = > 0px none rgb(0, 0, 255) ¦ = > 0px none rgb(0, 0, 0)
+border-inline: ^border-block
+border-top: ^border-block
+border-inline-start: = > 1px solid rgb(255, 0, 0) ¦ = > 0px none rgb(0, 0, 0) ¦ 2px dotted > 2px dotted rgb(0, 0, 0) ¦ = > 0px none rgb(0, 0, 255) ¦ = > 0px none rgb(0, 0, 0)
+border-block-end: = > 1px solid rgb(255, 0, 0) ¦ = > 0px none rgb(0, 0, 0) ¦ 2px dotted > 2px dotted rgb(0, 0, 0) ¦ = > 0px none rgb(0, 0, 255) ¦ = > 0px none rgb(0, 0, 0)
+border-block-color: = > rgb(255, 0, 0) ¦ = > rgb(255, 0, 0) rgb(0, 0, 255) ¦ = > rgb(0, 0, 0) ¦ red > rgb(255, 0, 0) ¦ -
+border-inline-color: ^border-block-color
+border-block-style: = ¦ = ¦ none ¦ solid
+border-inline-style: ^border-block-style
+border-block-width: = > 0px ¦ = > 0px ¦ = > 0px ¦ 0px ¦ -
+border-inline-width: ^border-block-width
+border-bottom-color: = > rgb(255, 0, 0) ¦ red > rgb(255, 0, 0) ¦ = > rgba(0, 0, 0, 0) ¦ = > rgb(0, 0, 0) ¦ rgb(17, 34, 51) ¦ rgba(17, 34, 51, 0.267) ¦ rgb(17, 34, 51) ¦ rgba(17, 34, 51, 0.267) ¦ = ¦ rgba(1, 2, 3, 0.5) ¦ rgba(1, 2, 3, 0.5) ¦ rgb(64, 191, 64) ¦ rgba(64, 191, 64, 0.3) ¦ canvas > rgb(255, 255, 255) ¦ - ¦ - ¦ - ¦ -
+border-inline-start-color: ^border-bottom-color
+text-emphasis-color: ^border-bottom-color
+column-rule-color: = > rgb(255, 0, 0) ¦ red > rgb(255, 0, 0) ¦ = > rgba(0, 0, 0, 0) ¦ = > rgb(0, 0, 0) ¦ rgb(17, 34, 51) ¦ rgba(17, 34, 51, 0.267) ¦ rgb(17, 34, 51) ¦ rgba(17, 34, 51, 0.267) ¦ = ¦ rgba(1, 2, 3, 0.5) ¦ rgba(1, 2, 3, 0.5) ¦ rgb(64, 191, 64) ¦ rgba(64, 191, 64, 0.3) ¦ canvas > rgb(255, 255, 255) ¦ - ¦ - ¦ - ¦ - ¦ = > rgb(255, 0, 0), rgb(0, 0, 255) ¦ - ¦ - ¦ = > repeat(2, rgb(255, 0, 0)) ¦ -
+outline-color: = > rgb(255, 0, 0) ¦ red > rgb(255, 0, 0) ¦ = > rgba(0, 0, 0, 0) ¦ = > rgb(0, 0, 0) ¦ rgb(17, 34, 51) ¦ rgba(17, 34, 51, 0.267) ¦ rgb(17, 34, 51) ¦ rgba(17, 34, 51, 0.267) ¦ = ¦ rgba(1, 2, 3, 0.5) ¦ rgba(1, 2, 3, 0.5) ¦ rgb(64, 191, 64) ¦ rgba(64, 191, 64, 0.3) ¦ canvas > rgb(255, 255, 255) ¦ - ¦ - ¦ - ¦ - ¦ -
+border-bottom-style: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ -
+border-left-style: ^border-bottom-style
+border-inline-start-style: ^border-bottom-style
+outline-style: = ¦ - ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ -
+column-rule-style: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ - ¦ - ¦ = ¦ - ¦ - ¦ -
+border-bottom-width: = > 0px ¦ = > 0px ¦ = > 0px ¦ 0px ¦ = > 0px ¦ = > 0px ¦ = > 0px ¦ = > 0px ¦ - ¦ = > 0px ¦ - ¦ calc(3px) > 0px
+border-left-width: ^border-bottom-width
+outline-width: = > 1px ¦ = > 3px ¦ = > 5px ¦ 0px ¦ = ¦ = > 1px ¦ = > 1px ¦ = > 2px ¦ - ¦ = > 10px ¦ - ¦ calc(3px) > 3px
+-webkit-text-stroke-width: = > 0.208333px ¦ = > 0.625px ¦ = > 1.04167px ¦ 0px ¦ = ¦ = ¦ = ¦ = ¦ - ¦ = > 10px ¦ - ¦ calc(3px) > 3px
+column-rule-width: = > 1px ¦ = > 3px ¦ = > 5px ¦ 0px ¦ = ¦ = > 1px ¦ = > 1px ¦ = > 2px ¦ - ¦ = > 10px ¦ - ¦ calc(3px) > 3px ¦ - ¦ - ¦ = ¦ - ¦ =
+border-collapse: = ¦ = ¦ -
+border-color: = > rgb(255, 0, 0) ¦ = > rgb(255, 0, 0) rgb(0, 0, 255) ¦ = > rgb(255, 0, 0) rgb(0, 0, 255) rgb(0, 128, 0) ¦ = > rgb(255, 0, 0) rgb(0, 0, 255) rgb(0, 128, 0) rgba(0, 0, 0, 0) ¦ red > rgb(255, 0, 0) ¦ = > rgb(0, 0, 0) ¦ -
+border-image: = ¦ url("a.png") > url("a.png") 100% / 1 / 0 stretch ¦ url("a.png") 30 / 1 / 0 stretch ¦ url("a.png") 30 / 10px / 5px round ¦ url("a.png") 30 fill / 1 / 0 stretch space ¦ linear-gradient(red, blue) 1 / 1 / 0 stretch > linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) 1 / 1 / 0 stretch ¦ none 30 / 1 / 0 round > none ¦ url("a.png") 30 / 1 / 5px stretch ¦ none 100% / 1 / 0 repeat > none ¦ url("a.png") > url("a.png") 100% / 1 / 0 stretch
+border-image-outset: = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ -
+border-image-repeat: = ¦ = ¦ = ¦ = ¦ = ¦ round ¦ -
+border-image-slice: = ¦ = ¦ = ¦ 30 fill ¦ = ¦ = ¦ - ¦ - ¦ 30
+border-image-width: = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ = ¦ 1
+border-radius: 0px ¦ = ¦ = ¦ = ¦ 1px ¦ = ¦ - ¦ = > 10px 10% ¦ calc(5% + 1px) ¦ = ¦ 1px 2px ¦ = ¦ 5px
+border-top-left-radius: 0px ¦ = ¦ = ¦ = ¦ 1px ¦ - ¦ - ¦ = > 10px 10% ¦ calc(5% + 1px)
+border-start-end-radius: ^border-top-left-radius
+border-shape: = ¦ = ¦ =
+border-spacing: 0px ¦ = ¦ = ¦ 1px ¦ - ¦ - ¦ = > 10px
+border-style: = ¦ = ¦ = ¦ = ¦ = ¦ -
+border-width: 0px ¦ = > 0px ¦ = > 0px ¦ = > 0px ¦ = > 0px ¦ - ¦ -
+bottom: = ¦ 0px ¦ = ¦ = ¦ 0.5em > 5px ¦ 1.5rem > 24px ¦ = > 8px ¦ = > 5px ¦ = > 8px ¦ = > 96px ¦ = > 96px ¦ = > 37.7953px ¦ = > 37.7953px ¦ = > 96px ¦ = > 96px ¦ 100px ¦ calc(1em + 1px) > 11px ¦ calc(-3px) > -3px ¦ = > 1px ¦ calc(2px) > 2px ¦ calc(2px) > 2px ¦ - ¦ - ¦ - ¦ = ¦ = ¦ = ¦ calc(50% + 1em - 5px) > calc(50% + 5px) ¦ = ¦ = > max(10%, 10px, 2px) ¦ = ¦ = > 5px ¦ = > 10% ¦ = > auto ¦ = > auto ¦ = > 5px ¦ calc(1px + anchor(top)) > auto ¦ -
+left: ^bottom
+inset-inline-start: ^bottom
+inset-block-end: ^bottom
+box-decoration-break: = ¦ = ¦ -
+box-shadow: = ¦ = > rgb(0, 0, 0) 1px 1px 0px 0px ¦ = > rgb(0, 0, 0) 1px 2px 3px 0px ¦ red 1px 2px 3px 4px > rgb(255, 0, 0) 1px 2px 3px 4px ¦ 1px 1px inset > rgb(0, 0, 0) 1px 1px 0px 0px inset ¦ = > rgb(255, 0, 0) 1px 2px 0px 0px inset ¦ red 1px 1px, blue 0px 0px 5px inset > rgb(255, 0, 0) 1px 1px 0px 0px, rgb(0, 0, 255) 0px 0px 5px 0px inset ¦ - ¦ - ¦ currentcolor 0px 0px 1em > rgb(0, 0, 0) 0px 0px 10px 0px ¦ rgba(0, 0, 0, 0.5) 1px 1px 1px -1px ¦ red 1px 1px inset > rgb(255, 0, 0) 1px 1px 0px 0px inset
+box-sizing: = ¦ = ¦ -
+break-after: = ¦ = ¦ - ¦ - ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ -
+break-before: ^break-after
+break-inside: = ¦ = ¦ - ¦ - ¦ = ¦ - ¦ - ¦ - ¦ - ¦ - ¦ = ¦ - ¦ - ¦ -
+page-break-after: = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ -
+page-break-before: ^page-break-after
+page-break-inside: = ¦ = ¦ - ¦ -
+buffered-rendering: = ¦ = ¦ =
+caption-side: = ¦ = ¦ - ¦ -
+caret-animation: = ¦ =
+caret-shape: = ¦ = ¦ = ¦ =
+clear: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ -
+clip: = ¦ = ¦ rect(1px, 2px, 3px, 4px) ¦ = ¦ -
+clip-path: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = > circle(10px at 0% 0%) ¦ circle(at 10px 20%) ¦ = ¦ = ¦ ellipse(farthest-side closest-side at center center) > ellipse(farthest-side closest-side at 50% 50%) ¦ polygon(0px 0px, 10px 0px, 50% 100%) ¦ polygon(evenodd, 0px 0px, 10px 0px, 5px 5px) ¦ polygon(0px 0px, 1px 1px) ¦ = ¦ path(evenodd, "M 0 0 h 1 v 1 Z") > path(evenodd, "M 0 0 H 1 V 1 Z") ¦ = > inset(1px calc(100% - 2px) calc(100% - 3px) 4px) ¦ rect(auto auto 5px 0px round 1px) > inset(0% 0% calc(100% - 5px) 0px round 1px) ¦ = > inset(2px calc(100% - 4px) calc(100% - 6px) 1px) ¦ = > inset(2px calc(100% - 4px) calc(100% - 6px) 1px round 1px 2px) ¦ = ¦ url("#a") ¦ = ¦ circle(10px) ¦ circle(10px) content-box ¦ =
+clip-rule: = ¦ = ¦ -
+fill-rule: ^clip-rule
+color-interpolation: = ¦ = ¦ = ¦ srgb ¦ linearrgb
+color-interpolation-filters: ^color-interpolation
+color-rendering: = ¦ = ¦ optimizespeed ¦ - ¦ - ¦ =
+shape-rendering: = ¦ = ¦ optimizespeed ¦ = ¦ geometricprecision ¦ -
+color-scheme: = ¦ = ¦ = ¦ = ¦ light only ¦ = ¦ = ¦ = ¦ - ¦ foo only
+column-count: = ¦ = ¦ = ¦ - ¦ - ¦ - ¦ calc(2) > 2
+column-fill: = ¦ = ¦ -
+column-gap: = ¦ 0px ¦ = ¦ - ¦ 0.5em > 5px ¦ 1.5rem > 24px ¦ = > 8px ¦ = > 5px ¦ = > 8px ¦ = > 96px ¦ = > 96px ¦ = > 37.7953px ¦ = > 37.7953px ¦ = > 96px ¦ = > 96px ¦ 100px ¦ calc(1em + 1px) > 11px ¦ calc(-3px) > 0px ¦ = > 1px ¦ calc(2px) > 2px ¦ calc(2px) > 2px ¦ - ¦ - ¦ - ¦ = ¦ - ¦ = ¦ calc(50% + 1em - 5px) > calc(50% + 5px) ¦ = ¦ = > max(10%, 10px, 2px) ¦ = ¦ = > 5px ¦ = > 10%
+row-gap: ^column-gap
+letter-spacing: = ¦ 0px > normal ¦ = ¦ = ¦ 0.5em > 5px ¦ 1.5rem > 24px ¦ = > 8px ¦ = > 5px ¦ = > 8px ¦ = > 96px ¦ = > 96px ¦ = > 37.7953px ¦ = > 37.7953px ¦ = > 96px ¦ = > 96px ¦ 100px ¦ calc(1em + 1px) > 11px ¦ calc(-3px) > -3px ¦ = > 1px ¦ calc(2px) > 2px ¦ calc(2px) > 2px ¦ - ¦ - ¦ - ¦ = ¦ = ¦ = ¦ calc(50% + 1em - 5px) > calc(50% + 5px) ¦ = ¦ = > max(10%, 10px, 2px) ¦ = ¦ = > 5px ¦ = > 10%
+word-spacing: = > 0px ¦ 0px ¦ = ¦ = ¦ 0.5em > 5px ¦ 1.5rem > 24px ¦ = > 8px ¦ = > 5px ¦ = > 8px ¦ = > 96px ¦ = > 96px ¦ = > 37.7953px ¦ = > 37.7953px ¦ = > 96px ¦ = > 96px ¦ 100px ¦ calc(1em + 1px) > 11px ¦ calc(-3px) > -3px ¦ = > 1px ¦ calc(2px) > 2px ¦ calc(2px) > 2px ¦ - ¦ - ¦ - ¦ = ¦ = ¦ = ¦ calc(50% + 1em - 5px) > calc(50% + 5px) ¦ = ¦ = > max(10%, 10px, 2px) ¦ = ¦ = > 5px ¦ = > 10%
+column-height: = ¦ = ¦ - ¦ -
+column-rule: medium > 3px rgb(0, 0, 0) ¦ = > 1px solid rgb(255, 0, 0) ¦ = > 3px solid rgb(0, 0, 0) ¦ = > 5px dotted rgb(0, 0, 0) ¦ = > 3px rgb(255, 0, 0) ¦ = > 1px solid rgb(255, 0, 0), 2px dotted rgb(0, 0, 255)
+row-rule: ^column-rule
+rule: ^column-rule
+column-rule-break: = ¦ = ¦ = ¦ -
+row-rule-break: ^column-rule-break
+rule-break: ^column-rule-break
+column-rule-inset: 0px ¦ = ¦ = ¦ = ¦ - ¦ = ¦ 1px 1px / 2px 2px ¦ 1px 2px / 1px 2px
+row-rule-inset: ^column-rule-inset
+rule-inset: ^column-rule-inset
+column-rule-inset-cap: 0px ¦ = ¦ = ¦ = ¦ - ¦ = ¦ =
+column-rule-inset-junction: ^column-rule-inset-cap
+column-rule-inset-start: 0px ¦ = ¦ = ¦ = ¦ - ¦ = ¦ -
+column-rule-inset-end: 0px ¦ = ¦ = ¦ = ¦ - ¦ = ¦ -
+column-rule-inset-cap-start: 0px ¦ = ¦ = ¦ = ¦ - ¦ =
+column-rule-inset-junction-end: ^column-rule-inset-cap-start
+column-rule-visibility-items: = ¦ = ¦ = ¦ -
+row-rule-visibility-items: ^column-rule-visibility-items
+row-rule-color: = > rgb(255, 0, 0) ¦ = > rgb(255, 0, 0), rgb(0, 0, 255) ¦ = > repeat(2, rgb(255, 0, 0))
+row-rule-style: = ¦ =
+row-rule-width: = ¦ = > 1px ¦ =
+rule-overlap: = ¦ =
+column-span: = ¦ = ¦ -
+column-width: = ¦ = ¦ 0px ¦ - ¦ = > 10px ¦ -
+column-wrap: = ¦ = ¦ =
+columns: = ¦ = ¦ = ¦ 10px 3 ¦ = ¦ auto ¦ 3 ¦ - ¦ 2 ¦ =
+contain: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ size layout paint ¦ - ¦ - ¦ = > content
+contain-intrinsic-size: = ¦ = ¦ = ¦ = ¦ = ¦ auto 10px ¦ = ¦ - ¦ -
+contain-intrinsic-width: = ¦ = ¦ = ¦ = ¦ - ¦ -
+contain-intrinsic-block-size: ^contain-intrinsic-width
+container: = ¦ = ¦ = ¦ = ¦ - ¦ a ¦ = ¦ =
+container-name: = ¦ = ¦ = ¦ = ¦ - ¦ - ¦ -
+container-type: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ -
+content: = ¦ = > normal ¦ = ¦ = > "ab" ¦ "a" ¦ = > "" ¦ = > "x" ¦ = > normal ¦ = ¦ = ¦ counter(a) ¦ = ¦ = ¦ = ¦ = ¦ url("a.png") ¦ url("a.png") / "alt" ¦ = ¦ = ¦ = > linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) ¦ "a" counter(b) url("c") ¦ - ¦ - ¦ "“"
+content-visibility: = ¦ = ¦ =
+corner-shape: = > superellipse(1) ¦ = > superellipse(-1) ¦ = > superellipse(0) ¦ = > superellipse(-infinity) ¦ = > superellipse(infinity) ¦ = > superellipse(2) ¦ = ¦ = ¦ = ¦ = > superellipse(1) superellipse(0) ¦ = > superellipse(1) superellipse(0) superellipse(-infinity) superellipse(-1)
+corner-top-left-shape: = > superellipse(1) ¦ = > superellipse(-1) ¦ = > superellipse(0) ¦ = > superellipse(-infinity) ¦ = > superellipse(infinity) ¦ = > superellipse(2) ¦ = ¦ = ¦ = ¦ -
+corner-start-end-shape: ^corner-top-left-shape
+corner-top-shape: = > superellipse(1) ¦ = > superellipse(1) superellipse(0)
+corner-inline-end-shape: ^corner-top-shape
+counter-increment: = ¦ a 1 ¦ = ¦ a 1 b 3 ¦ = ¦ - ¦ - ¦ - ¦ - ¦ - ¦ - ¦ -
+counter-reset: = ¦ a 0 ¦ = ¦ a 0 b 3 ¦ = ¦ - ¦ - ¦ - ¦ - ¦ - ¦ - ¦ -
+counter-set: = ¦ a 0 ¦ = ¦ a 0 b 3 ¦ = ¦ - ¦ - ¦ - ¦ - ¦ - ¦ - ¦ -
+cursor: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ = > grab ¦ = > grabbing ¦ = > zoom-in ¦ url("a.cur"), auto ¦ url("a.cur") 1 2, pointer ¦ - ¦ url("a.cur"), url("b.cur") 3 4, text ¦ image-set(url("a.png") 1x), auto > image-set(url("a.png") 1dppx), auto
+cx: - ¦ = ¦ = ¦ = ¦ = > 5px ¦ calc(1% + 1px)
+cy: ^cx
+x: ^cx
+y: ^cx
+r: - ¦ = ¦ = ¦ - ¦ = > 5px
+rx: = ¦ = ¦ = ¦ - ¦ = > 5px
+ry: = ¦ = ¦ = ¦ - ¦ = > 5px
+d: = ¦ = ¦ path("M 0 0 h 10 Z") > path("M 0 0 H 10 Z") ¦ none ¦ -
+direction: = ¦ = ¦ -
+display: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ = > inline ¦ block ¦ flow-root ¦ inline-block ¦ inline ¦ flex ¦ inline-flex ¦ flex ¦ inline-grid ¦ table ¦ inline-table ¦ = ¦ list-item ¦ - ¦ = > block ¦ math > inline ¦ = ¦ = ¦ = ¦ ruby ¦ - ¦ - ¦ = ¦ = ¦ = > flex ¦ = > inline-flex ¦ - ¦ - ¦ - ¦ block ¦ - ¦ -
+dominant-baseline: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ - ¦ = ¦ = ¦ = ¦ =
+dynamic-range-limit: = ¦ = ¦ = ¦ - ¦ =
+empty-cells: = ¦ = ¦ -
+field-sizing: = ¦ = ¦ -
+fill: = ¦ = > rgb(255, 0, 0) ¦ = > rgb(0, 0, 0) ¦ url("#a") ¦ url("#a") red > url("#a") rgb(255, 0, 0) ¦ url("#a") none ¦ = ¦ = ¦ rgba(0, 0, 0, 0.5) ¦ -
+stroke: ^fill
+fill-opacity: = ¦ = ¦ = > 1 ¦ = > 0 ¦ 0.5 ¦ calc(2) > 1 ¦ = > 1 ¦ 10 > 1 ¦ - ¦ 2 > 1 ¦ = > 0.5
+stroke-opacity: ^fill-opacity
+stop-opacity: ^fill-opacity
+flood-opacity: ^fill-opacity
+opacity: ^fill-opacity
+flex: 0 0 auto ¦ 1 1 auto ¦ = > 0 1 auto ¦ 1 1 0% ¦ 0 1 0% ¦ 1 1 0% ¦ = ¦ 1 1 10px ¦ 1 1 10px ¦ 1 2 10px ¦ = ¦ 1 1 0px ¦ = ¦ 2 1 content ¦ - ¦ - ¦ 1 1 min-content ¦ calc(2) 1 0% > 2 1 0% ¦ = ¦ -
+flex-basis: = ¦ - ¦ = ¦ = ¦ = ¦ - ¦ - ¦ = ¦ - ¦ - ¦ - ¦ = ¦ calc-size(auto, 2 * size) ¦ calc-size(10px, 5px + size) ¦ - ¦ - ¦ = ¦ = ¦ 0px ¦ - ¦ =
+flex-direction: = ¦ = ¦ = ¦ = ¦ -
+flex-flow: = > row nowrap ¦ = > row wrap ¦ = ¦ column-reverse wrap ¦ row > row nowrap ¦ - ¦ = > row balance ¦ balance > row balance
+flex-grow: = ¦ = ¦ = ¦ - ¦ - ¦ calc(2) > 2 ¦ = > 1.5 ¦ 10 ¦ -
+flex-shrink: ^flex-grow
+shape-image-threshold: = ¦ = ¦ = > 1 ¦ = > 0 ¦ 0.5 ¦ calc(2) > 1 ¦ = > 1 ¦ 10 > 1 ¦ -
+flex-line-count: - ¦ = ¦ = ¦ -
+flex-wrap: = ¦ = ¦ = ¦ = ¦ -
+float: = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ - ¦ -
+font: = ¦ bold 12px / 1.5 "A B", serif > 700 12px / 18px "A B", serif ¦ italic small-caps 700 condensed 1em "a b" > italic small-caps 700 condensed 10px "a b" ¦ - ¦ = > 16px Arial ¦ = > 16px Arial ¦ = > 16px Arial ¦ = > 16px Arial ¦ = > 16px Arial ¦ = > 16px Arial ¦ = > 12px serif ¦ = ¦ 12px / 20px x ¦ 12px x ¦ = > 5px x ¦ 12px x ¦ = > 13.3333px Arial ¦ - ¦ - ¦ = > 700 12px x ¦ - ¦ = ¦ -
+font-family: = ¦ = ¦ "A B" ¦ = ¦ "a b", c ¦ = ¦ = ¦ = ¦ = > "system-ui" ¦ = ¦ = ¦ = ¦ - ¦ A, serif, B ¦ - ¦ - ¦ = ¦ "1a" ¦ -
+font-feature-settings: = ¦ = ¦ "kern" ¦ "kern" ¦ "kern" 0 ¦ = ¦ - ¦ - ¦ = ¦ = > "kern", "liga" ¦ -
+font-kerning: = ¦ = ¦ =
+font-language-override: = ¦ = ¦ = ¦ - ¦ -
+font-optical-sizing: = ¦ = ¦ -
+font-palette: = ¦ = ¦ = ¦ = ¦ - ¦ =
+font-size: 0px ¦ = ¦ - ¦ 0.5em > 5px ¦ 1.5rem > 24px ¦ = > 8px ¦ = > 5px ¦ = > 8px ¦ = > 96px ¦ = > 96px ¦ = > 37.7953px ¦ = > 37.7953px ¦ = > 96px ¦ = > 96px ¦ 100px ¦ calc(1em + 1px) > 11px ¦ calc(-3px) > 0px ¦ = > 1px ¦ calc(2px) > 2px ¦ calc(2px) > 2px ¦ - ¦ - ¦ - ¦ = > 1px ¦ - ¦ = > 6px ¦ calc(50% + 1em - 5px) > 10px ¦ = > 1px ¦ = > 10px ¦ = > 1px ¦ = > 5px ¦ = > 1px ¦ = > 9px ¦ = > 10px ¦ = > 13px ¦ = > 16px ¦ = > 18px ¦ = > 24px ¦ = > 32px ¦ = > 48px ¦ = > 8.33333px ¦ = > 12px ¦ = > 10px ¦ = > 48px
+font-size-adjust: = ¦ = ¦ 0.5 ¦ = ¦ = ¦ = ¦ = ¦ = > 0.4 ¦ = > cap-height 0.8 ¦ - ¦ =
+font-stretch: = > 100% ¦ = > 75% ¦ = > 50% ¦ = > 62.5% ¦ = > 87.5% ¦ = > 112.5% ¦ = > 125% ¦ = > 150% ¦ = > 200% ¦ = ¦ = ¦ - ¦ - ¦ -
+font-width: - ¦ - ¦ - ¦ - ¦ - ¦ - ¦ - ¦ - ¦ - ¦ - ¦ - ¦ - ¦ - ¦ -
+font-style: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ normal ¦ - ¦ = > oblique 36deg ¦ - ¦ -
+font-synthesis: = ¦ = ¦ = ¦ = ¦ = ¦ weight small-caps ¦ = ¦ - ¦ -
+font-synthesis-weight: = ¦ = ¦ -
+font-synthesis-style: ^font-synthesis-weight
+font-synthesis-small-caps: ^font-synthesis-weight
+font-variant: = ¦ = ¦ = ¦ = ¦ = ¦ slashed-zero ruby ¦ = ¦ = ¦ small-caps super ¦ - ¦ - ¦ = ¦ small-caps text ¦ =
+font-variant-alternates: = ¦ = ¦ = ¦ = ¦ historical-forms swash(a) ¦ = ¦ = ¦ =
+font-variant-caps: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ -
+font-variant-east-asian: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ jis78 full-width ruby ¦ -
+font-variant-emoji: = ¦ = ¦ = ¦ =
+font-variant-ligatures: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = > common-ligatures no-contextual ¦ -
+font-variant-numeric: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = > tabular-nums ordinal slashed-zero ¦ -
+font-variant-position: = ¦ = ¦ = ¦ -
+font-variation-settings: = ¦ = ¦ = > "wdth" 75.5, "wght" 500 ¦ - ¦ - ¦ = > "wdth" 2 ¦ "wght" calc(2) > "wght" 2
+font-weight: = > 400 ¦ = > 700 ¦ = > 700 ¦ = > 100 ¦ = ¦ = ¦ = ¦ = ¦ - ¦ - ¦ = ¦ calc(500) > 500 ¦ -
+forced-color-adjust: = ¦ = ¦ =
+frame-sizing: = ¦ = ¦ = ¦ =
+gap: = ¦ = ¦ = ¦ 1px ¦ = ¦ = ¦ - ¦ -
+grid: = > none / none / none / row / auto / auto ¦ = > 10px / 20px / none / row / auto / auto ¦ none / 1fr > none / 1fr / none / row / auto / auto ¦ = > none / 1fr / none / dense / 10px / auto ¦ = > 1fr / none / none / column / auto / 10px ¦ = > auto auto / none / "a b" "c d" / row / auto / auto ¦ = > 10px / 1fr / "a" / row / auto / auto ¦ none > none / none / none / row / auto / auto ¦ = > [a] 1px [b] / auto / "x" / row / auto / auto ¦ = > none / none / none / row / 1px 2px / auto ¦ 10px / auto-flow dense > 10px / none / none / column dense / auto / auto
+grid-area: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ a ¦ = ¦ 1 / auto / 2
+grid-auto-columns: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ = ¦ - ¦ =
+grid-auto-rows: ^grid-auto-columns
+grid-auto-flow: = ¦ = ¦ = ¦ dense ¦ column dense ¦ = ¦ - ¦ -
+grid-column: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ a ¦ = ¦ auto ¦ - ¦ =
+grid-row: ^grid-column
+grid-column-start: = ¦ = ¦ = ¦ = ¦ 2 a ¦ = ¦ = ¦ = ¦ = ¦ span 2 a ¦ span 2 ¦ - ¦ - ¦ calc(2) > 2 ¦ - ¦ auto
+grid-row-end: ^grid-column-start
+grid-template: = ¦ = ¦ = ¦ = ¦ [x] "a" 1px [y z] "b" [w] / auto ¦ = ¦ "a" ¦ - ¦ = ¦ -
+grid-template-areas: = ¦ = ¦ = ¦ = ¦ - ¦ ". a" ". b" ¦ - ¦ - ¦ -
+grid-template-columns: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ - ¦ =
+grid-template-rows: ^grid-template-columns
+hanging-punctuation: - ¦ - ¦ - ¦ - ¦ - ¦ - ¦ -
+height: = ¦ - ¦ = ¦ = ¦ = ¦ - ¦ - ¦ = ¦ = > stretch ¦ = > fit-content ¦ - ¦ - ¦ calc-size(auto, 2 * size) ¦ calc-size(10px, 5px + size) ¦ - ¦ - ¦ 0px ¦ = ¦ - ¦ 0.5em > 5px ¦ 1.5rem > 24px ¦ = > 8px ¦ = > 5px ¦ = > 8px ¦ = > 96px ¦ = > 96px ¦ = > 37.7953px ¦ = > 37.7953px ¦ = > 96px ¦ = > 96px ¦ 100px ¦ calc(1em + 1px) > 11px ¦ calc(-3px) > 0px ¦ = > 1px ¦ calc(2px) > 2px ¦ calc(2px) > 2px ¦ - ¦ - ¦ - ¦ = ¦ - ¦ = ¦ calc(50% + 1em - 5px) > calc(50% + 5px) ¦ = ¦ = > max(10%, 10px, 2px) ¦ = ¦ = > 5px ¦ = > 10% ¦ = > auto ¦ = > 5px
+width: ^height
+hyphenate-character: = ¦ = ¦ "‐" ¦ = ¦ -
+hyphenate-limit-chars: = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ = > 5 ¦ = > auto
+hyphens: = ¦ = ¦ = ¦ -
+image-orientation: = ¦ = ¦ - ¦ -
+image-rendering: = ¦ = ¦ = ¦ - ¦ - ¦ = ¦ -
+initial-letter: = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ = ¦ -
+inset: = ¦ = ¦ = ¦ = > 10% auto 10px ¦ = ¦ 1px ¦ -
+inset-block: = ¦ = ¦ = ¦ =
+inset-inline: ^inset-block
+interactivity: = ¦ =
+interest-delay: = ¦ = ¦ =
+interest-delay-start: = ¦ = ¦ -
+interest-delay-end: ^interest-delay-start
+interpolate-size: = ¦ =
+isolation: = ¦ =
+line-break: = ¦ = ¦ = ¦ = ¦ = ¦ -
+line-clamp: - ¦ - ¦ - ¦ - ¦ - ¦ - ¦ -
+-webkit-line-clamp: = ¦ = ¦ - ¦ -
+line-height: = ¦ = > 10px ¦ = > 15px ¦ = > 0px ¦ - ¦ = ¦ = > 10px ¦ = > 15px ¦ calc(1.5) > 15px ¦ calc(1em + 10px) > 20px ¦ - ¦ = > 12.05px
+list-style: = > outside none none ¦ = > outside none disc ¦ = > inside none disc ¦ inside none > inside none none ¦ inside url("a.png") square ¦ url("a.png") > outside url("a.png") disc ¦ = > outside none "x" ¦ = > outside none none ¦ - ¦ outside decimal > outside none decimal ¦ inside a > inside none a ¦ = > outside none disc
+list-style-position: = ¦ = ¦ -
+list-style-type: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ disc ¦ = ¦ = ¦ = ¦ = ¦ =
+margin: = ¦ 0px ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ 1px 2px ¦ - ¦ 0px auto
+margin-block: = ¦ = ¦ = ¦ 1px ¦ =
+margin-inline: ^margin-block
+margin-left: = ¦ 0px ¦ = ¦ = ¦ 0.5em > 5px ¦ 1.5rem > 24px ¦ = > 8px ¦ = > 5px ¦ = > 8px ¦ = > 96px ¦ = > 96px ¦ = > 37.7953px ¦ = > 37.7953px ¦ = > 96px ¦ = > 96px ¦ 100px ¦ calc(1em + 1px) > 11px ¦ calc(-3px) > -3px ¦ = > 1px ¦ calc(2px) > 2px ¦ calc(2px) > 2px ¦ - ¦ - ¦ - ¦ = ¦ = ¦ = ¦ calc(50% + 1em - 5px) > calc(50% + 5px) ¦ = ¦ = > max(10%, 10px, 2px) ¦ = ¦ = > 5px ¦ = > 10% ¦ = > 0px ¦ -
+margin-inline-end: ^margin-left
+margin-trim: = ¦ = ¦ - ¦ = ¦ - ¦ - ¦ -
+marker: = ¦ url("#a")
+marker-start: = ¦ url("#a") ¦ = ¦ -
+marker-mid: ^marker-start
+marker-end: ^marker-start
+mask: = ¦ url("a.png") ¦ url("#a") ¦ = > linear-gradient(rgb(0, 0, 0), rgba(0, 0, 0, 0)) ¦ url("a.png") center center / contain no-repeat > url("a.png") 50% 50% / contain no-repeat ¦ url("a.png") luminance ¦ url("a.png") content-box ¦ url("a.png") no-clip ¦ url("a.png") exclude, none ¦ intersect ¦ url("a.png")
+mask-clip: = ¦ = ¦ = ¦ - ¦ = ¦ = ¦ = ¦ - ¦ = ¦ = > border-box
+mask-composite: = ¦ = ¦ = ¦ = ¦ = > add ¦ - ¦ -
+-webkit-mask-composite: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ -
+mask-mode: = ¦ = ¦ = ¦ = > alpha ¦ -
+mask-type: = ¦ = ¦ -
+math-depth: = ¦ = ¦ = > 0 ¦ = > 2 ¦ = ¦ -
+math-shift: = ¦ =
+math-style: ^math-shift
+max-width: - ¦ = ¦ = ¦ = ¦ = ¦ - ¦ - ¦ = ¦ = > stretch ¦ = > fit-content ¦ - ¦ - ¦ - ¦ calc-size(10px, 5px + size) ¦ - ¦ - ¦ = ¦ = ¦ - ¦ = ¦ = > none
+max-height: ^max-width
+max-inline-size: ^max-width
+min-width: = > 0px ¦ - ¦ = ¦ = ¦ = ¦ - ¦ - ¦ = ¦ = > stretch ¦ = > fit-content ¦ - ¦ - ¦ calc-size(auto, 2 * size) ¦ calc-size(10px, 5px + size) ¦ - ¦ - ¦ = ¦ = ¦ - ¦ =
+min-height: ^min-width
+min-block-size: ^min-width
+mix-blend-mode: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ -
+object-fit: = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ -
+object-view-box: = ¦ = ¦ = > inset(1px calc(100% - 2px) calc(100% - 3px) 4px) ¦ xywh(0px 0px 10px 10px) > inset(0px calc(100% - 10px) calc(100% - 10px) 0px) ¦ -
+offset: normal > none 0px auto 0deg ¦ = > path("M 0 0 L 1 1") 0px auto 0deg ¦ = > path("M 0 0 L 1 1") 10px auto 0deg ¦ ray(45deg) 10% > ray(45deg) 10% auto 0deg ¦ 10px 10px ray(1deg) / center center > 10px 10px ray(1deg) 0px auto 0deg / 50% 50% ¦ url("#a") > url("#a") 0px auto 0deg ¦ = > auto none 0px auto 0deg
+offset-anchor: = ¦ center center > 50% 50% ¦ = ¦ = > 1px 2px
+offset-distance: 0px ¦ = ¦ = ¦ = ¦ -
+offset-path: = ¦ = ¦ = ¦ ray(45deg contain) ¦ = > ray(57.2958deg farthest-corner at 10px 10px) ¦ url("#a") ¦ = ¦ inset(1px) ¦ = ¦ rect(0px 1px 2px 3px) > inset(0px calc(100% - 1px) calc(100% - 2px) 3px) ¦ -
+offset-position: = ¦ = ¦ center center > 50% 50% ¦ = ¦ = > 1px 2px
+offset-rotate: = > auto 0deg ¦ = > auto 180deg ¦ = ¦ = ¦ auto 45deg ¦ = > auto 270deg ¦ = ¦ = ¦ -
+order: = ¦ = ¦ - ¦ = ¦ 3 ¦ 2147483647 ¦ calc(2) > 2 ¦ = > 2 ¦ - ¦ -
+z-index: = ¦ = ¦ - ¦ = ¦ 3 ¦ 2147483647 ¦ calc(2) > 2 ¦ = > 2 ¦ - ¦ =
+orphans: = ¦ = ¦ - ¦ - ¦ - ¦ -
+widows: ^orphans
+outline: = > 3px none rgb(0, 0, 0) ¦ = > 1px solid rgb(255, 0, 0) ¦ = > 3px auto rgb(0, 0, 0) ¦ 2px auto > 2px auto rgb(0, 0, 0) ¦ = > 3px none rgb(255, 0, 0) ¦ = > 5px double rgb(0, 0, 0) ¦ = > 1px auto rgb(255, 0, 0) ¦ - ¦ - ¦ 1px auto red > 1px auto rgb(255, 0, 0)
+outline-offset: 0px ¦ = ¦ = ¦ 0.5em > 5px ¦ 1.5rem > 24px ¦ = > 8px ¦ = > 5px ¦ = > 8px ¦ = > 96px ¦ = > 96px ¦ = > 37px ¦ = > 37px ¦ = > 96px ¦ = > 96px ¦ 100px ¦ calc(1em + 1px) > 11px ¦ calc(-3px) > -3px ¦ = > 1px ¦ calc(2px) > 2px ¦ calc(2px) > 2px ¦ - ¦ - ¦ - ¦ -
+overflow: = ¦ = ¦ = ¦ = ¦ = ¦ = > auto ¦ = > hidden auto ¦ = ¦ = ¦ = ¦ hidden ¦ - ¦ -
+overflow-anchor: = ¦ = ¦ =
+overflow-clip-margin: - ¦ = ¦ = ¦ = ¦ 5px ¦ 0px ¦ = ¦ -
+overflow-wrap: = ¦ = ¦ = ¦ -
+word-wrap: ^overflow-wrap
+overflow-x: = ¦ = ¦ = ¦ = ¦ = ¦ = > auto ¦ -
+overflow-y: ^overflow-x
+overflow-inline: ^overflow-x
+overflow-block: ^overflow-x
+overlay: = ¦ = > none
+scroll-target-group: = ¦ =
+overscroll-behavior: = ¦ = ¦ = ¦ = ¦ contain ¦ =
+overscroll-behavior-x: = ¦ = ¦ = ¦ =
+overscroll-behavior-block: ^overscroll-behavior-x
+padding: 0px ¦ = ¦ = ¦ = ¦ = ¦ - ¦ - ¦ 1px 2px
+padding-left: 0px ¦ = ¦ - ¦ 0.5em > 5px ¦ 1.5rem > 24px ¦ = > 8px ¦ = > 5px ¦ = > 8px ¦ = > 96px ¦ = > 96px ¦ = > 37.7953px ¦ = > 37.7953px ¦ = > 96px ¦ = > 96px ¦ 100px ¦ calc(1em + 1px) > 11px ¦ calc(-3px) > 0px ¦ = > 1px ¦ calc(2px) > 2px ¦ calc(2px) > 2px ¦ - ¦ - ¦ - ¦ = ¦ - ¦ = ¦ calc(50% + 1em - 5px) > calc(50% + 5px) ¦ = ¦ = > max(10%, 10px, 2px) ¦ = ¦ = > 5px ¦ = > 10% ¦ -
+padding-block-end: ^padding-left
+padding-inline: = ¦ = ¦ 1px ¦ -
+padding-block: ^padding-inline
+page: = ¦ = ¦ =
+page-orientation: = >  ¦ = >  ¦ = > 
+paint-order: = ¦ = ¦ = ¦ = ¦ stroke ¦ = ¦ fill ¦ - ¦ -
+perspective: = ¦ = ¦ 0px ¦ - ¦ - ¦ = > 10px
+pointer-events: = ¦ = ¦ = ¦ visiblepainted ¦ visiblefill ¦ visiblestroke ¦ = ¦ = ¦ = ¦ = ¦ = ¦ =
+position: = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ - ¦ -
+position-anchor: = ¦ = ¦ = ¦ = ¦ - ¦ -
+position-area: = ¦ = ¦ left top ¦ = ¦ = ¦ = ¦ span-left top ¦ = ¦ = ¦ = ¦ = ¦ block-end inline-start > end start ¦ span-right span-top ¦ - ¦ - ¦ center ¦ = > span-start center ¦ center top ¦ = > self-start span-self-end
+position-try: = ¦ = ¦ = ¦ = ¦ none ¦ =
+position-try-fallbacks: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ --a flip-block ¦ left top ¦ = ¦ = ¦ = ¦ -
+position-try-order: = ¦ = ¦ = ¦ = ¦ =
+position-visibility: = ¦ anchor-visible ¦ = ¦ - ¦ anchor-visible no-overflow
+print-color-adjust: = ¦ =
+-webkit-print-color-adjust: ^print-color-adjust
+quotes: = ¦ = ¦ = ¦ = ¦ - ¦ -
+reading-flow: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ =
+reading-order: = ¦ = ¦ =
+resize: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = > both
+rotate: = ¦ = ¦ = ¦ x 45deg ¦ 1rad > 57.2958deg ¦ = ¦ 45deg ¦ x 45deg ¦ = ¦ - ¦ = > 360deg ¦ -
+scale: = ¦ = ¦ = ¦ 2 ¦ 1 ¦ = ¦ 0.5 ¦ 2 0.5 ¦ = ¦ = ¦ -
+translate: = ¦ = ¦ = ¦ = ¦ 1px ¦ 0px 0px 1px ¦ - ¦ 0px ¦ = > calc(10% + 1px) 10px
+ruby-align: = ¦ = ¦ = ¦ = ¦ -
+ruby-overhang: = ¦ spaces
+scroll-axis-lock: = ¦ =
+ruby-position: = ¦ = ¦ - ¦ - ¦ - ¦ -
+scroll-behavior: = ¦ = ¦ -
+scroll-initial-target: = ¦ =
+scroll-margin: 0px ¦ = ¦ = ¦ = ¦ = ¦ -
+scroll-margin-top: 0px ¦ = ¦ = > -10px ¦ - ¦ -
+scroll-margin-inline-start: ^scroll-margin-top
+scroll-margin-block: = ¦ =
+scroll-margin-inline: ^scroll-margin-block
+scroll-padding-block: ^scroll-margin-block
+scroll-padding-inline: ^scroll-margin-block
+scroll-marker-group: = ¦ = > before links ¦ = > after links ¦ = ¦ =
+scroll-padding: = ¦ = ¦ = ¦ = ¦ - ¦ 1px
+scroll-padding-left: = ¦ = ¦ = ¦ -
+scroll-padding-block-end: ^scroll-padding-left
+scroll-snap-align: = ¦ = ¦ = ¦ = ¦ = ¦ start ¦ = ¦ -
+scroll-snap-stop: = ¦ =
+scroll-snap-type: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ y ¦ = ¦ - ¦ -
+scroll-timeline: = ¦ = ¦ = ¦ = ¦ -
+scroll-timeline-axis: = ¦ = ¦ = ¦ = ¦ =
+view-timeline-axis: ^scroll-timeline-axis
+scroll-timeline-name: = ¦ = ¦ = ¦ -
+view-timeline-name: ^scroll-timeline-name
+timeline-trigger-name: ^scroll-timeline-name
+scrollbar-color: = ¦ = > rgb(255, 0, 0) rgb(0, 0, 255) ¦ - ¦ = > rgb(0, 0, 0) rgba(0, 0, 0, 0) ¦ - ¦ -
+scrollbar-gutter: = ¦ = ¦ = ¦ stable both-edges ¦ - ¦ -
+scrollbar-width: = ¦ = ¦ = ¦ -
+shape-margin: 0px ¦ = ¦ - ¦ 0.5em > 5px ¦ 1.5rem > 24px ¦ = > 8px ¦ = > 5px ¦ = > 8px ¦ = > 96px ¦ = > 96px ¦ = > 37.7953px ¦ = > 37.7953px ¦ = > 96px ¦ = > 96px ¦ 100px ¦ calc(1em + 1px) > 11px ¦ calc(-3px) > 0px ¦ = > 1px ¦ calc(2px) > 2px ¦ calc(2px) > 2px ¦ - ¦ - ¦ - ¦ = ¦ - ¦ = ¦ calc(50% + 1em - 5px) > calc(50% + 5px) ¦ = ¦ = > max(10%, 10px, 2px) ¦ = ¦ = > 5px ¦ = > 10%
+shape-outside: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = > circle(10px at 0% 0%) ¦ circle(at 10px 20%) ¦ = ¦ = ¦ ellipse(farthest-side closest-side at center center) > ellipse(farthest-side closest-side at 50% 50%) ¦ polygon(0px 0px, 10px 0px, 50% 100%) ¦ polygon(evenodd, 0px 0px, 10px 0px, 5px 5px) ¦ polygon(0px 0px, 1px 1px) ¦ = ¦ path(evenodd, "M 0 0 h 1 v 1 Z") > path(evenodd, "M 0 0 H 1 V 1 Z") ¦ = > inset(1px calc(100% - 2px) calc(100% - 3px) 4px) ¦ rect(auto auto 5px 0px round 1px) > inset(0% 0% calc(100% - 5px) 0px round 1px) ¦ = > inset(2px calc(100% - 4px) calc(100% - 6px) 1px) ¦ = > inset(2px calc(100% - 4px) calc(100% - 6px) 1px round 1px 2px) ¦ = ¦ url("#a") ¦ = ¦ = ¦ circle(10px) content-box ¦ = ¦ url("a.png") ¦ = > linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) ¦ = ¦ =
+size: = >  ¦ = >  ¦ = > 
+speak: - ¦ = ¦ = ¦ = ¦ = ¦ = ¦ =
+stroke-dasharray: = ¦ = > 1px ¦ 1, 2 > 1px, 2px ¦ = ¦ 1, 2, 3 > 1px, 2px, 3px ¦ - ¦ = > 0px
+stroke-dashoffset: = > 0px ¦ = > 1px ¦ = ¦ = ¦ = > -1px ¦ calc(2px) > 2px
+stroke-linecap: = ¦ = ¦ = ¦ -
+stroke-linejoin: = ¦ = ¦ = ¦ - ¦ -
+stroke-miterlimit: = ¦ = ¦ = ¦ = ¦ -
+stroke-width: = > 0px ¦ = > 1px ¦ = ¦ = ¦ - ¦ calc(1em + 1px) > 11px
+tab-size: = ¦ = ¦ = ¦ = ¦ - ¦ = > 10px ¦ - ¦ -
+table-layout: = ¦ = ¦ -
+text-align: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ = ¦ = ¦ = ¦ = > left ¦ = > start ¦ - ¦ -
+text-align-last: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ -
+text-anchor: = ¦ = ¦ = ¦ -
+text-autospace: = ¦ = ¦ - ¦ - ¦ - ¦ - ¦ -
+text-box: = ¦ normal ¦ cap alphabetic ¦ = ¦ = ¦ = ¦ = ¦ trim-both ¦ =
+text-box-edge: = ¦ = ¦ = ¦ - ¦ = ¦ = ¦ - ¦ text ¦ -
+text-box-trim: = ¦ = ¦ = ¦ = ¦ -
+text-combine-upright: = ¦ = ¦ - ¦ -
+text-decoration: = ¦ = ¦ = > underline rgb(255, 0, 0) ¦ underline 2px wavy red > underline 2px wavy rgb(255, 0, 0) ¦ overline line-through ¦ = ¦ = > rgb(255, 0, 0) ¦ = ¦ - ¦ underline ¦ = ¦ = ¦ = ¦ = > none ¦ none
+text-decoration-inset: 0px ¦ = ¦ = ¦ =
+text-decoration-line: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ underline overline ¦ underline overline line-through ¦ - ¦ = ¦ = ¦ -
+text-decoration-skip-ink: = ¦ = ¦ =
+text-decoration-style: = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ -
+text-decoration-thickness: = ¦ = ¦ = ¦ = ¦ = > 10px ¦ calc(5% + 1px) ¦ =
+text-emphasis: = > none rgb(0, 0, 0) ¦ = > dot rgb(0, 0, 0) ¦ = > dot rgb(255, 0, 0) ¦ = > "x" rgb(0, 0, 255) ¦ = > open dot rgb(0, 0, 0) ¦ = > none rgb(255, 0, 0) ¦ = > dot rgb(0, 0, 0) ¦ open sesame > open sesame rgb(0, 0, 0) ¦ = > circle rgb(0, 0, 0)
+text-emphasis-position: = ¦ = ¦ = > over ¦ over right > over ¦ = ¦ - ¦ - ¦ =
+text-emphasis-style: = ¦ = > dot ¦ = > open dot ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = > dot ¦ = ¦ open dot ¦ = ¦ = ¦ =
+text-fit: = ¦ = ¦ = ¦ = > grow ¦ =
+text-indent: 0px ¦ = > 10px ¦ = ¦ = ¦ = > 10px hanging ¦ 1em hanging > 10px hanging ¦ = > 10px each-line ¦ 1em hanging each-line > 10px hanging each-line ¦ - ¦ =
+text-justify: = ¦ = ¦ = ¦ = ¦ inter-character
+text-orientation: = ¦ = ¦ = ¦ = > sideways
+text-overflow: = ¦ = ¦ = ¦ - ¦ - ¦ -
+text-rendering: = ¦ = ¦ optimizelegibility ¦ geometricprecision ¦ -
+text-shadow: = ¦ = > rgb(0, 0, 0) 1px 1px 0px ¦ red 1px 1px 2px > rgb(255, 0, 0) 1px 1px 2px ¦ = > rgb(255, 0, 0) 1px 1px 0px ¦ red 1px 1px, 2px 2px > rgb(255, 0, 0) 1px 1px 0px, rgb(0, 0, 0) 2px 2px 0px ¦ - ¦ - ¦ - ¦ -
+text-size-adjust: = ¦ = > 100% ¦ = ¦ = ¦ - ¦ - ¦ = > 50% ¦ -
+text-spacing-trim: = ¦ = ¦ = ¦ = ¦ - ¦ - ¦ -
+text-transform: = ¦ = ¦ = ¦ = ¦ - ¦ - ¦ - ¦ - ¦ = ¦ -
+text-underline-offset: = ¦ = ¦ = ¦ = > -10px ¦ calc(5% + 1px) ¦ -
+text-underline-position: = ¦ = ¦ = ¦ = ¦ = ¦ under right ¦ = ¦ = ¦ - ¦ -
+text-wrap: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ balance ¦ wrap ¦ wrap
+text-wrap-mode: = ¦ = ¦ -
+text-wrap-style: = ¦ = ¦ = ¦ = ¦ -
+timeline-scope: = ¦ = ¦ = ¦ -
+timeline-trigger: = >  ¦ =
+top: = ¦ = ¦ = ¦ = ¦ =
+right: ^top
+touch-action: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ pan-x pan-y pinch-zoom > manipulation ¦ = ¦ - ¦ -
+transform: = ¦ = > matrix(1, 0, 0, 1, 10, 0) ¦ = > matrix(1, 0, 0, 1, 10, 10) ¦ translate(10px, 0px) > matrix(1, 0, 0, 1, 10, 0) ¦ = > matrix(1, 0, 0, 1, 10, 0) ¦ translateY(-5px) > matrix(1, 0, 0, 1, 0, -5) ¦ = > matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1) ¦ = > matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1) ¦ = > matrix(2, 0, 0, 2, 0, 0) ¦ = > matrix(2, 0, 0, 3, 0, 0) ¦ scale(0.5) > matrix(0.5, 0, 0, 0.5, 0, 0) ¦ = > matrix(2, 0, 0, 1, 0, 0) ¦ scaleY(0.5) > matrix(1, 0, 0, 0.5, 0, 0) ¦ = > matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1) ¦ = > matrix3d(1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 1) ¦ = > matrix(0.707107, 0.707107, -0.707107, 0.707107, 0, 0) ¦ rotate(0deg) > matrix(1, 0, 0, 1, 0, 0) ¦ rotate(0.25turn) > matrix(0, 1, -1, 0, 0, 0) ¦ = > matrix3d(1, 0, 0, 0, 0, 0.540302, 0.841471, 0, 0, -0.841471, 0.540302, 0, 0, 0, 0, 1) ¦ = > matrix3d(0.987688, 0, -0.156434, 0, 0, 1, 0, 0, 0.156434, 0, 0.987688, 0, 0, 0, 0, 1) ¦ = > matrix(0.996195, 0.0871557, -0.0871557, 0.996195, 0, 0) ¦ = > matrix3d(0.853553, 0.146447, -0.5, 0, 0.146447, 0.853553, 0.5, 0, 0.5, -0.5, 0.707107, 0, 0, 0, 0, 1) ¦ = > matrix(1, 0, 0.176327, 1, 0, 0) ¦ = > matrix(1, 0.0874887, 0.176327, 1, 0, 0) ¦ = > matrix(1, 0, 0.0174551, 1, 0, 0) ¦ = > matrix(1, 0.0349208, 0, 1, 0, 0) ¦ = ¦ matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 6, 7, 1) ¦ = > matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -0.1, 0, 0, 0, 1) ¦ = > matrix(1, 0, 0, 1, 0, 0) ¦ perspective(0px) > matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -1, 0, 0, 0, 1) ¦ = > matrix(0, 2, -2, 0, 1, 0) ¦ = > matrix(1, 0, 0, 1, 11, 0) ¦ - ¦ - ¦ - ¦ -
+transform-box: = ¦ = ¦ = ¦ = ¦ = ¦ -
+transform-origin: center center > 50% 50% ¦ left center > 0% 50% ¦ center top > 50% 0% ¦ left top > 0% 0% ¦ 10px center > 10px 50% ¦ = ¦ = ¦ = > 0% 5px ¦ - ¦ = > 100% 100% 10px ¦ center bottom > 50% 100% ¦ 50% 50% 0px > 50% 50% ¦ - ¦ - ¦ 0px 0px
+transform-style: = ¦ = ¦ -
+transition: = ¦ 1s ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ = ¦ - ¦ = ¦ = ¦ = ¦ - ¦ all ¦ = ¦ opacity 0.3s cubic-bezier(0.4, 0, 0.2, 1)
+transition-behavior: = ¦ = ¦ = ¦ -
+transition-property: = ¦ = ¦ = ¦ = ¦ - ¦ = ¦ = ¦ = ¦ width ¦ = ¦ - ¦ = ¦ -
+trigger-scope: = ¦ = ¦ =
+unicode-bidi: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = > isolate ¦ = > plaintext
+user-select: = ¦ = ¦ = ¦ - ¦ =
+-webkit-user-select: ^user-select
+vector-effect: = ¦ = ¦ - ¦ -
+vertical-align: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ = > -10px ¦ = ¦ = ¦ - ¦ 0px
+view-timeline: = ¦ = ¦ = ¦ =
+view-timeline-inset: = ¦ = ¦ =
+view-transition-class: = ¦ = ¦ =
+view-transition-group: = ¦ = ¦ = ¦ =
+view-transition-name: = ¦ = ¦ - ¦ = ¦ -
+view-transition-scope: = ¦ =
+visibility: = ¦ = ¦ = ¦ -
+white-space: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ normal ¦ pre ¦ pre-wrap ¦ normal ¦ pre ¦ pre-line ¦ - ¦ normal ¦ -
+white-space-collapse: = ¦ = ¦ = ¦ - ¦ = ¦ -
+will-change: = ¦ = ¦ = ¦ = ¦ = ¦ = ¦ - ¦ - ¦ - ¦ = ¦ = ¦ = > auto
+window-drag: = ¦ =
+word-break: = ¦ = ¦ = ¦ = ¦ = ¦ -
+writing-mode: = ¦ = ¦ = ¦ = ¦ = ¦ = > vertical-rl ¦ = > vertical-rl ¦ = > horizontal-tb ¦ = > horizontal-tb ¦ = > horizontal-tb ¦ = > horizontal-tb
+zoom: = > 1 ¦ = ¦ = ¦ = > 1.5 ¦ = > 1 ¦ - ¦ - ¦ calc(2) > 2 ¦ = > 0.505
+-webkit-border-horizontal-spacing: = ¦ = > 10px ¦ -
+-webkit-border-vertical-spacing: ^-webkit-border-horizontal-spacing
+-webkit-box-align: = ¦ = ¦ = ¦ = ¦ = ¦ -
+-webkit-box-decoration-break: = ¦ =
+-webkit-box-direction: = ¦ =
+-webkit-box-flex: = ¦ = ¦ = ¦ =
+-webkit-box-ordinal-group: = ¦ = ¦ -
+-webkit-box-orient: = ¦ = ¦ = > horizontal ¦ = > vertical
+-webkit-box-pack: = ¦ = ¦ = ¦ = ¦ -
+-webkit-box-reflect: - ¦ below 0px > below 0px none ¦ = > below 10px none ¦ left 5% url("a.png") > left 5% url("a.png") 0 fill / auto / 0 stretch ¦ right 0px linear-gradient(red, blue) > right 0px linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) 0 fill / auto / 0 stretch
+-webkit-font-smoothing: = ¦ = ¦ = ¦ =
+-webkit-locale: = ¦ = ¦ -
+-webkit-mask-box-image:  > none ¦  > url("a.png") 10 fill / auto / 0 stretch
+-webkit-rtl-ordering: = ¦ =
+-webkit-text-combine: = ¦ =
+-webkit-text-security: = ¦ = ¦ = ¦ =
+-webkit-text-stroke: = > 1px rgb(255, 0, 0) ¦ = > 0px rgb(255, 0, 0) ¦ = > 2px rgb(0, 0, 0) ¦ thin red > 0.208333px rgb(255, 0, 0) ¦ = > 0.625px rgb(0, 0, 0) ¦ -
+-webkit-user-drag: = ¦ = ¦ =
+-webkit-user-modify: = ¦ = ¦ =
+-webkit-touch-callout: - ¦ - ¦ - ¦ - ¦ - ¦ -
+-webkit-overflow-scrolling: ^-webkit-touch-callout
+-moz-osx-font-smoothing: ^-webkit-touch-callout
+-ms-overflow-style: ^-webkit-touch-callout
+behavior: ^-webkit-touch-callout
+-moz-appearance: ^-webkit-touch-callout
+-ms-filter: ^-webkit-touch-callout
+--a: = ¦ = ¦ = ¦ = ¦ - ¦ = ¦ = >  ¦ = > 

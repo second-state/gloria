@@ -1,0 +1,431 @@
+* : =
+a : =
+A : a
+#a : =
+.a : =
+a b : =
+a > b : =
+a + b : =
+a ~ b : =
+a || b : -
+a, b : !=
+svg|a : -
+*|a : a
+|a : =
+[a] : =
+[a=b] : [a="b"]
+[a="b"] : =
+[a~=b] : [a~="b"]
+[a|=b] : [a|="b"]
+[a^=b] : [a^="b"]
+[a$=b] : [a$="b"]
+[a*=b] : [a*="b"]
+[a=b i] : [a="b" i]
+[a=b s] : -
+[a=b x] : -
+[*|a] : =
+& : =
+& a : =
+> a : -
+:root : =
+:scope : =
+:empty : =
+:first-child : =
+:last-child : =
+:only-child : =
+:first-of-type : =
+:last-of-type : =
+:only-of-type : =
+:nth-child(2) : =
+:nth-child(2n+1) : =
+:nth-child(odd) : :nth-child(2n+1)
+:nth-child(even) : :nth-child(2n)
+:nth-child(-n + 3) : :nth-child(-n+3)
+:nth-child(n of .a) : =
+:nth-last-child(2) : =
+:nth-of-type(2n) : =
+:nth-last-of-type(2) : =
+:nth-child(+ 2n) : -
+:nth-child(foo) : -
+:not(a) : =
+:not(a, b) : =
+:not() : -
+:is(a, b) : =
+:is() : !=
+:is(a, :foo) : !:is(a)
+:where(a) : =
+:has(a) : =
+:has(> a) : =
+:has(+ a, b) : =
+:has(:has(a)) : -
+:matches(a) : -
+:-webkit-any(a, b) : =
+:any(a) : -
+:hover : =
+:active : =
+:focus : =
+:focus-visible : =
+:focus-within : =
+:link : =
+:visited : =
+:any-link : =
+:-webkit-any-link : =
+:local-link : -
+:target : =
+:target-within : -
+:target-current : =
+:target-before : =
+:target-after : =
+:lang(en) : =
+:lang("en", de) : -
+:lang(*-a) : -
+:dir(ltr) : =
+:dir(rtl) : =
+:dir(foo) : =
+:enabled : =
+:disabled : =
+:read-only : =
+:read-write : =
+:placeholder-shown : =
+:default : =
+:checked : =
+:unchecked : -
+:indeterminate : =
+:valid : =
+:invalid : =
+:user-valid : =
+:user-invalid : =
+:in-range : =
+:out-of-range : =
+:required : =
+:optional : =
+:blank : -
+:autofill : =
+:-webkit-autofill : =
+:defined : =
+:host : =
+:host(a) : =
+:host-context(a) : =
+:has-slotted : -
+:state(a) : =
+:--a : -
+:fullscreen : =
+:-webkit-full-screen : =
+:-webkit-full-page-media : =
+:modal : =
+:popover-open : =
+:open : =
+:closed : -
+:picture-in-picture : =
+:playing : =
+:paused : =
+:seeking : =
+:buffering : =
+:stalled : =
+:muted : =
+:volume-locked : =
+:current : =
+:past : =
+:future : =
+:active-view-transition : =
+:active-view-transition-type(a) : =
+:interest-source : =
+:interest-target : =
+:heading : -
+:heading(1, 2) : -
+:window-inactive : =
+:horizontal : =
+:vertical : =
+:xr-overlay : =
+:-internal-autofill-selected : =
+:-webkit-drag : =
+:foo : -
+:-moz-focusring : -
+:-ms-input-placeholder : -
+:hover::before : =
+::before : =
+:before : ::before
+::after : =
+:after : ::after
+::first-line : =
+:first-line : ::first-line
+::first-letter : =
+:first-letter : ::first-letter
+::marker : =
+::selection : =
+::placeholder : =
+::-webkit-input-placeholder : =
+::-moz-placeholder : -
+::-moz-selection : -
+::file-selector-button : =
+::-webkit-file-upload-button : =
+::backdrop : =
+::cue : =
+::cue(b) : =
+::slotted(a) : =
+::part(a) : =
+::part(a b) : =
+::highlight(a) : =
+::target-text : =
+::spelling-error : =
+::grammar-error : =
+::search-text : =
+::details-content : =
+::picker(select) : =
+::picker-icon : =
+::checkmark : =
+::select-fallback-button : -
+::column : =
+::column::scroll-marker : =
+::scroll-marker : =
+::scroll-marker-group : =
+::scroll-button(*) : =
+::scroll-button(left) : =
+::interest-hint : -
+::view-transition : =
+::view-transition-group(a) : =
+::view-transition-old(*) : =
+::view-transition-new(a) : =
+::view-transition-image-pair(a) : =
+::-webkit-scrollbar : =
+::-webkit-scrollbar-thumb : =
+::-webkit-scrollbar-track : =
+::-webkit-scrollbar-button : =
+::-webkit-scrollbar-corner : =
+::-webkit-scrollbar-track-piece : =
+::-webkit-resizer : =
+::-webkit-scrollbar-thumb:hover : =
+::-webkit-search-cancel-button : =
+::-webkit-search-decoration : !=
+::-webkit-inner-spin-button : =
+::-webkit-outer-spin-button : !=
+::-webkit-slider-thumb : =
+::-webkit-slider-runnable-track : =
+::-webkit-progress-bar : =
+::-webkit-progress-value : =
+::-webkit-meter-bar : =
+::-webkit-meter-optimum-value : =
+::-webkit-details-marker : !=
+::-webkit-calendar-picker-indicator : =
+::-webkit-datetime-edit : =
+::-webkit-color-swatch : =
+::-webkit-foo : !=
+::-moz-range-thumb : -
+::foo : -
+::before::after : -
+::before::marker : =
+::before:hover : -
+::after:empty : -
+::slotted(a)::before : =
+::part(a):hover : =
+::part(a)::before : =
+::part(a) b : -
+a:not(::before) : -
+::first-line::first-letter : -
+a b:nth-child(2 of .a, b) : =
+.\31 a : =
+#\# : =
+a.b#c[d]:e : -
+a >> b : -
+a /deep/ b : -
+..a : -
+a{; a,; , a : !a
+@media screen { a { top: 0 } } : @media screen { a { top: 0px; } }
+@media (min-width:1px) and (max-width : 5em) { a { top: 0 } } : @media (min-width: 1px) and (max-width: 5em) { a { top: 0px; } }
+@supports (display:grid) { a { top: 0 } } : @supports (display:grid) { a { top: 0px; } }
+@supports not (foo:bar) { a { top: 0 } } : @supports not (foo:bar) { a { top: 0px; } }
+@layer a : @layer a;
+@layer a, b.c : @layer a, b.c;
+@layer a { b { top: 0 } } : @layer a { b { top: 0px; } }
+@layer { b { top: 0 } } : @layer { b { top: 0px; } }
+@container (min-width: 1px) { a { top: 0 } } : @container (min-width: 1px) { a { top: 0px; } }
+@container b (width > 1px) and style(--a: b) { a { top: 0 } } : @container b (width > 1px) and style(--a: b) { a { top: 0px; } }
+@container not (width) { a { top: 0 } } : @container not (width) { a { top: 0px; } }
+@container b { a { top: 0 } } : @container b { a { top: 0px; } }
+@container scroll-state(stuck: top) { a { top: 0 } } : @container scroll-state(stuck: top) { a { top: 0px; } }
+@scope (a) to (b) { c { top: 0 } } : @scope (a) to (b) { c { top: 0px; } }
+@scope { c { top: 0 } } : @scope { c { top: 0px; } }
+@starting-style { a { top: 0 } } : @starting-style { a { top: 0px; } }
+@keyframes a { from { top: 0 } 50%, 60% { top: 1px } to { top: 2px } } : @keyframes a { 0% { top: 0px; } 50%, 60% { top: 1px; } 100% { top: 2px; } }
+@keyframes "a b" { } : @keyframes a\ b { }
+@-webkit-keyframes a { } : =
+@keyframes none { } : -
+@font-face { font-family: a; src: url(b) } : @font-face { font-family: a; src: url("b"); }
+@font-face { font-family: "a b"; src: local(c), url(d) format("woff2") tech(variations); font-weight: 100 900; font-display: swap; unicode-range: U+0-FF, u+4?? } : @font-face { font-family: "a b"; src: local("c"), url("d") format("woff2") tech(variations); font-weight: 100 900; font-display: swap; unicode-range: U+0-FF, U+400-4FF; }
+@font-face { } : =
+@font-face { ascent-override: 90%; descent-override: normal; line-gap-override: 0%; size-adjust: 110%; font-stretch: 50% 100%; font-style: oblique 0deg 10deg; font-feature-settings: "kern"; font-variation-settings: "wght" 1; foo: bar } : @font-face { ascent-override: 90%; descent-override: normal; line-gap-override: 0%; size-adjust: 110%; font-stretch: 50% 100%; font-style: oblique 0deg 10deg; font-feature-settings: "kern"; font-variation-settings: "wght" 1; }
+@counter-style a { system: cyclic; symbols: "x" "y"; suffix: " " } : @counter-style a { system: cyclic; symbols: "x" "y"; suffix: " "; }
+@counter-style a { system: extends decimal; prefix: "("; range: 1 5, 7 infinite; pad: 3 "0"; fallback: disc; negative: "-"; speak-as: auto; additive-symbols: 5 "V", 1 "I" } : @counter-style a { system: extends decimal; additive-symbols: 5 "V", 1 "I"; negative: "-"; prefix: "("; pad: 3 "0"; range: 1 5, 7 infinite; fallback: disc; speak-as: auto; }
+@counter-style decimal { } : -
+@property --a { syntax: "<length>"; inherits: false; initial-value: 1px } : @property --a { syntax: "<length>"; inherits: false; initial-value: 1px; }
+@property --a { syntax: "*"; inherits: true } : @property --a { syntax: "*"; inherits: true; }
+@property a { } : -
+@property --a { syntax: "<length>"; inherits: false } : -
+@page { margin: 1cm } : @page { margin: 1cm; }
+@page a:first { size: A4 landscape; @top-left { content: "x" } } : @page a:first { size: a4 landscape; @top-left { content: "x"; } }
+@page :left, :right { margin: 0 } : -
+@namespace url(a) : @namespace url("a");
+@namespace a "b" : @namespace a url("b");
+@import url(a) : @import url("a");
+@import "a" layer(b) supports(display: grid) screen : @import url("a") layer(b) supports(display: grid) screen;
+@import "a" layer : @import url("a") layer;
+@charset "a" : -
+@font-feature-values a { @styleset { b: 1 } } : @font-feature-values a { @styleset { b: 1; } }
+@font-palette-values --a { font-family: b; base-palette: 1; override-colors: 0 red } : @font-palette-values --a { font-family: b; base-palette: 1; override-colors: 0 red; }
+@position-try --a { top: 0; color: red } : @position-try --a { top: 0px; }
+@position-try a { top: 0 } : -
+@view-transition { navigation: auto } : @view-transition { navigation: auto; }
+@function --a(--b) { result: 1px } : @function --a(--b) { result: 1px; }
+@mixin --a { top: 0 } : -
+@when (width) { } : -
+@document url(a) { } : -
+@color-profile --a { src: url(b) } : -
+@custom-media --a (width) : -
+@custom-selector :--a b : -
+@route a : -
+@foo { a { top: 0 } } : -
+a { top: 0; & b { left: 0 } } : a { top: 0px; & b { left: 0px; } }
+a { color: red; foo: bar; COLOR: BLUE } : a { color: blue; }
+a { } : =
+a,b>c { top: 0 !important } : a, b > c { top: 0px !important; }
+a { --b:  c d ; } : a { --b: c d; }
+a { @media print { top: 0 } } : a { @media print { top: 0px; } }
+a { @layer b { top: 0 } } : a { @layer b { top: 0px; } }
+a { margin: 1px; margin-top: 2px } : a { margin: 2px 1px 1px; }
+a { background: red; background-image: none } : a { background: red; }
+a { top: 0; top: foo; } : a { top: 0px; }
+:foo { top: 0 } : -
+a, :foo { top: 0 } : -
+a:is(b, :foo) { top: 0 } : a:is(b) { top: 0px; }
+all : = true
+screen : = true
+print : = false
+only screen : = true
+not print : = true
+speech : = false
+tv : = false
+foo : = false
+(width) : = true
+(width: 800px) : = true
+(width = 800px) : = true
+(width > 1px) : = true
+(1px < width <= 800px) : = true
+(min-width: 1px) : = true
+(max-width: 1px) : = false
+(min-width: 50em) : = true
+(min-width: calc(1px + 1em)) : (min-width: calc(1em + 1px)) true
+(width: -1px) : = false
+(height) : = true
+(min-height: 1px) : = true
+(aspect-ratio) : = true
+(aspect-ratio: 4/3) : (aspect-ratio: 4 / 3) false
+(aspect-ratio > 1) : (aspect-ratio > 1 / 1) true
+(min-aspect-ratio: 1/1) : (min-aspect-ratio: 1 / 1) true
+(orientation: landscape) : = true
+(orientation: portrait) : = false
+(orientation) : = true
+(resolution) : = true
+(resolution: 1dppx) : = true
+(min-resolution: 96dpi) : = true
+(min-resolution: 2x) : = false
+(max-resolution: 10dpcm) : = false
+(resolution: infinite) : = false
+(-webkit-min-device-pixel-ratio: 1) : = true
+(-webkit-device-pixel-ratio: 1) : = true
+(-webkit-max-device-pixel-ratio: 1.5) : = true
+(min--moz-device-pixel-ratio: 1) : = false
+(device-width) : = true
+(min-device-width: 1px) : = true
+(device-height) : = true
+(device-aspect-ratio: 1) : (device-aspect-ratio: 1 / 1) false
+(color) : = true
+(color: 8) : = true
+(min-color: 1) : = true
+(color-index) : = false
+(color-index: 0) : = true
+(monochrome) : = false
+(monochrome: 0) : = true
+(color-gamut: srgb) : = true
+(color-gamut: p3) : = false
+(color-gamut: rec2020) : = false
+(dynamic-range: standard) : = true
+(dynamic-range: high) : = false
+(video-dynamic-range: standard) : = false
+(grid) : = false
+(grid: 0) : = true
+(grid: 1) : = false
+(scan: progressive) : = false
+(update: fast) : = true
+(update: none) : = false
+(update) : = true
+(overflow-block: scroll) : = true
+(overflow-block: none) : = false
+(overflow-inline: scroll) : = true
+(hover) : = true
+(hover: hover) : = true
+(hover: none) : = false
+(any-hover: hover) : = true
+(pointer) : = true
+(pointer: fine) : = true
+(pointer: coarse) : = false
+(any-pointer: fine) : = true
+(prefers-color-scheme: light) : = true
+(prefers-color-scheme: dark) : = false
+(prefers-color-scheme) : = true
+(prefers-reduced-motion) : = false
+(prefers-reduced-motion: no-preference) : = true
+(prefers-reduced-motion: reduce) : = false
+(prefers-contrast) : = false
+(prefers-contrast: no-preference) : = true
+(prefers-contrast: more) : = false
+(prefers-reduced-transparency) : = false
+(prefers-reduced-transparency: no-preference) : = true
+(prefers-reduced-data) : = false
+(prefers-reduced-data: no-preference) : = false
+(forced-colors) : = false
+(forced-colors: none) : = true
+(inverted-colors) : = false
+(inverted-colors: none) : = false
+(scripting) : = true
+(scripting: enabled) : = true
+(scripting: none) : = false
+(display-mode: browser) : = true
+(display-mode: standalone) : = false
+(display-mode: fullscreen) : = false
+(device-posture: continuous) : = true
+(horizontal-viewport-segments: 1) : = true
+(vertical-viewport-segments: 1) : = true
+(-webkit-transform-3d) : = true
+(transform-3d) : = false
+(-webkit-transform-2d) : = false
+(-webkit-animation) : = false
+(-webkit-transition) : = false
+(shape: rect) : = false
+(environment-blending: opaque) : = false
+(nav-controls) : = false
+(video-color-gamut: srgb) : = false
+(foo) : = false
+(foo: bar) : = false
+(width) and (height) : = true
+(width) and (foo) : = false
+(width) or (height) : = true
+(width) or (foo) : = true
+not (width) : = false
+not (foo) : = false
+not (width: 1px) : = true
+((width)) : = true
+(not (width: 1px)) : = true
+(width) and (height) or (color) : not all false
+screen and (width) : = true
+screen, print : = true
+foo, (width) : = true
+screen and : not all false
+and (width) : not all false
+(width : (width) true
+((width) and (height)) or (foo) : = true
+only (width) : not all false
+not screen and (width: 1px) : = true
+SCREEN AND (MIN-WIDTH: 1PX) : screen and (min-width: 1px) true
+(min-width:1px)and (height) : (min-width: 1px) and (height) true
+env(foo) : = false
+(width: env(foo)) : = false
