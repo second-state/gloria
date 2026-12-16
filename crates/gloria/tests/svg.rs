@@ -339,6 +339,21 @@ fn mask_image_shows_the_background_color_in_the_shape_of_an_svg_file() {
 }
 
 #[test]
+fn the_page_keeps_the_drawing_of_a_mask() {
+    // The drawing of the mask is an item of the group, not of the display list.
+    let html = "<div id=a style='width:20px;height:20px;mask:url(/red.svg)'>x</div><p id=b>x</p>";
+    let mut h = load(html, &[("/red.svg", "image/svg+xml", HALVES)]);
+    for color in ["red", "lime", "blue"] {
+        eval(&mut h, &format!("document.getElementById('b').style.color = '{color}'"));
+        let mask = h.page.display_list().items.iter().find_map(|i| if let DisplayItem::PushEffect { mask, .. } = i { mask.clone() } else { None }).expect("the mask");
+        let DisplayItem::Image { image, .. } = &mask.layers[0].items[0] else { panic!("an image") };
+        let image = h.page.image(*image).expect("the drawing");
+        assert!(image.width > 0 && px(image, 1, 1)[3] == 255, "{color}");
+        h.page.check_incremental().expect("the incremental update");
+    }
+}
+
+#[test]
 fn a_view_box_without_a_size_in_a_box_that_shrinks_to_fit() {
     // The sizes are the sizes of Chrome. The element adds no width to a box that shrinks to fit, unless a minimum
     // size gives it one. Then it fills the width that the box has (CSS 2.2, section 10.3.2).

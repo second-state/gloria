@@ -412,7 +412,13 @@ impl Store {
         if self.pixels.is_empty() {
             return;
         }
-        let used: HashSet<u32> = list.items.iter().filter_map(|item| if let DisplayItem::Image { image, .. } = item { Some(image.0) } else { None }).collect();
+        let mut used: HashSet<u32> = HashSet::new();
+        for item in &list.items {
+            // The items of a mask are not in the list.
+            let mask = if let DisplayItem::PushEffect { mask: Some(mask), .. } = item { &mask.layers[..] } else { &[] };
+            let images = std::iter::once(item).chain(mask.iter().flat_map(|l| &l.items));
+            used.extend(images.filter_map(|i| if let DisplayItem::Image { image, .. } = i { Some(image.0) } else { None }));
+        }
         let held = &mut self.held;
         self.pixels.retain(|id, count| {
             let keep = used.contains(id);
