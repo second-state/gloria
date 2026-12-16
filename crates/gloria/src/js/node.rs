@@ -915,21 +915,37 @@ fn is_default_namespace(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     Ok(Value::bool(locate_namespace(vm, start, None) == ns))
 }
 
-/// `new Text(data)`, `new Comment(data)`, `new DocumentFragment()`.
-pub(crate) fn node_constructor(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    if vm.new_target.is_undefined() {
+/// `new Text(data)`.
+pub(crate) fn text_constructor(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    node_constructor(vm, |vm| {
+        let data = data_arg(vm, args)?;
+        Ok(vm.create_text(&data))
+    })
+}
+
+/// `new Comment(data)`.
+pub(crate) fn comment_constructor(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    node_constructor(vm, |vm| {
+        let data = data_arg(vm, args)?;
+        Ok(vm.create_comment(&data))
+    })
+}
+
+/// `new DocumentFragment()`.
+pub(crate) fn fragment_constructor(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    node_constructor(vm, |vm| Ok(vm.create_fragment()))
+}
+
+fn data_arg(vm: &mut Vm, args: &[Value]) -> JsResult<String> {
+    if arg(args, 0).is_undefined() { Ok(String::new()) } else { string(vm, arg(args, 0)) }
+}
+
+fn node_constructor(vm: &mut Vm, make: impl FnOnce(&mut Vm) -> JsResult<NodeId>) -> R {
+    let nt = vm.new_target;
+    if nt.is_undefined() {
         return vm.type_err("The constructor needs 'new'");
     }
-    let nt = vm.new_target;
-    let name_key = vm.key("name");
-    let name = vm.get(vm.callee.as_obj().expect("a function"), name_key, vm.callee)?;
-    let name = string(vm, name)?;
-    let data = if arg(args, 0).is_undefined() { String::new() } else { string(vm, arg(args, 0))? };
-    let n = match name.as_str() {
-        "Text" => vm.create_text(&data),
-        "Comment" => vm.create_comment(&data),
-        _ => vm.create_fragment(),
-    };
+    let n = make(vm)?;
     // A subclass gives its own prototype.
     let key = vm.key("prototype");
     if let Some(p) = nt.as_obj().and_then(|o| vm.get(o, key, nt).ok()).filter(|p| p.is_object()) {

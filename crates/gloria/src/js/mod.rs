@@ -697,7 +697,9 @@ fn interfaces(vm: &mut Vm, anchor: ObjId, list: &[(&'static str, &'static str)])
             }
             "EventTarget" => event_target_constructor,
             "Event" => events::event_constructor,
-            "Text" | "Comment" | "DocumentFragment" => node::node_constructor,
+            "Text" => node::text_constructor,
+            "Comment" => node::comment_constructor,
+            "DocumentFragment" => node::fragment_constructor,
             "Path2D" => canvas::path_constructor,
             "OffscreenCanvas" => offscreen::constructor,
             _ => illegal_constructor,

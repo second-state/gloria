@@ -254,6 +254,61 @@ fn the_highlights_and_the_anchors_of_a_frame() {
     assert_eq!(eval(&mut h, "CSS.highlights.highlightsFromPoint(5, 5).length"), "1");
 }
 
+/// The highlighted parts were one value for all documents: a page and a frame with highlights showed only the ones of one of
+/// them, and a change of a range in the second document did not show.
+#[test]
+fn the_highlights_of_two_documents_show() {
+    let css = |color: &str| format!("<style>::highlight(h) {{ color: {color} }}</style><p id=p>some text</p><script>var r = new Range(); r.setStart(p.firstChild, 0); r.setEnd(p.firstChild, 4); CSS.highlights.set('h', new Highlight(r))</script>");
+    let mut h = framed(&css("#f00"), &css("#00f"));
+    let shown = |h: &mut Harness| {
+        h.settle();
+        let items = &h.page.display_list().items;
+        ["red", "blue"].map(|c| {
+            let wanted = if c == "red" { (255, 0, 0) } else { (0, 0, 255) };
+            items.iter().filter_map(|i| match i {
+                gloria::paint::DisplayItem::Text { text, color, .. } if (color.r, color.g, color.b) == wanted => Some(text.to_string()),
+                _ => None,
+            }).collect::<String>()
+        })
+    };
+    let first = shown(&mut h);
+    assert!(first.iter().all(|t| !t.is_empty()), "{first:?}");
+    let clip = |h: &mut Harness| format!("{:?}", h.page.display_list().items).len();
+    let before = clip(&mut h);
+    eval_frame(&mut h, "r.setEnd(p.firstChild, 0); 0");
+    eval(&mut h, "r.setEnd(p.firstChild, 3); 0");
+    let after = shown(&mut h);
+    assert!(!after[0].is_empty() && after[1].is_empty(), "{after:?} {before}");
+}
+
+/// `new Text()` and `new Comment()` made a `DocumentFragment`. The values are the values of Chrome.
+#[test]
+fn the_constructors_of_text_and_comment() {
+    let (mut h, _) = styled("", "");
+    let code = "[Text, Comment, DocumentFragment].map((C) => { class D extends C {} const n = new C('x<'), d = new D(), k = Reflect.construct(C, ['y'], D); return [n.nodeType, n.nodeName, n.data, n instanceof C, n.ownerDocument === document, n.parentNode, d instanceof D, d.data, k.data, k instanceof D].join(); }).join(' ')
+      + ' ' + (() => { try { Text('x'); } catch (e) { return e.name; } })() + ' ' + document.body.appendChild(new Text('shown')).wholeText + document.body.textContent";
+    assert_eq!(eval(&mut h, code), "3,#text,x<,true,true,,true,,y,true 8,#comment,x<,true,true,,true,,y,true 11,#document-fragment,,true,true,,true,,,true TypeError shownshown");
+}
+
+/// An element in an element with `display: none` has no box, but `getComputedStyle` gives its computed values. The values
+/// are the values of Chrome.
+#[test]
+fn the_computed_style_in_a_hidden_element() {
+    let css = "#o { display: none; font-size: 20px; --v: 3px } #n { width: 50%; margin: 1em; color: red; line-height: 2; height: calc(1em + 3px); padding: 5% } #n::before { content: 'q'; color: blue } #n i:hover { color: red } .w i { width: var(--v) }";
+    let (mut h, _) = styled(css, "<div id=o><p id=n>x<i id=i>y</i></p></div>");
+    let code = "var s = getComputedStyle(n), t = getComputedStyle(i), read = (s, ...names) => names.map((p) => s[p]).join('|'); read(s, 'display', 'width', 'height', 'marginTop', 'paddingLeft', 'color', 'fontSize', 'lineHeight', 'left', 'transform', 'gridTemplateColumns', 'borderTopWidth', 'opacity') + ' ' + read(t, 'display', 'width', 'color', 'fontSize') + ' ' + read(getComputedStyle(n, '::before'), 'content', 'color', 'fontSize')";
+    assert_eq!(eval(&mut h, code), "block|50%|23px|20px|5%|rgb(255, 0, 0)|20px|40px|auto|none|none|0px|1 inline|auto|rgb(255, 0, 0)|20px \"q\"|rgb(0, 0, 255)|20px");
+    // A change of the tree and of the rules.
+    let code = "o.className = 'w'; const a = t.width; n.style.color = 'green'; const b = t.color; st.sheet.insertRule('i { color: blue !important }', 0); const c = t.color; const loose = document.createElement('b'); const d = getComputedStyle(loose).color; o.style.display = 'block'; [a, b, c, d, t.width, t.color].join()";
+    assert_eq!(eval(&mut h, code), "3px,rgb(0, 128, 0),rgb(0, 0, 255),,3px,rgb(0, 0, 255)");
+    // The work counts as steps, also in a deep tree.
+    if std::env::var_os("GLORIA_GC_STRESS").is_none() {
+        let setup = "var d = document.createElement('div'), n = d; d.style.display = 'none'; for (let i = 0; i < 3000; i++) { n.append(document.createElement('b')); n = n.lastChild; } document.body.append(d); var k = 0";
+        let t = drain("b { color: red }", "", setup, "d.title = k++; getComputedStyle(n).color");
+        assert!(t < limit(10), "{t:?}");
+    }
+}
+
 struct Random(u64);
 
 impl Random {

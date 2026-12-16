@@ -892,22 +892,35 @@ impl RuleSet {
         (cx.ctx.rem, cx.ctx.rlh) = dom.style(root).map_or((16.0, 16.0 * NORMAL_LINE_HEIGHT), |s| root_units(s));
         (cx.ctx.cqw, cx.ctx.cqh) = (cx.ctx.vw, cx.ctx.vh);
         for node in todo.into_iter().take(room) {
-            let parent = dom.flat_parent_element(node).and_then(|p| out.get(&p).or_else(|| dom.style(p)).cloned());
-            let Some(parent) = parent else { continue };
-            cx.matcher.set_ancestors(dom, node);
-            let decls = cx.collect(dom, node, None);
-            let mut style = cx.compute(&decls, &parent, false);
-            cx.recycle(decls);
-            style.note_parent(&parent);
-            out.insert(node, Rc::new(style));
+            cx.hidden_style(dom, node, &mut out);
         }
         out
     }
 
+    /// The style of one element without a style slot, for a script: an element around it has `display: none`. `known`
+    /// has the styles of such elements, and this function adds the ones that it makes. An element that is not in the
+    /// flat tree of the document has no style. The second value is the number of elements of the walk.
+    pub(crate) fn hidden_style(&self, dom: &Dom, scopes: &Scopes, target: NodeId, known: &mut HashMap<NodeId, Rc<ComputedStyle>>) -> (Option<Rc<ComputedStyle>>, usize) {
+        let around = std::iter::successors(Some(target), |n| dom.flat_parent_element(*n));
+        let todo: Vec<NodeId> = around.take_while(|n| dom.style(*n).is_none() && !known.contains_key(n)).collect();
+        if let Some(root) = dom.root_element() {
+            let mut containers = Containers::default();
+            let mut cx = self.context(dom, scopes, None, &mut containers, None);
+            (cx.ctx.rem, cx.ctx.rlh) = dom.style(root).map_or((16.0, 16.0 * NORMAL_LINE_HEIGHT), |s| root_units(s));
+            (cx.ctx.cqw, cx.ctx.cqh) = (cx.ctx.vw, cx.ctx.vh);
+            for node in todo.iter().rev() {
+                if !cx.hidden_style(dom, *node, known) {
+                    break;
+                }
+            }
+        }
+        (known.get(&target).cloned(), todo.len() + 1)
+    }
+
     /// The style of a pseudo-element without a style slot, for a script: the pseudo-element has no box, or no rule
     /// matches it. The styles of the document are current.
-    pub(crate) fn pseudo_style(&self, dom: &Dom, scopes: &Scopes, containers: &mut Containers, node: NodeId, pseudo: Option<Pseudo>) -> Option<ComputedStyle> {
-        let parent = dom.style(node)?.clone();
+    /// `parent` is the style of the element.
+    pub(crate) fn pseudo_style(&self, dom: &Dom, scopes: &Scopes, containers: &mut Containers, node: NodeId, parent: Rc<ComputedStyle>, pseudo: Option<Pseudo>) -> ComputedStyle {
         let mut cx = self.context(dom, scopes, None, containers, None);
         (cx.ctx.rem, cx.ctx.rlh) = dom.root_element().and_then(|r| dom.style(r)).map_or((16.0, 16.0 * NORMAL_LINE_HEIGHT), |s| root_units(s));
         cx.matcher.set_ancestors(dom, node);
@@ -939,7 +952,7 @@ impl RuleSet {
         if style.display != Display::None && !matches!(pseudo, Some(Pseudo::Selection | Pseudo::FirstLetter | Pseudo::FirstLine)) {
             fix_display(&mut style, false, Some(parent.display));
         }
-        Some(style)
+        style
     }
 
     /// True if a rule of the document or of a shadow tree has `::highlight()`.
@@ -1312,6 +1325,19 @@ impl Levels {
 }
 
 impl<'a> Cx<'a> {
+    /// Adds the style of an element whose parent has a style in `known` or in its slot. False: the parent has none.
+    fn hidden_style(&mut self, dom: &Dom, node: NodeId, known: &mut HashMap<NodeId, Rc<ComputedStyle>>) -> bool {
+        let parent = dom.flat_parent_element(node).and_then(|p| known.get(&p).or_else(|| dom.style(p)).cloned());
+        let Some(parent) = parent else { return false };
+        self.matcher.set_ancestors(dom, node);
+        let decls = self.collect(dom, node, None);
+        let mut style = self.compute(&decls, &parent, false);
+        self.recycle(decls);
+        style.note_parent(&parent);
+        known.insert(node, Rc::new(style));
+        true
+    }
+
     fn style_element(
         &mut self,
         dom: &mut Dom,

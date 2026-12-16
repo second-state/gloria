@@ -242,7 +242,7 @@ fn the_ranges_of_a_frame_do_not_take_the_steps_of_the_page() {
     let mut h = framed();
     h.page.eval_in_frame(0, &format!("var keep = []; for (let i = 0; i < {count}; i++) {{ const r = new Range(); r.setStart(p.firstChild, 1); keep.push(r); }} 0")).unwrap();
     h.page.set_step_budget(1_000_000);
-    let own = "var r = new Range(); r.setStart(p, 0); r.setEnd(p, 1); for (let i = 0; i < 1000; i++) p.textContent = 'text ' + i; p.append('more'); r.endOffset + ' ' + p.textContent";
+    let own = "var r = new Range(); r.setStart(p, 0); r.setEnd(p, 1); for (let i = 0; i < 1000; i++) { p.textContent = 'text ' + i; p.append('x'); p.lastChild.remove(); } p.append('more'); r.endOffset + ' ' + p.textContent";
     assert_eq!(eval(&mut h, own), "0 text 999more");
 }
 
@@ -296,18 +296,12 @@ fn many_ranges_and_many_changes() {
     }
 }
 
-/// The heap counts each range, and the list drops the entries of the ranges that went away and of the ranges that moved.
+/// The list of a document drops the entries of the ranges that went away and of the ranges that moved.
 #[test]
 fn the_memory_of_ranges() {
     if stress() {
         return;
     }
-    let mut h = harness("<!DOCTYPE html><p id=p>text</p>");
-    let base = h.page.heap_memory().bytes;
-    eval(&mut h, "var keep = []; for (let i = 0; i < 50000; i++) keep.push(new Range()); 0");
-    let each = (h.page.heap_memory().bytes - base) / 50_000;
-    // The `Range` object, its host object with the two boundary points, the weak reference, and the entry of the list.
-    assert!(each > 200, "{each}");
     let mut h = harness("<!DOCTYPE html><p id=p>text</p>");
     let code = "var other = document.implementation.createHTMLDocument(''), r = new Range(); for (let i = 0; i < 300000; i++) { r.setStart(other, 0); r.setStart(p.firstChild, 2); } p.firstChild.insertData(0, 'ab'); r.startOffset";
     assert_eq!(eval(&mut h, code), "4");

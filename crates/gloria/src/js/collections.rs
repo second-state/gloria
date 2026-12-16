@@ -1270,11 +1270,12 @@ fn computed_value(vm: &mut Vm, el: NodeId, of: StyleOf, name: &str) -> String {
     // The style must be current.
     with_core(vm, |vm, core| core.update_layout(vm));
     let style = match of {
-        StyleOf::Element => vm.style(el).cloned(),
+        StyleOf::Element => with_core(vm, |vm, core| core.style_of(vm, el)).flatten(),
         StyleOf::Pseudo(pseudo) => with_core(vm, |vm, core| core.pseudo_style(vm, el, pseudo)).flatten(),
         StyleOf::Highlight(ref name) => with_core(vm, |vm, core| core.highlight_style(vm, el, name)).flatten(),
         StyleOf::Nothing => None,
     };
+    with_core(vm, |vm, core| vm.steps = vm.steps.saturating_add(std::mem::take(&mut core.style_work)));
     let Some(mut style) = style else { return String::new() };
     // The used values are the values of the box of the element (`USED`).
     let slot = style.clone();

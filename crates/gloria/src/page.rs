@@ -935,6 +935,10 @@ frame_core! {
     reselect: bool = false,
     observing: bool = false,
     fonts: crate::font::FontSet = Default::default(),
+    highlights: Option<(crate::highlight::Shown, crate::budget::Charge)> = None,
+    highlight_edits: u64 = 0,
+    hidden_styles: ((u64, u64), HashMap<NodeId, Rc<crate::style::ComputedStyle>>) = Default::default(),
+    style_work: u64 = 0,
 }
 
 /// The largest number of `@import` steps from a sheet of the document.
@@ -1358,6 +1362,10 @@ pub(crate) struct Core {
     highlights: Option<(crate::highlight::Shown, crate::budget::Charge)>,
     /// The number of changes of the ranges that the last update saw.
     pub(crate) highlight_edits: u64,
+    /// The styles that scripts read of elements without a style slot (`style_of`), for a version of the tree and of the
+    /// styles, and the steps for them that no task counted.
+    hidden_styles: ((u64, u64), HashMap<NodeId, Rc<crate::style::ComputedStyle>>),
+    pub(crate) style_work: u64,
     /// True while `Page::update` runs: a layout pass that the page refused can run again. A native function
     /// that reads the layout in the same task does not start the pass again.
     pub(crate) layout_retry: bool,
@@ -2896,7 +2904,26 @@ impl Core {
             return Some(style.clone());
         }
         let rules = self.rules.clone()?;
-        rules.pseudo_style(dom, &self.scope_rules, &mut self.containers, node, pseudo).map(Rc::new)
+        let parent = self.style_of(dom, node)?;
+        Some(Rc::new(rules.pseudo_style(dom, &self.scope_rules, &mut self.containers, node, parent, pseudo)))
+    }
+
+    /// The style of an element for a script. An element in an element with `display: none` has no style slot: the page
+    /// makes its style now, and keeps it until something changes.
+    pub(crate) fn style_of(&mut self, dom: &Dom, node: NodeId) -> Option<Rc<crate::style::ComputedStyle>> {
+        /// A script can read the styles of many elements, and the meter of the layout does not count these styles.
+        const MAX_KEPT: usize = 1000;
+        if let Some(style) = dom.style(node) {
+            return Some(style.clone());
+        }
+        let rules = self.rules.clone().filter(|_| dom.is_connected(node))?;
+        let version = (dom.tree_version(), self.style_version);
+        if self.hidden_styles.0 != version || self.hidden_styles.1.len() > MAX_KEPT {
+            self.hidden_styles = (version, HashMap::new());
+        }
+        let (style, walk) = rules.hidden_style(dom, &self.scope_rules, node, &mut self.hidden_styles.1);
+        self.style_work += walk as u64 * STEPS_PER_STYLE;
+        style
     }
 
     /// The style of `::highlight(name)` for a script. Without a rule, it has the inherited values of the element.
@@ -3451,6 +3478,8 @@ impl Page {
             layout_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_LAYOUT_BYTES, usize::MAX)),
             highlights: None,
             highlight_edits: 0,
+            hidden_styles: Default::default(),
+            style_work: 0,
             layout_retry: false,
             layout_ends: Vec::new(),
             blob_collect_over: (crate::budget::DEFAULT_BLOB_BYTES / 2, crate::budget::DEFAULT_BLOB_BYTES / 4),
