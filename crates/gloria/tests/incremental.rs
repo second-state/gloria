@@ -318,6 +318,11 @@ const CASES: &[(&str, &str)] = &[
          <script>document.querySelector('section').scrollTop = 15</script>",
     ),
     (
+        "text areas",
+        "<style>textarea { width: 60px; height: 30px; font: 10px/10px monospace } .a { overflow: hidden } .b { white-space: pre } .on { overflow-y: scroll; direction: rtl } .hl { height: 90px } div:hover { zoom: 2 }</style>
+         <div><textarea class=a>one\ntwo\nthree\nfour</textarea><textarea class=b>a long line that does not wrap\nb</textarea></div><p><textarea class=on placeholder='one\ntwo\nthree\nfour'></textarea><input value='a long text in an input' size=5></p>",
+    ),
+    (
         "hanging marks",
         "<style>p { width: 70px } .a { hanging-punctuation: first last } .b { hanging-punctuation: allow-end; text-wrap: balance } .on { hanging-punctuation: force-end; text-align: right } .hl { padding: 0 2px } div:hover { hanging-punctuation: none }</style>
          <div class=a><p>\"one, two.\"<p>(three)</div><div class=b><p>four, five, six, seven.<p class=on>eight, <span class=hl>nine.</span></div><p class='a on'>(ten, eleven)</p>",

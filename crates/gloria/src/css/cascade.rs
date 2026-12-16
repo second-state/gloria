@@ -1306,6 +1306,10 @@ impl<'a> Cx<'a> {
                 s.note_parent(parent);
             }
             s.fix_overflow();
+            // A `textarea` is always a scroll container, as in Chrome.
+            if s.overflow_x == Overflow::Visible && s.overflow_y == Overflow::Visible && dom.is_html(node, "textarea") {
+                (s.overflow_x, s.overflow_y) = (Overflow::Auto, Overflow::Auto);
+            }
         };
         placed(&mut style);
         // ==== The hook of the transitions and the animations ====

@@ -137,8 +137,6 @@ pub(crate) struct InputState {
     /// The time at which the caret started a period in which it shows.
     pub blink_start: f64,
     pub caret_on: bool,
-    /// The scroll offsets of the text of the text controls.
-    pub scrolls: HashMap<NodeId, Point>,
     /// The next paint scrolls the text of the control with the focus so that the caret shows.
     pub reveal_caret: bool,
     /// The next layout scrolls the page so that the element with the focus shows.
@@ -184,7 +182,6 @@ impl InputState {
             key_down: false,
             blink_start: 0.0,
             caret_on: false,
-            scrolls: HashMap::new(),
             reveal_caret: false,
             reveal_focus: false,
             drag: None,
@@ -209,8 +206,7 @@ impl InputState {
 
     /// The nodes that the state holds. The GC keeps them while a script runs.
     pub fn nodes(&self) -> Vec<NodeId> {
-        let mut out: Vec<NodeId> = self.scrolls.keys().copied().collect();
-        out.extend(self.composition.as_ref().map(|c| c.node));
+        let mut out: Vec<NodeId> = self.composition.iter().map(|c| c.node).collect();
         out.extend(self.rich_composition.as_ref().map(|c| c.start.node));
         out.extend(self.ime.as_ref().map(|c| c.target));
         out.extend(self.drag.as_ref().map(|d| d.node));
@@ -230,7 +226,6 @@ impl InputState {
 
     /// Forgets the nodes that a script removed from the document.
     pub fn forget(&mut self, gone: &dyn Fn(&NodeId) -> bool) {
-        self.scrolls.retain(|n, _| !gone(n));
         self.histories.retain(|n, _| !gone(n));
         if self.composition.as_ref().is_some_and(|c| gone(&c.node)) {
             self.composition = None;
@@ -687,6 +682,7 @@ impl Page {
         let controls = self.dom.composed_elements(self.dom.document(), |e| names.iter().any(|n| e.is_html(n)));
         if controls.is_empty() {
             self.input.reveal_caret = false;
+            self.c.text_ranges.clear();
             return HashMap::new();
         }
         let boxes = self.boxes();

@@ -227,7 +227,11 @@ impl Builder<'_> {
             let view = self.input.viewport;
             (Rect::new(0.0, 0.0, view.width, view.height), viewport_range(f, view))
         } else {
-            let Some(range) = scroll_range(f) else { return none };
+            let Some(range) = range_of(f, self.input) else { return none };
+            // The text of an `input` has no scroll bar, as in Chrome.
+            if b.node.is_some_and(|n| dom.is_html(n, "input")) {
+                return none;
+            }
             // The viewport shows the `overflow` of the root element, or of `body` if the root has `visible`.
             let root = dom.root_element();
             let root_visible = root.and_then(|r| dom.style(r)).is_some_and(|s| !s.clips_overflow());

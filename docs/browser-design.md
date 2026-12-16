@@ -1738,7 +1738,8 @@ The lines after the clamp stay for `-webkit-line-clamp`: they overflow the box, 
 `line-clamp` removes them. Without a clamp, `-webkit-box` is a flex container with one axis.
 A line in a float, a flex container, a table, or another formatting context does not count.
 `line-clamp` with a string or with `no-ellipsis` does not parse. The tests are `crates/gloria/tests/text_props.rs`.
-  A text control does not read `white-space`: its lines wrap always, and a soft hyphen shows no hyphen.
+  A `textarea` with `white-space: pre` or `nowrap`, or with `wrap=off`, does not wrap its lines. A text control reads
+  nothing more of `white-space`, and a soft hyphen shows no hyphen.
   The tests are in `crates/gloria/tests/interaction_edit.rs`.
   The tests are `crates/gloria/tests/linebreak_layout.rs`, the unit tests of the two modules, and
   `crates/gloria-ref/pages/linebreak.html`.
@@ -2413,8 +2414,15 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   changes, after the timers and before the animations and the animation frame callbacks. The event of the viewport
   is at the document and bubbles; the event of an element does not bubble. A scroll in a listener waits for the
   next frame. While a finger scrolls, `scrollend` waits until the finger leaves. Chrome gives the same lists, except
-  that Chrome gives `scrollend` after its animation for a scroll of the wheel. The scroll of the text in a text control
-  gives no event, because no script can read its offset. The tests are `crates/gloria/tests/scroll_events.rs`.
+  that Chrome gives `scrollend` after its animation for a scroll of the wheel. The tests are `crates/gloria/tests/scroll_events.rs`.
+- A text control scrolls its text with the scroll offset of its element, so `scrollTop`, `scrollHeight`, the scroll
+  bars, the wheel, a finger, and the scroll events work as for another scroll container. The text is not in the fragment
+  tree: the paint calculates the range (`Page::paint_text_controls`, `Core::text_ranges`), and
+  `Core::measure_text` does it for a script that reads or writes the offset. An empty control has the range of its
+  placeholder. `paint::build::range_of` gives the range of a fragment with this one. A `textarea` with
+  `overflow: visible` computes to `auto`. An `input` has no scroll bar. The caret moves the offset at the next paint;
+  Chrome moves it in the call of the script. The values are the values of Chrome
+  (`crates/gloria-ref/tests/chrome/textarea.html`); `clientWidth` of an `input` has its padding, and in Chrome it has not.
 - `scrollIntoView` moves each scroll container around the element and then the viewport (`$.scrollIntoView` in
   `js/window.rs`). `block` and `inline` take `start`, `center`, `end`, and `nearest`; the defaults are `start` and
   `nearest`. The start of the inline axis is the right edge of a scrollport from right to left. A box with
@@ -3707,8 +3715,8 @@ a navigation cannot leave a handle of an old heap.
 - **The scroll.** After the first `touchmove` that no listener canceled, the page decides. It scrolls if there is
   one finger, `touchstart` was not canceled, `touch-action` permits the direction, and something at the place has a
   range on the axis. The scroll has one axis (the axis of the larger distance), it starts after the 10 px, and it
-  keeps its scroll container until the finger leaves. The order of the search is: the open list of a `select`, the
-  text of a text control, the scroll containers from the innermost one, the viewport, and then the documents around
+  keeps its scroll container until the finger leaves. The order of the search is: the open list of a `select`,
+  the scroll containers and the text controls from the innermost one, the viewport, and then the documents around
   the frame. The first one that can move in the direction is the result. If none can move, the first one with a
   range is the result: a finger at the end of a list scrolls nothing. If nothing has a range, the events go on.
 - A second finger before the scroll ends the tap and the scroll: the events of all fingers go to the document.
@@ -6365,7 +6373,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   gradient with a size of zero shows a very small shape, not the special pictures of CSS for a zero width or height.
   The `-webkit-` forms: only `-webkit-linear-gradient()` parses.
 - `border-collapse: collapse` is an approximation: the cells overlap by the width of their border, and no conflict resolution is done.
-- The other `::-webkit-scrollbar` pseudo-elements, the scroll bars of a `textarea`, `caret-shape`, and `resize` of an `iframe`.
+- The other `::-webkit-scrollbar` pseudo-elements, `caret-shape`, and `resize` of an `iframe`.
   `caret-color` and `scrollbar-color` have no transition.
 - The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
   viewport scrolls in each case. Only the scroll bars of the viewport read it.

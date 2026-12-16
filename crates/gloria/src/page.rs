@@ -885,6 +885,7 @@ frame_core! {
     scroll: Point = Point::default(),
     scroll_range: crate::paint::build::ScrollRange = Default::default(),
     scroll_areas: HashMap<NodeId, crate::paint::build::ScrollRange> = HashMap::new(),
+    text_ranges: HashMap<NodeId, crate::paint::build::ScrollRange> = HashMap::new(),
     style_dirty: bool = false,
     layout_dirty: bool = false,
     paint_dirty: bool = false,
@@ -1265,6 +1266,9 @@ pub(crate) struct Core {
     pub(crate) scroll_range: crate::paint::build::ScrollRange,
     /// The range of the scroll offset of each box whose content overflows, for the current fragment tree.
     scroll_areas: HashMap<NodeId, crate::paint::build::ScrollRange>,
+    /// The ranges of the text controls, from the last paint or from `measure_text`. The layout does not know them: the
+    /// fragment tree has only the first line of the text. Thus a control has a range here also if its text fits.
+    pub(crate) text_ranges: HashMap<NodeId, crate::paint::build::ScrollRange>,
     pub(crate) style_dirty: bool,
     pub(crate) layout_dirty: bool,
     pub(crate) paint_dirty: bool,
@@ -2420,7 +2424,34 @@ impl Core {
     /// The range of the scroll offset that an element has as a scroll container. An element whose content
     /// does not overflow has an empty range.
     pub(crate) fn scroll_area(&self, n: NodeId) -> crate::paint::build::ScrollRange {
-        self.scroll_areas.get(&n).copied().unwrap_or_default()
+        self.text_ranges.get(&n).or_else(|| self.scroll_areas.get(&n)).copied().unwrap_or_default()
+    }
+
+    /// Makes the range of the scroll offset of a text control current for a script, and puts the offset into it. A new
+    /// value gives no layout and no paint before the next frame. The text of a composition does not count here. Returns the
+    /// steps of the work.
+    pub(crate) fn measure_text(&mut self, dom: &mut Dom, n: NodeId) -> u64 {
+        use crate::input::text::{control_range, TextLayout, TextSource};
+        let Some(kind) = crate::input::text_control_kind(dom, n) else { return 0 };
+        let Some(style) = dom.style(n).cloned() else { return 0 };
+        let Some(b) = self.boxes(dom).and_then(|b| b.of(n).first().copied()) else { return 0 };
+        let content = b.rect.inset(&b.border).inset(&b.padding);
+        let value = dom.control_value(n);
+        let placeholder = dom.attr(n, "placeholder").filter(|_| value.is_empty());
+        let own = placeholder.and_then(|_| dom.pseudo_style(n, crate::dom::Pseudo::Placeholder).cloned());
+        let source = TextSource {
+            value: placeholder.unwrap_or(&value),
+            mask: kind == crate::input::TextInputKind::Password && placeholder.is_none(),
+            multiline: kind == crate::input::TextInputKind::Multiline,
+            preedit: None,
+        };
+        let steps = source.value.len() as u64 / crate::js::BYTES_PER_STEP;
+        let layout = TextLayout::new(self.hosts.text.as_mut(), own.as_ref().unwrap_or(&style), &source, content.width, content.height);
+        let range = control_range(&layout, &style, &content, &b.padding);
+        self.text_ranges.insert(n, range);
+        let to = range.clamp(dom.scroll_offset(n));
+        self.scroll_node(dom, n, to);
+        steps
     }
 
     /// The elements whose content overflows.
@@ -2431,8 +2462,8 @@ impl Core {
     /// Puts the scroll offset of each scroll container into its range. The range changes with the layout.
     fn limit_scrolls(&mut self, dom: &mut Dom) {
         let mut moved = Vec::new();
-        for (n, range) in &self.scroll_areas {
-            let old = dom.scroll_offset(*n);
+        for n in self.scroll_areas.keys() {
+            let (old, range) = (dom.scroll_offset(*n), self.scroll_area(*n));
             if old != Point::default() && range.clamp(old) != old {
                 moved.push((*n, range.clamp(old)));
             }
@@ -2901,6 +2932,7 @@ impl Core {
             scroll: self.scroll,
             viewport: Size::new(self.viewport.width, self.viewport.height),
             controls: &self.control_items,
+            ranges: &self.text_ranges,
             frames: &HashMap::new(),
             scrollbars,
             selection: &Default::default(),
@@ -2918,7 +2950,7 @@ impl Core {
             let backdrop = path.last().filter(|f| f.as_box().is_some_and(|b| b.role == "backdrop"));
             let element = backdrop.and_then(|f| root.children.iter().skip_while(|c| !std::ptr::eq(*c, *f)).nth(1)?.as_box()?.node);
             let mut hits: Vec<Hit> =
-                path.iter().map(|f| Hit { node: f.as_box().and_then(|b| b.node), range: crate::paint::build::scroll_range(f) }).collect();
+                path.iter().map(|f| Hit { node: f.as_box().and_then(|b| b.node), range: crate::paint::build::range_of(f, input) }).collect();
             if let Some(h) = hits.last_mut().filter(|_| element.is_some()) {
                 h.node = element;
             }
@@ -3269,6 +3301,7 @@ impl Page {
             scroll: Point::default(),
             scroll_range: Default::default(),
             scroll_areas: HashMap::new(),
+            text_ranges: HashMap::new(),
             style_dirty: false,
             layout_dirty: false,
             paint_dirty: false,
@@ -5038,6 +5071,7 @@ impl Page {
                     scroll: core.scroll,
                     viewport: Size::new(core.viewport.width, core.viewport.height),
                     controls: &core.control_items,
+                    ranges: &core.text_ranges,
                     frames: &frames,
                     scrollbars: core.scrollbars,
                     selection: &selection,
@@ -5440,8 +5474,8 @@ impl Page {
     /// Scrolls the deepest scroll container at the point that can move in the direction, or the viewport.
     /// Returns false if nothing scrolled.
     pub(crate) fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
-        // The open list of a `select` and the text of a text control scroll first.
-        if self.popup_wheel(x, y, dy) || self.wheel_text(x, y, dx, dy) {
+        // The open list of a `select` scrolls first.
+        if self.popup_wheel(x, y, dy) {
             return true;
         }
         let (mut dx, mut dy) = (dx, dy);

@@ -39,6 +39,8 @@ pub struct PaintInput<'a> {
     /// The display items of the text of the text controls, relative to the content box of each control.
     /// The builder paints them in place of the children of the box (see `crate::input::text`).
     pub controls: &'a HashMap<NodeId, Vec<DisplayItem>>,
+    /// The ranges of the scroll offsets of the text controls.
+    pub ranges: &'a HashMap<NodeId, ScrollRange>,
     /// The display lists of the child frames, by their `iframe` elements. The coordinates of a list are in the
     /// viewport of its frame, and the builder puts the list into the content box of the element.
     pub frames: &'a HashMap<NodeId, std::rc::Rc<DisplayList>>,
@@ -360,6 +362,12 @@ pub fn scroll_range(f: &Fragment) -> Option<ScrollRange> {
         }
         range
     })
+}
+
+/// `scroll_range`, also for a text control: the fragment tree does not have its text.
+pub(crate) fn range_of(f: &Fragment, input: &PaintInput) -> Option<ScrollRange> {
+    let of_text = || f.as_box().and_then(|b| input.ranges.get(&b.node?)).copied();
+    if input.ranges.is_empty() { None } else { of_text() }.or_else(|| scroll_range(f))
 }
 
 /// True if a point is in a rectangle with round corners.
@@ -1918,7 +1926,7 @@ impl<'a> Builder<'a> {
                 // The image moves with the content of a scroll container.
                 BgAttachment::Local => {
                     let scroll = self.scroll_of(f);
-                    let range = scroll_range(f).unwrap_or_default();
+                    let range = range_of(f, self.input).unwrap_or_default();
                     if *style.background_clip.get(i) == BgBox::BorderBox {
                         (clip, clip_radii) = box_of(BgBox::PaddingBox);
                     }

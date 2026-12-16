@@ -406,7 +406,11 @@ fn check_visibility(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 fn scroll(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
     // A layout can move the offset: the range changes, and a container stays at its snap areas.
-    with_core(vm, |vm, c| c.update_layout(vm));
+    let steps = with_core(vm, |vm, c| {
+        c.update_layout(vm);
+        c.measure_text(vm, el)
+    });
+    vm.tick(steps.unwrap_or(0))?;
     let (s, zoom) = (vm.scroll_offset(el), zoom_of(vm, el));
     Ok(numbers(vm, &[s.x / zoom, s.y / zoom]))
 }
@@ -415,11 +419,13 @@ fn scroll(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 /// padding box. `scrollWidth` is `clientWidth` plus the first number.
 fn scroll_area(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
-    let size = with_core(vm, |vm, c| {
+    let (size, steps) = with_core(vm, |vm, c| {
         c.update_layout(vm);
-        c.scroll_area(el).size()
+        let steps = c.measure_text(vm, el);
+        (c.scroll_area(el).size(), steps)
     })
     .unwrap_or_default();
+    vm.tick(steps)?;
     let zoom = zoom_of(vm, el);
     Ok(numbers(vm, &[size.x / zoom, size.y / zoom]))
 }
@@ -523,7 +529,8 @@ fn set_scroll(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         let steps = with_core(vm, |vm, c| {
             c.update_layout(vm);
             let zoom = zoom_of(vm, el);
-            if vm.style(el).is_some_and(|s| s.scrolls()) { c.move_scroll(vm, Some(el), Point::new(x * zoom, y * zoom), behavior, intent) } else { 0 }
+            let steps = c.measure_text(vm, el);
+            if vm.style(el).is_some_and(|s| s.scrolls()) { steps + c.move_scroll(vm, Some(el), Point::new(x * zoom, y * zoom), behavior, intent) } else { steps }
         });
         vm.tick(steps.unwrap_or(0))?;
     }

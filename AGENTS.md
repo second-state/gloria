@@ -598,7 +598,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   layout", and section 7, "Text decorations"; tests: `crates/gloria/tests/text_props.rs`). The rare inherited properties
   are in the group `inherited.text` (`style/text.rs`). A tab is a unit of its own (`linebreak::TAB`), and its width
   comes from its place in the line: a new loop that adds the widths of units calls `tab_width`. The place of a
-  character in a text fragment has `TextFrag::justify` and `TextFrag::spread`.
+  character in a text fragment has `TextFrag::justify` and `TextFrag::spread`. `text-box-trim` is in `layout/trim.rs`:
+  a new layout mode that stacks blocks gives its first and its last child the trim (`LayoutCx::trim_child`).
+  `hanging-punctuation` is in `layout/inline/hanging.rs`: a new loop that breaks lines asks `hanging::end`.
 - The font properties of CSS Fonts 4 are done (`style/font.rs`, `docs/browser-design.md`, section 6, "Font properties"; tests:
   `crates/gloria/tests/font_props.rs`, `crates/gloria-ref/pages/text.html`). They go to the host as `FontSettings`
   (`TextHost::font_with`), and only if one is not initial. `TextHost::font_abilities` says what the host reads, and
@@ -607,7 +609,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - The scroll bars and the resize handle are parts of a box that the user drags (`paint/build/parts.rs`,
   `input/parts.rs`; `docs/browser-design.md`, section 6, "Overflow and scrolling"; tests: `crates/gloria/tests/ui_props.rs`).
   `find_parts` finds them in the paint order, also under a transform. `caret-color`, `scrollbar-color`, `scrollbar-gutter` (no
-  effect: the bars take no space), `resize`, and `field-sizing` are done (`style/ui.rs`). A new place that paints a caret uses
+  effect: the bars take no space), `resize`, and `field-sizing` are done (`style/ui.rs`). The text of a text control scrolls
+  with the scroll offset of its element: new code that reads the range of a fragment uses `paint::build::range_of`, and a
+  native function that reads the offset of an element calls `Core::measure_text` first. A new place that paints a caret uses
   `ComputedStyle::caret_color`.
 - Subgrid is done for columns and rows (`crates/gloria/src/layout/grid.rs`; `docs/browser-design.md`, section 6,
   "Grid layout", has the rules and the limits). The grid that owns the tracks collects the contributions of the

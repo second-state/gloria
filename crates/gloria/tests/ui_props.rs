@@ -357,3 +357,79 @@ fn a_positioned_child_does_not_cover_the_scroll_bar() {
         assert_eq!(top > 50.0, !covers, "{outer} {inner}: {top}");
     }
 }
+
+/// A text area of 100 by 50 pixels at (0, 0) with ten lines of 10 pixels.
+const TEXT_AREA: &str = "<style>textarea{position:absolute;left:0;top:0;width:100px;height:50px;font:10px/10px monospace;padding:0;border:0;resize:none}</style>
+    <textarea id=t>0\n1\n2\n3\n4\n5\n6\n7\n8\n9</textarea>
+    <script>var log = []; for (const t of ['scroll', 'scrollend']) t_.addEventListener(t, e => log.push(t + t_.scrollTop));</script>";
+
+fn text_area(style: &str) -> Harness {
+    harness(&format!("{PLAIN}{}", TEXT_AREA.replace("id=t>", &format!("id=t_ style='{style}'>"))))
+}
+
+/// The places of the text items, relative to the first line.
+fn first_line(h: &Harness) -> f32 {
+    let items = h.page.display_list().items.iter();
+    items.filter_map(|i| if let DisplayItem::Text { text, origin, .. } = i { text.parse::<f32>().ok().map(|n| origin.y - 10.0 * n) } else { None }).next().unwrap()
+}
+
+#[test]
+fn the_text_of_a_text_area_has_a_scroll_bar() {
+    let mut h = text_area("");
+    let top = first_line(&h);
+    // The track has 46 pixels, and one half of the text shows.
+    assert_eq!(rects_of(&h, THUMB), [Rect::new(92.0, 2.0, 6.0, 23.0)]);
+    h.down(95.0, 10.0);
+    h.moved(95.0, 21.5);
+    assert_eq!(eval(&mut h, "t_.scrollTop + ' ' + document.activeElement.localName"), "25 body");
+    assert_eq!(first_line(&h), top - 25.0);
+    h.up(95.0, 21.5);
+    h.settle();
+    assert_eq!(log(&mut h), "scroll25 scrollend25");
+    // A press on the track scrolls by one page, and the wheel stops at the end of the text.
+    h.down(95.0, 47.0);
+    h.up(95.0, 47.0);
+    assert_eq!(eval(&mut h, "String(t_.scrollTop)"), "50");
+    h.page.handle_event(gloria::page::InputEvent::Wheel { x: 10.0, y: 10.0, dx: 0.0, dy: -20.0 });
+    assert_eq!(eval(&mut h, "String(t_.scrollTop)"), "30");
+    // A text that fits has no bar, and the offset goes into the new range.
+    eval(&mut h, "t_.value = '0\\n1'");
+    h.settle();
+    assert_eq!((rects_of(&h, THUMB).len(), first_line(&h)), (0, top));
+    assert_eq!(eval(&mut h, "t_.scrollTop + ' ' + t_.scrollHeight"), "0 50");
+}
+
+#[test]
+fn the_overflow_of_a_text_area_decides_about_its_bar() {
+    // `hidden`: a script scrolls, and the user does not.
+    let mut h = text_area("overflow:hidden");
+    assert!(rects_of(&h, THUMB).is_empty());
+    h.page.handle_event(gloria::page::InputEvent::Wheel { x: 10.0, y: 10.0, dx: 0.0, dy: 20.0 });
+    assert_eq!(eval(&mut h, "const before = t_.scrollTop; t_.scrollTop = 20; before + ' ' + t_.scrollTop"), "0 20");
+    let h = text_area("overflow:visible");
+    assert_eq!(rects_of(&h, THUMB).len(), 1);
+    let h = text_area("scrollbar-width:none");
+    assert!(rects_of(&h, THUMB).is_empty());
+    // A text that does not wrap has the horizontal bar.
+    let mut h = text_area("white-space:pre");
+    assert_eq!(rects_of(&h, THUMB).len(), 1);
+    eval(&mut h, "t_.value = 'a'.repeat(100)");
+    h.settle();
+    let bars = rects_of(&h, THUMB);
+    assert_eq!((bars.len(), bars[0].y), (1, 42.0));
+}
+
+#[test]
+fn the_caret_moves_the_scroll_offset_of_a_control() {
+    let mut h = text_area("");
+    eval(&mut h, "t_.focus(); t_.setSelectionRange(19, 19)");
+    h.settle();
+    assert_eq!(eval(&mut h, "String(t_.scrollTop)"), "50");
+    assert_eq!(log(&mut h), "scroll50 scrollend50");
+    // The text of an `input` has an offset too, and no bar.
+    let mut h = harness(&format!("{PLAIN}<input id=i style='width:60px;padding:0;border:0;font:10px monospace;overflow:auto' value='{}'><input id=r dir=rtl style='width:60px;padding:0;border:0;font:10px monospace' value='{}'>", "a".repeat(40), "a".repeat(40)));
+    assert!(rects_of(&h, THUMB).is_empty());
+    assert_eq!(eval(&mut h, "i.scrollLeft = 1e4; r.scrollLeft = -1e4; [i.scrollWidth, i.scrollLeft, r.scrollWidth, r.scrollLeft].join()"), "201,141,200,-140");
+    // A script reads the new range before the next frame.
+    assert_eq!(eval(&mut h, "i.value = 'a'; [i.scrollWidth, i.scrollLeft].join()"), "60,0");
+}
