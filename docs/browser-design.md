@@ -2828,7 +2828,7 @@ interfaces did not change: the host draws an `Image` item.
    `stroke-opacity`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `stroke-dasharray`,
    `stroke-dashoffset`, `fill-rule`, `clip-rule`, `stop-color`, `stop-opacity`, `text-anchor`, `dominant-baseline`,
    `alignment-baseline`, `baseline-shift`, `marker-start`, `marker-mid`, `marker-end`, `paint-order`,
-   `vector-effect`, `mask-type`, `transform-box`, `color-interpolation-filters`, `flood-color`, `flood-opacity`, and
+   `vector-effect`, `shape-rendering`, `mask-type`, `transform-box`, `color-interpolation-filters`, `flood-color`, `flood-opacity`, and
    `lighting-color`. A computed style keeps the text of their values. The font properties,
    `letter-spacing`, `word-spacing`, `direction`, and `text-transform` are the ones of CSS; a number without a unit
    is a number of pixels in their attributes. `clip-path`, `mask`, and `filter` are the properties of CSS. Of `clip-path` and
@@ -2921,6 +2921,9 @@ with units and percentages.
   edge of a filter region is at whole pixels; Chrome makes a soft edge. Not done: `BackgroundImage`, `FillPaint`,
   `StrokePaint` (the input is then the result before it), `edgeMode` of `feGaussianBlur` (as in Chrome), and
   `kernelUnitLength`.
+- **`shape-rendering`.** `crispEdges` and `optimizeSpeed` draw a shape without soft edges: a pixel is in the shape if its
+  middle is in it (`raster::scan`). A line thinner than one pixel gets one pixel and less opacity. A clip path and text
+  keep soft edges. All this is as in Chrome. `geometricPrecision` is `auto`.
 - **Conditions.** `systemLanguage` reads the languages of the page (`NavSettings::accept_language`). An element with
   `requiredExtensions` does not show. `switch` shows its first child that the engine can draw and whose conditions
   are true: it skips a `foreignObject`.
@@ -2942,7 +2945,6 @@ another origin, and a file loads nothing. Not done: `writing-mode`, `unicode-bid
 **What it does not draw.** Each of these shows nothing; none of them is a wrong shape:
 
 - `foreignObject`.
-- `shape-rendering`: each edge is soft.
 - A script in an SVG file, and each event handler attribute of a file: they never run.
 - A reference to another file (`use href="icons.svg#a"`, `fill="url(other.svg#g)"`, `@import`, an external entity).
   An SVG image starts no request.

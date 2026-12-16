@@ -365,7 +365,7 @@ impl Random {
             "stroke-dasharray", "stroke-dashoffset", "stroke-miterlimit", "stroke-linejoin", "stroke-linecap", "fill", "stroke", "opacity", "fill-opacity", "offset", "clip-path", "mask", "filter", "marker-mid", "marker-start", "markerWidth", "markerHeight",
             "refX", "refY", "orient", "href", "stdDeviation", "radius", "scale", "baseFrequency", "numOctaves", "seed", "stitchTiles", "order", "kernelMatrix", "divisor", "bias", "targetX", "targetY", "edgeMode", "surfaceScale", "specularExponent", "diffuseConstant", "azimuth", "elevation", "z", "limitingConeAngle",
             "tableValues", "type", "values", "in", "in2", "result", "operator", "k1", "k2", "k3", "k4", "mode", "patternUnits", "patternContentUnits", "gradientUnits", "maskUnits", "primitiveUnits", "filterUnits", "clipPathUnits", "spreadMethod", "font-size", "letter-spacing", "text-anchor", "writing-mode", "lengthAdjust",
-            "begin", "dur", "end", "repeatCount", "from", "to", "by", "keyTimes", "keySplines", "keyPoints", "calcMode", "attributeName", "additive", "accumulate", "path", "display", "overflow", "preserveAspectRatio", "xlink:href", "vector-effect", "paint-order", "baseline-shift", "min", "max", "repeatDur", "fill", "style",
+            "begin", "dur", "end", "repeatCount", "from", "to", "by", "keyTimes", "keySplines", "keyPoints", "calcMode", "attributeName", "additive", "accumulate", "path", "display", "overflow", "preserveAspectRatio", "xlink:href", "vector-effect", "shape-rendering", "paint-order", "baseline-shift", "min", "max", "repeatDur", "fill", "style",
         ]);
         self.attribute_of(name)
     }
@@ -381,8 +381,8 @@ impl Random {
             "type" => self.of(&["translate", "rotate", "scale", "matrix", "saturate", "hueRotate", "fractalNoise", "turbulence", "table", "discrete", "gamma", "linear"]).to_string(),
             "in" | "in2" | "result" => self.of(&["SourceGraphic", "SourceAlpha", "a", "b"]).to_string(),
             "operator" | "mode" => self.of(&["over", "in", "arithmetic", "dilate", "erode", "multiply", "color", "xor"]).to_string(),
-            "stitchTiles" | "edgeMode" | "orient" | "spreadMethod" | "calcMode" | "additive" | "accumulate" | "lengthAdjust" | "stroke-linejoin" | "stroke-linecap" | "writing-mode" | "overflow" | "preserveAspectRatio" | "vector-effect" => {
-                self.of(&["stitch", "wrap", "none", "duplicate", "auto", "auto-start-reverse", "reflect", "repeat", "paced", "spline", "discrete", "sum", "spacingAndGlyphs", "round", "square", "miter", "vertical-rl", "visible", "xMaxYMin slice", "non-scaling-stroke"]).to_string()
+            "stitchTiles" | "edgeMode" | "orient" | "spreadMethod" | "calcMode" | "additive" | "accumulate" | "lengthAdjust" | "stroke-linejoin" | "stroke-linecap" | "writing-mode" | "overflow" | "preserveAspectRatio" | "vector-effect" | "shape-rendering" => {
+                self.of(&["stitch", "wrap", "none", "duplicate", "auto", "auto-start-reverse", "reflect", "repeat", "paced", "spline", "discrete", "sum", "spacingAndGlyphs", "round", "square", "miter", "vertical-rl", "visible", "crispEdges", "optimizeSpeed", "xMaxYMin slice", "non-scaling-stroke"]).to_string()
             }
             "patternUnits" | "patternContentUnits" | "gradientUnits" | "maskUnits" | "primitiveUnits" | "filterUnits" | "clipPathUnits" => self.of(&["userSpaceOnUse", "objectBoundingBox"]).to_string(),
             "begin" | "end" => format!("{}.{}{}", self.next(12), self.of(&["begin", "end", "click", "repeat(1)"]), self.of(&["", "+1s", "-1e30s", "+1e30s"])) + self.of(&["", ";0", ";1s", ";-3e38s"]),

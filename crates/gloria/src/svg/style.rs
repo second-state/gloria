@@ -262,6 +262,8 @@ pub struct Spec {
     pub markers: [Option<Rc<str>>; 3],
     pub paint_order: Option<[Part; 3]>,
     pub pointer: Option<PointerEvents>,
+    /// True for `shape-rendering: crispEdges` and `optimizeSpeed`.
+    pub crisp: Option<bool>,
     /// True for `color-interpolation-filters: linearRGB`.
     pub linear_filters: Option<bool>,
     // Properties that are not inherited.
@@ -344,6 +346,7 @@ pub const PRESENTATION: &[&str] = &[
     "marker-end",
     "paint-order",
     "vector-effect",
+    "shape-rendering",
     "mask-type",
     "color-interpolation-filters",
     "flood-color",
@@ -585,6 +588,13 @@ impl Spec {
                     "none" => Some(false),
                     "non-scaling-stroke" => Some(true),
                     _ => self.fixed_stroke,
+                }
+            }
+            "shape-rendering" => {
+                self.crisp = match lower.as_str() {
+                    "auto" | "geometricprecision" => Some(false),
+                    "crispedges" | "optimizespeed" => Some(true),
+                    _ => self.crisp,
                 }
             }
             "transform" | "transform-origin" => {

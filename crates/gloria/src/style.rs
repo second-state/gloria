@@ -1968,6 +1968,7 @@ pub struct SvgInherited {
     pub marker_end: SvgValue,
     pub paint_order: SvgValue,
     pub color_interpolation_filters: SvgValue,
+    pub shape_rendering: SvgValue,
 }
 
 /// The presentation properties of SVG that few drawings set and that are not inherited. `RarerStyle` shares the group.

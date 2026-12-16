@@ -1294,7 +1294,7 @@ impl Computed<'_> {
                 Prop::StrokeDashoffset => "0px",
                 Prop::FillRule | Prop::ClipRule => "nonzero",
                 Prop::TextAnchor => "start",
-                Prop::DominantBaseline | Prop::AlignmentBaseline => "auto",
+                Prop::DominantBaseline | Prop::AlignmentBaseline | Prop::ShapeRendering => "auto",
                 Prop::BaselineShift => "0px",
                 _ => "1",
             }
@@ -1496,6 +1496,7 @@ impl Computed<'_> {
             P::MarkerEnd => self.svg(prop, &s.inherited.svg.marker_end),
             P::PaintOrder => self.svg(prop, &s.inherited.svg.paint_order),
             P::ColorInterpolationFilters => self.svg(prop, &s.inherited.svg.color_interpolation_filters),
+            P::ShapeRendering => self.svg(prop, &s.inherited.svg.shape_rendering),
             P::VectorEffect => self.svg(prop, &s.rarer.svg.vector_effect),
             P::MaskType => self.svg(prop, &s.rarer.svg.mask_type),
             P::TransformBox => self.svg(prop, &s.rarer.svg.transform_box),

@@ -3,6 +3,9 @@
 //! Each row of pixels has `SUB` scan lines. On a scan line, the fill rule gives the spans that are inside the
 //! shape. A span adds its exact length in each pixel to the coverage of the pixel. The coverage of a pixel is thus
 //! exact for vertical sides, and it has `SUB` + 1 values for horizontal sides.
+//!
+//! A crisp shape (`shape-rendering`) has one scan line for each row, through the middle of its pixels. A pixel is in the
+//! shape if its middle is in it. A middle on a side is in the shape only at the right side and at the bottom, as in Skia.
 
 use super::Tf;
 use crate::canvas::paint::{compose, Op};
@@ -47,8 +50,8 @@ pub fn add_polygon(edges: &mut Vec<Edge>, points: &[(f32, f32)], tf: &Tf) {
 
 /// Finds the coverage of each pixel of a shape in a buffer of `w` by `h` pixels. `row` gets each row of pixels
 /// that the shape touches: the y coordinate, the x coordinate of the first value, and the coverage values
-/// (0 to 1). `work` is the number of steps that the caller still accepts; the scan stops when it is zero.
-pub fn scan(edges: &mut Vec<Edge>, even_odd: bool, w: usize, h: usize, work: &mut u64, row: &mut dyn FnMut(usize, usize, &[f32])) {
+/// (0 to 1). A crisp shape has only the values 0 and 1. `work` is the number of steps that the caller still accepts; the scan stops when it is zero.
+pub fn scan(edges: &mut Vec<Edge>, even_odd: bool, crisp: bool, w: usize, h: usize, work: &mut u64, row: &mut dyn FnMut(usize, usize, &[f32])) {
     if w == 0 || h == 0 {
         return;
     }
@@ -64,7 +67,8 @@ pub fn scan(edges: &mut Vec<Edge>, even_odd: bool, w: usize, h: usize, work: &mu
     let mut active: Vec<usize> = Vec::new();
     let mut crossings: Vec<(f32, i8)> = Vec::new();
     let mut next = 0;
-    let part = 1.0 / SUB as f32;
+    // The small distance puts a side at the middle of a row below the scan line.
+    let (lines, part, middle) = if crisp { (1, 1.0, 0.4999) } else { (SUB, 1.0 / SUB as f32, 0.5) };
     let width = w as f32;
     let mut y = 0usize;
     while y < h && *work > 0 {
@@ -77,8 +81,8 @@ pub fn scan(edges: &mut Vec<Edge>, even_odd: bool, w: usize, h: usize, work: &mu
             }
         }
         let (mut lo, mut hi) = (usize::MAX, 0usize);
-        for s in 0..SUB {
-            let yc = y as f32 + (s as f32 + 0.5) * part;
+        for s in 0..lines {
+            let yc = y as f32 + (s as f32 + middle) * part;
             while next < edges.len() && edges[next].y0 <= yc {
                 active.push(next);
                 next += 1;
@@ -102,6 +106,7 @@ pub fn scan(edges: &mut Vec<Edge>, even_odd: bool, w: usize, h: usize, work: &mu
                 if !was && is {
                     start = x;
                 } else if was && !is {
+                    let (start, x) = if crisp { ((start + 0.5).floor(), (x + 0.5).floor()) } else { (start, x) };
                     let (x0, x1) = (start.clamp(0.0, width), x.clamp(0.0, width));
                     if x1 > x0 {
                         let (i0, i1) = (x0 as usize, x1 as usize);
@@ -399,10 +404,15 @@ impl Layer {
 
     /// Fills a shape with a paint. The steps of `work` count the sides and the pixels.
     pub fn fill(&mut self, edges: &mut Vec<Edge>, even_odd: bool, paint: &Paint, opacity: f32, work: &mut u64) {
+        self.fill_edges(edges, even_odd, false, paint, opacity, work);
+    }
+
+    /// Fills a shape. The sides of a crisp shape are not soft.
+    pub fn fill_edges(&mut self, edges: &mut Vec<Edge>, even_odd: bool, crisp: bool, paint: &Paint, opacity: f32, work: &mut u64) {
         let (w, h) = (self.w, self.h);
         let (px, dirty) = (&mut self.px, &mut self.dirty);
         let mut pixels = 0;
-        scan(edges, even_odd, w, h, work, &mut |y, x0, cov| {
+        scan(edges, even_odd, crisp, w, h, work, &mut |y, x0, cov| {
             pixels += cov.len() as u64;
             dirty.add(x0, y, x0 + cov.len(), y + 1);
             let row = &mut px[(y * w + x0) * 4..(y * w + x0 + cov.len()) * 4];
@@ -526,7 +536,7 @@ impl Mask {
         let (w, h) = (self.w, self.h);
         let a = &mut self.a;
         let mut pixels = 0;
-        scan(edges, even_odd, w, h, work, &mut |y, x0, cov| {
+        scan(edges, even_odd, false, w, h, work, &mut |y, x0, cov| {
             pixels += cov.len() as u64;
             for (m, &k) in a[y * w + x0..].iter_mut().zip(cov) {
                 *m += ((255 - *m) as f32 * k + 0.5) as u8;

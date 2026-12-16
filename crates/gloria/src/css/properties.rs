@@ -688,6 +688,7 @@ properties! {
     MarkerEnd, "marker-end", inherited.svg.marker_end, true, Syn::Svg("marker-end");
     PaintOrder, "paint-order", inherited.svg.paint_order, true, Syn::Svg("paint-order");
     ColorInterpolationFilters, "color-interpolation-filters", inherited.svg.color_interpolation_filters, true, Syn::Svg("color-interpolation-filters");
+    ShapeRendering, "shape-rendering", inherited.svg.shape_rendering, true, Syn::Svg("shape-rendering");
     VectorEffect, "vector-effect", rarer.svg.vector_effect, false, Syn::Svg("vector-effect");
     MaskType, "mask-type", rarer.svg.mask_type, false, Syn::Svg("mask-type");
     TransformBox, "transform-box", rarer.svg.transform_box, false, Syn::Svg("transform-box");

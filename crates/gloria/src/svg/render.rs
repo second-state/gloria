@@ -63,6 +63,7 @@ pub(super) struct State {
     pub(super) markers: [Rc<str>; 3],
     order: [Part; 3],
     pub(super) pointer: PointerEvents,
+    crisp: bool,
 }
 
 impl State {
@@ -88,6 +89,7 @@ impl State {
             markers: [Rc::from(""), Rc::from(""), Rc::from("")],
             order: [Part::Fill, Part::Stroke, Part::Markers],
             pointer: PointerEvents::Auto,
+            crisp: false,
         }
     }
 
@@ -129,6 +131,7 @@ impl State {
             markers: std::array::from_fn(|i| spec.markers[i].clone().unwrap_or_else(|| self.markers[i].clone())),
             order: spec.paint_order.unwrap_or(self.order),
             pointer: spec.pointer.unwrap_or(self.pointer),
+            crisp: spec.crisp.unwrap_or(self.crisp),
         }
     }
 }
@@ -190,6 +193,8 @@ struct Lines {
     even_odd: bool,
     /// True if the transform does not change the width of the stroke.
     fixed_stroke: bool,
+    /// True if the sides are not soft (`shape-rendering`).
+    crisp: bool,
 }
 
 /// A renderer for an image of `w` by `h` pixels. `tf` moves CSS pixels to the pixels of the image.
@@ -810,7 +815,7 @@ impl<'a> Renderer<'a> {
         if subs.is_empty() {
             return;
         }
-        let lines = Lines { bounds: bounds_of(&subs), subs, tolerance, even_odd: st.fill_rule, fixed_stroke: n.spec.fixed_stroke == Some(true) };
+        let lines = Lines { bounds: bounds_of(&subs), subs, tolerance, even_odd: st.fill_rule, fixed_stroke: n.spec.fixed_stroke == Some(true), crisp: st.crisp };
         for part in st.order {
             match part {
                 Part::Fill => self.fill(&lines, tf, st, vp),
@@ -831,7 +836,8 @@ impl<'a> Renderer<'a> {
             if subs.is_empty() {
                 continue;
             }
-            let lines = Lines { subs, tolerance, bounds, even_odd: false, fixed_stroke };
+            // `shape-rendering` has no effect on text.
+            let lines = Lines { subs, tolerance, bounds, even_odd: false, fixed_stroke, crisp: false };
             for part in run.state.order {
                 match part {
                     Part::Fill => self.fill(&lines, tf, &run.state, vp),
@@ -849,16 +855,23 @@ impl<'a> Renderer<'a> {
             add_polygon(&mut edges, &sub.pts, &tf);
         }
         if let Some(layer) = self.layers.last_mut() {
-            layer.fill(&mut edges, lines.even_odd, &paint, st.fill_opacity, &mut self.work);
+            layer.fill_edges(&mut edges, lines.even_odd, lines.crisp, &paint, st.fill_opacity, &mut self.work);
         }
     }
 
     fn stroke(&mut self, lines: &Lines, tf: Tf, st: &State, vp: Viewport) {
-        let style = st.stroke_style(vp);
+        let mut style = st.stroke_style(vp);
         if style.width.is_nan() || style.width <= 0.0 {
             return;
         }
         let Some(paint) = self.paint(&st.stroke, st, lines.bounds, &tf, vp) else { return };
+        // A crisp line that is thinner than one pixel gets the width of one pixel and less opacity, as in Skia.
+        let mut thin = 1.0;
+        let pixels = style.width * if lines.fixed_stroke { self.scale } else { tf }.mean_scale();
+        if lines.crisp && pixels > 0.0 && pixels < 1.0 {
+            thin = pixels;
+            style.width /= pixels;
+        }
         // A stroke that does not scale: the lines go to CSS pixels first, and the stroke has its width there.
         let polygons;
         let mut to_pixels = tf;
@@ -876,7 +889,7 @@ impl<'a> Renderer<'a> {
             add_polygon(&mut edges, &polygon, &to_pixels);
         }
         if let Some(layer) = self.layers.last_mut() {
-            layer.fill(&mut edges, false, &paint, st.stroke_opacity, &mut self.work);
+            layer.fill_edges(&mut edges, false, lines.crisp, &paint, st.stroke_opacity * thin, &mut self.work);
         }
     }
 

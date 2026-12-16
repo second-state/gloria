@@ -323,7 +323,7 @@ fn text_of(s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
     // The value `initial` has no text.
     let initial = |name: &str| match name {
         "text-anchor" => "start",
-        "dominant-baseline" => "auto",
+        "dominant-baseline" | "shape-rendering" => "auto",
         "paint-order" => "normal",
         "color-interpolation-filters" => "linearRGB",
         _ => "none",
@@ -338,6 +338,7 @@ fn text_of(s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
         ("marker-end", &s.inherited.svg.marker_end, parent.map(|p| &p.inherited.svg.marker_end)),
         ("paint-order", &s.inherited.svg.paint_order, parent.map(|p| &p.inherited.svg.paint_order)),
         ("color-interpolation-filters", &s.inherited.svg.color_interpolation_filters, parent.map(|p| &p.inherited.svg.color_interpolation_filters)),
+        ("shape-rendering", &s.inherited.svg.shape_rendering, parent.map(|p| &p.inherited.svg.shape_rendering)),
         ("vector-effect", &s.rarer.svg.vector_effect, None),
         ("mask-type", &s.rarer.svg.mask_type, None),
         ("flood-color", &s.rarer.svg.flood_color, None),

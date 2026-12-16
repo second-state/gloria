@@ -221,3 +221,46 @@ fn the_images_of_one_file_have_one_time() {
     let all = images(&h);
     assert_eq!((px(all[0], 10, 16), px(all[1], 20, 32)), (LIME, LIME));
 }
+
+// `shape-rendering`.
+
+/// The shapes of `svg_css/crisp.txt` with `crispEdges` have the pixels of Chrome: `.` is empty, `#` is full, and a digit is a
+/// part in tenths. Chrome makes a curve from fewer lines, and it draws a thin line with one pixel for each column: at most
+/// three pixels of a shape are different.
+#[test]
+fn crisp_shapes_have_the_pixels_of_chrome() {
+    let lines: Vec<&str> = include_str!("svg_css/crisp.txt").lines().collect();
+    let cases: Vec<&[&str]> = lines.chunks(9).collect();
+    assert!(cases.len() > 18);
+    for kind in ["crispEdges", "optimizeSpeed"] {
+        let files: Vec<(String, String)> = cases.iter().enumerate().map(|(i, c)| (format!("/{i}.svg"), format!("<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><g shape-rendering='{kind}'>{}</g></svg>", c[0]))).collect();
+        let html: String = (0..cases.len()).map(|i| format!("<img src='/{i}.svg' alt=''>")).collect();
+        let h = load(&html, &files.iter().map(|(n, t)| (n.as_str(), t.clone())).collect::<Vec<_>>());
+        assert_eq!(images(&h).len(), cases.len());
+        let mut wrong = String::new();
+        for (i, image) in images(&h).into_iter().enumerate() {
+            let alpha = |x: usize, y: usize| image.rgba[(y * 8 + x) * 4 + 3] as f32 / 255.0;
+            let case = cases[i];
+            let same = |x: usize, y: usize| match case[y + 1].as_bytes()[x] {
+                b'.' => alpha(x, y) < 0.04,
+                b'#' => alpha(x, y) == 1.0,
+                d => (alpha(x, y) * 10.0 - f32::from(d - b'0') - 0.5).abs() < 1.2,
+            };
+            if (0..64).filter(|n| !same(n % 8, n / 8)).count() > 3 {
+                let row = |y: usize| (0..8).map(|x| match alpha(x, y) { 0.0 => '.', 1.0 => '#', a => char::from(b'0' + (a * 10.0) as u8) }).collect::<String>();
+                wrong += &format!("{i} {}\n{}\n", case[0], (0..8).map(|y| format!("{} {}\n", case[y + 1], row(y))).collect::<String>());
+            }
+        }
+        assert!(wrong.is_empty(), "{kind}\n{wrong}");
+    }
+}
+
+#[test]
+fn shape_rendering_is_a_property() {
+    let mut h = load("<svg shape-rendering=crispEdges width=8 height=8><g id=a><rect id=b x=.5 width=1 height=1 /></g></svg>", &[]);
+    let mut eval = |code: &str| h.page.eval(code).unwrap();
+    eval("var [a, b] = ['a', 'b'].map((id) => document.getElementById(id)); var of = (e) => getComputedStyle(e).shapeRendering; 0");
+    assert_eq!(eval("[of(document.body), of(a), of(b)].join()"), "auto,crispedges,crispedges");
+    assert_eq!(eval("['auto', 'OPTIMIZESPEED', 'geometricPrecision', 'optimizeQuality', 'initial'].map((v) => (a.style.shapeRendering = v, of(b))).join()"), "auto,optimizespeed,geometricprecision,geometricprecision,auto");
+    assert_eq!(eval("[CSS.supports('shape-rendering', 'crispEdges'), CSS.supports('shape-rendering', 'sharp')].join()"), "true,false");
+}
