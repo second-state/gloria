@@ -200,15 +200,9 @@ pub(super) fn parse_prelude(input: &mut Parser) -> Option<Vec<Query>> {
 }
 
 /// The texts of the prelude of an `@container` rule, for `CSSContainerRule`: the condition, the name, and the query. The
-/// last two are empty for a list. `None`: the text is not such a rule.
-pub(crate) fn rule_texts(css: &str) -> Option<[String; 3]> {
-    let mut input = ParserInput::new(css);
-    let mut input = Parser::new(&mut input);
-    if !matches!(input.next(), Ok(Token::AtKeyword(name)) if name.eq_ignore_ascii_case("container")) {
-        return None;
-    }
-    let list = input.parse_until_before(cssparser::Delimiter::CurlyBracketBlock, |i| parse_prelude(i).ok_or_else(|| i.new_custom_error::<(), ()>(()))).ok()?;
-    input.expect_curly_bracket_block().ok()?;
+/// last two are empty for a list. `None`: the prelude is not valid.
+pub(super) fn prelude_texts(input: &mut Parser) -> Option<[String; 3]> {
+    let list = parse_prelude(input)?;
     let one = |q: &Query| {
         let [name, text] = q.texts();
         if name.is_empty() || text.is_empty() { name + &text } else { format!("{name} {text}") }

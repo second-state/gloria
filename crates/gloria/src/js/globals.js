@@ -575,177 +575,338 @@
   // with `new CSSStyleSheet()` gives its rules to the documents and the shadow roots that have it in
   // `adoptedStyleSheets`.
 
-  // The rules at the top level of a sheet.
-  const splitRules = (text) => {
-    const rules = [];
-    let depth = 0, from = 0;
-    for (let i = 0; i < text.length; i++) {
-      const c = text[i];
-      if (c === '/' && text[i + 1] === '*') {
-        const end = text.indexOf('*/', i + 2);
-        i = end < 0 ? text.length : end + 1;
-      } else if (c === '"' || c === "'") {
-        for (i++; i < text.length && text[i] !== c; i++) if (text[i] === '\\') i++;
-      } else if (c === '\\') {
-        i++;
-      } else if (c === '{') {
-        depth++;
-      } else if ((c === '}' && depth > 0 && --depth === 0) || (c === ';' && depth === 0)) {
-        const rule = trimAscii(text.slice(from, i + 1).replace(/^([\t\n\f\r ]|\/\*[^]*?\*\/)+/, ''));
-        if (rule !== '' && rule !== ';') rules.push(rule);
-        from = i + 1;
-      }
-    }
-    return rules;
-  };
-  const ruleTypes = { import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, '-webkit-keyframes': 7, namespace: 10, 'counter-style': 11, supports: 12 };
-  // The text of a rule. A script can give a rule its own `cssText`.
-  let ruleText, ruleSheet, ruleParent, childRules, setRuleText, spliceRules, ruleChanged;
+  // The rule objects. Rust finds the rules in a text (`$.ruleList`, `css/rule_text.rs`) and gives for each one the name of
+  // its class, its text, the index of the `{` of its block, and the normal forms of the parts of its prelude. The text
+  // is the state for the page. The declarations at the start of a style rule and the rules in a block are read at the
+  // first use, so that a deep nest of blocks makes no deep recursion when a sheet is made.
+  const ruleTypes = { style: 1, import: 3, media: 4, 'font-face': 5, page: 6, keyframes: 7, keyframe: 8, namespace: 10, 'counter-style': 11, supports: 12 };
+  // The kinds with a block of rules.
+  const groupKinds = ['media', 'supports', 'container', 'layer', 'scope', 'starting-style'];
+  // The place of the rules in a rule, for Rust: in a style rule, in an `@scope` rule, in an `@keyframes` rule. A group rule
+  // has the place of the rule around it, and 0 is the sheet.
+  const rulePlaces = { style: 1, scope: 2, keyframes: 3 };
+  let ruleText, ruleKind, rulePart, ruleShow, childRules, ruleHead, setRulePart, spliceRules, ruleChanged, dropRule, rulePlace, outerPlace, setWholeText;
   class CSSRule {
-    #text; #sheet; #parent; #rules = null;
+    #kind; #text; #open; #parts; #inner; #outer; #sheet; #parent; #rules = null; #block = null; #style = null;
     static {
       ruleText = (r) => r.#text;
-      ruleSheet = (r) => r.#sheet;
-      ruleParent = (r) => r.#parent;
-      // The rules in the block of a rule. The list is made at the first read, so that a deep nest of blocks
-      // makes no deep recursion when a sheet is made.
+      ruleKind = (r) => r.#kind;
+      rulePart = (r, i) => r.#parts[i];
+      rulePlace = (r) => r.#inner;
+      outerPlace = (r) => r.#outer;
+      dropRule = (r) => { r.#sheet = r.#parent = null; };
+      const body = (r) => (r.#kind === 'nested' ? r.#text : r.#text.slice(r.#open + 1, r.#text.length - 1));
       childRules = (r) => {
         if (r.#rules === null) {
-          const text = r.#text;
-          // The last declaration in an `@scope` rule has no `;`.
-          r.#rules = splitRules(`${text.slice(text.indexOf('{') + 1, text.length - 1)};`).map((t) => makeRule(t, r.#sheet, r));
+          const list = r.#kind === 'style' || r.#kind === 'keyframes' || groupKinds.includes(r.#kind) ? $.ruleList(body(r), r.#inner) : [];
+          if (r.#kind === 'style') r.#block = list.length > 0 && list[0][0] === 'nested' ? list.shift()[1] : '';
+          r.#rules = list.map((entry) => makeRule(entry, null, r)).filter((rule) => rule !== null);
         }
         return r.#rules;
       };
-      // Gives a rule a new text. Each rule around it gets the text of its rules, and the sheet goes to the page.
-      setRuleText = (r, text) => {
-        r.#text = text;
+      // The declarations of the rule itself.
+      const block = (r) => {
+        if (r.#kind === 'style') childRules(r);
+        return r.#block ??= body(r);
+      };
+      // Makes the text of a rule from its parts.
+      const join = (r) => {
+        const kids = r.#rules === null ? '' : r.#rules.map(ruleText).join(' ');
+        r.#text = r.#kind === 'nested' ? r.#block : `${r.#text.slice(0, r.#open)}{${r.#block ?? ''} ${kids}}`;
+      };
+      // Each rule around a changed rule gets a new text, and the sheet goes to the page.
+      const changed = (r) => {
         let top = r;
         for (let p = r.#parent; p !== null; p = p.#parent) {
-          const head = p.#text.slice(0, p.#text.indexOf('{') + 1);
-          p.#text = `${head} ${childRules(p).map(ruleText).join(' ')} }`;
+          childRules(p);
+          join(p);
           top = p;
         }
         // A rule that a script removed has no sheet.
-        if (r.#sheet !== null) ruleChanged(r.#sheet, top);
+        if (top.#sheet !== null) ruleChanged(top.#sheet, top);
       };
-      // Removes `remove` rules at the index in the block of a rule and inserts the rules with the texts.
-      spliceRules = (r, index, remove, ...texts) => {
-        for (const old of childRules(r).splice(index, remove, ...texts.map((t) => makeRule(t, r.#sheet, r)))) old.#sheet = old.#parent = null;
-        const text = r.#text;
-        setRuleText(r, `${text.slice(0, text.indexOf('{') + 1)} ${childRules(r).map(ruleText).join(' ')} }`);
+      // Gives the prelude of a rule a new text, and the parts from the index their new normal forms.
+      setRulePart = (r, head, i, ...parts) => {
+        r.#parts.splice(i, parts.length, ...parts);
+        r.#text = head + r.#text.slice(r.#open);
+        r.#open = head.length;
+        changed(r);
+      };
+      setWholeText = (r, text) => { r.#text = text; changed(r); };
+      // Removes `remove` rules at the index in the block of a rule and inserts the rules.
+      spliceRules = (r, index, remove, ...rules) => {
+        for (const old of childRules(r).splice(index, remove, ...rules)) dropRule(old);
+        join(r);
+        changed(r);
+      };
+      hooks.ruleBlock = block;
+      hooks.setRuleBlock = (r, text) => {
+        block(r);
+        r.#block = text;
+        join(r);
+        changed(r);
+      };
+      ruleHead = (r) => {
+        const [name] = r.#parts;
+        switch (r.#kind) {
+          case 'style': case 'keyframe': return name;
+          case 'media': return `@media ${r.#parts[0]}`;
+          case 'keyframes': return `${/^@-webkit-/i.test(r.#text) ? '@-webkit-keyframes' : '@keyframes'} ${name}`;
+          default: return name === '' ? `@${r.#kind}` : `@${r.#kind} ${name}`;
+        }
+      };
+      // The serialization of a rule (CSSOM, section 6.7.3), with the white space of the usual browsers.
+      ruleShow = (r) => {
+        // A `CSSNestedDeclarations` object without declarations has no text.
+        const lines = (first) => `${first}${childRules(r).map(ruleShow).filter((text) => text !== '').map((text) => `  ${text}\n`).join('')}}`;
+        switch (r.#kind) {
+          case 'style': case 'keyframe': case 'font-face': case 'page': {
+            const text = $.blockText(block(r), r.#kind);
+            if (childRules(r).length > 0) return lines(`${ruleHead(r)} {\n${text === '' ? '' : `  ${text}\n`}`);
+            return text === '' ? `${ruleHead(r)} { }` : `${ruleHead(r)} { ${text} }`;
+          }
+          case 'nested': return $.blockText(block(r), r.#kind);
+          case 'keyframes': return lines(`${ruleHead(r)} { \n`);
+          default: return groupKinds.includes(r.#kind) ? lines(`${ruleHead(r)} {\n`) : r.#text;
+        }
       };
     }
-    constructor(key, text, sheet, parent) {
+    constructor(key, entry, sheet, parent) {
       if (key !== secret) throw new TypeError('Illegal constructor');
-      this.#text = text;
+      [this.#kind, this.#text, this.#open, this.#parts] = entry;
       this.#sheet = sheet;
       this.#parent = parent;
+      this.#outer = parent === null ? 0 : parent.#inner;
+      this.#inner = rulePlaces[this.#kind] ?? this.#outer;
     }
-    get cssText() { return this.#text; }
-    get parentStyleSheet() { return this.#sheet; }
+    get cssText() { return ruleShow(this); }
+    // The rules do not change by this member (CSSOM, section 6.4.2).
+    set cssText(v) { this.#text; str(v); }
+    get parentStyleSheet() {
+      let top = this;
+      while (top.#parent !== null) top = top.#parent;
+      return top.#sheet;
+    }
     get parentRule() { return this.#parent; }
-    get type() { const at = /^@([-\w]+)/.exec(this.#text); return at === null ? 1 : ruleTypes[at[1].toLowerCase()] ?? 0; }
+    get type() { return ruleTypes[this.#kind] ?? 0; }
+    // The `style` object of the rule. It reads the declarations with `hooks.ruleBlock`.
+    static style(r) { return r.#style ??= $.collection(r, 'ruleStyle', r.#kind); }
   }
-  // A style rule. Its `style` object reads the declarations from the text of the rule and writes them into it
-  // (`hooks.ruleBlock`, `hooks.setRuleBlock`). The rules in the block (`@starting-style`) stay, after the
-  // declarations.
-  const ruleSelector = (text) => trimAscii(text.slice(0, text.indexOf('{')));
-  const ruleBody = (text) => text.slice(text.indexOf('{') + 1, text.length - 1);
-  const styleRuleText = (selector, block, text) =>
-    [selector, '{', block, ...splitRules(ruleBody(text)).filter((t) => t.startsWith('@') && t.endsWith('}')), '}'].filter((t) => t !== '').join(' ');
-  hooks.ruleBlock = (r) => ruleBody(ruleText(r));
-  hooks.setRuleBlock = (r, block) => { setRuleText(r, styleRuleText(ruleSelector(ruleText(r)), block, ruleText(r))); };
-  class CSSStyleRule extends CSSRule {
-    #style = null;
-    #block() { return this.#style ??= $.collection(this, 'ruleStyle'); }
-    get selectorText() { this.#style; return ruleSelector(ruleText(this)); }
-    set selectorText(v) {
-      const block = $.styleText(this.#block());
-      v = trimAscii(str(v));
-      if ($.selectorValid(v, isScoped(this))) setRuleText(this, styleRuleText(v, block, ruleText(this)));
-    }
-    get style() { return this.#block(); }
-    set style(v) { $.setStyleText(this.#block(), str(v)); }
-    get cssText() { return styleRuleText(ruleSelector(ruleText(this)), $.styleText(this.#block()), ruleText(this)); }
+  const ruleStyle = CSSRule.style;
+  delete CSSRule.style;
+  for (const [name, value] of Object.entries({ STYLE_RULE: 1, CHARSET_RULE: 2, IMPORT_RULE: 3, MEDIA_RULE: 4, FONT_FACE_RULE: 5, PAGE_RULE: 6, KEYFRAMES_RULE: 7, KEYFRAME_RULE: 8, MARGIN_RULE: 9, NAMESPACE_RULE: 10, COUNTER_STYLE_RULE: 11, SUPPORTS_RULE: 12, FONT_FEATURE_VALUES_RULE: 14 })) {
+    for (const o of [CSSRule, CSSRule.prototype]) Object.defineProperty(o, name, { value, enumerable: true });
   }
-  // The text of the rule for `insertRule`.
-  const oneRule = (text) => {
-    const parts = splitRules(text);
-    if (parts.length !== 1 || !/[;}]$/.test(parts[0]) || /^[{};]/.test(parts[0])) fail('SyntaxError', 'The text is not one rule');
-    return parts[0];
+  // The rule of a member, if it is of one of the kinds.
+  const asRule = (r, ...kinds) => {
+    if (!kinds.includes(ruleKind(r))) throw new TypeError('Illegal invocation');
+    return r;
   };
   const ruleIndex = (value, limit) => {
     const i = Math.trunc(num(value)) || 0;
     if (i < 0 || i > limit) fail('IndexSizeError', 'The index is not in the range of the rules');
     return i;
   };
+  // The rule of a text for `insertRule`.
+  const oneRule = (text, sheet, parent) => {
+    const entry = $.ruleOne(text, parent === null ? 0 : rulePlace(parent));
+    if (typeof entry === 'string') fail(entry, 'The text is not one rule that is valid here');
+    if (parent !== null && (entry[0] === 'import' || entry[0] === 'namespace')) fail('HierarchyRequestError', 'The rule cannot be in another rule');
+    const rule = makeRule(entry, sheet, parent);
+    if (rule === null) fail('SyntaxError', 'The text is not one rule');
+    return rule;
+  };
+  const insertInto = (r, rule, index) => {
+    const text = str(rule);
+    const i = ruleIndex(index, childRules(r).length);
+    spliceRules(r, i, 0, oneRule(text, null, r));
+    return i;
+  };
+  const deleteFrom = (r, index) => { spliceRules(r, ruleIndex(index, childRules(r).length - 1), 1); };
+  // A style rule (CSS Nesting 1, section 5.1, for the rules in it).
+  class CSSStyleRule extends CSSRule {
+    get selectorText() { return rulePart(asRule(this, 'style'), 0); }
+    set selectorText(v) {
+      asRule(this, 'style');
+      v = trimAscii(str(v));
+      const text = $.ruleSelector(v, outerPlace(this));
+      if (text !== null) setRulePart(this, text, 0, text);
+    }
+    get style() { return ruleStyle(asRule(this, 'style')); }
+    set style(v) { $.setStyleText(ruleStyle(asRule(this, 'style')), str(v)); }
+    get cssRules() { return childRules(asRule(this, 'style')); }
+    insertRule(rule, index = 0) { return insertInto(asRule(this, 'style'), rule, index); }
+    deleteRule(index) { deleteFrom(asRule(this, 'style'), index); }
+  }
+  // The declarations between two rules in a block (CSS Nesting 1, section 5.2).
+  class CSSNestedDeclarations extends CSSRule {
+    get style() { return ruleStyle(asRule(this, 'nested')); }
+    set style(v) { $.setStyleText(ruleStyle(asRule(this, 'nested')), str(v)); }
+  }
   // A rule with a block of rules (CSS Conditional 3, section 7.1).
   class CSSGroupingRule extends CSSRule {
-    #group = true;
-    get cssRules() { this.#group; return childRules(this); }
+    get cssRules() { return childRules(asRule(this, 'page', ...groupKinds)); }
     insertRule(rule, index = 0) {
-      this.#group;
-      const text = str(rule);
-      const i = ruleIndex(index, childRules(this).length);
-      const one = oneRule(text);
-      if (/^@(import|namespace)\b/i.test(one)) fail('HierarchyRequestError', 'The rule cannot be in another rule');
-      spliceRules(this, i, 0, one);
-      return i;
+      if (ruleKind(asRule(this, 'page', ...groupKinds)) === 'page') fail('SyntaxError', 'The margin rules of a page are not implemented');
+      return insertInto(this, rule, index);
     }
-    deleteRule(index) {
-      this.#group;
-      spliceRules(this, ruleIndex(index, childRules(this).length - 1), 1);
-    }
+    deleteRule(index) { deleteFrom(asRule(this, 'page', ...groupKinds), index); }
   }
   // `@scope` (CSS Cascade 6, section 2.5). `start` and `end` are the selectors of the prelude, or `null`.
   class CSSScopeRule extends CSSGroupingRule {
-    #bounds;
-    constructor(key, text, sheet, parent, bounds) {
-      super(key, text, sheet, parent);
-      this.#bounds = bounds;
-    }
-    get start() { return this.#bounds[0]; }
-    get end() { return this.#bounds[1]; }
+    get start() { return rulePart(asRule(this, 'scope'), 1); }
+    get end() { return rulePart(asRule(this, 'scope'), 2); }
   }
-  // A grouping rule with a condition (CSS Conditional 3, section 7.2). Only `@container` has a class of its own.
+  // A grouping rule with a condition (CSS Conditional 3, section 7.2).
   class CSSConditionRule extends CSSGroupingRule {
-    #condition;
-    constructor(key, text, sheet, parent, condition) {
-      super(key, text, sheet, parent);
-      this.#condition = condition;
-    }
-    get conditionText() { return this.#condition; }
+    get conditionText() { return rulePart(asRule(this, 'media', 'supports', 'container'), 0); }
   }
-  // `@container` (CSS Conditional 5, section 8). `parts` has the condition, the name, and the query. The last two are
-  // empty for a list of conditions.
+  class CSSSupportsRule extends CSSConditionRule {}
+  // The media queries of a rule (CSSOM, section 4.4). The rule keeps the text.
+  const mediaPart = (r) => (ruleKind(r) === 'media' ? 0 : 4);
+  class MediaList {
+    #rule;
+    constructor(key, rule) {
+      if (key !== secret) throw new TypeError('Illegal constructor');
+      this.#rule = rule;
+      this.#index(0);
+    }
+    get #list() { return $.mediaList(this.#text); }
+    // The queries are properties with the names `0`, `1`, and so on.
+    #index(before) {
+      const list = this.#list;
+      for (let i = 0; i < list.length; i++) Object.defineProperty(this, i, { value: list[i], enumerable: true, configurable: true });
+      for (let i = list.length; i < before; i++) delete this[i];
+    }
+    #set(list) {
+      const r = this.#rule, before = this.#list.length, text = list.join(', ');
+      if (ruleKind(r) === 'media') setRulePart(r, `@media ${text}`, 0, text);
+      else setRulePart(r, `${rulePart(r, 0)}${text === '' ? '' : ' '}${text};`, 4, text);
+      this.#index(before);
+    }
+    static set(list, v) { list.#set($.mediaList(v)); }
+    get length() { return this.#list.length; }
+    get #text() { return rulePart(this.#rule, mediaPart(this.#rule)); }
+    get mediaText() { return this.#text; }
+    set mediaText(v) { this.#set(v === null ? [] : $.mediaList(str(v))); }
+    item(index) { return this.#list[num(index) >>> 0] ?? null; }
+    appendMedium(medium) {
+      const add = $.mediaList(str(medium)), list = this.#list;
+      if (add.length === 1 && !list.includes(add[0])) this.#set([...list, add[0]]);
+    }
+    deleteMedium(medium) {
+      const [one] = $.mediaList(str(medium)), list = this.#list;
+      if (!list.includes(one)) fail('NotFoundError', 'The list does not have the media query');
+      this.#set(list.filter((m) => m !== one));
+    }
+    toString() { return this.#text; }
+  }
+  const setMedia = MediaList.set;
+  delete MediaList.set;
+  class CSSMediaRule extends CSSConditionRule {
+    #media = null;
+    get media() { return this.#media ??= new MediaList(secret, this); }
+    set media(v) { setMedia(this.#media ??= new MediaList(secret, this), str(v)); }
+  }
+  // `@container` (CSS Conditional 5, section 8). The name and the query are empty for a list of conditions.
   class CSSContainerRule extends CSSConditionRule {
-    #name; #query;
-    constructor(key, text, sheet, parent, parts) {
-      super(key, text, sheet, parent, key === secret ? parts[0] : '');
-      this.#name = parts[1];
-      this.#query = parts[2];
-    }
-    get containerName() { return this.#name; }
-    get containerQuery() { return this.#query; }
+    get containerName() { return rulePart(asRule(this, 'container'), 1); }
+    get containerQuery() { return rulePart(asRule(this, 'container'), 2); }
   }
-  // True if the rule is in an `@scope` rule: its selectors are scoped selectors.
-  const isScoped = (r) => {
-    for (let p = ruleParent(r); p !== null; p = ruleParent(p)) if (/^@scope\b/i.test(ruleText(p))) return true;
-    return false;
-  };
-  // The rules of cascade layers (CSS Cascade 5, section 6.4.6). The text after `@layer` has the names.
-  const layerText = (text) => text.slice(6, text.endsWith('}') ? text.indexOf('{') : text.length - 1);
+  // The rules of cascade layers (CSS Cascade 5, section 6.4.6).
   class CSSLayerBlockRule extends CSSGroupingRule {
-    #name;
-    constructor(key, text, sheet, parent) {
-      super(key, text, sheet, parent);
-      this.#name = trimAscii(layerText(text));
+    get name() { return rulePart(asRule(this, 'layer'), 0); }
+  }
+  class CSSLayerStatementRule extends CSSRule {
+    #names = null;
+    get nameList() {
+      if (this.#names === null) {
+        const names = [];
+        for (let i = 0; rulePart(this, i) !== undefined; i++) names.push(rulePart(this, i));
+        this.#names = Object.freeze(names);
+      }
+      return this.#names;
     }
-    get name() { return this.#name; }
   }
   // `@starting-style` with a block of rules (CSS Transitions 2, section 3.3.1).
   class CSSStartingStyleRule extends CSSGroupingRule {}
+  // `@keyframes` (CSS Animations 1, section 6.4). The keyframes are properties with the names `0`, `1`, and so on.
+  class CSSKeyframesRule extends CSSRule {
+    #count = 0;
+    constructor(...args) {
+      super(...args);
+      this.#index();
+    }
+    #index() {
+      const list = childRules(this);
+      for (let i = 0; i < list.length; i++) Object.defineProperty(this, i, { value: list[i], enumerable: true, configurable: true });
+      for (let i = list.length; i < this.#count; i++) delete this[i];
+      this.#count = list.length;
+    }
+    // The last keyframe with the offsets of the text, or -1.
+    #find(select) {
+      this.#count;
+      const key = $.keyText(str(select));
+      return key === null ? -1 : childRules(this).findLastIndex((r) => rulePart(r, 0) === key);
+    }
+    get name() { this.#count; return rulePart(this, 1); }
+    set name(v) {
+      this.#count;
+      v = str(v);
+      // An empty text is a string, and each other name is an identifier.
+      const text = v === '' ? '""' : cssEscape(v);
+      setRulePart(this, `${/^@-webkit-/i.test(ruleText(this)) ? '@-webkit-keyframes' : '@keyframes'} ${text}`, 0, text, v);
+    }
+    get cssRules() { this.#count; return childRules(this); }
+    get length() { this.#count; return childRules(this).length; }
+    // A text that is not one keyframe changes nothing.
+    appendRule(rule) {
+      this.#count;
+      const entry = $.ruleOne(str(rule), rulePlace(this));
+      if (typeof entry === 'string') return;
+      spliceRules(this, childRules(this).length, 0, makeRule(entry, null, this));
+      this.#index();
+    }
+    deleteRule(select) {
+      const i = this.#find(select);
+      if (i < 0) return;
+      spliceRules(this, i, 1);
+      this.#index();
+    }
+    findRule(select) { return childRules(this)[this.#find(select)] ?? null; }
+  }
+  class CSSKeyframeRule extends CSSRule {
+    get keyText() { return rulePart(asRule(this, 'keyframe'), 0); }
+    set keyText(v) {
+      asRule(this, 'keyframe');
+      const text = $.keyText(str(v));
+      if (text === null) fail('SyntaxError', 'The text is not the selector of a keyframe');
+      setRulePart(this, text, 0, text);
+    }
+    get style() { return ruleStyle(asRule(this, 'keyframe')); }
+    set style(v) { $.setStyleText(ruleStyle(asRule(this, 'keyframe')), str(v)); }
+  }
+  // `@font-face` (CSS Fonts 4, section 13.1). Its `style` object has the descriptors.
+  class CSSFontFaceRule extends CSSRule {
+    get style() { return ruleStyle(asRule(this, 'font-face')); }
+    set style(v) { $.setStyleText(ruleStyle(asRule(this, 'font-face')), str(v)); }
+  }
+  // `@page` (CSSOM, section 6.4.6). The engine does not print: the rule changes nothing.
+  class CSSPageRule extends CSSGroupingRule {
+    get selectorText() { return rulePart(asRule(this, 'page'), 0); }
+    set selectorText(v) {
+      asRule(this, 'page');
+      const text = $.pageText(str(v));
+      if (text !== null) setRulePart(this, `@page ${text}`, 0, text);
+    }
+    get style() { return ruleStyle(asRule(this, 'page')); }
+    set style(v) { $.setStyleText(ruleStyle(asRule(this, 'page')), str(v)); }
+  }
+  // `@namespace` (CSSOM, section 6.4.9). The selectors of the engine have no prefixes: the rule changes nothing.
+  class CSSNamespaceRule extends CSSRule {
+    get namespaceURI() { return rulePart(asRule(this, 'namespace'), 0); }
+    get prefix() { return rulePart(asRule(this, 'namespace'), 1); }
+  }
   // `@counter-style` (CSS Counter Styles 3, section 8). The rule keeps its text; Rust reads a descriptor from the
   // text, and it makes the text with a new value. A value that is not valid changes nothing.
   class CSSCounterStyleRule extends CSSRule {
@@ -754,7 +915,7 @@
     static #set(r, key, value) {
       r.#counter;
       const text = $.counterRuleSet(ruleText(r), key, str(value));
-      if (text !== null) setRuleText(r, text);
+      if (text !== null) setWholeText(r, text);
     }
     get name() { return CSSCounterStyleRule.#get(this, 'name'); }
     set name(v) { CSSCounterStyleRule.#set(this, 'name', v); }
@@ -781,59 +942,53 @@
   }
   // `@property` (CSS Properties and Values API 1, section 6.1).
   class CSSPropertyRule extends CSSRule {
-    #parts;
-    constructor(key, sheet, parent, parts) {
-      super(key, parts[0], sheet, parent);
-      this.#parts = parts;
-    }
-    get name() { return this.#parts[1]; }
-    get syntax() { return this.#parts[2]; }
-    get inherits() { return this.#parts[3]; }
-    get initialValue() { return this.#parts[4]; }
+    get name() { return rulePart(asRule(this, 'property'), 1); }
+    get syntax() { return rulePart(asRule(this, 'property'), 2); }
+    get inherits() { return rulePart(asRule(this, 'property'), 3); }
+    get initialValue() { return rulePart(asRule(this, 'property'), 4); }
   }
-  class CSSLayerStatementRule extends CSSRule {
-    #names;
-    constructor(key, text, sheet, parent) {
-      super(key, text, sheet, parent);
-      this.#names = Object.freeze(layerText(text).split(',').map(trimAscii));
-    }
-    get nameList() { return this.#names; }
-  }
+  // `@import` (CSSOM, section 6.4.4). The sheet of the file has no object: `styleSheet` is not defined.
   class CSSImportRule extends CSSRule {
-    #layer;
-    constructor(key, text, sheet, parent) {
-      super(key, text, sheet, parent);
-      // The layer after the URL: `layer(name)`, `layer` for an anonymous layer, or none.
-      const m = /^@import[\t\n\f\r ]*(?:url\((?:[^)"']|"[^"]*"|'[^']*')*\)|"[^"]*"|'[^']*')[\t\n\f\r ]*(?:layer\(([^)]*)\)|(layer)(?![-\w(]))?/i.exec(text);
-      this.#layer = m === null ? null : m[1] !== undefined ? trimAscii(m[1]) : m[2] !== undefined ? '' : null;
-    }
-    get layerName() { return this.#layer; }
+    #media = null;
+    get href() { return rulePart(asRule(this, 'import'), 1); }
+    get layerName() { return rulePart(asRule(this, 'import'), 2); }
+    get supportsText() { return rulePart(asRule(this, 'import'), 3); }
+    get media() { return this.#media ??= new MediaList(secret, this); }
+    set media(v) { setMedia(this.#media ??= new MediaList(secret, this), str(v)); }
   }
-  // The object of the class of a rule.
-  const makeRule = (text, sheet, parent) => {
-    const at = /^@([-\w]+)/.exec(text);
-    const name = at === null ? '' : at[1].toLowerCase();
-    if (name === 'layer') return new (text.endsWith('}') ? CSSLayerBlockRule : CSSLayerStatementRule)(secret, text, sheet, parent);
-    if (name === 'starting-style' && text.endsWith('}')) return new CSSStartingStyleRule(secret, text, sheet, parent);
-    if (name === 'scope') {
-      const bounds = $.scopeRule(text);
-      if (bounds !== null) return new CSSScopeRule(secret, text, sheet, parent, bounds);
+  const ruleClasses = {
+    style: CSSStyleRule, nested: CSSNestedDeclarations, media: CSSMediaRule, supports: CSSSupportsRule, container: CSSContainerRule,
+    layer: CSSLayerBlockRule, layers: CSSLayerStatementRule, scope: CSSScopeRule, 'starting-style': CSSStartingStyleRule,
+    keyframes: CSSKeyframesRule, keyframe: CSSKeyframeRule, 'font-face': CSSFontFaceRule, page: CSSPageRule,
+    namespace: CSSNamespaceRule, import: CSSImportRule, property: CSSPropertyRule, 'counter-style': CSSCounterStyleRule, other: CSSRule,
+  };
+  // The object of an entry of `$.ruleList`, or `null` if the parser of the sheets drops the rule.
+  const makeRule = (entry, sheet, parent) => {
+    const [kind, text] = entry;
+    if (kind === 'counter-style') {
+      // The rule has the text of its valid descriptors.
+      entry[1] = $.counterRule(text);
+      if (entry[1] === null) return null;
     }
-    if (name === 'container') {
-      const parts = $.containerRule(text);
-      if (parts !== null) return new CSSContainerRule(secret, text, sheet, parent, parts);
+    if (kind === 'property') {
+      entry[3] = $.propertyRule(text);
+      if (entry[3] === null) return null;
+      [entry[1]] = entry[3];
     }
-    if (name === 'counter-style') {
-      // The rule has the text of its valid descriptors. A text that is not such a rule is a rule without a class.
-      const counter = $.counterRule(text);
-      if (counter !== null) return new CSSCounterStyleRule(secret, counter, sheet, parent);
-    }
-    if (name === 'property') {
-      const parts = $.propertyRule(text);
-      if (parts !== null) return new CSSPropertyRule(secret, sheet, parent, parts);
-    }
-    const isStyle = at === null && text.includes('{') && text.endsWith('}');
-    return new (name === 'import' ? CSSImportRule : isStyle ? CSSStyleRule : CSSRule)(secret, text, sheet, parent);
+    return new ruleClasses[kind](secret, entry, sheet, parent);
+  };
+  // The `@import` rules are first, then the `@namespace` rules, then the others (CSSOM, "insert a CSS rule"). An `@layer`
+  // statement can be before an `@import` rule.
+  const checkPlace = (list, i, kind, made) => {
+    const kindAt = (k) => (k >= 0 && k < list.length ? ruleKind(list[k]) : '');
+    if (kind === 'import' && made) fail('SyntaxError', 'A sheet of a script has no @import rules');
+    if (kind === 'namespace' && !['', 'import', 'namespace', 'layers'].includes(kindAt(list.length - 1))) fail('InvalidStateError', 'The sheet has other rules');
+    let before = i - 1, after = i;
+    while (kindAt(before) === 'layers') before--;
+    while (kindAt(after) === 'layers') after++;
+    const order = (k) => (k === 'import' ? 0 : k === 'namespace' ? 1 : 2);
+    const wrong = kind === 'layers' ? kindAt(after) === 'namespace' : (kindAt(before) !== '' && order(kindAt(before)) > order(kind)) || (kindAt(after) !== '' && order(kindAt(after)) < order(kind));
+    if (wrong && (order(kind) < 2 || order(kindAt(after)) < 2)) fail('HierarchyRequestError', 'The rule cannot be at this place');
   };
   const sheets = new WeakMap();
   // The adopted sheets of a document or of a shadow root: the list and its proxy (`adoptedStyleSheets`).
@@ -872,10 +1027,11 @@
     get #list() {
       if (this.#rules === null) {
         const text = this.#href === null ? this.#source : $.linkSheetText(this.#source) ?? '';
-        this.#rules = splitRules(text).filter((rule) => !/^@charset\b/i.test(rule)).map((rule) => makeRule(rule, this, null));
+        this.#rules = this.#parse(text);
       }
       return this.#rules;
     }
+    #parse(text) { return $.ruleList(text, 0).map((entry) => makeRule(entry, this, null)).filter((rule) => rule !== null); }
     // The list for a script (CSSOM, section 6.1.2, the origin-clean flag).
     get #open() {
       if (!this.#readable) fail('SecurityError', 'The style sheet is of another origin');
@@ -896,10 +1052,12 @@
     get #textList() { return this.#texts ??= $.ruleTexts(this.#list.map(ruleText)); }
     // Removes `remove` rules at the index and inserts `rule`, if there is one.
     #splice(index, remove, ...rule) {
+      const old = this.#list.slice(index, index + remove);
       if (!$.ruleSplice(this.#textList, this.#list, index, remove, rule[0], rule.length === 0 ? undefined : ruleText(rule[0]))) {
         this.#list.splice(index, remove, ...rule);
         this.#texts = null;
       }
+      old.forEach(dropRule);
       this.#changed();
     }
     static #sync(root, before) {
@@ -916,7 +1074,8 @@
     replaceSync(text) {
       text = str(text);
       if (this.#owner !== null) fail('NotAllowedError', 'The sheet belongs to an element');
-      this.#rules = splitRules(text).filter((rule) => !/^@import\b/i.test(rule)).map((rule) => makeRule(rule, this, null));
+      this.#rules?.forEach(dropRule);
+      this.#rules = this.#parse(text).filter((rule) => ruleKind(rule) !== 'import');
       this.#texts = null;
       this.#changed();
     }
@@ -967,7 +1126,9 @@
       const text = str(rule);
       const list = this.#open;
       const i = ruleIndex(index, list.length);
-      this.#splice(i, 0, makeRule(oneRule(text), this, null));
+      const one = oneRule(text, this, null);
+      checkPlace(list, i, ruleKind(one), this.#owner === null);
+      this.#splice(i, 0, one);
       return i;
     }
     deleteRule(index) {
@@ -1027,7 +1188,7 @@
       enumerable: true, configurable: true,
     });
   }
-  for (const C of [CSSStyleSheet, CSSRule, CSSStyleRule, CSSImportRule, CSSGroupingRule, CSSScopeRule, CSSConditionRule, CSSContainerRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule, CSSPropertyRule]) { tag(C, C.name); expose(C.name, C); }
+  for (const C of [CSSStyleSheet, MediaList, CSSRule, CSSStyleRule, CSSNestedDeclarations, CSSImportRule, CSSNamespaceRule, CSSGroupingRule, CSSScopeRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSKeyframesRule, CSSKeyframeRule, CSSFontFaceRule, CSSPageRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSStartingStyleRule, CSSCounterStyleRule, CSSPropertyRule]) { tag(C, C.name); expose(C.name, C); }
   for (const name of ['HTMLStyleElement', 'HTMLLinkElement']) {
     Object.defineProperty(win[name].prototype, 'sheet', { get() { return connected(this) ? sheetOf(this) : null; }, enumerable: true, configurable: true });
   }

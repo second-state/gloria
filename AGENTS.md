@@ -628,6 +628,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `url()` parses but draws no filter (`CSS.supports` is false). A box with a filter is the containing block of
   its `absolute` and `fixed` boxes (`LayoutCx::abs_container`). The tests are `crates/gloria/tests/filters.rs`
   and `crates/gloria-ref/pages/filters.html`.
+- The rule objects of the CSSOM are done (`css/rule_text.rs`, `js/globals.js`; `docs/browser-design.md`, section 5, "The
+  rule objects", has the rules and the limits; tests: `crates/gloria/tests/rule_objects.rs`). The state of a rule object
+  is the text of its rule. A new kind of rule needs a case in the `AtRuleParser` of `rule_text.rs` and a class in
+  `ruleClasses`; a member of it reads its parts with `asRule` and `rulePart`, and it changes them with `setRulePart`
+  or `spliceRules`. The parser of the sheets (`css/sheet.rs`) and `rule_text.rs` must accept the same rules. A new
+  pseudo-class of `select::PseudoClass` gets its text from its name in Rust (`select::kebab`).
 - The sheet objects: `sheet` of a `style` element and of a `link` element, and `document.styleSheets` with both
   (`docs/browser-design.md`, section 5, "The sheet objects"; tests: `crates/gloria/tests/link_sheets.rs`). Rust decides
   if a document reads the rules of a file (`page::SheetFile`): a file of another origin needs a CORS check. A new

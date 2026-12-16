@@ -155,6 +155,18 @@ pub enum PseudoClass {
     Nested(Nested),
 }
 
+/// The name of a pseudo-class or of a pseudo-element: `FocusVisible` is `focus-visible`.
+fn kebab(value: &dyn fmt::Debug) -> String {
+    let mut out = String::new();
+    for c in format!("{value:?}").chars() {
+        if c.is_ascii_uppercase() && !out.is_empty() {
+            out.push('-');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
 impl ToCss for PseudoClass {
     fn to_css<W: fmt::Write>(&self, dest: &mut W) -> fmt::Result {
         match self {
@@ -168,7 +180,12 @@ impl ToCss for PseudoClass {
                 Some(crate::style::Direction::Rtl) => ":dir(rtl)",
                 None => ":dir()",
             }),
-            _ => write!(dest, ":{self:?}"),
+            PseudoClass::HostContext(list) => {
+                dest.write_str(":host-context(")?;
+                list.0.to_css(dest)?;
+                dest.write_str(")")
+            }
+            _ => write!(dest, ":{}", kebab(self)),
         }
     }
 }
@@ -201,7 +218,7 @@ pub enum PseudoElement {
 
 impl ToCss for PseudoElement {
     fn to_css<W: fmt::Write>(&self, dest: &mut W) -> fmt::Result {
-        write!(dest, "::{self:?}")
+        write!(dest, "::{}", kebab(self))
     }
 }
 

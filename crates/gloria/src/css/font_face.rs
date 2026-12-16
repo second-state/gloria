@@ -242,6 +242,45 @@ impl FontFaceRule {
     }
 }
 
+/// True if the text is the name of one family.
+pub(super) fn is_one_family(value: &str) -> bool {
+    let mut input = ParserInput::new(value);
+    let mut p = Parser::new(&mut input);
+    parse_family(&mut p).is_some() && p.is_exhausted() && !super::properties::is_wide_keyword(value.trim_ascii())
+}
+
+/// The normal form of a `src` descriptor. `None`: an entry is not valid.
+pub(super) fn font_sources_text(value: &str) -> Option<String> {
+    fn function<'i>(i: &mut Parser<'i, '_>, name: &str) -> Result<String, cssparser::ParseError<'i, ()>> {
+        i.expect_function_matching(name)?;
+        i.parse_nested_block(|i| {
+            let mut out = String::new();
+            let text = i.expect_ident_or_string()?.to_string();
+            i.expect_exhausted()?;
+            let _ = cssparser::serialize_string(&text, &mut out);
+            Ok(format!("{name}({out})"))
+        })
+    }
+    let mut input = ParserInput::new(value);
+    let mut p = Parser::new(&mut input);
+    let entries: Result<Vec<String>, cssparser::ParseError<()>> = p.parse_comma_separated(|i| {
+        if let Ok(local) = i.try_parse(|i| function(i, "local")) {
+            return Ok(local);
+        }
+        let mut out = super::rule_text::url_text(&i.expect_url()?);
+        while !i.is_exhausted() {
+            // `tech()` has a list of keywords.
+            let part = i.try_parse(|i| function(i, "format")).or_else(|_| {
+                i.expect_function_matching("tech")?;
+                i.parse_nested_block(|i| Ok(format!("tech({})", i.parse_comma_separated(|i| Ok(i.expect_ident()?.to_ascii_lowercase()))?.join(", "))))
+            });
+            out = format!("{out} {}", part?);
+        }
+        Ok(out)
+    });
+    entries.ok().map(|list| list.join(", "))
+}
+
 /// True if a value matches the grammar of a descriptor of `@font-face` (CSS Fonts Level 4, section 4, and the
 /// overrides of Level 5). A `FontFace` of a script checks each value with it. The rules of a sheet are not checked
 /// so: the parser of a sheet reads the part of a value that it knows.
@@ -271,6 +310,7 @@ pub(crate) fn valid_descriptor(name: &str, value: &str) -> bool {
         }),
         "font-display" => p.expect_ident_cloned().is_ok_and(|w| ["auto", "block", "swap", "fallback", "optional"].iter().any(|k| w.eq_ignore_ascii_case(k))),
         "ascent-override" | "descent-override" | "line-gap-override" => override_value(&mut p) && (p.is_exhausted() || override_value(&mut p)),
+        "size-adjust" => matches!(p.next(), Ok(Token::Percentage { unit_value, .. }) if *unit_value >= 0.0),
         _ => false,
     };
     ok && p.is_exhausted()

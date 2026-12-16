@@ -2280,7 +2280,7 @@ pub fn parse_easing(input: &mut Parser) -> PR<Easing> {
     input.parse_nested_block(|i| function(i).map_err(|_| i.new_custom_error::<(), ()>(()))).map_err(|_| ())
 }
 
-fn is_wide_keyword(s: &str) -> bool {
+pub(super) fn is_wide_keyword(s: &str) -> bool {
     ["inherit", "initial", "unset", "revert", "revert-layer", "default"].iter().any(|w| s.eq_ignore_ascii_case(w))
 }
 

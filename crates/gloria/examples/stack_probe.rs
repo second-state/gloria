@@ -320,6 +320,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("css-deep-layer", format!("html:<style>{}a{{color:red}}{}</style>x", rep("@layer a{", 5000), rep("}", 5000))),
         ("css-nesting-rules-at-limit", format!("html:<style>b{{{}color:red{}}}</style>{}x", rep(":is(& b,&):not(& i){", 64), rep("}", 64), rep("<b>", 200))),
         ("css-nesting-groups-at-limit", format!("html:<style>b{{{}color:red{}}}</style>{}x", rep("@media all{@scope(& b){b{", 60), rep("}}}", 60), rep("<b>", 200))),
+        ("css-rule-objects", js(format!("const s=document.head.appendChild(document.createElement('style'));const out=[];const read=(t)=>{{s.textContent=t;try{{let r=s.sheet.cssRules[0],n=0;for(let x=r;x;x=(x.cssRules||[])[0])n++;out.push(n,r?r.cssText.length:0)}}catch(e){{out.push(e.name)}}}};for(const n of [30,5000]){{const w=(a,b)=>a.repeat(n)+b;read(w(':is(A ','A')+')'.repeat(n)+'{{}}');read('@media '+w('(','min-width:1px')+')'.repeat(n)+'{{}}');read(w('a{{','top:0'));read(w('@media all{{@scope(A){{','top:0'));read('@supports '+w('(','top:0')+')'.repeat(n)+'{{}}');read('@font-face{{font-family:x;src:'+w('url(a) format(','')+'}}')}}out.join()"))),
         ("css-deep-nesting-rules", format!("html:<style>{}color:red{}</style><a>x</a>", rep("a{", 5000), rep("}", 5000))),
         ("css-deep-gradient", format!("html:<div style='background:{}red{}'>x", rep("linear-gradient(", 5000), rep(")", 5000))),
         ("css-deep-grid-repeat", format!("html:<div style='display:grid;grid-template-columns:{}1px{}'>x", rep("repeat(2,", 5000), rep(")", 5000))),

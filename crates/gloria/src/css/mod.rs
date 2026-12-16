@@ -16,6 +16,7 @@ pub mod math;
 pub(crate) mod nest;
 pub mod properties;
 pub mod registered;
+pub(crate) mod rule_text;
 pub mod select;
 pub mod serialize;
 pub mod sheet;

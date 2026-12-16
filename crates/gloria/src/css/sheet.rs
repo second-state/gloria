@@ -128,6 +128,12 @@ impl MediaList {
         MediaList { queries }
     }
 
+    /// True if the text is one media query that is valid.
+    pub(super) fn is_query(text: &str) -> bool {
+        let mut input = ParserInput::new(text);
+        parse_query(&mut Parser::new(&mut input)).is_ok()
+    }
+
     pub fn matches(&self, device: &Device) -> bool {
         self.queries.is_empty()
             || self.queries.iter().any(|q| {
@@ -718,7 +724,7 @@ struct RuleParser<'a> {
 const WIDE_KEYWORDS: [&str; 5] = ["initial", "inherit", "unset", "revert", "revert-layer"];
 
 /// Parses a layer name: identifiers with a `.` between them, without white space.
-fn parse_layer_name<'i>(input: &mut Parser<'i, '_>) -> Result<Vec<Rc<str>>, ParseError<'i, ()>> {
+pub(super) fn parse_layer_name<'i>(input: &mut Parser<'i, '_>) -> Result<Vec<Rc<str>>, ParseError<'i, ()>> {
     let mut name = Vec::new();
     loop {
         let segment = input.expect_ident()?.clone();
@@ -855,7 +861,7 @@ pub(crate) fn page_supports(condition: &str, fonts: FontFormats) -> bool {
 
 /// Evaluates the condition of `@supports` (CSS Conditional 3, section 6): one term, `not` and one term, or terms with
 /// `and` or with `or` between them. `None`: the text is not a condition.
-fn supports_condition(input: &mut Parser, fonts: FontFormats) -> Option<bool> {
+pub(super) fn supports_condition(input: &mut Parser, fonts: FontFormats) -> Option<bool> {
     if crate::guard::stack_low() {
         return None;
     }
@@ -1137,6 +1143,16 @@ fn scope_bound<'i>(input: &mut Parser<'i, '_>, relative: ParseRelative) -> Resul
     input.parse_nested_block(|i| parse_scope_bounds(i, relative).map_err(|_| i.new_custom_error(())))
 }
 
+/// The offsets in the selector of a keyframe.
+pub(super) fn keyframe_offsets<'i>(input: &mut Parser<'i, '_>) -> Result<Vec<f32>, ParseError<'i, ()>> {
+    input.parse_comma_separated(|i| match i.next()?.clone() {
+        Token::Ident(word) if word.eq_ignore_ascii_case("from") => Ok(0.0),
+        Token::Ident(word) if word.eq_ignore_ascii_case("to") => Ok(1.0),
+        Token::Percentage { unit_value, .. } if (0.0..=1.0).contains(&unit_value) => Ok(unit_value),
+        _ => Err(i.new_custom_error(())),
+    })
+}
+
 /// The parser of the keyframes in the block of an `@keyframes` rule.
 struct KeyframeParser {
     quirk: bool,
@@ -1149,12 +1165,7 @@ impl<'i> QualifiedRuleParser<'i> for KeyframeParser {
     type Error = ();
 
     fn parse_prelude<'t>(&mut self, input: &mut Parser<'i, 't>) -> Result<Vec<f32>, ParseError<'i, ()>> {
-        input.parse_comma_separated(|i| match i.next()?.clone() {
-            Token::Ident(word) if word.eq_ignore_ascii_case("from") => Ok(0.0),
-            Token::Ident(word) if word.eq_ignore_ascii_case("to") => Ok(1.0),
-            Token::Percentage { unit_value, .. } if (0.0..=1.0).contains(&unit_value) => Ok(unit_value),
-            _ => Err(i.new_custom_error(())),
-        })
+        keyframe_offsets(input)
     }
 
     fn parse_block<'t>(
@@ -1294,40 +1305,6 @@ pub(crate) fn parse_counter_style_rule(css: &str) -> Option<Rc<CounterStyleRule>
 pub(crate) fn parse_property_rule(css: &str) -> Option<Rc<Registration>> {
     let mut rules = parse_sheet(css, false, Source::Cssom, FontFormats::NONE).properties;
     (rules.len() == 1).then(|| rules.remove(0).registration.clone())
-}
-
-/// The texts of the start and of the limits in the prelude of an `@scope` rule, for `CSSScopeRule`. `None`: the text is
-/// not such a rule.
-pub(crate) fn scope_rule_bounds(css: &str) -> Option<[Option<String>; 2]> {
-    let mut input = ParserInput::new(css);
-    let mut input = Parser::new(&mut input);
-    if !matches!(input.next(), Ok(Token::AtKeyword(name)) if name.eq_ignore_ascii_case("scope")) {
-        return None;
-    }
-    // In another `@scope` rule the start can have scoped selectors. The style sheet decides if they are valid.
-    let bound = |input: &mut Parser| -> Option<String> {
-        input.expect_parenthesis_block().ok()?;
-        let text: Result<String, ParseError<()>> = input.parse_nested_block(|i| {
-            i.skip_whitespace();
-            let start = i.position();
-            parse_scope_bounds(i, ParseRelative::ForScope).map_err(|_| i.new_custom_error(()))?;
-            Ok(i.slice_from(start).trim_ascii().to_string())
-        });
-        text.ok()
-    };
-    let mut bounds = [None, None];
-    let state = input.state();
-    if matches!(input.next(), Ok(Token::ParenthesisBlock)) {
-        input.reset(&state);
-        bounds[0] = Some(bound(&mut input)?);
-    } else {
-        input.reset(&state);
-    }
-    if input.try_parse(|i| i.expect_ident_matching("to")).is_ok() {
-        bounds[1] = Some(bound(&mut input)?);
-    }
-    input.expect_curly_bracket_block().ok()?;
-    Some(bounds)
 }
 
 /// Parses a style sheet. Rules and declarations that are not valid are dropped.

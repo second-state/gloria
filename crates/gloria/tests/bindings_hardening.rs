@@ -924,7 +924,8 @@ try {
   blockStyle.setProperty('padding', '1px', 'important');
   blockStyle.removeProperty('margin-top');
   styleRule.selectorText = 'u';
-  say('own style rule ' + styleRule.selectorText + ' ' + styleRule.cssText + ' ' + blockStyle.length + ' ' + blockStyle[0] + ' ' + [...blockStyle].length + ' ' + blockStyle.item(1) + ' ' + blockStyle.getPropertyPriority('padding') + ' ' +
+  const lineOf = P((text) => text.replace(/\s+/g, ' '));
+  say('own style rule ' + styleRule.selectorText + ' ' + lineOf(styleRule.cssText) + ' ' + blockStyle.length + ' ' + blockStyle[0] + ' ' + [...blockStyle].length + ' ' + blockStyle.item(1) + ' ' + blockStyle.getPropertyPriority('padding') + ' ' +
     (blockStyle.parentRule === styleRule));
   styleRule.style = 'border: 1px solid red';
   say('own style rule2 ' + blockStyle.cssText + ' ' + blockStyle.borderTop + ' ' + blockStyle.webkitTransform + blockStyle.cssFloat);
@@ -958,7 +959,31 @@ try {
   cr.suffix = '"]"';
   cr.system = 'numeric';
   cr.name = 'renamed';
-  say('own counter rule ' + [cr.name, cr.system, cr.symbols, cr.additiveSymbols, cr.negative, cr.prefix, cr.suffix, cr.range, cr.pad, cr.speakAs, cr.fallback, cr.type].join('|') + ' ' + csh.cssRules[0].cssText);
+  say('own counter rule ' + [cr.name, cr.system, cr.symbols, cr.additiveSymbols, cr.negative, cr.prefix, cr.suffix, cr.range, cr.pad, cr.speakAs, cr.fallback, cr.type].join('|') + ' ' + lineOf(csh.cssRules[0].cssText));
+  const rsh = own(new CSSStyleSheet());
+  rsh.replaceSync('@namespace z "u"; @media print, screen { p { top: 0 } } @supports (top:0) { p { top: 0 } } @keyframes kf { from { top: 0 } 50% { top: 1px } } @font-face { font-family: zz; src: url(z.ttf) } @page a:first { margin: 1px } p { top: 0; b { top: 1px } left: 0 }');
+  const [nsRule, mediaRule, supportsRule, framesRule, faceRule, pageRule, nestRule] = [...rsh.cssRules].map(P((r) => own(r)));
+  const ruleMedia = own(mediaRule.media);
+  ruleMedia.appendMedium('(width > 1px)');
+  ruleMedia.deleteMedium('print');
+  say('own media rule ' + [mediaRule.conditionText, ruleMedia.length, ruleMedia.item(1), ruleMedia[0], String(ruleMedia), mediaRule.insertRule('i { }', 1), lineOf(mediaRule.cssText)].join('|'));
+  mediaRule.deleteRule(0);
+  ruleMedia.mediaText = 'all';
+  mediaRule.media = 'tv';
+  framesRule.appendRule('to { top: 2px }');
+  framesRule.deleteRule('50%');
+  framesRule.name = 'a b';
+  const oneFrame = own(framesRule.findRule('to'));
+  oneFrame.keyText = '90%';
+  oneFrame.style.left = '1px';
+  say('own rules ' + [nsRule.namespaceURI, nsRule.prefix, supportsRule.conditionText, framesRule.name, framesRule.length, framesRule[1] === oneFrame, lineOf(framesRule.cssText), own(faceRule.style).getPropertyValue('src'), faceRule.cssText, pageRule.selectorText, pageRule.cssText].join('|'));
+  pageRule.selectorText = ':left';
+  nestRule.insertRule('> u { }', 1);
+  const nestedPart = own(nestRule.cssRules[2]);
+  nestedPart.style.left = '3px';
+  own(nestRule.cssRules[0]).selectorText = '+ b';
+  say('own nested rules ' + [nestRule.cssRules.length, nestedPart.parentRule === nestRule, nestedPart.parentStyleSheet === rsh, lineOf(nestRule.cssText)].join('|'));
+  nestRule.deleteRule(0);
   const ac3 = new AbortController();
   let listened = '';
   od.addEventListener('lone', P(() => { listened += 'l'; }), D({ signal: own(ac3.signal) }));
@@ -1473,7 +1498,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "resize g 1", "intersection g 1", "selection2 a P 1 false Range forward 7 true 1",
         "objects color: blue; e c d 3 3 u rgb(0, 0, 255) u true", "attr nodes null en null P 9 6",
         "attr as node 2 data-n null 0 true 36 20 true 2 1 HierarchyRequestError nv http://www.w3.org/1999/xhtml null true", "attr removed true tc v 4 false v true", "own event false own1 true", "abort true true AbortError", "own url a=1&b=2 http://a.test/r 1",
-        "own form k=v 2", "own canvas true 22 true true", "own sheet 2 1 i { color: red; }", "own rects 16 16 16", "window names true 2 true false", "own style rule u u { color: blue; margin-right: 2px; margin-bottom: 1px; margin-left: 2px; padding: 1px !important; @starting-style { color: blue } } 8 color 8 margin-right important true",
+        "own form k=v 2", "own canvas true 22 true true", "own sheet 2 1 i { color: red; }", "own rects 16 16 16", "window names true 2 true false", "own style rule u u { color: blue; margin-right: 2px; margin-bottom: 1px; margin-left: 2px; padding: 1px !important; @starting-style { color: blue; } } 8 color 8 margin-right important true", "own media rule screen, (width > 1px)|2|(width > 1px)|screen|screen, (width > 1px)|1|@media screen, (width > 1px) { p { top: 0px; } i { } }", "own rules u|z|(top:0)|a b|2|true|@keyframes a\\ b { 0% { top: 0px; } 90% { top: 2px; left: 1px; } }|url(\"z.ttf\")|@font-face { font-family: zz; src: url(\"z.ttf\"); }|a:first|@page a:first { margin: 1px; }", "own nested rules 3|true|true|p { top: 0px; & + b { top: 1px; } & > u { } left: 3px; }",
         "own style rule2 border: 1px solid red; 1px solid red ", "own computed true -webkit-text-fill-color accent-color 16px 0px 0px none rgb(0, 0, 255) auto 0px", "own layer rules 2 2 a a", "own starting rule 1 true", "own counter rule renamed|cyclic|a b||||\"]\"|||||11 @layer l { @counter-style renamed { system: cyclic; symbols: a b; suffix: \"]\"; } }", "own more l 384 1",
         "own mutation attributes", "own blob own blobx", "own blob clone own blob,of o.txt 4 c/d", "state blob 2 6", "own slice blob", "own response blob own blob",
         "own response r2", "own read t", "own blob url own blob", "own stream hi",

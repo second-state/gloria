@@ -481,7 +481,7 @@ fn the_rule_of_the_cssom() {
     e(&mut h, "document.getElementById('s').sheet.cssRules[3].cssRules[0].suffix = '\"#\"'");
     h.page.pump();
     assert_eq!(texts(&h), ["0x#", "0x)"]);
-    assert_eq!(e(&mut h, "document.getElementById('s').sheet.cssRules[3].cssText"), "@layer l { @counter-style c { system: extends a; suffix: \"#\"; } }");
+    assert_eq!(e(&mut h, "document.getElementById('s').sheet.cssRules[3].cssText"), "@layer l {\n  @counter-style c { system: extends a; suffix: \"#\"; }\n}");
     e(&mut h, "document.querySelectorAll('ol')[0].remove()");
     // A setter changes the rule and the page.
     e(&mut h, "const r = document.getElementById('s').sheet.cssRules[0]; r.suffix = '\"!\"'; r.symbols = 'p q'; r.pad = '0 \"\"'; r.system = 'fixed 2'");
