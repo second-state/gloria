@@ -500,7 +500,36 @@ There is no user style sheet.
 - **Changes.** `Features::add_scope` records the names of the start and of the limits with the reach of a subtree.
 - **The CSSOM.** `CSSScopeRule` has `start`, `end`, and the members of `CSSGroupingRule`. The declarations directly in
   the block are a `CSSRule` in `cssRules`: `CSSNestedDeclarations` is not defined.
-- **Limits.** `@scope` in a style rule is not valid, because the engine has no nested style rules.
+- **In a style rule.** The start of an `@scope` rule in a style rule has nested selectors. `&` in its block is the scoping
+  root, not the style rule.
+
+### Nested rules
+
+CSS Nesting 1 is done (`css/nest.rs`, `css/sheet.rs`; tests: `crates/gloria/tests/css_nesting.rs`, with the values of
+Chrome).
+
+- **The parser.** The block of a style rule is read as the block of a group rule (`RuleParser::nested`). A style rule in
+  it, also in a nested `@media`, `@supports`, `@container`, `@layer`, `@scope`, or `@starting-style` rule, is a rule of the
+  sheet with its own selectors, in the order of the text. The other at-rules are not valid there. The declarations between
+  two nested rules, and the ones directly in a nested group rule, are a rule with the selectors of the style rule itself,
+  also with its pseudo-element and with the specificity of each of its selectors.
+- **`&`.** A nested selector can start with a combinator, and a selector without `&` starts with `&`. `Nest::resolve` puts
+  `:is(the list of the parent rule)` into the place of each `&`. Outside of a style rule `&` is `:scope` without a
+  specificity. `&` does not match a pseudo-element: the selectors of the parent with a pseudo-element, `::slotted()`, or
+  `::part()` are not in the list, and they do not count for the specificity.
+- **The specificity.** `nest::weight` calculates it with the largest one of the parent list, and the rule keeps it
+  (`StyleRule::weights`). The specificity in the selector of the crate `selectors` is wrong for a list with `&` in it.
+- **The cost.** The selectors do not multiply: each `&` shares the list of the parent. The matching must not multiply too:
+  with `& & {` at each level, one element would read the outer list 2^n times. A list goes into the selector only if it has
+  no combinator, at most 256 simple selectors with all its lists, and at most 8 lists in lists. Otherwise `&` is the pseudo-class `PseudoClass::Nested`, and the matcher keeps its answer for (the list, the
+  element, the element of `:scope`, the host) in `NestedAnswers` for the pass. Then the work for one nested rule is at most
+  the work for a rule `a b`: the number of the elements, times the ancestors of one.
+- **The index.** A selector with `&` as its subject is in the lists of the parent selectors (`index_keys`, at most 64
+  alternatives). A nested rule whose parent is `:host` is also a rule for the host (`lists_host`).
+- **Changes.** `Features::scan` reads the parent lists in a selector as the lists of `:is()`. It reads a list of
+  `PseudoClass::Nested` one time for each reach.
+- **Limits.** A style rule has at most 64 style rules around it (`MAX_STYLE_NESTING`); a deeper rule is dropped. `&` of a
+  rule that has more than 8 levels does not match the host of a shadow tree.
 
 In `querySelector`, `querySelectorAll`, `matches`, and `closest`, `:scope` is the element of the call
 (`Matcher::set_scope`).
@@ -912,7 +941,7 @@ not know is false, so `not foo(x)` is true; a text that is not a condition is fa
 
 - `selector(S)` is true if `S` is one complex selector and each part of it has an effect (`select::has_effect`). It is
   false for a pseudo-element without a style slot (`PseudoElement::Other`), for `:visited` and `:indeterminate`, which
-  match no element, for `&`, and for an alternative of `:is()` that is not valid.
+  match no element, and for an alternative of `:is()` that is not valid.
 - `font-format(name)` is true for a format that the page reads (`TextHost::font_formats`, and WOFF 2).
 - `font-tech()` is false: the `TextHost` does not say what its fonts can do. `at-rule()` is false.
 

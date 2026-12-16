@@ -336,6 +336,20 @@ fn subject(selector: &Selector<Impl>) -> Subject {
     }
 }
 
+/// True if the host of the shadow tree of the style sheet can match the selector through a list: `:is(:host)`, and `&` in a
+/// rule of `:host`. `subject` finds `:host` itself.
+fn lists_host(selector: &Selector<Impl>) -> bool {
+    let mut iter = selector.iter();
+    loop {
+        if iter.any(|c| matches!(c, Component::Is(list) | Component::Where(list) if list.slice().iter().any(|s| s.matches_featureless_host(false).may_match()))) {
+            return true;
+        }
+        if iter.next_sequence() != Some(Combinator::PseudoElement) {
+            return false;
+        }
+    }
+}
+
 /// True if a scoping root can match the compound selector of the subject.
 fn names_scope(selector: &Selector<Impl>) -> bool {
     let mut iter = selector.iter();
@@ -413,6 +427,44 @@ fn better_key<'a>(key: Option<IndexKey<'a>>, component: &'a Component<Impl>) -> 
     match key {
         Some(old) if rank(&old) <= rank(&new) => Some(old),
         _ => Some(new),
+    }
+}
+
+/// The largest number of alternatives of lists that the index reads for one selector.
+const MAX_KEYS: usize = 64;
+
+/// The keys of a selector: the key of the compound selector that matches the element, or else the keys of each
+/// alternative of its `:is()` (`&` of a nested rule is such a list). Returns false if an alternative has no key: the
+/// selector can match each element. `room` is the number of alternatives that the function can still read.
+fn index_keys<'a>(selector: &'a Selector<Impl>, out: &mut Vec<IndexKey<'a>>, room: &mut usize) -> bool {
+    if *room == 0 || crate::guard::stack_low() {
+        return false;
+    }
+    *room -= 1;
+    let mut iter = selector.iter();
+    let (mut key, mut lists) = (None, None);
+    loop {
+        for component in &mut iter {
+            key = better_key(key, component);
+            match component {
+                Component::Is(list) | Component::Where(list) => lists = lists.or(Some(list)),
+                Component::NonTSPseudoClass(super::select::PseudoClass::Nested(list)) => lists = lists.or(Some(&*list.0)),
+                _ => {}
+            }
+        }
+        // The compound selector of a pseudo-element is at the right of the compound selector of its element.
+        if key.is_some() || lists.is_some() || iter.next_sequence() != Some(Combinator::PseudoElement) {
+            break;
+        }
+    }
+    // An alternative can be a complex selector: its rightmost compound selector matches the element.
+    match (key, lists) {
+        (Some(key), _) => {
+            out.push(key);
+            true
+        }
+        (None, Some(list)) => list.len() > 0 && list.slice().iter().all(|s| index_keys(s, out, room)),
+        (None, None) => false,
     }
 }
 
@@ -566,7 +618,7 @@ impl RuleSet {
                     s.start.iter().chain(&s.end).flat_map(|list| list.slice()).for_each(|selector| set.features.add_scope(selector));
                     scope = s.outer.as_ref();
                 }
-                for selector in rule.selectors.slice() {
+                for (i, selector) in rule.selectors.slice().iter().enumerate() {
                     let pseudo = match selector.pseudo_element() {
                         None => None,
                         Some(p) => match super::select::pseudo_slot(*p) {
@@ -582,7 +634,7 @@ impl RuleSet {
                     match subject(selector) {
                         Subject::Tree => {
                             // The host of a shadow tree can be the scoping root.
-                            if rule.scope.is_some() && names_scope(selector) {
+                            if (rule.scope.is_some() && names_scope(selector)) || lists_host(selector) {
                                 set.host_rules.push(index);
                             }
                             set.add_to_index(selector, index)
@@ -596,7 +648,7 @@ impl RuleSet {
                         selector: selector.clone(),
                         hashes: super::select::ancestor_hashes(selector),
                         pseudo,
-                        specificity: selector.specificity(),
+                        specificity: rule.weights.as_ref().map_or_else(|| selector.specificity(), |w| w[i]),
                         order,
                         layer: layer_of(rule.layer),
                         origin: *origin,
@@ -655,24 +707,10 @@ impl RuleSet {
 
     /// Puts the number of a selector into the index.
     fn add_to_index(&mut self, selector: &Selector<Impl>, index: u32) {
-        let mut iter = selector.iter();
-        let (mut key, mut lists) = (None, None);
-        loop {
-            for component in &mut iter {
-                key = better_key(key, component);
-                if let Component::Is(list) | Component::Where(list) = component {
-                    lists = lists.or(Some(list));
-                }
-            }
-            // The compound selector of a pseudo-element is at the right of the compound selector of its element.
-            if key.is_some() || lists.is_some() || iter.next_sequence() != Some(Combinator::PseudoElement) {
-                break;
-            }
-        }
-        // The alternatives of `:is()`, if each of them has a key. An alternative can be a complex selector: its
-        // rightmost compound selector matches the element.
-        let alternatives = || -> Option<Vec<IndexKey>> { lists?.slice().iter().map(|s| s.iter().fold(None, better_key)).collect() };
-        let mut put = |key: IndexKey| {
+        let mut keys = Vec::new();
+        let mut room = MAX_KEYS;
+        let complete = index_keys(selector, &mut keys, &mut room);
+        let put = |key: IndexKey| {
             let (map, name) = match key {
                 IndexKey::Id(i) => (&mut self.ids, i),
                 IndexKey::Class(c) => (&mut self.classes, c),
@@ -688,12 +726,10 @@ impl RuleSet {
                 }
             }
         };
-        match key {
-            Some(key) => put(key),
-            None => match alternatives().filter(|keys| !keys.is_empty()) {
-                Some(keys) => keys.into_iter().for_each(put),
-                None => self.other.push(index),
-            },
+        if complete {
+            keys.into_iter().for_each(put);
+        } else {
+            self.other.push(index);
         }
     }
 

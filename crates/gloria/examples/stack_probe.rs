@@ -318,6 +318,8 @@ fn cases() -> Vec<(&'static str, String)> {
         ("css-deep-supports-nest", format!("html:<style>{}a{{color:red}}{}</style>x", rep("@supports (color:red){", 5000), rep("}", 5000))),
         ("css-deep-media-query", format!("html:<style>@media {}(min-width:1px){}{{a{{color:red}}}}</style>x", rep("(", 5000), rep(")", 5000))),
         ("css-deep-layer", format!("html:<style>{}a{{color:red}}{}</style>x", rep("@layer a{", 5000), rep("}", 5000))),
+        ("css-nesting-rules-at-limit", format!("html:<style>b{{{}color:red{}}}</style>{}x", rep(":is(& b,&):not(& i){", 64), rep("}", 64), rep("<b>", 200))),
+        ("css-nesting-groups-at-limit", format!("html:<style>b{{{}color:red{}}}</style>{}x", rep("@media all{@scope(& b){b{", 60), rep("}}}", 60), rep("<b>", 200))),
         ("css-deep-nesting-rules", format!("html:<style>{}color:red{}</style><a>x</a>", rep("a{", 5000), rep("}", 5000))),
         ("css-deep-gradient", format!("html:<div style='background:{}red{}'>x", rep("linear-gradient(", 5000), rep(")", 5000))),
         ("css-deep-grid-repeat", format!("html:<div style='display:grid;grid-template-columns:{}1px{}'>x", rep("repeat(2,", 5000), rep(")", 5000))),

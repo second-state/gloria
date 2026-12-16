@@ -562,7 +562,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `crates/gloria/tests/css_scope.rs`). A selector in an `@scope` rule is parsed with `select::parse_scoped_selectors`
   and matches with a scope element (`Matcher::set_scope`). New code that matches the selector of a `Rule` goes through
   `Cx::add_matches`, which examines the scope. `selector()` in a condition of `@supports` reads `select::has_effect`:
-  a new pseudo-class or pseudo-element that parses and has no effect must be false there. CSS nesting is not done.
+  a new pseudo-class or pseudo-element that parses and has no effect must be false there.
+- CSS nesting is done (`css/nest.rs`; `docs/browser-design.md`, section 5, "Nested rules"; tests:
+  `crates/gloria/tests/css_nesting.rs`). A nested rule is a rule of the sheet in which each `&` is the list of its parent.
+  A large parent list is `PseudoClass::Nested`, whose answers the matcher keeps: new code that reads the lists of a
+  selector (`Component::Is`) reads this pseudo-class too. The specificity of a rule is `StyleRule::weights`, if it has
+  one, not `Selector::specificity`.
 - Registered custom properties are done: `@property`, `CSS.registerProperty`, and their transitions and animations
   (`crates/gloria/src/css/registered.rs`, `css/custom.rs`; `docs/browser-design.md`, section 5, "Registered custom
   properties", has the rules and the limits; tests: `crates/gloria/tests/css_property.rs`). `ComputedStyle::custom` has the

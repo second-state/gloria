@@ -49,6 +49,8 @@ pub(crate) struct Features {
     /// The pseudo-classes that read the validity of a form control (`:valid`, `:invalid`, `:in-range`,
     /// `:out-of-range`).
     validity: Reach,
+    /// The lists of parent rules that `scan` read (`PseudoClass::Nested`), with the largest reach: many rules share one.
+    nested: HashMap<*const selectors::SelectorList<Impl>, Reach>,
     /// A selector has `:dir()`: a text or a value can change the directionality of an element with `dir=auto`.
     dir: bool,
 }
@@ -156,6 +158,19 @@ impl Features {
                     self.scan(s, Reach::Subtree);
                 }
             }
+            Component::NonTSPseudoClass(PseudoClass::Nested(list)) => {
+                let seen = self.nested.entry(std::rc::Rc::as_ptr(&list.0)).or_default();
+                if *seen < reach {
+                    *seen = reach;
+                    if crate::guard::stack_low() {
+                        self.unknown = true;
+                        return;
+                    }
+                    for s in list.0.slice() {
+                        self.scan(s, reach);
+                    }
+                }
+            }
             Component::NonTSPseudoClass(pc) => self.pseudo_class(pc, reach),
             // These parts do not change while the document is the same document.
             Component::LocalName(_)
@@ -168,6 +183,7 @@ impl Features {
             | Component::Scope
             | Component::ImplicitScope
             | Component::ParentSelector
+            | Component::Invalid(_)
             | Component::PseudoElement(_)
             | Component::Combinator(_) => {}
             // `:has()` and `:nth-child(... of S)`.
@@ -224,7 +240,7 @@ impl Features {
             // `Invalidation::validity` finds the elements for a change of a control.
             P::Valid | P::Invalid | P::InRange | P::OutOfRange => raise(&mut self.validity, reach),
             // These pseudo-classes match no element. `scan` reads the selectors of `:host-context()`.
-            P::Visited | P::Indeterminate | P::HostContext(_) => {}
+            P::Visited | P::Indeterminate | P::HostContext(_) | P::Nested(_) => {}
         }
     }
 
