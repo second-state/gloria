@@ -1122,7 +1122,8 @@
         else CSSStyleSheet.#sync(root, []);
       }
     }
-    insertRule(rule, index = 0) {
+    insertRule(rule, index = 0) { return this.#insert(rule, index); }
+    #insert(rule, index) {
       const text = str(rule);
       const list = this.#open;
       const i = ruleIndex(index, list.length);
@@ -1131,16 +1132,17 @@
       this.#splice(i, 0, one);
       return i;
     }
-    deleteRule(index) {
+    deleteRule(index) { this.#delete(index); }
+    #delete(index) {
       const list = this.#open;
       this.#splice(ruleIndex(index, list.length - 1), 1);
     }
     addRule(selector, style, index) {
       const text = `${str(selector)} { ${str(style)} }`;
-      this.insertRule(text, index === undefined ? this.#open.length : index);
+      this.#insert(text, index === undefined ? this.#open.length : index);
       return -1;
     }
-    removeRule(index) { this.deleteRule(index === undefined ? 0 : index); }
+    removeRule(index) { this.#delete(index === undefined ? 0 : index); }
   }
   const sheetOf = CSSStyleSheet.of;
   delete CSSStyleSheet.of;

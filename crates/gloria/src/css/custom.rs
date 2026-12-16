@@ -41,8 +41,10 @@ struct Frame<'a> {
     name: &'a str,
     text: &'a VarText,
     work: Substitution,
-    /// The property is in a cycle.
-    cycle: bool,
+    /// The lowest place in the stack that the property reaches through a reference to a property that is in the stack. The
+    /// property is in a cycle if the place is not above its own place. A property gives the place to the property
+    /// that reads it when it goes away: a walk over the stack for each cycle makes the time quadratic.
+    low: usize,
 }
 
 type Values<'a> = HashMap<&'a str, Option<Rc<str>>>;
@@ -115,13 +117,14 @@ impl<'a> Customs<'a> {
     /// the properties is a list, not calls, so its length has no limit. Each property gets its value one time, so the
     /// time does not grow with the number of the paths.
     fn resolve(&self, name: &'a str, text: &'a VarText, done: &mut Values<'a>) {
-        let frame = |name: &'a str, text: &'a VarText| Frame { name, text, work: Substitution::default(), cycle: false };
+        let frame = |name: &'a str, text: &'a VarText| Frame { name, text, work: Substitution::default(), low: usize::MAX };
         let mut stack = vec![frame(name, text)];
         let mut places: HashMap<&'a str, usize> = HashMap::from([(name, 0)]);
-        while let Some(top) = stack.last_mut() {
+        while let Some(at) = stack.len().checked_sub(1) {
+            let top = &mut stack[at];
             let mut next = None;
             let mut cycle = None;
-            let in_cycle = top.cycle;
+            let in_cycle = top.low <= at;
             let end = !top.text.has_references() || top.work.run(top.text, &mut |name| {
                 // `done` can have the value of such a property already: the order of the properties must not matter.
                 if self.held.contains(name) {
@@ -144,16 +147,19 @@ impl<'a> Customs<'a> {
                 Found::Later
             });
             if let Some(from) = cycle {
-                stack[from..].iter_mut().for_each(|f| f.cycle = true);
+                top.low = top.low.min(from);
             }
             if let Some((name, text)) = next.filter(|_| !end) {
                 places.insert(name, stack.len());
                 stack.push(frame(name, text));
                 continue;
             }
-            let Some(Frame { name, text, work, cycle }) = stack.pop() else { break };
+            let Some(Frame { name, text, work, low }) = stack.pop() else { break };
             places.remove(name);
-            let value = if cycle {
+            if let Some(reader) = stack.last_mut().filter(|_| low < at) {
+                reader.low = reader.low.min(low);
+            }
+            let value = if low <= at {
                 self.registry.get(name).and_then(|_| self.unset(name))
             } else if text.has_references() {
                 let (value, new) = work.end(text);

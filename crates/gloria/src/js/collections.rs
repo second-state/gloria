@@ -624,10 +624,12 @@ fn block(vm: &mut Vm, o: ObjId) -> JsResult<Option<Block>> {
             let (rule, kind) = (c.root, *kind);
             let text = super::hook(vm, "ruleBlock", &[rule])?;
             let text = string(vm, text)?;
+            super::count_css(vm, text.len())?;
             return Ok(Some(Block::parse_as(&text, kind)));
         }
         _ => return Ok(None),
     };
+    super::count_css(vm, text.len())?;
     Ok(Some(Block::parse(&text)))
 }
 
@@ -661,7 +663,9 @@ fn store_block(vm: &mut Vm, o: ObjId, block: &Block) -> JsResult<()> {
 
 /// Sets a property of the `style` attribute of an element.
 pub(crate) fn set_decl(vm: &mut Vm, el: NodeId, name: &str, value: &str, important: bool) -> JsResult<()> {
-    let mut block = Block::parse(&style_of(vm, el));
+    let text = style_of(vm, el);
+    super::count_css(vm, text.len() + value.len())?;
+    let mut block = Block::parse(&text);
     if !block.set(name, value, important) {
         return Ok(());
     }
@@ -1477,6 +1481,7 @@ fn css_text(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 fn set_css_text(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let o = this_writable(vm, this)?;
     let text = string(vm, arg(args, 0))?;
+    super::count_css(vm, text.len())?;
     store_block(vm, o, &Block::parse(&text))?;
     Ok(Value::UNDEFINED)
 }

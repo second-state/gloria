@@ -11,6 +11,7 @@ use super::vars::CustomMap;
 use super::values::{parse_angle, parse_color, parse_integer, parse_len, parse_number, parse_number_or_percent, parse_percentage, parse_time, CssColor, Ctx, LP};
 use crate::geom::Color;
 use cssparser::{ParseError, Parser, ParserInput, Token};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -629,6 +630,8 @@ pub(crate) struct Registry {
     own: Vec<Rc<Registered>>,
     /// The custom properties of an element without declarations, whose parent has no custom properties.
     pub(crate) initial: Rc<CustomMap>,
+    /// The last map that `reset_own` got, and its result: the elements with one parent give it the same map.
+    last: RefCell<Option<(Rc<CustomMap>, Rc<CustomMap>)>>,
 }
 
 impl Registry {
@@ -641,7 +644,7 @@ impl Registry {
         }
         let own = defs.values().filter(|r| !r.def.inherits).cloned().collect();
         let initial = defs.values().filter_map(|r| Some((r.def.name.clone(), r.initial.clone()?))).collect();
-        Registry { defs, own, initial: Rc::new(initial) }
+        Registry { defs, own, initial: Rc::new(initial), last: RefCell::default() }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -659,9 +662,14 @@ impl Registry {
 
     /// Gives the properties that do not inherit their initial values, in a style that has the map of its parent.
     pub(crate) fn reset_own(&self, custom: &mut Rc<CustomMap>) {
-        if Rc::ptr_eq(custom, &self.initial) {
+        if self.own.is_empty() || Rc::ptr_eq(custom, &self.initial) {
             return;
         }
+        if let Some((_, out)) = self.last.borrow().as_ref().filter(|(from, out)| Rc::ptr_eq(from, custom) || Rc::ptr_eq(out, custom)) {
+            *custom = out.clone();
+            return;
+        }
+        let from = custom.clone();
         for r in &self.own {
             if custom.get(&*r.def.name) != r.initial.as_ref() {
                 let map = Rc::make_mut(custom);
@@ -671,5 +679,6 @@ impl Registry {
                 };
             }
         }
+        *self.last.borrow_mut() = Some((from, custom.clone()));
     }
 }

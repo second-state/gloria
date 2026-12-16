@@ -69,6 +69,13 @@ pub(crate) fn rules_of(vm: &Vm, v: Value) -> Option<SharedRules> {
     vm.host_data::<Handle>(v).map(|h| h.0.clone())
 }
 
+/// The text of a rule. A change of a nested rule gives the text of each rule around it again, so its bytes are steps.
+fn text_arg(vm: &mut Vm, v: Value) -> Result<Rc<str>, Value> {
+    let text = string(vm, v)?;
+    vm.tick(text.len() as u64 / 16 + 1)?;
+    Ok(Rc::from(text))
+}
+
 fn rules_arg(vm: &mut Vm, v: Value) -> Result<SharedRules, Value> {
     match rules_of(vm, v) {
         Some(rules) => Ok(rules),
@@ -80,8 +87,7 @@ fn rules_arg(vm: &mut Vm, v: Value) -> Result<SharedRules, Value> {
 fn rule_texts(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let mut texts = Vec::new();
     for v in vm.array_elems(arg(args, 0)) {
-        vm.tick(1)?;
-        texts.push(Rc::from(string(vm, v)?));
+        texts.push(text_arg(vm, v)?);
     }
     let rules = SharedRules::default();
     rules.splice(0, 0, texts);
@@ -105,7 +111,7 @@ fn plain_len(vm: &Vm, list: ObjId) -> Option<usize> {
 fn rule_splice(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let rules = rules_arg(vm, arg(args, 0))?;
     let (at, del) = (vm.to_number(arg(args, 2))? as usize, vm.to_number(arg(args, 3))? as usize);
-    let text = if arg(args, 5).is_undefined() { None } else { Some(Rc::from(string(vm, arg(args, 5))?)) };
+    let text = if arg(args, 5).is_undefined() { None } else { Some(text_arg(vm, arg(args, 5))?) };
     let Some(list) = arg(args, 1).as_obj().filter(|o| plain_len(vm, *o) == Some(rules.len())) else { return Ok(Value::FALSE) };
     if at + del > rules.len() {
         return Ok(Value::FALSE);
@@ -127,7 +133,7 @@ fn rule_splice(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 /// have the rule, or if a script changed the array.
 fn rule_text(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let rules = rules_arg(vm, arg(args, 0))?;
-    let text: Rc<str> = Rc::from(string(vm, arg(args, 3))?);
+    let text = text_arg(vm, arg(args, 3))?;
     let Some(list) = arg(args, 1).as_obj().filter(|o| plain_len(vm, *o) == Some(rules.len())) else { return Ok(Value::FALSE) };
     vm.tick(1 + rules.len() as u64 / 64)?;
     let ObjectKind::Array(a) = &vm.heap.obj(list).kind else { return Ok(Value::FALSE) };

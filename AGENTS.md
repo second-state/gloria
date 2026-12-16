@@ -308,7 +308,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `js/broadcast.rs`, `js/common.js`; `docs/browser-design.md`, section 9, "BroadcastChannel"; tests: `tests/broadcast_channel.rs`).
   Rust takes the origin of a channel from `page::Core`; a message goes only to the other channels with the same name and origin, and it is in the budget of the messages.
 - IndexedDB is done for documents and workers (`crates/gloria/src/idb/`, `js/idb.rs`, `js/indexeddb.js`;
-  `docs/browser-design.md`, section 9, "IndexedDB"; tests: `tests/indexed_db.rs`, `tests/indexed_db_security.rs`).
+  `docs/browser-design.md`, section 9, "IndexedDB"; tests: `tests/indexed_db.rs`, `tests/indexed_db_security.rs`, `tests/indexed_db_review.rs`).
+  A new loop over records, entries, or text counts its work in the `Fuel` that it gets (`idb/fuel.rs`).
   All state is in Rust, and the host has a handle (`Page::set_databases`, `Databases::snapshot`, `load`). The cases of
   `tests/idb/cases.js` run in Chrome too: after a change of a case, write `cases.txt` again with `tests/idb/chrome.py`.
   A value is the text of `S.packData`: a change of the format of the structured clone must still read the old texts
@@ -317,7 +318,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   bytes of a script must own a `store::Hold`.
 - `navigator.locks`, `navigator.storage`, and `navigator.permissions` are done (`crates/gloria/src/locks.rs`, `js/platform.rs`,
   `js/platform.js`; `docs/browser-design.md`, section 9, "Web Locks, the storage manager, and the permissions"; tests:
-  `tests/platform.rs`). `locks` and `storage` are there only in a secure context. Rust takes the origin and the global
+  `tests/platform.rs`, `tests/platform_review.rs`). `locks` and `storage` are there only in a secure context. Rust takes the origin and the global
   scope of a lock from `page::Core`. A new permission of `navigator.permissions` must be one that Gloria has, with
   the answer that the feature gives.
 - `scheduler` (`postTask`, `yield`) and `PerformanceNavigationTiming` are done (`js/platform.js`, `js/common.js`;
@@ -642,6 +643,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   computed value as text. New code that resolves a custom property uses `custom::Customs`. The animator calculates the
   custom properties before the other properties: an effect on a custom property makes the style of the cascade again
   (`again` of `Animator::restyle`), and the property of a transition is an `animate::Name`.
+- `tests/css_review.rs` has the attack tests of an independent review of the container queries, the registered
+  properties, the scopes, the math functions, and the rule objects. Its random test combines them with shadow trees,
+  popovers, and dialogs: add a new feature of the cascade to its `RULES`. A native function that gives a text of a
+  script to a parser of CSS calls `js::count_css`. A new length that the layout reads goes through `values::limit_px`.
 - Container queries are done (`crates/gloria/src/css/container.rs`; `docs/browser-design.md`, section 5, "Container
   queries", has the loop of the styles and the layout, its limit, and the rules; tests:
   `crates/gloria/tests/container_queries.rs`). The cascade reads the sizes of the last layout, and `Core::update_pass`

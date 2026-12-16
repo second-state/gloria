@@ -15,6 +15,7 @@ use super::vars::{substitute_for_parser, VarText};
 use crate::dom::{Dom, DomTree, NodeId};
 use crate::geom::Size;
 use crate::layout::fragment::Fragment;
+use crate::layout::meter;
 use crate::style::{ComputedStyle, ContainerType, Display};
 use cssparser::{ParseError, Parser, ParserInput, Token};
 use std::cell::Cell;
@@ -231,7 +232,8 @@ fn condition(input: &mut Parser, leaf: Leaf, state: &mut State, depth: usize) ->
         word = Some(next);
         let (node, t) = in_parens(input, leaf, state, depth)?;
         list.extend(node);
-        text = format!("{text} {next} {t}");
+        // The text grows in its place: a copy for each part makes the time quadratic.
+        text.extend([" ", next, " ", &t]);
     }
     let node = match word {
         None => list.pop(),
@@ -595,7 +597,14 @@ impl Subject<'_> {
         thread_local! {
             static NUMBERS: Option<Syntax> = Syntax::parse("<length> | <number> | <percentage> | <angle> | <time> | <resolution>");
         }
-        let text = if side.starts_with("--") { self.style.custom.get(&**side)?.clone() } else { self.substitute(side)? };
+        let text = if side.starts_with("--") {
+            // The parser reads the text for each container, as it reads the text of `substitute`.
+            let text = self.style.custom.get(&**side).filter(|t| t.len() <= meter::text_room())?.clone();
+            meter::text(text.len());
+            text
+        } else {
+            self.substitute(side)?
+        };
         NUMBERS.with(|s| s.as_ref()?.value(&text, &self.ctx))?.magnitude()
     }
 }

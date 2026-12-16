@@ -49,6 +49,11 @@ pub(crate) type R = JsResult<Value>;
 /// (`Vm::tick`): the step budget of a task stops a script that gives much work to Rust.
 pub(crate) const BYTES_PER_STEP: u64 = 64;
 
+/// Counts the bytes of a text that a parser of CSS reads as steps. A parser needs more time for a byte than a copy.
+pub(crate) fn count_css(vm: &mut Vm, bytes: usize) -> JsResult<()> {
+    vm.tick(bytes as u64 / 2 + 1)
+}
+
 const PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
