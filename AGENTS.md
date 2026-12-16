@@ -136,7 +136,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `meter::sub` when it goes away in the pass), and a new loop over such items must stop when `meter::over()`
   is true. A new list or string of `ComputedStyle` or of one of its groups must be in `list_bytes` there. `gloria-ref` has
   `--layout-limit MIB`; the record of `--events` has the line `layout`.
-- `GLORIA_GC_STRESS=1` makes each safepoint collect. Test262, `intl402`, and `cargo test` pass with it
+- `GLORIA_GC_STRESS=1` makes each safepoint collect (in a heap of more than 8 MiB, less often). Test262, `intl402`, and `cargo test` pass with it
   (`tests/engine.rs` needs minutes; use `--release`).
 - WeakMap and WeakSet are ephemeron tables. WeakRef and FinalizationRegistry are weak. Symbols are collected.
   Interned property names are not collected. A full collection frees the shapes that no live object uses.

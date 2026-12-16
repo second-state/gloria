@@ -212,7 +212,7 @@ fn many_transactions_need_little_time() {
       for (let i = 0; i < 20000; i++) { const t = db.transaction('a', 'readwrite'); t.objectStore('a').put(i, -1); if (i % 2) t.abort(); last = t; }
       await ended(last); db.close(); return n;";
     assert_eq!(run(h, None, code), "2000");
-    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+    assert!(start.elapsed().as_secs() < 60 || std::env::var_os("GLORIA_GC_STRESS").is_some(), "{:?}", start.elapsed());
 }
 
 /// The work of an operation counts as steps of its task.

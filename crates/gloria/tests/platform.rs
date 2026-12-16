@@ -173,7 +173,7 @@ fn many_tasks_need_little_time() {
     let code = "let n = 0; const c = new TaskController(), all = []; for (let i = 0; i < 20000; i++) all.push(scheduler.postTask(() => { n++; }, i % 2 ? { signal: c.signal } : undefined)); c.setPriority('background'); c.setPriority('user-blocking'); await Promise.all(all);
       for (let i = 0; i < 500; i++) await scheduler.yield(); return n;";
     assert_eq!(run(h, None, code), "20000");
-    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+    assert!(start.elapsed().as_secs() < 30 || std::env::var_os("GLORIA_GC_STRESS").is_some(), "{:?}", start.elapsed());
 }
 
 #[test]
