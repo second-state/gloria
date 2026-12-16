@@ -896,6 +896,7 @@ frame_core! {
     registered_charges: Vec<crate::budget::Charge> = Vec::new(),
     scope_rules: Scopes = Scopes::default(),
     containers: crate::css::container::Containers = Default::default(),
+    style_fonts: Rc<Vec<crate::font::LoadedFace>> = Default::default(),
     control_items: HashMap<NodeId, Vec<DisplayItem>> = HashMap::new(),
     animator: crate::animate::Animator = Default::default(),
     timers: std::collections::BTreeMap<u32, Timer> = Default::default(),
@@ -1300,6 +1301,8 @@ pub(crate) struct Core {
     scope_rules: Scopes,
     /// The sizes of the containers of the container queries, and the elements that read them.
     pub(crate) containers: crate::css::container::Containers,
+    /// The fonts of the document at the last pass of the cascade for the full document.
+    style_fonts: Rc<Vec<crate::font::LoadedFace>>,
     quirks_sheet: Option<Rc<Stylesheet>>,
     pub(crate) control_items: HashMap<NodeId, Vec<DisplayItem>>,
     /// The transitions and the animations of the document (see `crate::animate`).
@@ -2525,7 +2528,14 @@ impl Core {
     /// The work counts as steps of the task: a script can change a style and read the layout in a loop.
     pub(crate) fn update_layout(&mut self, dom: &mut Dom) {
         let boxes = crate::work::boxes();
-        self.update_passes(dom);
+        // A font that arrives changes the lengths in `ex` and `cap`. A font of a `data:` URL arrives in the pass.
+        for _ in 0..3 {
+            self.update_passes(dom);
+            if !self.containers.reads_fonts.get() || Rc::ptr_eq(&self.style_fonts, self.fonts.loaded()) || self.layout_refused {
+                break;
+            }
+            self.style_dirty = true;
+        }
         dom.steps = dom.steps.saturating_add(crate::work::boxes().wrapping_sub(boxes) * STEPS_PER_BOX);
     }
 
@@ -2604,7 +2614,8 @@ impl Core {
             self.drop_layout();
             self.animator.sync(self.script_clock(), self.time_origin);
             crate::layout::meter::begin(self.style_room(dom, foreign));
-            rules.style_document(dom, &self.scope_rules, Some(&mut self.animator), &mut self.containers);
+            self.style_fonts = self.fonts.loaded().clone();
+            rules.style_document(dom, &self.scope_rules, Some(&self.hosts.text), Some(&mut self.animator), &mut self.containers);
             crate::policy::report_styles(dom, self);
             if self.styles_refused(dom, foreign) {
                 return;
@@ -2724,7 +2735,7 @@ impl Core {
     fn restyle_roots(&mut self, dom: &mut Dom, rules: &RuleSet, roots: &[(NodeId, bool)], foreign: bool, styled: &mut Vec<NodeId>) -> bool {
         self.style_version += 1;
         crate::layout::meter::begin(self.style_room(dom, foreign));
-        let changed = rules.restyle(dom, &self.scope_rules, roots, Some(&mut self.animator), &mut self.containers);
+        let changed = rules.restyle(dom, &self.scope_rules, Some(&self.hosts.text), roots, Some(&mut self.animator), &mut self.containers);
         crate::policy::report_styles(dom, self);
         if self.styles_refused(dom, foreign) {
             return false;
@@ -2905,7 +2916,7 @@ impl Core {
         }
         let rules = self.rules.clone()?;
         let parent = self.style_of(dom, node)?;
-        Some(Rc::new(rules.pseudo_style(dom, &self.scope_rules, &mut self.containers, node, parent, pseudo)))
+        Some(Rc::new(rules.pseudo_style(dom, &self.scope_rules, Some(&self.hosts.text), &mut self.containers, node, parent, pseudo)))
     }
 
     /// The style of an element for a script. An element in an element with `display: none` has no style slot: the page
@@ -2921,7 +2932,7 @@ impl Core {
         if self.hidden_styles.0 != version || self.hidden_styles.1.len() > MAX_KEPT {
             self.hidden_styles = (version, HashMap::new());
         }
-        let (style, walk) = rules.hidden_style(dom, &self.scope_rules, node, &mut self.hidden_styles.1);
+        let (style, walk) = rules.hidden_style(dom, &self.scope_rules, Some(&self.hosts.text), node, &mut self.hidden_styles.1);
         self.style_work += walk as u64 * STEPS_PER_STYLE;
         style
     }
@@ -2929,7 +2940,7 @@ impl Core {
     /// The style of `::highlight(name)` for a script. Without a rule, it has the inherited values of the element.
     pub(crate) fn highlight_style(&mut self, dom: &Dom, node: NodeId, name: &str) -> Option<Rc<crate::style::ComputedStyle>> {
         let rules = self.rules.clone()?;
-        let own = rules.highlight(dom, &self.scope_rules, &mut self.containers, node, name, &mut crate::highlight::Known { work: usize::MAX, ..Default::default() });
+        let own = rules.highlight(dom, &self.scope_rules, Some(&self.hosts.text), &mut self.containers, node, name, &mut crate::highlight::Known { work: usize::MAX, ..Default::default() });
         own.map(|h| h.style.clone()).or_else(|| self.pseudo_style(dom, node, None))
     }
 
@@ -2952,7 +2963,7 @@ impl Core {
         let shown = crate::highlight::show(dom, &map, self.hosts.text.get_mut().as_mut(), all, &mut |at, element, work| {
             let known = known.entry(at).or_default();
             known.work = *work;
-            let style = rules.highlight(dom, scopes, containers, element, &all.list[at].name, known);
+            let style = rules.highlight(dom, scopes, None, containers, element, &all.list[at].name, known);
             *work = known.work;
             style
         });
@@ -3446,6 +3457,7 @@ impl Page {
             registered_charges: Vec::new(),
             scope_rules: Scopes::default(),
             containers: Default::default(),
+            style_fonts: Default::default(),
             quirks_sheet: None,
             control_items: HashMap::new(),
             animator: Default::default(),

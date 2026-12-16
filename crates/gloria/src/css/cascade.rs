@@ -7,16 +7,17 @@ use super::invalidate::Features;
 use super::registered::{self, Registration, Registry};
 use super::select::{self, Impl, Matcher};
 use super::sheet::{parse_declaration, parse_style_attribute, ColorScheme, Device, Keyframes, LayerPrefix, MediaList, Scope, Stylesheet};
-use super::values::{CssColor, Ctx, NORMAL_LINE_HEIGHT};
+use super::values::{take_font_read, CssColor, Ctx, FontParts, NORMAL_LINE_HEIGHT};
 use super::vars::{substitute_for_parser, CustomMap, VarText};
 use crate::animate::{Animator, CustomValue, KeyframeSource, Part, Who};
 use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::geom::Color;
 use crate::highlight::{Highlighted, Known};
+use crate::host::TextHost;
 use crate::style::*;
 use selectors::parser::{AncestorHashes, Combinator, Component, Selector, SelectorList};
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -387,7 +388,7 @@ impl Stylist {
 
     /// Computes the style of each element of the document and puts it into the style slot.
     pub fn style_document(&self, dom: &mut Dom) {
-        self.rule_set().style_document(dom, &Scopes::default(), None, &mut Containers::default());
+        self.rule_set().style_document(dom, &Scopes::default(), None, None, &mut Containers::default());
     }
 }
 
@@ -818,7 +819,8 @@ impl RuleSet {
         keep
     }
 
-    fn context<'a>(&'a self, dom: &Dom, scopes: &'a Scopes, animator: Option<&'a mut Animator>, containers: &'a mut Containers, partial: Option<Partial>) -> Cx<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn context<'a>(&'a self, dom: &Dom, scopes: &'a Scopes, fonts: Fonts<'a>, animator: Option<&'a mut Animator>, containers: &'a mut Containers, partial: Option<Partial>) -> Cx<'a> {
         let mut has_pseudo = self.has_pseudo;
         let mut has_starting = self.has_starting;
         let mut levels = Levels { on: self.has_container || !containers.is_empty(), styles: self.has_style_query, stack: Vec::new() };
@@ -836,6 +838,8 @@ impl RuleSet {
         }
         Cx {
             containers,
+            fonts,
+            root: None,
             levels,
             has_starting,
             starting: false,
@@ -861,12 +865,12 @@ impl RuleSet {
     /// Computes the style of each element, as `Stylist::style_document` does. For an element with a transition or
     /// an animation, `animator` gets the style of the cascade and gives the style with the effects: that style goes
     /// into the style slot, and the children inherit from it.
-    pub(crate) fn style_document(&self, dom: &mut Dom, scopes: &Scopes, mut animator: Option<&mut Animator>, containers: &mut Containers) {
+    pub(crate) fn style_document(&self, dom: &mut Dom, scopes: &Scopes, fonts: Fonts, mut animator: Option<&mut Animator>, containers: &mut Containers) {
         containers.begin_full();
         if let Some(a) = animator.as_deref_mut() {
             a.begin_pass();
         }
-        let mut cx = self.context(dom, scopes, animator, containers, None);
+        let mut cx = self.context(dom, scopes, fonts, animator, containers, None);
         let Some(root) = dom.root_element() else {
             return;
         };
@@ -888,10 +892,11 @@ impl RuleSet {
         todo.reverse();
         todo.extend(dom.descendants(target).into_iter().filter(|n| *n != target && dom.is_element(*n)));
         let mut containers = Containers::default();
-        let mut cx = self.context(dom, scopes, None, &mut containers, None);
-        (cx.ctx.rem, cx.ctx.rlh) = dom.style(root).map_or((16.0, 16.0 * NORMAL_LINE_HEIGHT), |s| root_units(s));
+        let mut cx = self.context(dom, scopes, None, None, &mut containers, None);
+        cx.set_root(dom.style(root));
         (cx.ctx.cqw, cx.ctx.cqh) = (cx.ctx.vw, cx.ctx.vh);
         for node in todo.into_iter().take(room) {
+            cx.matcher.set_ancestors(dom, node);
             cx.hidden_style(dom, node, &mut out);
         }
         out
@@ -900,18 +905,22 @@ impl RuleSet {
     /// The style of one element without a style slot, for a script: an element around it has `display: none`. `known`
     /// has the styles of such elements, and this function adds the ones that it makes. An element that is not in the
     /// flat tree of the document has no style. The second value is the number of elements of the walk.
-    pub(crate) fn hidden_style(&self, dom: &Dom, scopes: &Scopes, target: NodeId, known: &mut HashMap<NodeId, Rc<ComputedStyle>>) -> (Option<Rc<ComputedStyle>>, usize) {
+    pub(crate) fn hidden_style(&self, dom: &Dom, scopes: &Scopes, fonts: Fonts, target: NodeId, known: &mut HashMap<NodeId, Rc<ComputedStyle>>) -> (Option<Rc<ComputedStyle>>, usize) {
         let around = std::iter::successors(Some(target), |n| dom.flat_parent_element(*n));
         let todo: Vec<NodeId> = around.take_while(|n| dom.style(*n).is_none() && !known.contains_key(n)).collect();
         if let Some(root) = dom.root_element() {
             let mut containers = Containers::default();
-            let mut cx = self.context(dom, scopes, None, &mut containers, None);
-            (cx.ctx.rem, cx.ctx.rlh) = dom.style(root).map_or((16.0, 16.0 * NORMAL_LINE_HEIGHT), |s| root_units(s));
+            let mut cx = self.context(dom, scopes, fonts, None, &mut containers, None);
+            cx.set_root(dom.style(root));
             (cx.ctx.cqw, cx.ctx.cqh) = (cx.ctx.vw, cx.ctx.vh);
+            if let Some(top) = todo.last() {
+                cx.matcher.set_ancestors(dom, *top);
+            }
             for node in todo.iter().rev() {
                 if !cx.hidden_style(dom, *node, known) {
                     break;
                 }
+                cx.matcher.enter(dom, *node);
             }
         }
         (known.get(&target).cloned(), todo.len() + 1)
@@ -920,9 +929,10 @@ impl RuleSet {
     /// The style of a pseudo-element without a style slot, for a script: the pseudo-element has no box, or no rule
     /// matches it. The styles of the document are current.
     /// `parent` is the style of the element.
-    pub(crate) fn pseudo_style(&self, dom: &Dom, scopes: &Scopes, containers: &mut Containers, node: NodeId, parent: Rc<ComputedStyle>, pseudo: Option<Pseudo>) -> ComputedStyle {
-        let mut cx = self.context(dom, scopes, None, containers, None);
-        (cx.ctx.rem, cx.ctx.rlh) = dom.root_element().and_then(|r| dom.style(r)).map_or((16.0, 16.0 * NORMAL_LINE_HEIGHT), |s| root_units(s));
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn pseudo_style(&self, dom: &Dom, scopes: &Scopes, fonts: Fonts, containers: &mut Containers, node: NodeId, parent: Rc<ComputedStyle>, pseudo: Option<Pseudo>) -> ComputedStyle {
+        let mut cx = self.context(dom, scopes, fonts, None, containers, None);
+        cx.set_root(dom.root_element().and_then(|r| dom.style(r)));
         cx.matcher.set_ancestors(dom, node);
         cx.set_levels(dom, node);
         if cx.levels.on {
@@ -967,6 +977,7 @@ impl RuleSet {
         &self,
         dom: &Dom,
         scopes: &Scopes,
+        fonts: Fonts,
         containers: &mut Containers,
         node: NodeId,
         name: &str,
@@ -990,12 +1001,12 @@ impl RuleSet {
             return None;
         }
         let name = select::Ident::from(name);
-        let mut cx = self.context(dom, scopes, None, containers, None);
+        let mut cx = self.context(dom, scopes, fonts, None, containers, None);
         if !cx.has_pseudo[Pseudo::Highlight as usize] {
             return None;
         }
         cx.highlight = Some(&name);
-        (cx.ctx.rem, cx.ctx.rlh) = dom.root_element().and_then(|r| dom.style(r)).map_or((16.0, 16.0 * NORMAL_LINE_HEIGHT), |s| root_units(s));
+        cx.set_root(dom.root_element().and_then(|r| dom.style(r)));
         cx.matcher.set_ancestors(dom, *top);
         cx.set_levels(dom, *top);
         for n in chain.into_iter().rev() {
@@ -1028,6 +1039,7 @@ impl RuleSet {
         &self,
         dom: &mut Dom,
         scopes: &Scopes,
+        fonts: Fonts,
         roots: &[(NodeId, bool)],
         mut animator: Option<&mut Animator>,
         containers: &mut Containers,
@@ -1046,8 +1058,8 @@ impl RuleSet {
         let depth = |n: NodeId| std::iter::successors(dom.flat_parent(n), |p| dom.flat_parent(*p)).count();
         let mut order: Vec<(usize, NodeId)> = map.keys().map(|n| (depth(*n), *n)).collect();
         order.sort_unstable();
-        let mut cx = self.context(dom, scopes, animator, containers, Some(Partial { roots: map, done: HashSet::new(), changed: Vec::new() }));
-        (cx.ctx.rem, cx.ctx.rlh) = dom.style(root).map_or((16.0, 16.0 * NORMAL_LINE_HEIGHT), |s| root_units(s));
+        let mut cx = self.context(dom, scopes, fonts, animator, containers, Some(Partial { roots: map, done: HashSet::new(), changed: Vec::new() }));
+        cx.set_root(dom.style(root));
         let initial = Rc::new(cx.initial.clone());
         for (_, node) in order {
             if cx.partial.as_ref().is_some_and(|p| p.done.contains(&node)) {
@@ -1126,8 +1138,14 @@ struct Levels {
     stack: Vec<Level>,
 }
 
+/// The Text interface, for the units that read the metrics of a font. `None`: `FontParts::DEFAULT`.
+pub(crate) type Fonts<'a> = Option<&'a RefCell<crate::font::PageText>>;
+
 struct Cx<'a> {
     containers: &'a mut Containers,
+    fonts: Fonts<'a>,
+    /// The style of the root element, for `rex` and `rcap`.
+    root: Option<Rc<ComputedStyle>>,
     levels: Levels,
     /// The transitions and the animations of the document, if the caller has them.
     animator: Option<&'a mut Animator>,
@@ -1325,11 +1343,34 @@ impl Levels {
 }
 
 impl<'a> Cx<'a> {
-    /// Adds the style of an element whose parent has a style in `known` or in its slot. False: the parent has none.
+    /// Gives the units of the root element their values.
+    fn set_root(&mut self, style: Option<&Rc<ComputedStyle>>) {
+        (self.ctx.rem, self.ctx.rlh) = style.map_or((16.0, 16.0 * NORMAL_LINE_HEIGHT), |s| root_units(s));
+        self.root = style.cloned();
+    }
+
+    /// The sizes of the first font of a style, for `ex` and `cap`.
+    fn font_parts(&self, style: &ComputedStyle) -> FontParts {
+        const SIZE: f32 = 100.0;
+        let Some(text) = self.fonts else { return FontParts::DEFAULT };
+        self.containers.reads_fonts.set(true);
+        let text = &mut *text.borrow_mut();
+        let font = crate::font::font_of(text, style);
+        let part = |v: f32, default: f32| if v.is_finite() && v > 0.0 { v / SIZE } else { default };
+        let default = FontParts::DEFAULT;
+        FontParts { ex: part(text.metrics(font, SIZE).x_height, default.ex), cap: part(text.cap_height(font, SIZE), default.cap) }
+    }
+
+    /// `font_parts` for the root element.
+    fn root_parts(&self) -> FontParts {
+        self.root.as_ref().map_or(FontParts::DEFAULT, |s| self.font_parts(s))
+    }
+
+    /// Adds the style of an element whose parent has a style in `known` or in its slot. The matcher has the
+    /// ancestors. False: the parent has no style.
     fn hidden_style(&mut self, dom: &Dom, node: NodeId, known: &mut HashMap<NodeId, Rc<ComputedStyle>>) -> bool {
         let parent = dom.flat_parent_element(node).and_then(|p| known.get(&p).or_else(|| dom.style(p)).cloned());
         let Some(parent) = parent else { return false };
-        self.matcher.set_ancestors(dom, node);
         let decls = self.collect(dom, node, None);
         let mut style = self.compute(&decls, &parent, false);
         self.recycle(decls);
@@ -1412,7 +1453,7 @@ impl<'a> Cx<'a> {
         let decls = self.collect(dom, node, None);
         let mut style = self.compute(&decls, parent, is_root);
         if is_root {
-            (self.ctx.rem, self.ctx.rlh) = root_units(&style);
+            self.set_root(Some(&Rc::new(style.clone())));
         }
         // An element of the top layer is out of flow (CSS Positioned Layout 4, section 3.1).
         let top = dom.state(node).intersects(ElementState::TOP_LAYER);
@@ -1467,7 +1508,7 @@ impl<'a> Cx<'a> {
             }
             self.animator = Some(animator);
             if is_root {
-                (self.ctx.rem, self.ctx.rlh) = root_units(&style);
+                self.set_root(Some(&Rc::new(style.clone())));
             }
         }
         if super::math::has_anchor_functions() {
@@ -1489,6 +1530,10 @@ impl<'a> Cx<'a> {
             dom.set_style(node, Some(style.clone()));
             // All lengths in `rem` and `rlh` read the font size and the line height of the root element.
             if is_root && old.as_ref().is_none_or(|o| o.font_size != style.font_size || o.line_height != style.line_height) {
+                all = true;
+            }
+            // The lengths in `rex` and `rcap` read its font.
+            if is_root && self.containers.reads_fonts.get() {
                 all = true;
             }
         }
@@ -1962,7 +2007,12 @@ impl<'a> Cx<'a> {
                     ctx,
                     registry: &self.rules.registry,
                 };
-                let hit = q.matches(&subject);
+                super::values::take_font_read();
+                let mut hit = q.matches(&subject);
+                if super::values::take_font_read() && self.fonts.is_some() {
+                    let ctx = Ctx { font: self.font_parts(&level.style), root_font: self.root_parts(), ..ctx };
+                    hit = q.matches(&super::container::Subject { ctx, ..subject });
+                }
                 found = (hit, super::container::take_read() || q.needs.any());
                 if before {
                     super::container::note_read();
@@ -2254,6 +2304,9 @@ impl<'a> Cx<'a> {
             };
             if !self.rules.registry.is_empty() {
                 customs.ctx.dark = self.early_scheme(&customs, decls, parent, is_root, &values);
+                if !is_root && !customs.with_units(registered::ROOT_FONT).is_empty() {
+                    customs.ctx.root_font = self.root_parts();
+                }
                 cycle = self.font_units(&mut customs, decls, parent, is_root, &values);
             }
             style.custom = values(&customs);
@@ -2351,8 +2404,8 @@ impl<'a> Cx<'a> {
         let fonts: Vec<(Key, Found<Declaration>)> = decls
             .iter()
             .filter(|(_, d)| match &d.decl {
-                Decl::Longhand(p, _) => matches!(p, Prop::FontSize | Prop::LineHeight),
-                Decl::WithVar(n, ..) => matches!(&**n, "font" | "font-size" | "line-height"),
+                Decl::Longhand(p, _) => matches!(p, Prop::FontSize | Prop::LineHeight | Prop::FontFamily | Prop::FontWeight | Prop::FontStyle),
+                Decl::WithVar(n, ..) => matches!(&**n, "font" | "font-size" | "line-height" | "font-family" | "font-weight" | "font-style"),
                 Decl::Custom(..) => false,
             })
             .cloned()
@@ -2378,9 +2431,12 @@ impl<'a> Cx<'a> {
         let lines = reads(customs, Prop::LineHeight, "line-height", &customs.held);
         cycle.line = !lines.is_empty();
         customs.held.extend(&stuck);
-        customs.ctx.lh = line_height(&font_style(customs, cycle));
+        let style = font_style(customs, cycle);
+        customs.ctx.lh = line_height(&style);
+        customs.ctx.font = self.font_parts(&style);
         if is_root {
             customs.ctx.rlh = customs.ctx.lh;
+            customs.ctx.root_font = customs.ctx.font;
         }
         stuck.extend(lines);
         customs.held = stuck;
@@ -2454,22 +2510,32 @@ impl<'a> Cx<'a> {
             ctx.rem = self.initial.font_size;
             ctx.rlh = ctx.rem * NORMAL_LINE_HEIGHT;
         }
-        for l in if some_first { &longhands[..] } else { &[] } {
-            match (&l.prop, &*l.value) {
-                (Prop::FontSize, PValue::Value(sv)) => {
-                    style.font_size = font_size(sv, parent.font_size, &ctx)
+        let early = |style: &mut ComputedStyle, ctx: &Ctx| {
+            for l in if some_first { &longhands[..] } else { &[] } {
+                match (&l.prop, &*l.value) {
+                    (Prop::FontSize, PValue::Value(sv)) => {
+                        style.font_size = font_size(sv, parent.font_size, ctx)
+                    }
+                    (Prop::FontWeight, PValue::Value(Sv::Kw(k))) if k == "bolder" => {
+                        style.font_weight = bolder(parent.font_weight)
+                    }
+                    (Prop::FontWeight, PValue::Value(Sv::Kw(k))) if k == "lighter" => {
+                        style.font_weight = lighter(parent.font_weight)
+                    }
+                    (Prop::FontSize | Prop::FontWeight | Prop::Direction | Prop::WritingMode | Prop::ColorScheme, v) => {
+                        self.apply(style, l.prop, v, parent, ctx)
+                    }
+                    _ => {}
                 }
-                (Prop::FontWeight, PValue::Value(Sv::Kw(k))) if k == "bolder" => {
-                    style.font_weight = bolder(parent.font_weight)
-                }
-                (Prop::FontWeight, PValue::Value(Sv::Kw(k))) if k == "lighter" => {
-                    style.font_weight = lighter(parent.font_weight)
-                }
-                (Prop::FontSize | Prop::FontWeight | Prop::Direction | Prop::WritingMode | Prop::ColorScheme, v) => {
-                    self.apply(style, l.prop, v, parent, &ctx)
-                }
-                _ => {}
             }
+        };
+        take_font_read();
+        early(style, &ctx);
+        // A value reads the metrics of a font: the properties get their values again, with the metrics. Most elements
+        // have no such value, and then nothing asks the host.
+        if take_font_read() && self.fonts.is_some() {
+            let font = self.font_parts(parent);
+            early(style, &Ctx { font, root_font: if is_root { font } else { self.root_parts() }, ..ctx });
         }
         // Most elements have the color scheme of their parent, and they share its group.
         if is_root || style.inherited.color_scheme != parent.inherited.color_scheme {
@@ -2501,20 +2567,28 @@ impl<'a> Cx<'a> {
         if is_root {
             ctx.rem = style.font_size;
         }
-        // The line height is before the lengths in `lh`.
-        if some_line {
-            for l in longhands.iter().filter(|l| l.prop == Prop::LineHeight) {
-                self.apply(style, l.prop, &l.value, parent, &ctx);
+        let late = |style: &mut ComputedStyle, mut ctx: Ctx| {
+            // The line height is before the lengths in `lh`.
+            if some_line {
+                for l in longhands.iter().filter(|l| l.prop == Prop::LineHeight) {
+                    self.apply(style, l.prop, &l.value, parent, &ctx);
+                }
             }
-        }
-        ctx.lh = line_height(style);
-        if is_root {
-            ctx.rlh = ctx.lh;
-        }
-        for l in &longhands {
-            if !matches!(l.prop, Prop::FontSize | Prop::FontWeight | Prop::LineHeight) {
-                self.apply(style, l.prop, &l.value, parent, &ctx);
+            ctx.lh = line_height(style);
+            if is_root {
+                ctx.rlh = ctx.lh;
             }
+            for l in &longhands {
+                if !matches!(l.prop, Prop::FontSize | Prop::FontWeight | Prop::LineHeight) {
+                    self.apply(style, l.prop, &l.value, parent, &ctx);
+                }
+            }
+        };
+        late(style, ctx);
+        if take_font_read() && self.fonts.is_some() {
+            // The style has its font now.
+            let font = self.font_parts(style);
+            late(style, Ctx { font, root_font: if is_root { font } else { self.root_parts() }, ..ctx });
         }
         // An inline box with another writing mode than its parent is an inline-block (CSS Writing Modes 4,
         // section 3.2).
@@ -2626,6 +2700,9 @@ impl KeyframeSource for Cx<'_> {
         // A computed value of a custom property has no zoom.
         (ctx.em, ctx.lh) = root_units(base);
         ctx.dark = base.inherited.dark;
+        if !self.rules.registry.is_empty() {
+            (ctx.font, ctx.root_font) = (self.font_parts(base), self.root_parts());
+        }
         let customs = Customs { declared: declared.collect(), others: &base.custom, parent: &parent.custom, registry: &self.rules.registry, ctx, held: HashSet::new(), effects: &[], made: Cell::new(0) };
         let mut values: Vec<(&str, Option<Rc<str>>)> = customs.values().into_iter().collect();
         values.sort_unstable_by_key(|(name, _)| *name);

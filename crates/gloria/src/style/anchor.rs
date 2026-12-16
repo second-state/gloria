@@ -726,12 +726,13 @@ pub fn apply_tactics(style: &mut ComputedStyle, tactics: &[Option<Tactic>; 5], f
 }
 
 impl AlignSelf {
-    /// The alignment of an item of a flex container or of a grid. `items` is the `align-items` of the container.
+    /// The alignment of an item of a flex container or of a grid. `items` is the `align-items` of the container. The
+    /// result is never `AlignItems::Normal`.
     pub fn item(self, items: AlignItems) -> AlignItems {
         use AlignSelf as A;
         match self {
-            A::Auto => items,
-            A::Normal | A::Stretch => AlignItems::Stretch,
+            A::Auto if items != AlignItems::Normal => items,
+            A::Auto | A::Normal | A::Stretch => AlignItems::Stretch,
             A::FlexStart | A::Start | A::SelfStart => AlignItems::FlexStart,
             A::FlexEnd | A::End | A::SelfEnd => AlignItems::FlexEnd,
             A::Center | A::AnchorCenter => AlignItems::Center,

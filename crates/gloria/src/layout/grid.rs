@@ -1159,7 +1159,7 @@ fn align_of(container: &ComputedStyle, b: &LayoutBox) -> Align {
         // `normal` is `start` for a box with a ratio whose width is known: the ratio gives the height (section 6.2).
         // `align-items: stretch` of the container has the same value as `normal` here.
         AlignItems::Stretch if b.style.align_self == AlignSelf::Auto && b.style.aspect_ratio.ratio.is_some() && !width_from_height(container, b) => Align::Start,
-        AlignItems::Stretch => Align::Stretch,
+        AlignItems::Normal | AlignItems::Stretch => Align::Stretch,
         AlignItems::FlexStart => Align::Start,
         AlignItems::FlexEnd => Align::End,
         AlignItems::Center => Align::Center,
@@ -1286,7 +1286,7 @@ fn set_area_heights<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, grid: 
             && !s.margin_top.is_auto()
             && !s.margin_bottom.is_auto()
             && match s.align_self {
-                AlignSelf::Auto => container.align_items == AlignItems::Stretch && !is_replaced(item.b),
+                AlignSelf::Auto => matches!(container.align_items, AlignItems::Normal | AlignItems::Stretch) && !is_replaced(item.b),
                 v => v.item(AlignItems::Center) == AlignItems::Stretch,
             };
         if (ratio && (percent || stretches)) || ((percent || stretches) && cx.reads_height(item.b)) {
@@ -1429,7 +1429,7 @@ fn distribution_of_columns(v: JustifyContent) -> (Distribution, bool) {
 
 fn distribution_of_rows(v: AlignContent) -> (Distribution, bool) {
     match v {
-        AlignContent::Stretch => (Distribution::Start, true),
+        AlignContent::Normal | AlignContent::Stretch => (Distribution::Start, true),
         AlignContent::FlexStart => (Distribution::Start, false),
         AlignContent::FlexEnd => (Distribution::End, false),
         AlignContent::Center => (Distribution::Center, false),

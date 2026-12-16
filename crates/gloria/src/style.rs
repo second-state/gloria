@@ -223,7 +223,8 @@ keywords!(JustifySelf {
     Baseline = "baseline", AnchorCenter = "anchor-center",
 });
 keywords!(AlignItems {
-    Stretch = "stretch" | "normal", FlexStart = "flex-start" | "start" | "self-start",
+    // `AlignSelf::item` reads `normal` as `stretch`.
+    Normal = "normal", Stretch = "stretch", FlexStart = "flex-start" | "start" | "self-start",
     FlexEnd = "flex-end" | "end" | "self-end", Center = "center", Baseline = "baseline",
 });
 keywords!(AlignSelf {
@@ -232,7 +233,8 @@ keywords!(AlignSelf {
     AnchorCenter = "anchor-center",
 });
 keywords!(AlignContent {
-    Stretch = "stretch" | "normal", FlexStart = "flex-start" | "start", FlexEnd = "flex-end" | "end",
+    // The layout reads the first two as `stretch`.
+    Normal = "normal", Stretch = "stretch", FlexStart = "flex-start" | "start", FlexEnd = "flex-end" | "end",
     Center = "center", SpaceBetween = "space-between", SpaceAround = "space-around", SpaceEvenly = "space-evenly",
 });
 keywords!(FontStyle { Normal = "normal", Italic = "italic" | "oblique" });
@@ -2511,9 +2513,9 @@ impl ComputedStyle {
             flex_shrink: 1.0,
             flex_basis: Size::Auto,
             justify_content: JustifyContent::Normal,
-            align_items: AlignItems::Stretch,
+            align_items: AlignItems::Normal,
             align_self: AlignSelf::Auto,
-            align_content: AlignContent::Stretch,
+            align_content: AlignContent::Normal,
             row_gap: LP::NORMAL,
             column_gap: LP::NORMAL,
             order: 0,

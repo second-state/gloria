@@ -426,6 +426,7 @@ pub(super) fn len_text(l: &Len) -> String {
         Len::Vmin(v) => unit(*v, "vmin"),
         Len::Vmax(v) => unit(*v, "vmax"),
         Len::Cq(c, v) => unit(*v, c.name()),
+        Len::Font(u, v) => unit(*v, u.name()),
         Len::Pct(v) => percent(*v),
         Len::Calc(_) => String::new(),
     }

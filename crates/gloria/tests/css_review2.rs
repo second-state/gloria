@@ -4,7 +4,10 @@
 mod common;
 
 use common::{empty, harness, Harness};
-use gloria::host::ScriptedResponse;
+use gloria::host::{
+    FixedText, FontError, FontFormats, FontId, FontMetrics, FontQuery, ManualClock, ScriptedNetwork, ScriptedResponse, TestEntropy, TextHost, WebFontFace, WebFontId,
+};
+use gloria::page::{Hosts, Page, Viewport};
 use std::time::{Duration, Instant};
 
 const A: &str = "http://a.test";
@@ -307,6 +310,190 @@ fn the_computed_style_in_a_hidden_element() {
         let t = drain("b { color: red }", "", setup, "d.title = k++; getComputedStyle(n).color");
         assert!(t < limit(10), "{t:?}");
     }
+}
+
+/// The texts of the initial values are the texts of Chrome.
+#[test]
+fn the_texts_of_the_initial_values_of_alignment() {
+    let body = "<b id=a></b><div style='display:flex' id=f><p id=b></p><p id=c style='position:absolute'></p><p id=d style='display:none'></p><p id=e style='display:contents'><i id=g></i></p></div><div style='display:inline-grid'><p id=i></p></div>
+        <div style='display:none'><div style='display:flex'><p id=j></p></div></div><div id=k style='place-content:stretch;place-items:stretch'></div><div id=l style='min-width:auto;min-height:5px;align-self:normal'></div>";
+    let (mut h, _) = styled("#f::before { content: 'x' }", body);
+    eval(&mut h, "var read = (e, p) => { const s = getComputedStyle(e, p); return ['minWidth', 'minHeight', 'alignItems', 'alignContent', 'alignSelf', 'justifyContent', 'justifyItems', 'justifySelf'].map((n) => s[n]).join('|') }; 0");
+    let (plain, item) = ("0px|0px|normal|normal|auto|normal|normal|auto", "auto|auto|normal|normal|auto|normal|normal|auto");
+    for (id, wanted) in [("a", plain), ("f", plain), ("b", item), ("c", plain), ("d", plain), ("e", plain), ("g", item), ("i", item), ("j", plain)] {
+        assert_eq!(eval(&mut h, &format!("read({id})")), wanted, "{id}");
+    }
+    assert_eq!(eval(&mut h, "read(f, '::before')"), item);
+    assert_eq!(eval(&mut h, "read(k)"), "0px|0px|stretch|stretch|auto|stretch|stretch|auto");
+    assert_eq!(eval(&mut h, "read(l)"), "0px|5px|normal|normal|normal|normal|normal|auto");
+}
+
+/// The marker of a list item without a line has a line of its own: the item had the height 0. The heights are the heights
+/// of Chrome.
+#[test]
+fn an_empty_list_item_has_one_line() {
+    let items = [
+        ("", 20), ("<div></div>", 20), ("<div>x</div>", 20), ("<p></p>", 20), ("<ul><li>q</ul>", 20), ("<ul><li></ul>", 20), ("<!--c--> ", 20), ("<span></span>", 20),
+        ("<div style='height:7px'></div>", 20), ("<div style='float:left;height:50px;width:9px'></div>", 20), ("<div style='overflow:hidden'></div>", 20),
+        ("<div style='height:7px'></div><div>x</div>", 27), ("<div style='position:absolute'>x</div>", 20),
+    ];
+    let mut body: String = items.iter().map(|(b, _)| format!("<ul><li class=t>{b}</ul><div style='clear:both'></div>")).collect();
+    let styles = [("list-style:none", 0), ("list-style-position:inside", 20), ("line-height:50px", 50), ("height:3px", 3), ("overflow:hidden", 20), ("display:flow-root list-item", 20), ("list-style-type:\"\"", 20), ("padding:5px", 30), ("display:flex", 0)];
+    body += &styles.iter().map(|(s, _)| format!("<ul><li class=t style='{s}'></ul>")).collect::<String>();
+    let (mut h, _) = styled("body, ul, p { margin: 0 } body { font: 16px/20px serif }", &body);
+    let wanted: Vec<String> = items.iter().map(|i| i.1).chain(styles.iter().map(|s| s.1)).map(|v| v.to_string()).collect();
+    assert_eq!(eval(&mut h, "Array.from(document.querySelectorAll('.t'), (e) => e.offsetHeight).join()"), wanted.join(","));
+    // The margins do not collapse through the item.
+    let (mut h, _) = styled("body, ul { margin: 0 } body { font: 16px/20px serif } li { margin: 10px 0 }", "<ul><li><li id=x><div style='margin:30px 0'></div><li id=y></ul>");
+    assert_eq!(eval(&mut h, "[x, y].map((e) => e.getBoundingClientRect().top).join() + ',' + x.offsetHeight"), "60,110,20");
+}
+
+/// The text of a `button` has the `white-space` of the element around it, and the one of `input` has one line.
+#[test]
+fn the_text_of_a_narrow_button_wraps() {
+    let (mut h, _) = styled(
+        "button, input { font: 16px/20px serif; width: 60px } body { font: 16px/20px serif }",
+        "<button id=a>one two three four</button><button id=b style='white-space:nowrap'>one two three four</button><input type=button id=c value='one two three four'><span style='white-space:nowrap'><button id=d>one two three four</button></span><button id=e style='width:auto'>one two three four</button>",
+    );
+    assert_eq!(eval(&mut h, "[a, b, c, d, e].map((n) => n.offsetHeight).join()"), "84,24,24,24,24");
+}
+
+/// A host with metrics for each family: `tall` has the x-height 0.6 and the height 0.9 of the capital letters, and a font of
+/// a file has 0.4 and 0.8.
+struct Metrics {
+    inner: FixedText,
+}
+
+impl TextHost for Metrics {
+    fn font(&mut self, query: &FontQuery) -> FontId {
+        let id = self.inner.font(query);
+        let kind = if !query.web_fonts.is_empty() { 2 } else { u32::from(query.families.first().is_some_and(|f| f == "tall")) };
+        FontId(id.0 * 3 + kind)
+    }
+    fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics {
+        FontMetrics { x_height: size * [0.5, 0.6, 0.4][font.0 as usize % 3], ..self.inner.metrics(FontId(font.0 / 3), size) }
+    }
+    fn cap_height(&mut self, font: FontId, size: f32) -> f32 {
+        size * [0.7, 0.9, 0.8][font.0 as usize % 3]
+    }
+    fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32 {
+        self.inner.measure(FontId(font.0 / 3), size, text)
+    }
+    fn font_formats(&self) -> FontFormats {
+        self.inner.font_formats()
+    }
+    fn add_font(&mut self, face: &WebFontFace, bytes: &[u8]) -> Result<WebFontId, FontError> {
+        self.inner.add_font(face, bytes)
+    }
+    fn remove_font(&mut self, font: WebFontId) {
+        self.inner.remove_font(font);
+    }
+}
+
+/// `ex`, `cap`, `rex`, and `rcap` were fixed parts of the font size.
+#[test]
+fn the_units_that_read_the_metrics_of_a_font() {
+    let (net, clock) = (ScriptedNetwork::new(), ManualClock::new());
+    let text = Box::new(Metrics { inner: FixedText::with_web_fonts() });
+    let hosts = Hosts { text, network: Box::new(net.clone()), clock: Box::new(clock.clone()), entropy: Box::new(TestEntropy::new()) };
+    let mut h = Harness { page: Page::new(hosts, Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 }), net, clock };
+    h.net.respond("GET", &format!("{A}/f.ttf"), ScriptedResponse::new(200, "font/ttf", &[0, 1, 0, 0, 0xAA, 0xBB]));
+    let css = "@font-face { font-family: web; src: url(f.ttf) } @property --r { syntax: '<length>'; inherits: false; initial-value: 0px } @property --s { syntax: '<length>'; inherits: false; initial-value: 0px }
+        html { font: 10px other } #a { font: 100px tall } .u { width: 1ex; height: 1cap; margin-left: 1rex; margin-top: calc(1px + 2rcap); --r: 2ex; --s: 1rcap; --t: 1ex; padding-left: var(--r); padding-top: var(--t); line-height: 2ex !important }
+        #d { font-size: 1ex; width: 1em } #w { font: 100px web } #q { font-size: 100px; font-family: var(--f); --f: tall } @container (width > 11ex) { #in { color: red } } #c { container-type: inline-size; width: 115px; font: 20px tall } #c2 { container-type: inline-size; width: 135px; font: 20px tall }";
+    let body = "<div id=a class=u><div id=d>x</div></div><div id=w class=u>x</div><div id=q class=u></div><div id=c><b id=in>x</b></div><div id=k></div>";
+    h.page.load_html(&format!("<!doctype html><style>{css}</style><body>{body}"), &format!("{A}/"));
+    eval(&mut h, "var read = (e) => { const s = getComputedStyle(e); return [s.width, s.height, s.marginLeft, s.marginTop, s.paddingLeft, s.paddingTop, s.lineHeight, s.getPropertyValue('--s')].join() }; 0");
+    let before = eval(&mut h, "read(w)");
+    for _ in 0..3 {
+        h.settle();
+    }
+    let tall = "60px,90px,5px,15px,120px,60px,120px,7px";
+    assert_eq!(eval(&mut h, "read(a)"), tall);
+    assert_eq!(eval(&mut h, "read(q)"), tall);
+    // The font size in `ex` reads the font of the parent.
+    assert_eq!(eval(&mut h, "getComputedStyle(d).fontSize + getComputedStyle(d).width"), "60px60px");
+    // The font of a file arrived after the first style.
+    assert_eq!(before, "50px,70px,5px,15px,100px,50px,100px,7px");
+    assert_eq!(eval(&mut h, "read(w)"), "40px,80px,5px,15px,80px,40px,80px,7px");
+    // A container query reads the font of the container: 11ex are 132px.
+    assert_eq!(eval(&mut h, "const r = [getComputedStyle(document.getElementById('in')).color]; c.id = 'c2'; r.push(getComputedStyle(document.getElementById('in')).color); c2.id = 'c'; r.join(';')"), "rgb(0, 0, 0);rgb(255, 0, 0)");
+    // Another font of the root element, and of the element.
+    assert_eq!(eval(&mut h, "document.documentElement.style.fontFamily = 'tall'; a.style.fontFamily = 'other'; read(a)"), "50px,70px,6px,19px,100px,50px,100px,9px");
+    h.page.check_incremental().unwrap_or_else(|e| panic!("{e}"));
+    // The text of a specified value has the unit.
+    assert_eq!(eval(&mut h, "k.style.width = '2EX'; k.style.height = 'calc(1cap + 1px)'; k.style.cssText"), "width: 2ex; height: calc(1cap + 1px);");
+    // An element without a box.
+    assert_eq!(eval(&mut h, "a.style.fontFamily = ''; a.parentNode.style.display = 'none'; getComputedStyle(a).paddingLeft + getComputedStyle(d).fontSize"), "120px60px");
+}
+
+/// Documents that can make a loop without an end, a stack overflow, or an index out of range.
+#[test]
+fn hostile_documents_end() {
+    let word = "wo(rd) \u{201c}\u{1F600}\u{201d}, \u{3001}e\u{301}. ";
+    let text = word.repeat(40);
+    let mut cases: Vec<(String, String)> = vec![
+        // Anchors in a cycle, an anchor that is the box itself, and an anchor in the box.
+        (".a, .b { position: absolute; width: 10px } .a { anchor-name: --a; left: anchor(--b right); top: anchor(--a bottom) } .b { anchor-name: --b; left: anchor(--a right, 3px); height: anchor-size(--a height) }".into(), "<p class=a>x<i class=b>y</i></p><p class=b>x<i class=a>y</i></p>".repeat(20)),
+        // Position options that change each other, for two boxes that are the anchor of the other.
+        ("@position-try --p { left: anchor(--b right); width: 900px; anchor-name: --q } @position-try --q { left: auto; right: anchor(--a left); height: 900px } .a, .b { position: fixed; position-try: most-height --p, --q, flip-block, flip-inline flip-block, flip-start --p; width: anchor-size(width); min-width: 50px } .a { anchor-name: --a; position-anchor: --b; position-area: top left } .b { anchor-name: --b; position-anchor: --a; position-area: bottom span-all; position-visibility: no-overflow }".into(), "<p class=a>x</p><p class=b>y</p>".repeat(20)),
+        // An anchor function in a container that has the size of the result.
+        ("#c { container-type: size; position: absolute; width: anchor-size(--t width); height: 50px } @container (width > 100px) { #t { width: 20px } } @container (width <= 100px) { #t { width: 200px } } #t { position: absolute; anchor-name: --t; left: anchor(--t left) }".into(), "<div id=c><b id=t>x</b><i style='anchor-name:--t'>i</i></div>".into()),
+        // The style of the first line decides which text is in it.
+        ("p { width: 100px } p::first-line { font-size: 40px; letter-spacing: 1cap; line-height: 0 } p::first-letter { float: left; font-size: 3ex; margin: -20px } p i::before { content: counter(x) 'q'; counter-increment: x }".into(), format!("<p>{text}</p><p><i><b>{text}</b></i></p><p><span></span><br>{text}</p><p><i></i></p>")),
+        ("p { width: 0; hanging-punctuation: first allow-end last; text-indent: -1e30px hanging each-line } p::first-line { font: 1000px/1 serif; hanging-punctuation: force-end }".into(), format!("<p>{text}</p><p style='width:1px; white-space: pre-wrap'>{text}</p><p style='direction:rtl'>{text}</p>")),
+        // Columns that cannot break, and columns with no room.
+        ("div { columns: 3 1px; column-fill: auto; height: 0.01px; orphans: 1000000; widows: 1000000 } p { break-inside: avoid; break-before: avoid; break-after: avoid; margin: 0 }".into(), format!("<div>{}</div>", format!("<p>{word}</p>").repeat(200))),
+        ("div { columns: 1000; orphans: 5; widows: 5 } p { break-inside: avoid; margin: -3px }".into(), format!("<div><div>{}</div></div>", format!("<p>{word}</p>").repeat(200))),
+        ("div { columns: 2; height: 1e38px } p { height: 1e38px; break-before: column } b { display: block; margin: -1e38px }".into(), format!("<div>{}</div>", "<p>x<b>y</b></p>".repeat(50))),
+        // The trim of nested empty blocks.
+        ("div, li, td { text-box: trim-both cap alphabetic } p { margin: 0 }".into(), format!("{}<li></li><table><td></td></table>{}<div style='line-height:0'>x</div>", "<div><p></p>".repeat(100), "</div>".repeat(100))),
+        ("div { text-box: trim-both ex alphabetic; line-height: 1e30; columns: 2 } div::first-line { line-height: 0 }".into(), format!("<div>{text}</div>").repeat(3)),
+        // The marker of an item without a line.
+        ("li { text-box: trim-both; line-height: 1e38; columns: 2; list-style: '\u{1F600}' } ul { display: inline }".into(), format!("{}{}", "<ul><li><p></p>".repeat(60), "</ul>".repeat(60))),
+        // Units that read a font in a cycle.
+        ("@property --x { syntax: '<length>'; inherits: true; initial-value: 0px } html { font-size: calc(1rex + 1rcap); --x: 1ex } * { font-size: var(--x); line-height: 1cap; --x: calc(1ex + 1lh); width: 1rex }".into(), "<p>x<b>y</b></p>".repeat(20)),
+    ];
+    let deep = "<div class=a>".repeat(300) + &"</div>".repeat(300);
+    cases.push((".a { position: relative; anchor-name: --a; anchor-scope: all; position-area: top } .a .a { position: absolute; left: anchor(--a left); position-try-fallbacks: flip-block }".into(), deep.clone()));
+    cases.push((".a { columns: 2; text-box-trim: trim-both; orphans: 3 } .a::first-line { color: red }".into(), deep));
+    for (i, (css, body)) in cases.iter().enumerate() {
+        let (mut h, t) = styled(css, body);
+        for js in ["scrollTo(0, 50); document.elementFromPoint(5, 5); 0", "document.body.style.width = '77px'; document.body.offsetHeight", "document.body.lastChild.remove(); document.body.append('x'); document.body.offsetHeight"] {
+            let start = Instant::now();
+            eval(&mut h, js);
+            h.settle();
+            assert!(start.elapsed() < limit(5), "case {i}: {js}: {:?}", start.elapsed());
+        }
+        assert!(t < limit(5), "case {i}: {t:?}");
+        if std::env::var_os("GLORIA_GC_STRESS").is_none() {
+            h.page.check_incremental().unwrap_or_else(|e| panic!("case {i}: {e}"));
+        }
+        for r in eval(&mut h, "Array.from(document.querySelectorAll('*'), (e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height] }).flat().filter((v) => !isFinite(v)).length").lines() {
+            assert_eq!(r, "0", "case {i}");
+        }
+    }
+}
+
+/// The rules of a file of another origin stay closed, also through the objects of `@import` rules.
+#[test]
+fn an_import_of_another_origin_gives_no_rule() {
+    let mut h = empty();
+    let css = |h: &Harness, url: &str, text: &str| h.net.respond("GET", url, ScriptedResponse::new(200, "text/css", text.as_bytes()));
+    h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(&format!("<!doctype html><style id=st>@import url({B}/x.css); @import url(own.css);</style><link id=l rel=stylesheet href='{B}/x.css'><body><p id=p>x</p>")));
+    css(&h, &format!("{B}/x.css"), &format!("@import url({B}/y.css); #p {{ color: rgb(1, 2, 3) }}"));
+    css(&h, &format!("{B}/y.css"), "#p { height: 7px }");
+    css(&h, &format!("{A}/own.css"), &format!("@import url({B}/y.css); #p {{ width: 9px }}"));
+    h.page.navigate(&format!("{A}/"));
+    for _ in 0..6 {
+        h.settle();
+    }
+    let code = "const tries = (f) => { try { const v = f(); return typeof v === 'object' ? String(v) : v; } catch (e) { return e.name; } };
+        const [x, own] = [...st.sheet.cssRules].map((r) => r.styleSheet), y = own.cssRules[0].styleSheet, get = Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, 'cssRules').get;
+        const closed = (s) => [tries(() => s.cssRules), tries(() => s.rules), tries(() => s.insertRule('b {}')), tries(() => s.deleteRule(0)), tries(() => get.call(s)), tries(() => s.ownerNode)].join();
+        [closed(x), closed(y), closed(l.sheet).slice(0, 70), own.cssRules.length, tries(() => get.call(Object.create(x))), tries(() => get.call(new Proxy(x, {})))].join('|') + getComputedStyle(p).color + getComputedStyle(p).height";
+    let closed = "SecurityError,SecurityError,SecurityError,SecurityError,SecurityError,";
+    assert_eq!(eval(&mut h, code), format!("{closed}null|{closed}null|{closed}|2|TypeError|TypeErrorrgb(1, 2, 3)7px"));
 }
 
 struct Random(u64);

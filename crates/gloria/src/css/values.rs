@@ -2,6 +2,7 @@
 
 use super::math::{is_math, Calc, Formula, Kind, Percent, Step};
 use cssparser::{Parser, Token};
+use std::cell::Cell;
 use std::rc::Rc;
 
 pub use super::math::{dimension, AnchorUse};
@@ -206,6 +207,62 @@ pub struct Ctx {
     pub vertical: bool,
     /// True if the used color scheme of the element is dark: for `light-dark()` and the system colors.
     pub dark: bool,
+    /// The sizes of the first font of the element, and the ones of the root element, as parts of the font size.
+    /// The cascade finds them only when a value reads them (`take_font_read`).
+    pub font: FontParts,
+    pub root_font: FontParts,
+}
+
+/// The x-height and the height of the capital letters of a font, as parts of the font size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontParts {
+    pub ex: f32,
+    pub cap: f32,
+}
+
+impl FontParts {
+    /// The parts where the engine does not ask the host for the metrics.
+    pub const DEFAULT: FontParts = FontParts { ex: 0.5, cap: 0.7 };
+}
+
+/// A unit that reads the metrics of a font (CSS Values 4, section 6.1.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontUnit {
+    Ex,
+    Cap,
+    Rex,
+    Rcap,
+}
+
+thread_local! {
+    static FONT_READ: Cell<bool> = const { Cell::new(false) };
+}
+
+/// True if a value read `Ctx::font` or `Ctx::root_font` since the last call.
+pub(super) fn take_font_read() -> bool {
+    FONT_READ.with(|r| r.replace(false))
+}
+
+impl FontUnit {
+    /// The length of one unit. The cascade then knows that the element reads the metrics of a font.
+    pub fn one(self, ctx: &Ctx) -> f32 {
+        FONT_READ.with(|r| r.set(true));
+        match self {
+            FontUnit::Ex => ctx.em * ctx.font.ex,
+            FontUnit::Cap => ctx.em * ctx.font.cap,
+            FontUnit::Rex => ctx.rem * ctx.root_font.ex,
+            FontUnit::Rcap => ctx.rem * ctx.root_font.cap,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FontUnit::Ex => "ex",
+            FontUnit::Cap => "cap",
+            FontUnit::Rex => "rex",
+            FontUnit::Rcap => "rcap",
+        }
+    }
 }
 
 /// A unit of the size of a container (CSS Conditional 5, section 5.5).
@@ -251,7 +308,7 @@ pub const NORMAL_LINE_HEIGHT: f32 = 1.2;
 impl Ctx {
     /// The numbers without an element: the line height is `normal`.
     pub const fn new(em: f32, rem: f32, vw: f32, vh: f32) -> Ctx {
-        Ctx { em, rem, lh: em * NORMAL_LINE_HEIGHT, rlh: rem * NORMAL_LINE_HEIGHT, vw, vh, dppx: 1.0, cqw: vw, cqh: vh, vertical: false, dark: false }
+        Ctx { em, rem, lh: em * NORMAL_LINE_HEIGHT, rlh: rem * NORMAL_LINE_HEIGHT, vw, vh, dppx: 1.0, cqw: vw, cqh: vh, vertical: false, dark: false, font: FontParts::DEFAULT, root_font: FontParts::DEFAULT }
     }
 }
 
@@ -268,6 +325,7 @@ pub enum Len {
     Vmin(f32),
     Vmax(f32),
     Cq(Cq, f32),
+    Font(FontUnit, f32),
     /// A fraction: 50% is 0.5.
     Pct(f32),
     Calc(Box<Calc>),
@@ -333,6 +391,7 @@ impl Len {
             Len::Vmin(v) => v * ctx.vw.min(ctx.vh) / 100.0,
             Len::Vmax(v) => v * ctx.vw.max(ctx.vh) / 100.0,
             Len::Cq(c, v) => v * c.one(ctx),
+            Len::Font(u, v) => v * u.one(ctx),
             Len::Pct(v) => return LP::percent(*v),
             Len::Calc(c) => return c.length(ctx, 0.0),
         };
@@ -393,6 +452,7 @@ pub fn parse_len_nonneg(input: &mut Parser, percent: bool) -> PR<Len> {
         | Len::Vmin(v)
         | Len::Vmax(v)
         | Len::Cq(_, v)
+        | Len::Font(_, v)
         | Len::Pct(v)
             if v < 0.0 =>
         {

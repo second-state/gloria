@@ -190,12 +190,12 @@ fn the_units_of_the_font() {
     check(&[
         ("width", "2lh", "2lh -> 60px"),
         ("width", "2rlh", "2rlh -> 40px"),
-        ("width", "2cap", "2cap -> 28px"),
+        ("width", "2cap", "2cap -> 32px"),
         ("width", "2ic", "2ic -> 40px"),
         ("width", "2rex", "2rex -> 16px"),
         ("width", "2rch", "2rch -> 16px"),
         ("width", "2ric", "2ric -> 32px"),
-        ("width", "2rcap", "2rcap -> 22.4px"),
+        ("width", "2rcap", "2rcap -> 25.6px"),
         ("width", "calc(1lh + 1rlh)", "calc(1lh + 1rlh) -> 50px"),
         // The two properties read the line height of the parent.
         ("line-height", "2lh", "2lh -> 60px"),

@@ -8,7 +8,7 @@
 //! A computed length is `LP`. It can hold a linear function of the percentage base, one lower and one upper limit, or
 //! one step. Each other function of the base is a formula: a tree that the length owns (`Formula`).
 
-use super::values::{Cq, Ctx, Len, LP, PR};
+use super::values::{Cq, Ctx, FontUnit, Len, LP, PR};
 use cssparser::{Parser, Token};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -232,6 +232,8 @@ enum Base {
     Vmax,
     /// A part of the size of a container.
     Cq(Cq),
+    /// A part of the metrics of a font.
+    Font(FontUnit),
     Deg,
     Second,
 }
@@ -268,19 +270,18 @@ static PX: Unit = unit("px", Base::Px, 1.0);
 static DEG: Unit = unit("deg", Base::Deg, 1.0);
 static SECOND: Unit = unit("s", Base::Second, 1.0);
 
-/// The units of the dimensions. The engine does not read the metrics of a font in the cascade: `ex` and `ch` are 0.5em,
-/// `cap` is 0.7em, and `ic` is 1em.
+/// The units of the dimensions. The engine does not measure characters in the cascade: `ch` is 0.5em, and `ic` is 1em.
 static UNITS: [Unit; 48] = [
     unit("px", Base::Px, 1.0),
     unit("em", Base::Em, 1.0),
     unit("rem", Base::Rem, 1.0),
-    unit("ex", Base::Em, 0.5),
+    unit("ex", Base::Font(FontUnit::Ex), 1.0),
     unit("ch", Base::Em, 0.5),
-    unit("cap", Base::Em, 0.7),
+    unit("cap", Base::Font(FontUnit::Cap), 1.0),
     unit("ic", Base::Em, 1.0),
-    unit("rex", Base::Rem, 0.5),
+    unit("rex", Base::Font(FontUnit::Rex), 1.0),
     unit("rch", Base::Rem, 0.5),
-    unit("rcap", Base::Rem, 0.7),
+    unit("rcap", Base::Font(FontUnit::Rcap), 1.0),
     unit("ric", Base::Rem, 1.0),
     unit("lh", Base::Lh, 1.0),
     unit("rlh", Base::Rlh, 1.0),
@@ -342,6 +343,7 @@ pub fn dimension(value: f32, name: &str) -> Option<Len> {
         Base::Vmin => Len::Vmin(v),
         Base::Vmax => Len::Vmax(v),
         Base::Cq(c) => Len::Cq(c, v),
+        Base::Font(u) => Len::Font(u, v),
         _ => return None,
     })
 }
@@ -830,6 +832,7 @@ impl Node {
                         Base::Vmin => ctx.vw.min(ctx.vh) / 100.0,
                         Base::Vmax => ctx.vw.max(ctx.vh) / 100.0,
                         Base::Cq(c) => c.one(ctx),
+                        Base::Font(u) => u.one(ctx),
                         _ => return Some(Val::plain(*v)),
                     };
                     Val::plain(v * unit.factor * f64::from(one))
@@ -1340,6 +1343,7 @@ impl Calc {
             Len::Vmin(v) => Node::Leaf(f64::from(v), &UNITS[29]),
             Len::Vmax(v) => Node::Leaf(f64::from(v), &UNITS[30]),
             Len::Cq(c, v) => Node::Leaf(f64::from(v), &UNITS[42 + c as usize]),
+            Len::Font(u, v) => Node::Leaf(f64::from(v), &UNITS[[3, 5, 7, 9][u as usize]]),
             Len::Pct(v) => Node::Leaf(f64::from(v), &PERCENT),
             Len::Calc(c) => c.node,
         };

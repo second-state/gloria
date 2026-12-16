@@ -238,6 +238,25 @@ impl<'a> LayoutCx<'a> {
         collapse_top: bool,
         collapse_bottom: bool,
     ) -> Flow {
+        let mut flow = self.layout_flow(b, content_w, cb_height, floats, origin, collapse_top, collapse_bottom);
+        // The marker of a list item is on a line of its own if the item has no line and no other baseline.
+        if let Some(LayoutBox { kind: BoxKind::Marker(_), style, .. }) = b.children.first().filter(|_| flow.first_baseline.is_none()) {
+            flow.height = flow.height.max(self.line_height(style)).max(self.line_height(&b.style));
+        }
+        flow
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn layout_flow(
+        &mut self,
+        b: &'a LayoutBox,
+        content_w: f32,
+        cb_height: Option<f32>,
+        floats: &mut FloatCtx,
+        origin: Point,
+        collapse_top: bool,
+        collapse_bottom: bool,
+    ) -> Flow {
         if b.has_inline_children() {
             return inline::layout_inline(self, b, content_w, cb_height, floats, origin);
         }
@@ -340,8 +359,10 @@ impl<'a> LayoutCx<'a> {
             pending = placed.bottom_margin;
             flow.fragments.push(frag);
         }
-        if at_top && collapse_top {
-            // No child has a size: the margins of the children are part of the top margin of the container.
+        let marker = matches!(b.children.first(), Some(LayoutBox { kind: BoxKind::Marker(_), .. }));
+        if at_top && collapse_top && !(marker && collapse_bottom) {
+            // No child has a size: the margins of the children are part of the top margin of the container. The line of
+            // a marker (`layout_contents`) is between them and the bottom margin.
             pending = Margin::default();
         }
         // The margins of a child with clearance do not collapse with the bottom margin of the container

@@ -532,7 +532,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         None => cx.auto_height(b, lines_total, cb.height, &dims),
     };
     let free_cross = cross_size - lines_total;
-    if style.align_content == AlignContent::Stretch && free_cross > 0.0 && !lines.is_empty() {
+    if matches!(style.align_content, AlignContent::Normal | AlignContent::Stretch) && free_cross > 0.0 && !lines.is_empty() {
         let add = free_cross / lines.len() as f32;
         for c in &mut line_cross {
             *c += add;
@@ -677,7 +677,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     let free_cross = cross_size - (line_cross.iter().sum::<f32>() + cross_gaps);
     let (mut line_pos, mut line_between) = (0.0f32, 0.0f32);
     match style.align_content {
-        AlignContent::FlexStart | AlignContent::Stretch => {}
+        AlignContent::FlexStart | AlignContent::Normal | AlignContent::Stretch => {}
         AlignContent::FlexEnd => line_pos = free_cross,
         AlignContent::Center => line_pos = free_cross / 2.0,
         AlignContent::SpaceBetween => {
@@ -722,7 +722,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 }
             } else {
                 match item.align(style) {
-                    AlignItems::FlexStart | AlignItems::Stretch => 0.0,
+                    AlignItems::FlexStart | AlignItems::Normal | AlignItems::Stretch => 0.0,
                     AlignItems::FlexEnd => free,
                     AlignItems::Center => free / 2.0,
                     AlignItems::Baseline => {
@@ -761,7 +761,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             JustifyContent::Center | JustifyContent::SpaceAround | JustifyContent::SpaceEvenly => 0.5,
         };
         let cross = match align(c, style) {
-            AlignItems::FlexStart | AlignItems::Stretch | AlignItems::Baseline => 0.0,
+            AlignItems::FlexStart | AlignItems::Normal | AlignItems::Stretch | AlignItems::Baseline => 0.0,
             AlignItems::FlexEnd => 1.0,
             AlignItems::Center => 0.5,
         };

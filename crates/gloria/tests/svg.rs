@@ -499,8 +499,8 @@ fn the_rules_of_the_document_apply_in_a_hidden_svg_element() {
     assert_eq!(rows(&h, "a")[0], "GBRK");
     eval(&mut h, "document.querySelector('.c').setAttribute('class', 'd'); return 0;");
     assert_eq!(rows(&h, "a")[0], "BBRK");
-    // The elements still have no box and no style of their own.
-    assert_eq!(eval(&mut h, "const e = document.querySelector('.d'); return [getComputedStyle(e).fill, e.getClientRects().length];"), "[\"\",0]");
+    // The elements still have no box. Their styles are there for a script.
+    assert_eq!(eval(&mut h, "const e = document.querySelector('.d'); return [getComputedStyle(e).fill, e.getClientRects().length];"), "[\"rgb(0, 0, 255)\",0]");
 }
 
 #[test]

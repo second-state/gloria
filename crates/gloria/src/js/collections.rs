@@ -93,8 +93,8 @@ pub(crate) enum Owner<'a> {
     /// There is no box.
     None,
     Element(NodeId),
-    /// The pseudo-element with this style in its slot.
-    Pseudo(&'a std::rc::Rc<ComputedStyle>),
+    /// The pseudo-element of an element, with this style in its slot.
+    Pseudo(NodeId, &'a std::rc::Rc<ComputedStyle>),
 }
 
 pub(crate) struct Collection {
@@ -977,14 +977,14 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
     };
     let zoom = match of {
         Owner::Element(el) => vm.style(el).map_or(1.0, |s| s.used_zoom()),
-        Owner::Pseudo(style) => style.used_zoom(),
+        Owner::Pseudo(_, style) => style.used_zoom(),
         Owner::None => 1.0,
     };
     let mut own = Vec::new();
     let boxes = match dom::state(vm).page.as_deref().filter(|_| USED.contains(&name)).and_then(|core| core.boxes(vm)) {
         Some(boxes) => match of {
             Owner::Element(el) => boxes.of(el),
-            Owner::Pseudo(style) => {
+            Owner::Pseudo(_, style) => {
                 own.extend(boxes.of_pseudo(std::rc::Rc::as_ptr(style)));
                 &own[..]
             }
@@ -1118,8 +1118,12 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         "padding-top" | "padding-right" | "padding-bottom" | "padding-left" if !boxes.is_empty() && !s.display.is_table_row_or_group() => {
             px(boxes.iter().map(|b| side(b.padding, &name["padding-".len()..])).fold(0.0, f32::max))
         }
-        "min-width" => size(&s.min_width),
-        "min-height" => size(&s.min_height),
+        // Only for an item of a flex container or of a grid, `auto` can have an effect. The text for another element is
+        // `0px` (CSS Sizing 3, section 5.2).
+        "min-width" | "min-height" => match if name == "min-width" { &s.min_width } else { &s.min_height } {
+            Size::Auto if !is_item(vm, &of, s) => "0px".to_string(),
+            min => size(min),
+        },
         "max-width" => size(&s.max_width).replace("auto", "none"),
         "max-height" => size(&s.max_height).replace("auto", "none"),
         "top" => size(&s.top),
@@ -1238,6 +1242,24 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
     })
 }
 
+/// True if the owner of a style is an item of a flex container or of a grid.
+fn is_item(vm: &Vm, of: &Owner, s: &ComputedStyle) -> bool {
+    use crate::style::Display as D;
+    let mut around = match of {
+        Owner::Element(el) if vm.style(*el).is_some() => vm.flat_parent_element(*el),
+        Owner::Pseudo(el, _) => Some(*el),
+        _ => None,
+    };
+    // An element with `display: contents` has no box.
+    let container = loop {
+        match around.and_then(|n| Some((n, vm.style(n)?.display))) {
+            Some((n, D::Contents)) => around = vm.flat_parent_element(n),
+            found => break found.map(|f| f.1),
+        }
+    };
+    matches!(container, Some(D::Flex | D::InlineFlex | D::Grid | D::InlineGrid)) && !matches!(s.display, D::None | D::Contents) && !s.is_out_of_flow()
+}
+
 /// The computed value of a longhand that `crate::css::serialize` writes.
 fn other_text(vm: &Vm, s: &ComputedStyle, prop: CssProp) -> Option<String> {
     let core = dom::state(vm).page.as_deref();
@@ -1291,7 +1313,7 @@ fn computed_value(vm: &mut Vm, el: NodeId, of: StyleOf, name: &str) -> String {
             style = std::rc::Rc::new(own);
         }
     }
-    let owner = if of == StyleOf::Element { Owner::Element(el) } else { Owner::Pseudo(&slot) };
+    let owner = if of == StyleOf::Element { Owner::Element(el) } else { Owner::Pseudo(el, &slot) };
     if style.used_zoom() != 1.0 {
         style = std::rc::Rc::new(style.without_zoom());
     }
