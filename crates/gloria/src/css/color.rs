@@ -7,6 +7,7 @@
 //! The display list has sRGB colors with 8 bits for each channel. `AbsColor::to_color` makes such a color:
 //! a color that is not in the sRGB gamut goes through the gamut mapping of CSS Color 4, section 13.2.
 
+use super::math::{self, Fun};
 use super::values::PR;
 use super::MAX_NESTING;
 use crate::geom::Color;
@@ -663,9 +664,8 @@ enum Op {
     Sub,
     Mul,
     Div,
-    Min(u16),
-    Max(u16),
-    Clamp,
+    /// A math function (`super::math`) with the number of its arguments.
+    Call(Fun, u16),
 }
 
 /// A component of a color function.
@@ -696,30 +696,36 @@ fn run(ops: &[Op], channels: &[f64; 4]) -> PR<(f64, Unit)> {
                     _ => return Err(()),
                 });
             }
-            Op::Min(n) | Op::Max(n) => {
+            Op::Call(fun, n) => {
                 let n = n as usize;
                 if n == 0 || stack.len() < n {
                     return Err(());
                 }
                 let items = stack.split_off(stack.len() - n);
-                if items.iter().any(|i| i.1 != items[0].1) {
-                    return Err(());
-                }
-                let values = items.iter().map(|i| i.0);
-                let v = if matches!(op, Op::Min(_)) { values.fold(f64::INFINITY, f64::min) } else { values.fold(f64::NEG_INFINITY, f64::max) };
-                stack.push((v, items[0].1));
-            }
-            Op::Clamp => {
-                let (hi, v, lo) = (stack.pop().ok_or(())?, stack.pop().ok_or(())?, stack.pop().ok_or(())?);
-                if hi.1 != v.1 || lo.1 != v.1 {
-                    return Err(());
-                }
-                stack.push((v.0.min(hi.0).max(lo.0), v.1));
+                let unit = items[0].1;
+                let mut values: Vec<f64> = items.iter().map(|i| i.0).collect();
+                let numbers = unit == Unit::Number;
+                let unit = match fun {
+                    _ if items.iter().any(|i| i.1 != unit) => return Err(()),
+                    Fun::Min | Fun::Max | Fun::Clamp | Fun::Hypot | Fun::Abs => unit,
+                    Fun::Step(_) if n == 2 || numbers => unit,
+                    Fun::Sign => Unit::Number,
+                    Fun::Sin | Fun::Cos | Fun::Tan if unit == Unit::Degrees => Unit::Number,
+                    Fun::Sin | Fun::Cos | Fun::Tan if numbers => {
+                        values[0] = values[0].to_degrees();
+                        unit
+                    }
+                    Fun::Atan2 => Unit::Degrees,
+                    Fun::Asin | Fun::Acos | Fun::Atan if numbers => Unit::Degrees,
+                    Fun::Pow | Fun::Sqrt | Fun::Log | Fun::Exp if numbers => unit,
+                    _ => return Err(()),
+                };
+                stack.push((math::calculate(fun, &values), unit));
             }
         }
     }
     match stack.as_slice() {
-        [v] => Ok(*v),
+        [(v, unit)] => Ok((if v.is_nan() { 0.0 } else { *v }, *unit)),
         _ => Err(()),
     }
 }
@@ -1163,36 +1169,33 @@ fn parse_value(input: &mut Parser, func: Func, relative: bool, depth: usize, ops
         }
         Token::Ident(ref name) if relative => {
             let name = name.to_ascii_lowercase();
-            let index = match func.channels().iter().position(|c| *c == name) {
-                Some(i) => i,
-                None if name == "alpha" => ALPHA,
-                None => return Err(()),
-            };
-            push(ops, Op::Channel(index as u8))
+            match func.channels().iter().position(|c| *c == name) {
+                Some(i) => push(ops, Op::Channel(i as u8)),
+                None if name == "alpha" => push(ops, Op::Channel(ALPHA as u8)),
+                None => Err(()),
+            }
         }
         Token::ParenthesisBlock => nested(input, |i| parse_sum(i, func, relative, depth + 1, ops)),
         Token::Function(ref name) => {
             let name = name.to_ascii_lowercase();
             nested(input, |i| match name.as_str() {
                 "calc" => parse_sum(i, func, relative, depth + 1, ops),
-                "min" | "max" => {
+                name => {
+                    let (mut fun, least, most) = math::function(name).ok_or(())?;
+                    if fun == Fun::Step(math::Step::Nearest) {
+                        fun = math::rounding(i).map_or(fun, Fun::Step);
+                    }
                     let mut n = 1u16;
                     parse_sum(i, func, relative, depth + 1, ops)?;
                     while i.try_parse(|i| i.expect_comma()).is_ok() {
                         parse_sum(i, func, relative, depth + 1, ops)?;
                         n += 1;
                     }
-                    push(ops, if name == "min" { Op::Min(n) } else { Op::Max(n) })
+                    if !(least..=most).contains(&(n as usize)) {
+                        return Err(());
+                    }
+                    push(ops, Op::Call(fun, n))
                 }
-                "clamp" => {
-                    parse_sum(i, func, relative, depth + 1, ops)?;
-                    i.expect_comma().map_err(|_| ())?;
-                    parse_sum(i, func, relative, depth + 1, ops)?;
-                    i.expect_comma().map_err(|_| ())?;
-                    parse_sum(i, func, relative, depth + 1, ops)?;
-                    push(ops, Op::Clamp)
-                }
-                _ => Err(()),
             })
         }
         _ => Err(()),
@@ -1234,8 +1237,16 @@ fn parse_sum(input: &mut Parser, func: Func, relative: bool, depth: usize, ops: 
     }
 }
 
+/// Parses a value in a math function: a numeric constant is a value there.
+fn parse_operand(input: &mut Parser, func: Func, relative: bool, depth: usize, ops: &mut Vec<Op>) -> PR<()> {
+    match input.try_parse(|i| i.expect_ident().map_err(|_| ()).and_then(|name| math::constant(name).ok_or(()))) {
+        Ok(v) => push(ops, Op::Push(v, Unit::Number)),
+        Err(()) => parse_value(input, func, relative, depth, ops),
+    }
+}
+
 fn parse_product(input: &mut Parser, func: Func, relative: bool, depth: usize, ops: &mut Vec<Op>) -> PR<()> {
-    parse_value(input, func, relative, depth, ops)?;
+    parse_operand(input, func, relative, depth, ops)?;
     loop {
         let state = input.state();
         let op = match input.next() {
@@ -1246,7 +1257,7 @@ fn parse_product(input: &mut Parser, func: Func, relative: bool, depth: usize, o
                 return Ok(());
             }
         };
-        parse_value(input, func, relative, depth, ops)?;
+        parse_operand(input, func, relative, depth, ops)?;
         push(ops, op)?;
     }
 }

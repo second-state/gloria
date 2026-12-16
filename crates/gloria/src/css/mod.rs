@@ -10,6 +10,7 @@ pub mod declarations;
 pub mod font_face;
 pub mod grid;
 pub(crate) mod invalidate;
+pub mod math;
 pub mod properties;
 pub mod select;
 pub mod serialize;

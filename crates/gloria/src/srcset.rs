@@ -117,7 +117,7 @@ fn split_commas(text: &str) -> Vec<&str> {
 /// The source size of a `sizes` attribute in CSS pixels: the length of the first entry whose media condition
 /// matches. Without such an entry it is the width of the viewport (`100vw`).
 pub fn source_size(sizes: &str, device: &Device) -> f32 {
-    let ctx = Ctx { em: 16.0, rem: 16.0, vw: device.width, vh: device.height };
+    let ctx = Ctx::new(16.0, 16.0, device.width, device.height);
     for entry in split_commas(sizes) {
         let entry = entry.trim_matches(is_space);
         // The length is the last component value: a function with its arguments, or the last word.

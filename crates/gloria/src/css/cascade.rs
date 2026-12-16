@@ -4,7 +4,7 @@ use super::properties::{parse_property_text, Decl, Declaration, PValue, Prop, Sv
 use super::invalidate::Features;
 use super::select::{Impl, Matcher};
 use super::sheet::{parse_declaration, parse_style_attribute, Device, Keyframes, LayerPrefix, MediaList, Stylesheet};
-use super::values::{CssColor, Ctx};
+use super::values::{CssColor, Ctx, NORMAL_LINE_HEIGHT};
 use crate::animate::{Animator, KeyframeSource, Part, Who};
 use crate::dom::{Dom, DomTree, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::style::*;
@@ -693,12 +693,7 @@ impl RuleSet {
             scope: None,
             rules: self,
             matcher: Matcher::new(),
-            ctx: Ctx {
-                em: 16.0,
-                rem: 16.0,
-                vw: self.device.width,
-                vh: self.device.height,
-            },
+            ctx: Ctx::new(16.0, 16.0, self.device.width, self.device.height),
             initial: ComputedStyle::initial(),
             quirks: dom.quirks_mode() == QuirksMode::Quirks,
             candidates: Candidates::default(),
@@ -746,7 +741,7 @@ impl RuleSet {
         let mut order: Vec<(usize, NodeId)> = map.keys().map(|n| (depth(*n), *n)).collect();
         order.sort_unstable();
         let mut cx = self.context(dom, scopes, animator, Some(Partial { roots: map, done: HashSet::new(), changed: Vec::new() }));
-        cx.ctx.rem = dom.style(root).map_or(16.0, |s| s.font_size);
+        (cx.ctx.rem, cx.ctx.rlh) = dom.style(root).map_or((16.0, 16.0 * NORMAL_LINE_HEIGHT), |s| (s.font_size, line_height(s)));
         let initial = Rc::new(ComputedStyle::initial());
         for (_, node) in order {
             if cx.partial.as_ref().is_some_and(|p| p.done.contains(&node)) {
@@ -892,7 +887,7 @@ impl<'a> Cx<'a> {
         let mut style = self.compute(&decls, parent, is_root);
         self.recycle(decls);
         if is_root {
-            self.ctx.rem = style.font_size;
+            (self.ctx.rem, self.ctx.rlh) = (style.font_size, line_height(&style));
         }
         fix_display(&mut style, is_root, parent_display);
         // ==== The hook of the transitions and the animations ====
@@ -920,7 +915,7 @@ impl<'a> Cx<'a> {
             }
             self.animator = Some(animator);
             if is_root {
-                self.ctx.rem = style.font_size;
+                (self.ctx.rem, self.ctx.rlh) = (style.font_size, line_height(&style));
             }
         }
         let old = dom.style(node).cloned();
@@ -937,8 +932,8 @@ impl<'a> Cx<'a> {
                 crate::layout::meter::add(crate::layout::meter::STYLE + style.list_bytes());
             }
             dom.set_style(node, Some(style.clone()));
-            // All lengths in `rem` read the font size of the root element.
-            if is_root && old.as_ref().is_none_or(|o| o.font_size != style.font_size) {
+            // All lengths in `rem` and `rlh` read the font size and the line height of the root element.
+            if is_root && old.as_ref().is_none_or(|o| o.font_size != style.font_size || o.line_height != style.line_height) {
                 all = true;
             }
         }
@@ -1360,9 +1355,10 @@ impl<'a> Cx<'a> {
         // Step 3: the font size, the font weight, the direction, and the writing mode first. Other lengths in
         // `em` need the font size, and the flow-relative longhands need the direction and the writing mode.
         let mut ctx = self.ctx;
-        ctx.em = parent.font_size;
+        (ctx.em, ctx.lh) = (parent.font_size, line_height(parent));
         if is_root {
             ctx.rem = self.initial.font_size;
+            ctx.rlh = ctx.rem * NORMAL_LINE_HEIGHT;
         }
         for l in &longhands {
             match (&l.prop, &*l.value) {
@@ -1398,8 +1394,16 @@ impl<'a> Cx<'a> {
         if is_root {
             ctx.rem = style.font_size;
         }
+        // The line height is before the lengths in `lh`.
+        for l in longhands.iter().filter(|l| l.prop == Prop::LineHeight) {
+            self.apply(style, l.prop, &l.value, parent, &ctx);
+        }
+        ctx.lh = line_height(style);
+        if is_root {
+            ctx.rlh = ctx.lh;
+        }
         for l in &longhands {
-            if !matches!(l.prop, Prop::FontSize | Prop::FontWeight) {
+            if !matches!(l.prop, Prop::FontSize | Prop::FontWeight | Prop::LineHeight) {
                 self.apply(style, l.prop, &l.value, parent, &ctx);
             }
         }
@@ -1558,6 +1562,11 @@ pub(crate) fn canvas_length(text: &str, ctx: &Ctx) -> Option<f32> {
     let len = super::values::parse_len(&mut parser, false, false).ok()?;
     parser.expect_exhausted().ok()?;
     Some(len.to_px(ctx, 0.0)).filter(|v| v.is_finite())
+}
+
+/// The line height for the unit `lh`.
+fn line_height(style: &ComputedStyle) -> f32 {
+    style.line_height_px(style.font_size * NORMAL_LINE_HEIGHT)
 }
 
 fn bolder(parent: u16) -> u16 {

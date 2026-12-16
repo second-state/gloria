@@ -116,6 +116,14 @@ fn write_tokens(input: &mut Parser, rules: Rules, out: &mut String) {
             }
             input.reset(&before);
         }
+        if let Some(text) = super::math::text(input) {
+            if space {
+                out.push(' ');
+            }
+            space = false;
+            out.push_str(&text);
+            continue;
+        }
         let Ok(token) = input.next_including_whitespace_and_comments().cloned() else { return };
         if matches!(token, Token::WhiteSpace(_) | Token::Comment(_)) {
             space |= !out.is_empty() && !out.ends_with([' ', '(', '[']);
@@ -263,7 +271,7 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
         Syn::Shadows | Syn::TextShadows => items(&text)
             .into_iter()
             .map(|shadow| {
-                let is_length = |p: &str| p.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')) || ["calc(", "min(", "max(", "clamp("].iter().any(|f| p.starts_with(f));
+                let is_length = |p: &str| p.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')) || p.split_once('(').is_some_and(|(name, _)| super::math::is_math(name));
                 let (lengths, rest): (Vec<&str>, Vec<&str>) = components(shadow).into_iter().partition(|p| is_length(p));
                 let (inset, color): (Vec<&str>, Vec<&str>) = rest.into_iter().partition(|p| *p == "inset");
                 [color, lengths, inset].concat().join(" ")
@@ -325,6 +333,8 @@ fn len_text(l: &Len) -> String {
         Len::Px(v) => unit(*v, "px"),
         Len::Em(v) => unit(*v, "em"),
         Len::Rem(v) => unit(*v, "rem"),
+        Len::Lh(v) => unit(*v, "lh"),
+        Len::Rlh(v) => unit(*v, "rlh"),
         Len::Vw(v) => unit(*v, "vw"),
         Len::Vh(v) => unit(*v, "vh"),
         Len::Vmin(v) => unit(*v, "vmin"),
@@ -871,6 +881,9 @@ pub fn lp(v: LP) -> String {
         p if p < 0.0 => format!("{} - {}", percent(v.percent), px(-p)),
         p => format!("{} + {}", percent(v.percent), px(p)),
     };
+    if let Some((step, by)) = v.step() {
+        return format!("{}{linear}, {})", step.text(), px(by));
+    }
     // The limits are those of `min()`, `max()`, and `clamp()`.
     match (v.lo.is_finite(), v.hi.is_finite()) {
         (false, false) if v.px == 0.0 => linear,

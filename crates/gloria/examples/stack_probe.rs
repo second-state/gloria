@@ -76,6 +76,9 @@ fn cases() -> Vec<(&'static str, String)> {
         ("css-deep-not", format!("html:<style>{}a{}{{color:red}}</style>x", rep(":not(", 5000), rep(")", 5000))),
         ("css-deep-calc-size", format!("html:<div style='width:calc-size(auto, {}size{})'>x", rep("(1px + ", 5000), rep(")", 5000))),
         ("css-deep-calc", format!("html:<div style='width:{}1px{}'>x", rep("calc(", 5000), rep(")", 5000))),
+        ("css-deep-math", format!("html:<div style='width:{}1px{}'>x", rep("round(abs(hypot(", 2000), rep(")), 1px)", 2000))),
+        ("css-math-at-limit", js(format!("document.body.style.cssText='width:{o}1px{c}';[document.body.style.width.length,getComputedStyle(document.body).width]", o = rep("max(1px, 1em * (1px / ", 15), c = rep("))", 15)))),
+        ("css-long-calc", js(format!("document.body.style.cssText='width:calc(1em{})';[document.body.style.width,getComputedStyle(document.body).width]", rep(" + 1em", 50000)))),
         ("css-deep-blocks", format!("html:<style>{}a{{color:red}}{}</style>x", rep("@media all{", 5000), rep("}", 5000))),
         // ---- More cases of the parser and the compiler ----
         ("parse-unary", js(format!("{}1", rep("!", 1900)))),

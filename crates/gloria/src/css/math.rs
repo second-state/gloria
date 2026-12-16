@@ -1,0 +1,1011 @@
+//! The math functions of CSS Values 4, section 10: `calc()`, `min()`, `max()`, `clamp()`, the stepped functions, the
+//! trigonometric functions, the exponential functions, and the functions for the sign.
+//!
+//! The parser makes a tree and checks its type. `Calc` has only types that a property can use: a number, a length
+//! (with a percentage part if the property accepts one), an angle, a time, or a percentage.
+//! The parser calculates nothing: the specified value needs the units. `Calc::text` simplifies the tree.
+//!
+//! A computed length is `LP`. It can hold a linear function of the percentage base, one lower and one upper limit, or
+//! one step. A math function that gives another function of the base has no value here: the parser refuses it.
+
+use super::values::{Ctx, Len, LP, PR};
+use cssparser::{Parser, Token};
+
+/// The step of `round()`, `mod()`, and `rem()`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Nearest = 1,
+    Up,
+    Down,
+    ToZero,
+    Mod,
+    Rem,
+}
+
+impl Step {
+    pub fn from_code(code: u32) -> Option<Step> {
+        [Step::Nearest, Step::Up, Step::Down, Step::ToZero, Step::Mod, Step::Rem].into_iter().find(|s| *s as u32 == code)
+    }
+
+    /// The start of the text of the function, up to its first calculation.
+    pub fn text(self) -> &'static str {
+        match self {
+            Step::Nearest => "round(",
+            Step::Up => "round(up, ",
+            Step::Down => "round(down, ",
+            Step::ToZero => "round(to-zero, ",
+            Step::Mod => "mod(",
+            Step::Rem => "rem(",
+        }
+    }
+
+    /// CSS Values 4, sections 10.3 and 10.3.1.
+    pub fn apply(self, a: f64, b: f64) -> f64 {
+        if self == Step::Rem {
+            return a % b;
+        }
+        if b == 0.0 || a.is_nan() || b.is_nan() {
+            return f64::NAN;
+        }
+        if self == Step::Mod {
+            return match (a.is_finite(), b.is_finite()) {
+                (false, _) => f64::NAN,
+                (true, false) if a == 0.0 || (a < 0.0) == (b < 0.0) => a,
+                (true, false) => f64::NAN,
+                _ => a - b * (a / b).floor(),
+            };
+        }
+        if b.is_infinite() {
+            return match self {
+                _ if a.is_infinite() => f64::NAN,
+                Step::Up if a > 0.0 => f64::INFINITY,
+                Step::Down if a < 0.0 => f64::NEG_INFINITY,
+                _ => 0.0,
+            };
+        }
+        if a.is_infinite() {
+            return a;
+        }
+        let b = b.abs();
+        let n = a / b;
+        b * match self {
+            Step::Up => n.ceil(),
+            Step::Down => n.floor(),
+            Step::ToZero => n.trunc(),
+            // A number in the middle goes up.
+            _ => (n + 0.5).floor(),
+        }
+    }
+}
+
+/// A math function. `calc()` has no node: it is a pair of parentheses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fun {
+    Min,
+    Max,
+    Clamp,
+    Step(Step),
+    Sin,
+    Cos,
+    Tan,
+    Asin,
+    Acos,
+    Atan,
+    Atan2,
+    Pow,
+    Sqrt,
+    Hypot,
+    Log,
+    Exp,
+    Abs,
+    Sign,
+}
+
+/// The math functions without `calc()`, and the number of their arguments. The first argument of `round()` can be a
+/// keyword: `rounding` reads it.
+const FUNCTIONS: [(&str, Fun, usize, usize); 20] = [
+    ("min", Fun::Min, 1, usize::MAX),
+    ("max", Fun::Max, 1, usize::MAX),
+    ("clamp", Fun::Clamp, 3, 3),
+    ("round", Fun::Step(Step::Nearest), 1, 2),
+    ("mod", Fun::Step(Step::Mod), 2, 2),
+    ("rem", Fun::Step(Step::Rem), 2, 2),
+    ("sin", Fun::Sin, 1, 1),
+    ("cos", Fun::Cos, 1, 1),
+    ("tan", Fun::Tan, 1, 1),
+    ("asin", Fun::Asin, 1, 1),
+    ("acos", Fun::Acos, 1, 1),
+    ("atan", Fun::Atan, 1, 1),
+    ("atan2", Fun::Atan2, 2, 2),
+    ("pow", Fun::Pow, 2, 2),
+    ("sqrt", Fun::Sqrt, 1, 1),
+    ("hypot", Fun::Hypot, 1, usize::MAX),
+    ("log", Fun::Log, 1, 2),
+    ("exp", Fun::Exp, 1, 1),
+    ("abs", Fun::Abs, 1, 1),
+    ("sign", Fun::Sign, 1, 1),
+];
+
+fn is_calc(name: &str) -> bool {
+    ["calc", "-webkit-calc", "-moz-calc"].iter().any(|n| name.eq_ignore_ascii_case(n))
+}
+
+/// The function with a name, and the limits of the number of its arguments.
+pub fn function(name: &str) -> Option<(Fun, usize, usize)> {
+    FUNCTIONS.iter().find(|f| name.eq_ignore_ascii_case(f.0)).map(|f| (f.1, f.2, f.3))
+}
+
+/// True for the name of a math function.
+pub fn is_math(name: &str) -> bool {
+    is_calc(name) || function(name).is_some()
+}
+
+/// The keyword of the first argument of `round()`, with the comma after it.
+pub fn rounding(input: &mut Parser) -> Option<Step> {
+    input
+        .try_parse(|i| {
+            let step = match_step(i.expect_ident().map_err(|_| ())?).ok_or(())?;
+            i.expect_comma().map_err(|_| ())?;
+            Ok::<_, ()>(step)
+        })
+        .ok()
+}
+
+fn match_step(word: &str) -> Option<Step> {
+    [("nearest", Step::Nearest), ("up", Step::Up), ("down", Step::Down), ("to-zero", Step::ToZero)].iter().find(|s| word.eq_ignore_ascii_case(s.0)).map(|s| s.1)
+}
+
+/// The value of a numeric constant (CSS Values 4, section 10.7).
+pub fn constant(name: &str) -> Option<f64> {
+    use std::f64::consts::{E, PI};
+    [("e", E), ("pi", PI), ("infinity", f64::INFINITY), ("-infinity", f64::NEG_INFINITY), ("nan", f64::NAN)].iter().find(|c| name.eq_ignore_ascii_case(c.0)).map(|c| c.1)
+}
+
+/// The number with the decimal text that the style sheet has: the tokenizer gives `0.1` as an `f32`, and that is not
+/// the nearest `f64`. `round(up, 0.6, 0.2)` needs the difference.
+pub fn exact(v: f32) -> f64 {
+    if v.fract() == 0.0 {
+        return f64::from(v);
+    }
+    v.to_string().parse().unwrap_or_else(|_| f64::from(v))
+}
+
+/// A trigonometric function of an angle in degrees. The multiples of 90 degrees have exact results.
+fn turn(fun: Fun, degrees: f64) -> f64 {
+    let quarter = (degrees % 90.0 == 0.0).then(|| (degrees / 90.0).rem_euclid(4.0) as usize);
+    match (fun, quarter) {
+        (Fun::Sin, Some(q)) => [0.0, 1.0, 0.0, -1.0][q],
+        (Fun::Cos, Some(q)) => [1.0, 0.0, -1.0, 0.0][q],
+        (Fun::Tan, Some(q)) => [0.0, f64::INFINITY, 0.0, f64::NEG_INFINITY][q],
+        (Fun::Sin, _) => degrees.to_radians().sin(),
+        (Fun::Cos, _) => degrees.to_radians().cos(),
+        _ => degrees.to_radians().tan(),
+    }
+}
+
+/// The result of a function. Each angle is in degrees.
+pub fn calculate(fun: Fun, args: &[f64]) -> f64 {
+    let nan = || args.iter().any(|a| a.is_nan());
+    let (a, b) = (args.first().copied().unwrap_or(0.0), args.get(1).copied());
+    match fun {
+        Fun::Min | Fun::Max | Fun::Clamp if nan() => f64::NAN,
+        Fun::Min => args.iter().copied().fold(f64::INFINITY, f64::min),
+        Fun::Max => args.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        Fun::Clamp => b.unwrap_or(0.0).min(args.get(2).copied().unwrap_or(0.0)).max(a),
+        Fun::Step(step) => step.apply(a, b.unwrap_or(1.0)),
+        Fun::Sin | Fun::Cos | Fun::Tan => turn(fun, a),
+        Fun::Asin => a.asin().to_degrees(),
+        Fun::Acos => a.acos().to_degrees(),
+        Fun::Atan => a.atan().to_degrees(),
+        Fun::Atan2 => a.atan2(b.unwrap_or(0.0)).to_degrees(),
+        Fun::Pow => a.powf(b.unwrap_or(1.0)),
+        Fun::Sqrt => a.sqrt(),
+        Fun::Hypot if args.iter().any(|a| a.is_infinite()) => f64::INFINITY,
+        Fun::Hypot => args.iter().fold(0.0, |sum: f64, a| sum.hypot(*a)),
+        Fun::Log => match b {
+            Some(2.0) => a.log2(),
+            Some(10.0) => a.log10(),
+            Some(b) => a.ln() / b.ln(),
+            None => a.ln(),
+        },
+        Fun::Exp => a.exp(),
+        Fun::Abs => a.abs(),
+        Fun::Sign if a == 0.0 || a.is_nan() => a,
+        Fun::Sign => a.signum(),
+    }
+}
+
+/// What one unit is a multiple of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Base {
+    Number,
+    /// A percentage of a length that the layout knows.
+    Percent,
+    /// A percentage that is the value itself (`opacity: 50%`). The value is a fraction.
+    Fraction,
+    Px,
+    Em,
+    Rem,
+    Lh,
+    Rlh,
+    Vw,
+    Vh,
+    Vmin,
+    Vmax,
+    Deg,
+    Second,
+}
+
+#[derive(Debug)]
+pub struct Unit {
+    name: &'static str,
+    base: Base,
+    /// The number of base units.
+    factor: f64,
+}
+
+impl PartialEq for Unit {
+    fn eq(&self, other: &Unit) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Unit {
+    /// True if the value of a unit does not depend on the element.
+    fn absolute(&self) -> bool {
+        matches!(self.base, Base::Number | Base::Px | Base::Deg | Base::Second)
+    }
+}
+
+const fn unit(name: &'static str, base: Base, factor: f64) -> Unit {
+    Unit { name, base, factor }
+}
+
+static NUMBER: Unit = unit("", Base::Number, 1.0);
+static PERCENT: Unit = unit("%", Base::Percent, 1.0);
+static FRACTION: Unit = unit("%", Base::Fraction, 1.0);
+static PX: Unit = unit("px", Base::Px, 1.0);
+static DEG: Unit = unit("deg", Base::Deg, 1.0);
+static SECOND: Unit = unit("s", Base::Second, 1.0);
+
+/// The units of the dimensions. The engine does not read the metrics of a font in the cascade: `ex` and `ch` are 0.5em,
+/// `cap` is 0.7em, and `ic` is 1em.
+static UNITS: [Unit; 42] = [
+    unit("px", Base::Px, 1.0),
+    unit("em", Base::Em, 1.0),
+    unit("rem", Base::Rem, 1.0),
+    unit("ex", Base::Em, 0.5),
+    unit("ch", Base::Em, 0.5),
+    unit("cap", Base::Em, 0.7),
+    unit("ic", Base::Em, 1.0),
+    unit("rex", Base::Rem, 0.5),
+    unit("rch", Base::Rem, 0.5),
+    unit("rcap", Base::Rem, 0.7),
+    unit("ric", Base::Rem, 1.0),
+    unit("lh", Base::Lh, 1.0),
+    unit("rlh", Base::Rlh, 1.0),
+    unit("vw", Base::Vw, 1.0),
+    unit("svw", Base::Vw, 1.0),
+    unit("lvw", Base::Vw, 1.0),
+    unit("dvw", Base::Vw, 1.0),
+    unit("vi", Base::Vw, 1.0),
+    unit("svi", Base::Vw, 1.0),
+    unit("lvi", Base::Vw, 1.0),
+    unit("dvi", Base::Vw, 1.0),
+    unit("vh", Base::Vh, 1.0),
+    unit("svh", Base::Vh, 1.0),
+    unit("lvh", Base::Vh, 1.0),
+    unit("dvh", Base::Vh, 1.0),
+    unit("vb", Base::Vh, 1.0),
+    unit("svb", Base::Vh, 1.0),
+    unit("lvb", Base::Vh, 1.0),
+    unit("dvb", Base::Vh, 1.0),
+    unit("vmin", Base::Vmin, 1.0),
+    unit("vmax", Base::Vmax, 1.0),
+    unit("pt", Base::Px, 96.0 / 72.0),
+    unit("pc", Base::Px, 16.0),
+    unit("in", Base::Px, 96.0),
+    unit("cm", Base::Px, 96.0 / 2.54),
+    unit("mm", Base::Px, 96.0 / 25.4),
+    unit("q", Base::Px, 96.0 / 101.6),
+    unit("deg", Base::Deg, 1.0),
+    unit("grad", Base::Deg, 0.9),
+    unit("rad", Base::Deg, 180.0 / std::f64::consts::PI),
+    unit("turn", Base::Deg, 360.0),
+    unit("s", Base::Second, 1.0),
+];
+static MILLISECOND: Unit = unit("ms", Base::Second, 0.001);
+
+fn find_unit(name: &str) -> Option<&'static Unit> {
+    UNITS.iter().find(|u| name.eq_ignore_ascii_case(u.name)).or_else(|| name.eq_ignore_ascii_case("ms").then_some(&MILLISECOND))
+}
+
+/// Changes a number with a unit to a length. Returns `None` for a unit that is not the unit of a length.
+pub fn dimension(value: f32, name: &str) -> Option<Len> {
+    let unit = find_unit(name)?;
+    let v = if unit.factor == 1.0 { value } else { (f64::from(value) * unit.factor) as f32 };
+    Some(match unit.base {
+        Base::Px => Len::Px(v),
+        Base::Em => Len::Em(v),
+        Base::Rem => Len::Rem(v),
+        Base::Lh => Len::Lh(v),
+        Base::Rlh => Len::Rlh(v),
+        Base::Vw => Len::Vw(v),
+        Base::Vh => Len::Vh(v),
+        Base::Vmin => Len::Vmin(v),
+        Base::Vmax => Len::Vmax(v),
+        _ => return None,
+    })
+}
+
+/// A part of a calculation.
+#[derive(Clone, Debug)]
+enum Node {
+    /// A number with a unit. An absolute unit is `px`, `deg`, or `s`.
+    Leaf(f64, &'static Unit),
+    /// The keyword `size` in the calculation of `calc-size()`.
+    Size,
+    Sum(Vec<Node>),
+    Product(Vec<Node>),
+    Negate(Box<Node>),
+    Invert(Box<Node>),
+    Call(Fun, Vec<Node>),
+}
+
+/// Two parts with NaN at the same place are equal: a declaration is equal to itself.
+impl PartialEq for Node {
+    fn eq(&self, other: &Node) -> bool {
+        match (self, other) {
+            (Node::Leaf(a, u), Node::Leaf(b, v)) => u == v && a.to_bits() == b.to_bits(),
+            (Node::Size, Node::Size) => true,
+            (Node::Sum(a), Node::Sum(b)) | (Node::Product(a), Node::Product(b)) => a == b,
+            (Node::Negate(a), Node::Negate(b)) | (Node::Invert(a), Node::Invert(b)) => a == b,
+            (Node::Call(f, a), Node::Call(g, b)) => f == g && a == b,
+            _ => false,
+        }
+    }
+}
+
+/// The type of a calculation: the exponents of the length, the angle, the time, and the percentage.
+/// A percentage of a length has the type of a length.
+type Type = [i8; 4];
+
+/// The type of a result that a property can use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Number,
+    Length,
+    Angle,
+    Time,
+    Percent,
+}
+
+impl Kind {
+    fn of(ty: Type) -> Option<Kind> {
+        Some(match ty {
+            [0, 0, 0, 0] => Kind::Number,
+            [1, 0, 0, 0] => Kind::Length,
+            [0, 1, 0, 0] => Kind::Angle,
+            [0, 0, 1, 0] => Kind::Time,
+            [0, 0, 0, 1] => Kind::Percent,
+            _ => return None,
+        })
+    }
+}
+
+/// What a percentage is in a calculation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Percent {
+    /// The property accepts no percentage.
+    No,
+    /// A part of a length.
+    OfLength,
+    /// A value of its own type.
+    Own,
+}
+
+struct Reader {
+    percent: Percent,
+    /// The keyword `size` is a value.
+    size: bool,
+}
+
+impl Reader {
+    /// Parses the arguments of a math function. The parser is in the block of the function.
+    fn call(&self, name: &str, input: &mut Parser) -> PR<(Node, Type)> {
+        if is_calc(name) {
+            return self.sum(input);
+        }
+        let (mut fun, least, most) = function(name).ok_or(())?;
+        if fun == Fun::Step(Step::Nearest) {
+            fun = rounding(input).map_or(fun, Fun::Step);
+        }
+        let (mut args, mut types): (Vec<Node>, Vec<Type>) = (Vec::new(), Vec::new());
+        // `none` as a limit of `clamp()`: the function is a `min()` or a `max()`.
+        let (mut no_low, mut no_high) = (false, false);
+        loop {
+            let at = args.len() + usize::from(no_low);
+            if fun == Fun::Clamp && at != 1 && input.try_parse(|i| i.expect_ident_matching("none")).is_ok() {
+                (no_low, no_high) = (no_low || at == 0, no_high || at == 2);
+            } else {
+                let (node, ty) = self.sum(input)?;
+                args.push(node);
+                types.push(ty);
+            }
+            if input.try_parse(|i| i.expect_comma()).is_err() {
+                break;
+            }
+        }
+        let count = args.len() + usize::from(no_low) + usize::from(no_high);
+        if count < least || count > most {
+            return Err(());
+        }
+        let ty = types[0];
+        let (number, angle) = ([0; 4], [0, 1, 0, 0]);
+        let same = types.iter().all(|t| *t == ty) && Kind::of(ty).is_some();
+        let numbers = types.iter().all(|t| *t == number);
+        let ty = match fun {
+            Fun::Min | Fun::Max | Fun::Clamp | Fun::Hypot | Fun::Abs if same => ty,
+            // Without a step, the step is the number 1.
+            Fun::Step(_) if same && (types.len() == 2 || numbers) => ty,
+            Fun::Sin | Fun::Cos | Fun::Tan if numbers => {
+                args = vec![Node::Product(vec![args.remove(0), Node::Leaf(180.0 / std::f64::consts::PI, &DEG)])];
+                number
+            }
+            Fun::Sin | Fun::Cos | Fun::Tan if ty == angle => number,
+            Fun::Asin | Fun::Acos | Fun::Atan if numbers => angle,
+            Fun::Atan2 if same => angle,
+            Fun::Pow | Fun::Sqrt | Fun::Log | Fun::Exp if numbers => number,
+            Fun::Sign if same => number,
+            _ => return Err(()),
+        };
+        Ok(match (no_low, no_high) {
+            (false, false) => (Node::Call(fun, args), ty),
+            (true, false) => (Node::Call(Fun::Min, args), ty),
+            (false, true) => (Node::Call(Fun::Max, args), ty),
+            (true, true) => (args.remove(0), ty),
+        })
+    }
+
+    fn sum(&self, input: &mut Parser) -> PR<(Node, Type)> {
+        let (first, ty) = self.product(input)?;
+        let mut items = vec![first];
+        loop {
+            let state = input.state();
+            // The operators `+` and `-` need white space on the two sides.
+            let op = match (input.next_including_whitespace().cloned(), input.next().cloned()) {
+                (Ok(Token::WhiteSpace(_)), Ok(Token::Delim(c @ ('+' | '-')))) => c,
+                _ => {
+                    input.reset(&state);
+                    return Ok((if items.len() == 1 { items.remove(0) } else { Node::Sum(items) }, ty));
+                }
+            };
+            if !matches!(input.next_including_whitespace(), Ok(Token::WhiteSpace(_))) {
+                return Err(());
+            }
+            let (node, other) = self.product(input)?;
+            if other != ty {
+                return Err(());
+            }
+            items.push(if op == '+' { node } else { Node::Negate(Box::new(node)) });
+        }
+    }
+
+    fn product(&self, input: &mut Parser) -> PR<(Node, Type)> {
+        let (first, mut ty) = self.value(input)?;
+        let mut items = vec![first];
+        loop {
+            let state = input.state();
+            let divide = match input.next() {
+                Ok(Token::Delim('*')) => false,
+                Ok(Token::Delim('/')) => true,
+                _ => {
+                    input.reset(&state);
+                    return Ok((if items.len() == 1 { items.remove(0) } else { Node::Product(items) }, ty));
+                }
+            };
+            let (node, other) = self.value(input)?;
+            for (a, b) in ty.iter_mut().zip(other) {
+                *a = a.checked_add(if divide { b.checked_neg().ok_or(())? } else { b }).ok_or(())?;
+            }
+            items.push(if divide { Node::Invert(Box::new(node)) } else { node });
+        }
+    }
+
+    fn value(&self, input: &mut Parser) -> PR<(Node, Type)> {
+        if crate::guard::stack_low() {
+            return Err(());
+        }
+        let nested = |input: &mut Parser, name: &str| input.parse_nested_block(|i| self.call(name, i).map_err(|_| i.new_custom_error::<(), ()>(()))).map_err(|_| ());
+        match input.next().map_err(|_| ())?.clone() {
+            Token::Number { value, .. } => Ok((Node::Leaf(exact(value), &NUMBER), [0; 4])),
+            Token::Percentage { unit_value, .. } => match self.percent {
+                Percent::No => Err(()),
+                Percent::OfLength => Ok((Node::Leaf(exact(unit_value), &PERCENT), [1, 0, 0, 0])),
+                Percent::Own => Ok((Node::Leaf(exact(unit_value), &FRACTION), [0, 0, 0, 1])),
+            },
+            Token::Dimension { value, ref unit, .. } => {
+                let unit = find_unit(unit).ok_or(())?;
+                let value = exact(value);
+                Ok(match unit.base {
+                    Base::Px => (Node::Leaf(value * unit.factor, &PX), [1, 0, 0, 0]),
+                    Base::Deg => (Node::Leaf(value * unit.factor, &DEG), [0, 1, 0, 0]),
+                    Base::Second => (Node::Leaf(value * unit.factor, &SECOND), [0, 0, 1, 0]),
+                    _ => (Node::Leaf(value, unit), [1, 0, 0, 0]),
+                })
+            }
+            Token::Ident(ref name) if self.size && name.eq_ignore_ascii_case("size") => Ok((Node::Size, [1, 0, 0, 0])),
+            Token::Ident(ref name) => Ok((Node::Leaf(constant(name).ok_or(())?, &NUMBER), [0; 4])),
+            Token::ParenthesisBlock => nested(input, "calc"),
+            Token::Function(ref name) => nested(input, name),
+            _ => Err(()),
+        }
+    }
+}
+
+/// The limits of a value with a percentage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Limit {
+    None,
+    Range(f64, f64),
+    Step(Step, f64),
+}
+
+/// The value of a part: `v + percent * base`, then the limit.
+#[derive(Clone, Copy, Debug)]
+struct Val {
+    v: f64,
+    percent: f64,
+    /// True if the value depends on a percentage, also if `percent` is zero.
+    based: bool,
+    limit: Limit,
+}
+
+impl Val {
+    fn plain(v: f64) -> Val {
+        Val { v, percent: 0.0, based: false, limit: Limit::None }
+    }
+
+    /// The limits of a `min()` or a `max()`.
+    fn range(&self) -> (f64, f64) {
+        match self.limit {
+            Limit::Range(lo, hi) => (lo, hi),
+            _ => (f64::NEG_INFINITY, f64::INFINITY),
+        }
+    }
+
+    fn scale(self, n: f64) -> Option<Val> {
+        let limit = match self.limit {
+            Limit::None => Limit::None,
+            Limit::Range(lo, hi) if n >= 0.0 => Limit::Range(lo * n, hi * n),
+            Limit::Range(lo, hi) => Limit::Range(hi * n, lo * n),
+            Limit::Step(step, by) if n > 0.0 => Limit::Step(step, by * n),
+            Limit::Step(step, by) => Limit::Step(
+                match step {
+                    Step::Up => Step::Down,
+                    Step::Down => Step::Up,
+                    Step::ToZero | Step::Mod | Step::Rem => step,
+                    // A number in the middle goes up, so the negative function is not a `round()`.
+                    Step::Nearest => return None,
+                },
+                by * n,
+            ),
+        };
+        if self.based && n == 0.0 {
+            return Some(Val { v: 0.0, percent: 0.0, based: true, limit: Limit::None });
+        }
+        Some(Val { v: self.v * n, percent: self.percent * n, based: self.based, limit })
+    }
+
+    fn add(self, other: Val) -> Option<Val> {
+        let limit = match (self.limit, other.limit) {
+            (Limit::None, Limit::None) => Limit::None,
+            (Limit::Range(lo, hi), _) if !other.based => Limit::Range(lo + other.v, hi + other.v),
+            (_, Limit::Range(lo, hi)) if !self.based => Limit::Range(lo + self.v, hi + self.v),
+            (Limit::Step(..), _) if !other.based && other.v == 0.0 => self.limit,
+            (_, Limit::Step(..)) if !self.based && self.v == 0.0 => other.limit,
+            (Limit::Step(..), _) | (_, Limit::Step(..)) => return None,
+            // The limits of two values with a percentage are not kept.
+            _ => Limit::None,
+        };
+        Some(Val { v: self.v + other.v, percent: self.percent + other.percent, based: self.based || other.based, limit })
+    }
+}
+
+/// The least or the largest of some values. One value can have a percentage: the lengths become its limits, and the
+/// layout compares them when it knows the base. With two percentages or more, the function compares the percentages if
+/// the values have no other part. If not, it compares only the pixel parts.
+fn pick(values: &[Val], least: bool) -> Option<Val> {
+    let better = |a: f64, b: f64| if least { a < b } else { a > b };
+    if values.len() > 1 && values.iter().any(|v| matches!(v.limit, Limit::Step(..))) {
+        return None;
+    }
+    if values.iter().filter(|v| v.based).count() == 1 {
+        let based = *values.iter().find(|v| v.based)?;
+        let mut limit: Option<f64> = None;
+        for v in values.iter().filter(|v| !v.based) {
+            limit = Some(limit.map_or(v.v, |m| if better(v.v, m) { v.v } else { m }));
+        }
+        let (lo, hi) = based.range();
+        return Some(match limit {
+            Some(m) if least => Val { limit: Limit::Range(lo.min(m), hi.min(m)), ..based },
+            Some(m) => Val { limit: Limit::Range(lo.max(m), hi.max(m)), ..based },
+            None => based,
+        });
+    }
+    let percents = values.iter().all(|v| v.based && v.v == 0.0);
+    let key = |v: &Val| if percents { v.percent } else { v.v };
+    let mut best = *values.first()?;
+    for v in values {
+        if better(key(v), key(&best)) || key(v).is_nan() {
+            best = *v;
+        }
+    }
+    Some(best)
+}
+
+impl Node {
+    /// The value, or `None` if a computed length cannot hold it. `size` is the value of the keyword `size`.
+    fn value(&self, ctx: &Ctx, size: f64) -> Option<Val> {
+        Some(match self {
+            Node::Leaf(v, unit) => match unit.base {
+                Base::Percent => Val { v: 0.0, percent: *v, based: true, limit: Limit::None },
+                base => {
+                    let one = match base {
+                        Base::Em => ctx.em,
+                        Base::Rem => ctx.rem,
+                        Base::Lh => ctx.lh,
+                        Base::Rlh => ctx.rlh,
+                        Base::Vw => ctx.vw / 100.0,
+                        Base::Vh => ctx.vh / 100.0,
+                        Base::Vmin => ctx.vw.min(ctx.vh) / 100.0,
+                        Base::Vmax => ctx.vw.max(ctx.vh) / 100.0,
+                        _ => return Some(Val::plain(*v)),
+                    };
+                    Val::plain(v * unit.factor * f64::from(one))
+                }
+            },
+            Node::Size => Val::plain(size),
+            Node::Sum(items) => {
+                let mut sum = items.first()?.value(ctx, size)?;
+                for i in &items[1..] {
+                    sum = sum.add(i.value(ctx, size)?)?;
+                }
+                sum
+            }
+            Node::Product(items) => {
+                let mut product = items.first()?.value(ctx, size)?;
+                for i in &items[1..] {
+                    let other = i.value(ctx, size)?;
+                    product = match (product.based, other.based) {
+                        (_, false) => product.scale(other.v)?,
+                        (false, true) => other.scale(product.v)?,
+                        _ => return None,
+                    };
+                }
+                product
+            }
+            Node::Negate(a) => a.value(ctx, size)?.scale(-1.0)?,
+            Node::Invert(a) => match a.value(ctx, size)? {
+                v if v.based => return None,
+                v => Val::plain(1.0 / v.v),
+            },
+            Node::Call(fun, args) => {
+                let values = args.iter().map(|a| a.value(ctx, size)).collect::<Option<Vec<Val>>>()?;
+                if !values.iter().any(|v| v.based) {
+                    return Some(Val::plain(calculate(*fun, &values.iter().map(|v| v.v).collect::<Vec<_>>())));
+                }
+                match (fun, values.as_slice()) {
+                    (Fun::Min | Fun::Max, _) => return pick(&values, *fun == Fun::Min),
+                    (Fun::Clamp, [lo, v, hi]) => return pick(&[*lo, pick(&[*v, *hi], true)?], false),
+                    (Fun::Step(step), [a, b]) if !b.based && a.limit == Limit::None => return Some(Val { limit: Limit::Step(*step, b.v), ..*a }),
+                    _ => {}
+                }
+                // The base is not negative, so a function of percentages only is a percentage or a number.
+                if values.iter().any(|v| !v.based || v.v != 0.0 || v.limit != Limit::None) {
+                    return None;
+                }
+                let v = calculate(*fun, &values.iter().map(|v| v.percent).collect::<Vec<_>>());
+                match fun {
+                    Fun::Step(_) | Fun::Hypot | Fun::Abs => Val { v: 0.0, percent: v, based: true, limit: Limit::None },
+                    _ => Val::plain(v),
+                }
+            }
+        })
+    }
+
+    /// True if the tree has the keyword `size`. `None`: the tree is not of the form `size * a + b`.
+    fn size_use(&self) -> Option<bool> {
+        let count = |items: &[Node]| items.iter().map(Node::size_use).try_fold(0, |n, s| Some(n + usize::from(s?)));
+        Some(match self {
+            Node::Size => true,
+            Node::Leaf(..) => false,
+            Node::Sum(items) => count(items)? > 0,
+            Node::Product(items) => match count(items)? {
+                0 => false,
+                1 => true,
+                _ => return None,
+            },
+            Node::Negate(a) => a.size_use()?,
+            Node::Invert(a) => return a.size_use().filter(|s| !s),
+            Node::Call(_, args) => return count(args).filter(|n| *n == 0).map(|_| false),
+        })
+    }
+
+    fn has_percent(&self) -> bool {
+        match self {
+            Node::Leaf(_, unit) => unit.base == Base::Percent,
+            Node::Size => false,
+            Node::Sum(items) | Node::Product(items) | Node::Call(_, items) => items.iter().any(Node::has_percent),
+            Node::Negate(a) | Node::Invert(a) => a.has_percent(),
+        }
+    }
+
+    /// The simplification of a calculation (CSS Values 4, section 10.12).
+    fn simplify(&self) -> Node {
+        match self {
+            Node::Leaf(..) | Node::Size => self.clone(),
+            Node::Negate(a) => match a.simplify() {
+                Node::Leaf(v, unit) => Node::Leaf(-v, unit),
+                Node::Negate(a) => *a,
+                a => Node::Negate(Box::new(a)),
+            },
+            Node::Invert(a) => match a.simplify() {
+                Node::Leaf(v, unit) if unit.base == Base::Number => Node::Leaf(1.0 / v, unit),
+                Node::Invert(a) => *a,
+                a => Node::Invert(Box::new(a)),
+            },
+            Node::Call(fun, args) => {
+                let args: Vec<Node> = args.iter().map(Node::simplify).collect();
+                let Some(Node::Leaf(_, unit)) = args.first() else { return Node::Call(*fun, args) };
+                let values: Option<Vec<f64>> = args.iter().map(|a| matches!(a, Node::Leaf(_, u) if u == unit && u.absolute()).then(|| a.number())).collect();
+                let Some(values) = values else { return Node::Call(*fun, args) };
+                let unit = match fun {
+                    Fun::Asin | Fun::Acos | Fun::Atan | Fun::Atan2 => &DEG,
+                    Fun::Sin | Fun::Cos | Fun::Tan | Fun::Sign => &NUMBER,
+                    _ => *unit,
+                };
+                Node::Leaf(calculate(*fun, &values), unit)
+            }
+            Node::Product(items) => simplify_product(items),
+            Node::Sum(items) => {
+                let mut out: Vec<Node> = Vec::new();
+                let mut add = |node: Node| match node {
+                    Node::Leaf(v, unit) => match out.iter_mut().find_map(|n| match n {
+                        Node::Leaf(w, u) if *u == unit => Some(w),
+                        _ => None,
+                    }) {
+                        Some(w) => *w += v,
+                        None => out.push(Node::Leaf(v, unit)),
+                    },
+                    node => out.push(node),
+                };
+                for i in items {
+                    match i.simplify() {
+                        Node::Sum(inner) => inner.into_iter().for_each(&mut add),
+                        node => add(node),
+                    }
+                }
+                if out.len() == 1 {
+                    return out.remove(0);
+                }
+                // The numbers, the percentages, the dimensions in the order of their units, and the other parts.
+                out.sort_by_key(|n| match n {
+                    Node::Leaf(_, unit) => (usize::from(!unit.name.is_empty()) + usize::from(unit.name.len() > 1 || unit.base == Base::Second), unit.name),
+                    _ => (3, ""),
+                });
+                Node::Sum(out)
+            }
+        }
+    }
+
+    fn number(&self) -> f64 {
+        match self {
+            Node::Leaf(v, _) => *v,
+            _ => 0.0,
+        }
+    }
+
+    /// The text of a part. The caller adds the parentheses that a sum or a product needs.
+    fn text(&self) -> String {
+        match self {
+            Node::Size => "size".to_string(),
+            Node::Leaf(v, unit) => {
+                let v = if unit.name == "%" { v * 100.0 } else { *v };
+                match (v.is_finite(), unit.name) {
+                    (true, name) => super::serialize::number(v as f32) + name,
+                    (false, name) => {
+                        let word = if v.is_nan() { "NaN" } else { ["infinity", "-infinity"][usize::from(v < 0.0)] };
+                        if name.is_empty() { word.to_string() } else { format!("{word} * 1{name}") }
+                    }
+                }
+            }
+            Node::Negate(a) => format!("-1 * {}", a.inner()),
+            Node::Invert(a) => format!("1 / {}", a.inner()),
+            Node::Call(fun, args) => {
+                let start = match fun {
+                    Fun::Step(step) => step.text().to_string(),
+                    fun => FUNCTIONS.iter().find(|f| f.1 == *fun).map_or("", |f| f.0).to_string() + "(",
+                };
+                start + &args.iter().map(Node::text).collect::<Vec<_>>().join(", ") + ")"
+            }
+            Node::Sum(items) | Node::Product(items) => {
+                let mut out = String::new();
+                for (i, item) in items.iter().enumerate() {
+                    let (op, item) = match item {
+                        _ if i == 0 => ("", item.inner()),
+                        Node::Negate(a) => (" - ", a.inner()),
+                        Node::Invert(a) => (" / ", a.inner()),
+                        Node::Leaf(v, unit) if matches!(self, Node::Sum(_)) && *v < 0.0 => (" - ", Node::Leaf(-v, unit).inner()),
+                        item if matches!(self, Node::Sum(_)) => (" + ", item.inner()),
+                        item => (" * ", item.inner()),
+                    };
+                    out.push_str(op);
+                    out.push_str(&item);
+                }
+                out
+            }
+        }
+    }
+
+    /// The text of a part of another part.
+    fn inner(&self) -> String {
+        match self {
+            Node::Leaf(v, unit) if !v.is_finite() && !unit.name.is_empty() => format!("({})", self.text()),
+            Node::Leaf(..) | Node::Size | Node::Call(..) => self.text(),
+            _ => format!("({})", self.text()),
+        }
+    }
+}
+
+fn simplify_product(items: &[Node]) -> Node {
+    let mut factor = 1.0;
+    let mut out: Vec<Node> = Vec::new();
+    let mut add = |node: Node| match node {
+        Node::Leaf(v, unit) if unit.base == Base::Number => factor *= v,
+        node => out.push(node),
+    };
+    for i in items {
+        match i.simplify() {
+            Node::Product(inner) => inner.into_iter().for_each(&mut add),
+            node => add(node),
+        }
+    }
+    // Absolute lengths, angles, and times: the units of the divisors and of the factors can cancel out.
+    let absolute = |n: &Node| match n {
+        Node::Leaf(v, unit) if unit.absolute() => Some((*v, *unit, 1)),
+        Node::Invert(a) => match &**a {
+            Node::Leaf(v, unit) if unit.absolute() => Some((1.0 / v, *unit, -1)),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(parts) = out.iter().map(absolute).collect::<Option<Vec<_>>>() {
+        let power = |unit: &Unit| parts.iter().filter(|p| p.1 == unit).map(|p| p.2).sum::<i32>();
+        let value = parts.iter().fold(factor, |v, p| v * p.0);
+        match [&PX, &DEG, &SECOND].map(power) {
+            [0, 0, 0] => return Node::Leaf(value, &NUMBER),
+            [1, 0, 0] => return Node::Leaf(value, &PX),
+            [0, 1, 0] => return Node::Leaf(value, &DEG),
+            [0, 0, 1] => return Node::Leaf(value, &SECOND),
+            _ => {}
+        }
+    }
+    match out.as_slice() {
+        [Node::Leaf(v, unit)] => return Node::Leaf(v * factor, unit),
+        [Node::Sum(parts)] if parts.iter().all(|p| matches!(p, Node::Leaf(..))) => {
+            let scaled = parts.iter().map(|p| match p {
+                Node::Leaf(v, unit) => Node::Leaf(v * factor, unit),
+                other => other.clone(),
+            });
+            return Node::Sum(scaled.collect());
+        }
+        [_] if factor == 1.0 => return out.remove(0),
+        _ => {}
+    }
+    if factor != 1.0 {
+        out.insert(0, Node::Leaf(factor, &NUMBER));
+    }
+    Node::Product(out)
+}
+
+/// A number that a computed value can hold: NaN is zero, and an infinite number is the largest number.
+fn finite(v: f64, most: f64) -> f32 {
+    if v.is_nan() { 0.0 } else { v.clamp(-most, most) as f32 }
+}
+
+/// The largest length of a math function, in pixels. Larger lengths make the sums of the layout infinite.
+const MAX_LENGTH: f64 = 33_554_432.0;
+
+/// A calculation with a type.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Calc {
+    node: Node,
+    /// The property accepts no negative length: a negative result is zero.
+    pub non_negative: bool,
+}
+
+impl Calc {
+    /// Parses a math function after its name. The result has one of the types in `kinds`. An error also for a length
+    /// that `LP` cannot hold.
+    pub fn parse(name: &str, input: &mut Parser, percent: Percent, kinds: &[Kind]) -> PR<(Calc, Kind)> {
+        let (node, ty) = input.parse_nested_block(|i| Reader { percent, size: false }.call(name, i).map_err(|_| i.new_custom_error::<(), ()>(()))).map_err(|_| ())?;
+        let kind = Kind::of(ty).filter(|k| kinds.contains(k)).ok_or(())?;
+        if node.has_percent() {
+            // The form of a value does not depend on the element, if no unit is zero.
+            node.value(&Ctx { em: 16.0, rem: 17.0, lh: 18.0, rlh: 19.0, vw: 1700.0, vh: 1300.0 }, 0.0).ok_or(())?;
+        }
+        Ok((Calc { node, non_negative: false }, kind))
+    }
+
+    /// Parses the calculation of `calc-size()`: a length of the form `size * a + b`.
+    pub fn parse_size(input: &mut Parser) -> PR<Calc> {
+        let (node, ty) = Reader { percent: Percent::OfLength, size: true }.sum(input)?;
+        input.expect_exhausted().map_err(|_| ())?;
+        node.size_use().ok_or(())?;
+        let calc = Calc { node, non_negative: false };
+        calc.node.value(&Ctx::new(16.0, 16.0, 100.0, 100.0), 1.0).ok_or(())?;
+        Kind::of(ty).filter(|k| *k == Kind::Length).map(|_| calc).ok_or(())
+    }
+
+    /// `100% - length`.
+    pub fn from_end(length: Len) -> Calc {
+        let node = match length {
+            Len::Px(v) => Node::Leaf(f64::from(v), &PX),
+            Len::Em(v) => Node::Leaf(f64::from(v), &UNITS[1]),
+            Len::Rem(v) => Node::Leaf(f64::from(v), &UNITS[2]),
+            Len::Lh(v) => Node::Leaf(f64::from(v), &UNITS[11]),
+            Len::Rlh(v) => Node::Leaf(f64::from(v), &UNITS[12]),
+            Len::Vw(v) => Node::Leaf(f64::from(v), &UNITS[13]),
+            Len::Vh(v) => Node::Leaf(f64::from(v), &UNITS[21]),
+            Len::Vmin(v) => Node::Leaf(f64::from(v), &UNITS[29]),
+            Len::Vmax(v) => Node::Leaf(f64::from(v), &UNITS[30]),
+            Len::Pct(v) => Node::Leaf(f64::from(v), &PERCENT),
+            Len::Calc(c) => c.node,
+        };
+        Calc { node: Node::Sum(vec![Node::Leaf(1.0, &PERCENT), Node::Negate(Box::new(node))]), non_negative: false }
+    }
+
+    pub fn has_percent(&self) -> bool {
+        self.node.has_percent()
+    }
+
+    /// A number, an angle in degrees, a time in seconds, or a percentage as a fraction.
+    pub fn number(&self) -> f32 {
+        finite(self.node.value(&Ctx::new(16.0, 16.0, 0.0, 0.0), 0.0).map_or(0.0, |v| v.v), f64::from(f32::MAX))
+    }
+
+    /// The length with the keyword `size` as `size` pixels.
+    pub fn length(&self, ctx: &Ctx, size: f32) -> LP {
+        let Some(val) = self.node.value(ctx, f64::from(size)) else { return LP::ZERO };
+        let px = finite(val.v, MAX_LENGTH);
+        if !val.based {
+            return LP::px(if self.non_negative { px.max(0.0) } else { px });
+        }
+        let percent = finite(val.percent, f64::from(f32::MAX));
+        let lp = if percent == 0.0 { LP { px, ..LP::ZERO_PERCENT } } else { LP::new(px, percent) };
+        match val.limit {
+            Limit::None => lp,
+            Limit::Range(lo, hi) => lp.limited(lo as f32, hi as f32),
+            Limit::Step(step, by) => lp.stepped(step, by as f32),
+        }
+    }
+}
+
+/// The text of the math function at the position of the parser in a specified value. `None`: the next component is not
+/// a math function.
+pub fn text(input: &mut Parser) -> Option<String> {
+    input
+        .try_parse(|i| {
+            let name = match i.next_including_whitespace() {
+                Ok(Token::Function(name)) if is_math(name) => name.clone(),
+                _ => return Err(()),
+            };
+            i.parse_nested_block(|i| Reader { percent: Percent::OfLength, size: true }.call(&name, i).map_err(|_| i.new_custom_error::<(), ()>(()))).map_err(|_| ())
+        })
+        .ok()
+        .map(|(node, _)| match node.simplify() {
+            node @ Node::Call(..) => node.text(),
+            node => format!("calc({})", node.text()),
+        })
+}

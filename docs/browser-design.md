@@ -383,8 +383,8 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
 ### Parsing
 
 - A media query reads the width, the height, the aspect ratio, the resolution, the orientation, and
-  `prefers-reduced-motion`; other features have a fixed answer. A length can be a math function (`calc()`,
-  `min()`, `max()`, `clamp()`). The range form has one limit or two. Conditions with `and`, `or`, `not`, and
+  `prefers-reduced-motion`; other features have a fixed answer. A length and a number can be a math function
+  ("The math functions"). The range form has one limit or two. Conditions with `and`, `or`, `not`, and
   nested parentheses are read (Media Queries 4, section 3).
 - A `MediaQueryList` gives `change` (`MediaQueryListEvent`) when its answer is not the answer of the last frame
   (CSSOM View, section 4.2; `Page::media_events`, `hooks.mediaUpdate` in `js/dom.js`). The step runs only after a
@@ -633,15 +633,42 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
 
 ### Computed values
 
-- A length is absolute (`px`) after the cascade. `em`, `rem`, `ex`, `ch`, `vw`, `vh`, `vmin`, `vmax`, `pt`, `pc`, `in`, `cm`, `mm`, `Q`
-  are resolved. `ex` is 0.5 em and `ch` is 0.5 em: the cascade does not ask the Text interface.
-- A value that can hold a percentage is `LengthPercentage { px, percent }`. `calc()` with lengths and percentages reduces to this pair.
+- A length is absolute (`px`) after the cascade. `math::UNITS` has the table of the units. `ex` and `ch` are 0.5 em,
+  `cap` is 0.7 em, and `ic` is 1 em; `rex`, `rch`, `rcap`, and `ric` are the same parts of the font size of the root
+  element. `lh` is the line height of the element, and `rlh` is the one of the root element; for `line-height: normal`
+  they are 1.2 times the font size. The cascade does not ask the Text interface. In `font-size` and `line-height`,
+  `em` and `lh` read the parent.
+- A value that can hold a percentage is `LP { px, percent, lo, hi }`. `calc()` with lengths and percentages reduces to
+  this value ("The math functions").
 - `currentColor` is resolved at the time of use for borders, outlines, text decorations, and shadows. This is also the
   rule for a color expression with `currentColor` in it (see "Colors").
 - `line-height` keeps a number as a number, so that it inherits as a factor.
 - `display` is changed for floats, for absolutely positioned boxes, for flex items, and for the root element (CSS 2.2 section 9.7).
   A child of an element with `display: contents` reads the `display` of the box above that element: in a flex
   or grid container it is a flex item or a grid item.
+
+### The math functions
+
+`css::math` has the functions of CSS Values 4, section 10: `calc()`, `min()`, `max()`, `clamp()` (also with `none`),
+`round()` with the four strategies, `mod()`, `rem()`, `sin()`, `cos()`, `tan()`, `asin()`, `acos()`, `atan()`,
+`atan2()`, `pow()`, `sqrt()`, `hypot()`, `log()`, `exp()`, `abs()`, `sign()`, and the constants `e`, `pi`, `infinity`,
+`-infinity`, and `NaN`. The tests are `crates/gloria/tests/css_math.rs`.
+
+- **The type.** The parser makes a tree and checks its type: the exponents of the length, the angle, the time, and the
+  percentage. Thus `calc(100vw / 1px)` is a number, and `calc(1px * 1px)` does not parse. Each property that takes a
+  number, an integer, a length, a percentage, an angle, or a time takes a math function of that type.
+- **The range.** The result of a function goes into the range of the property: `width: calc(-5px)` is 0px, and
+  `z-index: calc(1.5)` is 2. NaN is zero. An infinite length is 33554432px, as in Chrome.
+- **Percentages.** The layout knows the base of a percentage, so the computed value must be a function of the base.
+  `LP` holds `px + percent * base` with one lower and one upper limit (`min()`, `max()`, `clamp()` of one percentage and
+  lengths), or with one step (`round()`, `mod()`, `rem()` of a percentage and a length). A function that `LP` cannot
+  hold does not parse, and `CSS.supports` is false for it: `abs(10% - 5px)`, `calc(round(down, 100%, 7px) + 5px)`.
+  There are two approximations: `min()` and `max()` of two percentages that also have lengths compare only the lengths,
+  and a sum of two percentages loses the limits.
+- **The text.** A specified value is the simplified calculation (section 10.12 and 10.13): `calc(2px + 1em)` gives
+  `calc(1em + 2px)`, and `calc(1px + 2px)` gives `calc(3px)`.
+- A component of a color uses the same functions (`math::calculate`) with its own list of steps ("Colors").
+- **Not implemented.** `progress()`, `random()`, `sibling-index()`, and the typed arithmetic of two percentages.
 
 ### Colors
 
@@ -654,7 +681,7 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
 | `rgb()`, `rgba()`, `hsl()`, `hsla()` with commas and without commas, `hwb()` | done |
 | `lab()`, `lch()`, `oklab()`, `oklch()` | done |
 | `color()` with `srgb`, `srgb-linear`, `display-p3`, `a98-rgb`, `prophoto-rgb`, `rec2020`, `xyz`, `xyz-d50`, `xyz-d65` | done |
-| `none` as a component; `calc()`, `min()`, `max()`, `clamp()` in a component | done |
+| `none` as a component; the math functions in a component | done |
 | `color-mix()` with two colors, in each space of the table and in `hsl` and `hwb`, with the four hue methods | done |
 | The relative color syntax: `rgb(from <color> ...)` and the same for each other function | done |
 | `light-dark()` | the first color: the engine has only the light color scheme |
@@ -783,8 +810,8 @@ the block does not stay. A write that changes nothing does not write the attribu
 
 - **The text of a value** keeps the units and the names of the author, in one form (`css::serialize`): lower-case
   keywords, `0px` for `0`, `rgb(255, 0, 0)` for `#f00`, one space between the components, and double quotes. The
-  parser of the longhands gives the text of each component (`properties::parse_with_sources`). `calc()` stays as it
-  is: the engine does not simplify it. The text of a custom property does not change.
+  parser of the longhands gives the text of each component (`properties::parse_with_sources`). A math function
+  gives its simplified calculation (`math::text`). The text of a custom property does not change.
 - **`var()`.** A shorthand with `var()` has no longhand values. The longhands read as an empty string, the
   shorthand reads as its text, and `cssText` writes the shorthand one time, before the longhands that override it.
   The state of the block is its text, so `removeProperty` of one longhand of such a shorthand has no effect.

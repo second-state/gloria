@@ -547,6 +547,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   multi-column container, and a box with a transform or a filter do not break between columns. The first column
   is at the right for `direction: rtl`. The tests are `crates/gloria/tests/multicol.rs`,
   `tests/pages/multicol-*.html`, and `crates/gloria-ref/pages/multicol.html`.
+- The math functions of CSS Values 4 are done (`crates/gloria/src/css/math.rs`; `docs/browser-design.md`, section 5,
+  "The math functions", has the rules and the limits; tests: `crates/gloria/tests/css_math.rs`). A new value parser
+  reads a number, an integer, a percentage, a time, or an angle with the functions of `values.rs` (`parse_number_in`,
+  `parse_integer`, `parse_percentage`, `parse_time`, `parse_angle`), never with `expect_number` of cssparser: these
+  functions take a math function and move its result into the range. A new unit goes into `math::UNITS`. A `Ctx` is
+  made with `Ctx::new`. `LP` can have a step: code that reads `lo` and `hi` asks `LP::step` first.
 - The sizes with a keyword are done: `min-content`, `max-content`, `fit-content`, and `fit-content()` for the widths
   and `flex-basis`, `stretch` for each size property, `calc-size()` for `width` and `height`, and `interpolate-size` (`docs/browser-design.md`,
   section 6, "The content keywords of a size", and section 5, "The sizes with a keyword"; tests:

@@ -4,7 +4,7 @@ use super::counter::{CounterStyleRule, Source};
 use super::font_face::FontFaceRule;
 use super::properties::{has_var, parse_property, Decl, Declaration};
 use super::select::{parse_selectors, Impl};
-use super::values::{dimension, parse_ident, parse_len, Ctx, Len};
+use super::values::{dimension, parse_ident, parse_len, parse_number, Ctx, Len};
 use cssparser::{
     AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserInput, ParserState,
     QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser, Token,
@@ -229,23 +229,22 @@ fn parse_in_parens(input: &mut Parser, depth: usize) -> Result<Feature, ()> {
 
 /// The value of a media feature in pixels, as a ratio, or as a resolution in `dppx`.
 fn feature_value(input: &mut Parser) -> Result<f32, ()> {
-    let ctx = Ctx {
-        em: 16.0,
-        rem: 16.0,
-        vw: 0.0,
-        vh: 0.0,
-    };
+    let ctx = Ctx::new(16.0, 16.0, 0.0, 0.0);
     // A length with a math function: `calc(1rem * 2 + 31rem)`, `min()`, `max()`, `clamp()`.
     let state = input.state();
     if matches!(input.next(), Ok(Token::Function(_))) {
         input.reset(&state);
-        return parse_len(input, false, false).map(|l| l.to_px(&ctx, 0.0)).map_err(|_| ());
+        if let Ok(len) = input.try_parse(|i| parse_len(i, false, false)) {
+            return Ok(len.to_px(&ctx, 0.0));
+        }
+        let n = parse_number(input)?;
+        return if input.try_parse(|i| i.expect_delim('/')).is_ok() { Ok(n / parse_number(input)?.max(0.0001)) } else { Ok(n) };
     }
     input.reset(&state);
     match input.next().map_err(|_| ())?.clone() {
         Token::Number { value, .. } => {
             if input.try_parse(|i| i.expect_delim('/')).is_ok() {
-                let d = input.expect_number().map_err(|_| ())?;
+                let d = parse_number(input)?;
                 return Ok(value / d.max(0.0001));
             }
             Ok(value)

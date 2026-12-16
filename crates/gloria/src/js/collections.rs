@@ -1045,7 +1045,7 @@ fn other_text(vm: &Vm, s: &ComputedStyle, prop: CssProp) -> Option<String> {
     let core = dom::state(vm).page.as_deref();
     let rem = vm.root_element().and_then(|r| vm.style(r)).map_or(16.0, |s| s.font_size);
     let (vw, vh) = core.map_or((0.0, 0.0), |c| (c.viewport.width, c.viewport.height));
-    let ctx = crate::css::values::Ctx { em: s.font_size, rem, vw, vh };
+    let ctx = crate::css::values::Ctx::new(s.font_size, rem, vw, vh);
     let url = |url: &str| match core {
         Some(c) if !url.starts_with('#') => crate::navigate::resolve(&c.base_url, url),
         _ => url.to_string(),
