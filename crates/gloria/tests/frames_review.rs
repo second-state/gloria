@@ -866,7 +866,7 @@ fn s11_reads_across_origins() {
         ("parent.document", "throws SecurityError"), ("frameElement", "null"), ("parent.constructor", "throws SecurityError"), ("Object.getPrototypeOf(parent)", "null"),
         ("parent.then", "undefined:undefined"), ("parent.toString", "throws SecurityError"), ("parent.kid === window", "throws SecurityError"), ("parent.f", "throws SecurityError"),
         ("parent.history", "throws SecurityError"), ("parent.localStorage", "throws SecurityError"), ("parent.eval", "throws SecurityError"), ("parent.scrollY", "throws SecurityError"),
-        ("parent.innerWidth", "throws SecurityError"), ("top.opener", "null"), ("document.domain", "string:b.test"), ("(document.domain = 'test', document.domain)", "string:b.test"),
+        ("parent.innerWidth", "throws SecurityError"), ("top.opener", "null"), ("document.domain", "string:b.test"), ("(document.domain = 'test', document.domain)", "throws SecurityError"), ("(document.domain = 'b.test', document.domain)", "string:b.test"),
         ("Object.getOwnPropertyDescriptor(parent, 'postMessage').value.constructor === Function", "boolean:true"), ("history.length", "number:1"),
         ("performance.getEntries().map((e) => e.name).join(' ')", "string:http://b.test/frame"), ("document.cookie", "string:"), ("parent.parent === parent && parent === top", "boolean:true"),
         ("parent.frames === parent", "boolean:true"), ("parent.location.ancestorOrigins", "throws SecurityError"), ("parent.name", "throws SecurityError"), ("parent.origin", "throws SecurityError"),

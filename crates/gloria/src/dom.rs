@@ -225,6 +225,9 @@ pub struct ElementData {
     /// The line of the start tag in the text of the document. It starts at 1. It is 0 for an element that the
     /// parser of the document did not make.
     source_line: u32,
+    /// The "force async" flag of a `script` element (HTML Standard, section 4.12.1.1). It is true for an element that a
+    /// script made, until the element gets the `async` attribute or a value for the `async` property.
+    force_async: bool,
     /// The facts for the security policies of the document.
     pub(crate) policy: ElementPolicy,
 }
@@ -2822,6 +2825,17 @@ pub trait DomTree {
         self.element(n).map_or(0, |e| e.source_line)
     }
 
+    /// The "force async" flag of a `script` element.
+    fn force_async(&self, n: NodeId) -> bool {
+        self.element(n).is_some_and(|e| e.force_async)
+    }
+
+    fn clear_force_async(&mut self, n: NodeId) {
+        if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
+            e.force_async = false;
+        }
+    }
+
     fn set_source_line(&mut self, n: NodeId, line: u32) {
         if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
             e.source_line = line;
@@ -3065,6 +3079,7 @@ pub trait DomTree {
             files: Vec::new(),
             scroll: Point::default(),
             source_line: 0,
+            force_async: true,
             policy: ElementPolicy::default(),
         };
         e.policy.nonce = e.attr("nonce").map(Into::into);
@@ -3383,6 +3398,7 @@ pub trait DomTree {
             e.refresh();
             e.references.retain(|r| &*r.0 != key);
             e.policy.attr_changed(key, Some(value));
+            e.force_async &= key != "async";
             let meta = matches!(key, "http-equiv" | "content") && &*e.name.local == "meta";
             let checked = key == "checked" && e.refresh_checked();
             let details = matches!(key, "open" | "name") && &*e.name.local == "details" && e.name.ns == html5ever::ns!(html);

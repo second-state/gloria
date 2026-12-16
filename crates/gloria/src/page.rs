@@ -918,6 +918,7 @@ frame_core! {
     waiting: Option<usize> = None,
     module_wait: Option<usize> = None,
     deferred: VecDeque<usize> = VecDeque::new(),
+    in_order: VecDeque<usize> = VecDeque::new(),
     load_reported: bool = true,
     has_focus: bool = false,
     viewport: Viewport = Viewport { width: 300.0, height: 150.0, device_pixel_ratio: 1.0 },
@@ -1288,6 +1289,8 @@ pub(crate) struct Core {
     /// waits for it.
     module_wait: Option<usize>,
     deferred: VecDeque<usize>,
+    /// The scripts of [`ScriptMode::InOrder`] that did not run.
+    in_order: VecDeque<usize>,
     /// False while the `iframe` element of the frame did not get the `load` event of this document.
     pub(crate) load_reported: bool,
     /// True if the keyboard goes to this frame: it is the top frame, or its `iframe` element has the focus in
@@ -3470,6 +3473,9 @@ pub(crate) enum ScriptMode {
     Defer,
     /// The script runs when its load is complete.
     Async,
+    /// A script that a script added with `async = false`: it runs when its load is complete and the scripts of this
+    /// kind before it ran.
+    InOrder,
 }
 
 pub(crate) enum ScriptState {
@@ -3646,6 +3652,7 @@ impl Page {
             waiting: None,
             module_wait: None,
             deferred: VecDeque::new(),
+            in_order: VecDeque::new(),
             load_reported: true,
             has_focus: true,
             spares: Vec::new(),
@@ -4139,7 +4146,8 @@ impl Page {
     pub(crate) fn frame_work(&mut self) {
         self.sync_focus();
         self.flush_requests();
-        while let Some(node) = self.c.dynamic_scripts.pop() {
+        while !self.c.dynamic_scripts.is_empty() {
+            let node = self.c.dynamic_scripts.remove(0);
             if self.dom.is_connected(node) {
                 self.start_script(node, false);
             }
@@ -4610,6 +4618,7 @@ impl Page {
         core.time_origin = core.time.now_ms();
         self.c.scripts.clear();
         self.c.deferred.clear();
+        self.c.in_order.clear();
         self.c.waiting = None;
         self.c.module_wait = None;
         // The state of the interaction has nodes of the old document.
@@ -4713,7 +4722,8 @@ impl Page {
             (Some(_), true) if is_async => ScriptMode::Async,
             (Some(_), true) if defer || module => ScriptMode::Defer,
             (Some(_), true) => ScriptMode::Blocking,
-            (Some(_), false) => ScriptMode::Async,
+            (Some(_), false) if is_async || dom.force_async(node) => ScriptMode::Async,
+            (Some(_), false) => ScriptMode::InOrder,
             (None, true) if module => ScriptMode::Defer,
             (None, _) => ScriptMode::Blocking,
         };
@@ -4767,6 +4777,11 @@ impl Page {
                 self.c.deferred.push_back(index);
                 None
             }
+            ScriptMode::InOrder => {
+                self.c.in_order.push_back(index);
+                self.run_in_order();
+                None
+            }
             ScriptMode::Async => {
                 if !matches!(self.c.scripts[index].state, ScriptState::Loading) {
                     self.run_script(index, false);
@@ -4790,6 +4805,14 @@ impl Page {
         if !self.c.csp.is_empty() && !nonce.is_empty() {
             self.c.enter_modules();
             self.c.module_files.borrow_mut().scope().nonces.insert(url.to_string(), nonce);
+        }
+    }
+
+    /// Runs the scripts at the start of the list `in_order` whose files are there.
+    fn run_in_order(&mut self) {
+        while let Some(index) = self.c.in_order.front().copied().filter(|i| !matches!(self.c.scripts[*i].state, ScriptState::Loading)) {
+            self.c.in_order.pop_front();
+            self.run_script(index, false);
         }
     }
 
@@ -4957,8 +4980,10 @@ impl Page {
                 let Some(script) = self.c.scripts.get_mut(index) else { return };
                 script.url = load.url;
                 script.state = if ok { ScriptState::Ready(crate::navigate::decode_subresource(&load.data, encoding)) } else { ScriptState::Failed };
-                if script.mode == ScriptMode::Async {
-                    self.run_script(index, false);
+                match script.mode {
+                    ScriptMode::Async => self.run_script(index, false),
+                    ScriptMode::InOrder => self.run_in_order(),
+                    ScriptMode::Blocking | ScriptMode::Defer => {}
                 }
             }
             Pending::Module(asked) => {

@@ -340,8 +340,8 @@ fn custom_states_match_the_state_pseudo_class() {
 fn labels_and_the_elements_of_a_form() {
     let mut h = page("<form id=f><label id=l1 for=a>A</label><label id=l2>B <x-field id=a name=a></x-field></label><input id=i name=a></form>");
     assert_eq!(
-        eval(&mut h, "const $ = (id) => document.getElementById(id); return [[...$('a').internals.labels].map((l) => l.id), $('l2').control.id, $('f').elements.length, $('f').elements.a.id, $('f').elements[0].id];"),
-        r#"[["l1","l2"],"a",2,"a","a"]"#
+        eval(&mut h, "const $ = (id) => document.getElementById(id); return [[...$('a').internals.labels].map((l) => l.id), $('l2').control.id, $('f').elements.length, [...$('f').elements.a].map((e) => e.id), $('f').elements[0].id];"),
+        r#"[["l1","l2"],"a",2,["a","i"],"a"]"#
     );
 }
 

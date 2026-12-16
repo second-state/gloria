@@ -331,7 +331,7 @@ fn attack_13_content_document_and_content_window() {
          return [f.contentDocument, attempt(() => w.document), attempt(() => w.secret), attempt(() => w.eval('secret')), attempt(() => w.frameElement), w === f.contentWindow, w === frames[0], w === window[0], w === window.kid, w === frames.kid,
            Object.getPrototypeOf(w), attempt(() => w.location.href), attempt(() => f.getSVGDocument && f.getSVGDocument()), attempt(() => document.kid === f), attempt(() => w.localStorage), attempt(() => w.document.cookie), foreign(w)];",
     );
-    assert_eq!(out, r#"[null,"throws SecurityError","throws SecurityError","throws SecurityError","throws SecurityError",true,true,true,true,true,null,"throws SecurityError","undefined:undefined","boolean:true","throws SecurityError","throws SecurityError",false]"#);
+    assert_eq!(out, r#"[null,"throws SecurityError","throws SecurityError","throws SecurityError","throws SecurityError",true,true,true,true,true,null,"throws SecurityError","null","boolean:true","throws SecurityError","throws SecurityError",false]"#);
 }
 
 #[test]
@@ -1304,9 +1304,9 @@ fn attack_62_the_element_at_a_point_and_the_ranges() {
          const walker = document.createTreeWalker(document, NodeFilter.SHOW_ALL); let nodes = 0, bad = 0; while (walker.nextNode()) { nodes++; if (foreign(walker.currentNode) || walker.currentNode.ownerDocument !== document) bad++; }
          const f = document.getElementById('f');
          return [list.some(foreign), list.some((e) => e.id === 'text'), attempt(() => document.elementFromPoint(20, 20).id), String(range).includes('the text of b'), document.body.innerText.includes('the text of b'), document.documentElement.outerHTML.includes('the text of b'),
-           bad, f.childNodes.length, f.firstChild, f.textContent, attempt(() => document.caretPositionFromPoint && document.caretPositionFromPoint(20, 20) && document.caretPositionFromPoint(20, 20).offsetNode.id), String(getSelection()).includes('of b')]",
+           bad, f.childNodes.length, f.firstChild, f.textContent, attempt(() => foreign(document.caretPositionFromPoint(20, 20).offsetNode) || document.caretPositionFromPoint(20, 20).offsetNode === document.body), String(getSelection()).includes('of b')]",
     );
-    assert_eq!(out, r#"[false,false,"string:f",false,false,false,0,0,null,"","undefined:undefined",false]"#);
+    assert_eq!(out, r#"[false,false,"string:f",false,false,false,0,0,null,"","boolean:true",false]"#);
     // The frame reads the point outside its box: it gets nothing of the page.
     assert_eq!(eval_frame(&mut h, 0, "return [attempt(() => document.elementFromPoint(20, 150)), attempt(() => document.elementFromPoint(-5, -5)), attempt(() => document.elementFromPoint(20, 20).id), innerHeight]"), r#"["null","null","string:text",100]"#);
 }

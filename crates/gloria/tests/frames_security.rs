@@ -283,16 +283,16 @@ fn a_refresh_to_another_origin() {
 
 #[test]
 fn document_domain_does_not_change_the_origin() {
-    // `document.domain` has no setter: an assignment changes nothing, and a document of a parent domain or of
-    // a child domain stays a document of another origin.
+    // An assignment to `document.domain` changes nothing, and a document of a parent domain or of a child domain stays
+    // a document of another origin. A name that is not a suffix of the host gives an error, as in Chrome.
     let mut h = page("<iframe id=f></iframe>", &[]);
     let out = eval(
         &mut h,
-        "document.domain = 'test';
-         let strict; try { (function () { 'use strict'; document.domain = 'test'; })(); strict = 'no error'; } catch (e) { strict = e.name; }
-         return [document.domain, strict, Object.getOwnPropertyDescriptor(Document.prototype, 'domain').set === undefined, origin];",
+        "document.domain = 'a.test';
+         const set = (name) => { try { document.domain = name; return 'no error'; } catch (e) { return e.name; } };
+         return [document.domain, set('test'), set('sub.a.test'), set('a.test'), document.domain, origin];",
     );
-    assert_eq!(out, r#"["a.test","TypeError",true,"http://a.test"]"#);
+    assert_eq!(out, r#"["a.test","SecurityError","SecurityError","no error","a.test","http://a.test"]"#);
     eval(&mut h, "document.getElementById('f').src = 'http://sub.a.test/evil'; return 0;");
     settle(&mut h);
     assert_eq!(blocked(&mut h), Vec::<String>::new());

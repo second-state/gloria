@@ -3,7 +3,7 @@
 //! (docs/js-engine-design.md, section 3, "Later functions").
 
 use super::{arg, events, R};
-use gloria_js::heap::{PropKey, ENUMERABLE};
+use gloria_js::heap::{PropKey, CONFIGURABLE, ENUMERABLE, WRITABLE};
 use gloria_js::{JsResult, ObjId, Value, Vm};
 
 fn object(vm: &mut Vm, v: Value) -> JsResult<ObjId> {
@@ -36,7 +36,7 @@ fn mix(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 fn copy_names(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let (to, from) = (object(vm, arg(args, 0))?, object(vm, arg(args, 1))?);
     for key in keys(vm, arg(args, 2))? {
-        vm.move_member(to, from, key, ENUMERABLE | gloria_js::heap::CONFIGURABLE);
+        vm.move_member(to, from, key, WRITABLE | ENUMERABLE | CONFIGURABLE);
     }
     Ok(Value::UNDEFINED)
 }
@@ -60,7 +60,7 @@ fn constants(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 fn move_names(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let (to, from) = (object(vm, arg(args, 0))?, object(vm, arg(args, 1))?);
     for key in keys(vm, arg(args, 2))? {
-        vm.move_member(to, from, key, ENUMERABLE | gloria_js::heap::CONFIGURABLE);
+        vm.move_member(to, from, key, WRITABLE | ENUMERABLE | CONFIGURABLE);
         vm.delete(from, key)?;
     }
     Ok(Value::UNDEFINED)
@@ -160,7 +160,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
 pub(crate) fn select(vm: &mut Vm, to: ObjId, from: ObjId, names: &[&str]) {
     for name in names {
         let key = vm.key(name);
-        let found = vm.move_member(to, from, key, ENUMERABLE | gloria_js::heap::WRITABLE | gloria_js::heap::CONFIGURABLE);
+        let found = vm.move_member(to, from, key, WRITABLE | ENUMERABLE | CONFIGURABLE);
         debug_assert!(found, "the internal function {name} exists");
     }
 }

@@ -1837,9 +1837,22 @@ fn css_text(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 
 fn set_css_text(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let o = this_writable(vm, this)?;
-    let text = string(vm, arg(args, 0))?;
+    let block = css_argument(vm, arg(args, 0))?;
+    store_block(vm, o, &block)?;
+    Ok(Value::UNDEFINED)
+}
+
+/// The declarations of a value that a script gives to `cssText`. `null` is the empty text.
+fn css_argument(vm: &mut Vm, v: Value) -> JsResult<Block> {
+    let text = if v.is_null() { String::new() } else { string(vm, v)? };
     super::count_css(vm, text.len())?;
-    store_block(vm, o, &Block::parse(&text))?;
+    Ok(Block::parse(&text))
+}
+
+/// `element.style = text` sets the `cssText` of the style of the element.
+pub(crate) fn set_element_css(vm: &mut Vm, el: NodeId, v: Value) -> R {
+    let block = css_argument(vm, v)?;
+    set_style(vm, el, &block.text())?;
     Ok(Value::UNDEFINED)
 }
 

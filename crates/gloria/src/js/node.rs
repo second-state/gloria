@@ -1396,9 +1396,7 @@ fn style(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 
 fn set_style(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let el = this_el(vm, this)?;
-    let text = string(vm, arg(args, 0))?;
-    collections::set_style(vm, el, &text)?;
-    Ok(Value::UNDEFINED)
+    collections::set_element_css(vm, el, arg(args, 0))
 }
 
 /// The nonce of an element. The `nonce` attribute can be empty (`dom::ElementPolicy`).
@@ -1833,6 +1831,18 @@ fn internal_is_html(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 }
 
 /// `$.isStyle(node)`: true for a `style` element of HTML or of SVG.
+/// `$.forceAsync(script)` and `$.clearForceAsync(script)`: the "force async" flag of a script element.
+fn internal_force_async(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    Ok(Value::bool(vm.force_async(el)))
+}
+
+fn internal_clear_force_async(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    vm.clear_force_async(el);
+    Ok(Value::UNDEFINED)
+}
+
 fn internal_is_style(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(Value::bool(NodeId::from_value(vm, arg(args, 0)).is_some_and(|n| vm.is_html(n, "style") || crate::svg::inline::is_svg(vm, n, "style"))))
 }
@@ -2198,6 +2208,8 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("splitRanges", 3, internal_split_ranges),
         ("kind", 1, internal_kind),
         ("isHtml", 2, internal_is_html),
+        ("forceAsync", 1, internal_force_async),
+        ("clearForceAsync", 1, internal_clear_force_async),
         ("isStyle", 1, internal_is_style),
         ("attr", 2, internal_attr),
         ("attrList", 1, internal_attr_list),

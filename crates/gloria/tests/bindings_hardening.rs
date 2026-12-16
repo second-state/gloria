@@ -150,7 +150,8 @@ var own;
   for (const [o, name] of work) {
     for (const k of ownKeys(o)) {
       const d = getDesc(o, k);
-      if (!d.configurable) continue;
+      // `NodeFilter` is a function without a prototype that has only constants.
+      if (!d.configurable || k === 'NodeFilter') continue;
       // The constructors keep their names: a script of a page reaches them only through the window.
       if (k === 'constructor' || (o === window && typeof d.value === 'function' && getDesc(d.value, 'prototype'))) continue;
       const id = name + '.' + label(k);

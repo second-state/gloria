@@ -163,6 +163,7 @@
     getCoalescedEvents() { return this.#coalesced !== null ? [...this.#coalesced] : trustedOf.call(this) && typeOf.call(this) === 'pointermove' ? [this] : []; }
     getPredictedEvents() { return this.#predicted !== null ? [...this.#predicted] : []; }
   }
+  if (!$.secureContext()) delete PointerEvent.prototype.getCoalescedEvents;
   const keyF = { key: '', code: '', location: 0, repeat: false, isComposing: false, ...modF };
   const keyCodes = { Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46, Insert: 45, ' ': 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, PageUp: 33, PageDown: 34,
     End: 35, Home: 36, Shift: 16, Control: 17, Alt: 18, Meta: 91, CapsLock: 20, Pause: 19, ContextMenu: 93, NumLock: 144, ScrollLock: 145, Unidentified: 229, Process: 229 };
@@ -1626,8 +1627,8 @@
   mix(P('HTMLScriptElement'), {
     get text() { return textOf(this); },
     set text(v) { setTextOf(node(this), str(v)); },
-    get async() { return $.attr(this, 'async') !== null; },
-    set async(v) { $.setAttr(this, 'async', v ? '' : null); },
+    get async() { return $.attr(this, 'async') !== null || $.forceAsync(this); },
+    set async(v) { $.clearForceAsync(this); $.setAttr(this, 'async', v ? '' : null); },
   });
   mix(P('HTMLTitleElement'), { get text() { return textOf(this); }, set text(v) { setTextOf(node(this), str(v)); } });
   mix(P('HTMLTemplateElement'), { get content() { return $.templateContent(this); } });

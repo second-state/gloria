@@ -493,7 +493,7 @@
     const start = $.now();
     return setTimer(false, () => Reflect.apply(callback, win, [new IdleDeadline(secret, start)]), 0, [], true);
   });
-  expose('cancelIdleCallback', clearScriptTimer);
+  expose('cancelIdleCallback', (id) => clearScriptTimer(id));
 
   // A script of another frame with the origin of this document can call this function: the message goes to this
   // window, and its source is the window of the script. A script of another origin does not have this function:
@@ -1323,6 +1323,7 @@
   }
   // Lists with an index property for each item.
   const values = Array.prototype[Symbol.iterator];
+  $.copy(win.HTMLFormControlsCollection.prototype, win.HTMLCollection.prototype, ['namedItem']);
   for (const C of [MediaList, CSSKeyframesRule, ...['HTMLOptionsCollection', 'HTMLFormControlsCollection', 'RadioNodeList'].map((name) => win[name])]) Object.defineProperty(C.prototype, Symbol.iterator, { value: values, writable: true, configurable: true });
   // The sheets of the `style` elements and of the `link` elements, in the order of the tree.
   const sheetList = S.listClass('StyleSheetList'), sheetLists = new WeakMap();

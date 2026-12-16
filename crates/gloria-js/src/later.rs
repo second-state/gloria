@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use crate::bytecode::{FunctionProto, Reg};
 use crate::dict::UniqueList;
-use crate::heap::{Heap, NativeFn, ObjectKind, PropKey, ACCESSOR, CONFIGURABLE, ENUMERABLE, MARK_GUARD, MARK_KEPT};
+use crate::heap::{Heap, NativeFn, ObjectKind, PropKey, ACCESSOR, CONFIGURABLE, ENUMERABLE, MARK_GUARD, MARK_KEPT, WRITABLE};
 use crate::interp::Vm;
 use crate::value::{CellId, ObjId, Value, LATER_MAX};
 
@@ -240,7 +240,8 @@ impl Vm {
         let Some((slot, old)) = self.heap.lookup(from, key) else { return false };
         let at = |i: u32| self.heap.obj(from).slots[(slot + i) as usize];
         let second = (old & ACCESSOR != 0).then(|| at(1));
-        self.heap.put_later(to, key, flags & !ACCESSOR | old & ACCESSOR, Some(at(0)), second);
+        let flags = if second.is_some() { flags & !WRITABLE | ACCESSOR } else { flags & !ACCESSOR };
+        self.heap.put_later(to, key, flags, Some(at(0)), second);
         true
     }
 

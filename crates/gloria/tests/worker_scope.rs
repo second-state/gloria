@@ -58,7 +58,7 @@ const FUNCTIONS: &str = "
     ReadableStream WritableStream TransformStream CompressionStream DecompressionStream TextEncoderStream TextDecoderStream
     ByteLengthQueuingStrategy CountQueuingStrategy ReadableStreamBYOBReader ReadableByteStreamController ReadableStreamBYOBRequest
     OffscreenCanvas OffscreenCanvasRenderingContext2D ImageBitmap ImageBitmapRenderingContext createImageBitmap
-    CanvasGradient CanvasPattern Path2D ImageData TextMetrics DOMMatrix DOMMatrixReadOnly DOMPoint DOMPointReadOnly
+    CanvasGradient CanvasPattern Path2D ImageData TextMetrics DOMMatrix DOMMatrixReadOnly DOMPoint DOMPointReadOnly DOMRect DOMRectReadOnly DOMQuad QuotaExceededError
     FontFace FontFaceSet FontFaceSetLoadEvent fonts.add fonts.check fonts.load
 ";
 
@@ -71,7 +71,7 @@ const ABSENT: &str = "
     window document parent top frames Window Document Node Element HTMLElement Text NodeList DOMParser XMLSerializer Range MutationObserver
     IntersectionObserver ResizeObserver Image localStorage sessionStorage history History Storage alert confirm prompt requestAnimationFrame
     cancelAnimationFrame getComputedStyle matchMedia scrollTo open focus innerWidth screen CSS CSSStyleSheet customElements
-    HTMLCanvasElement CanvasRenderingContext2D DOMRect getSelection Selection UIEvent MouseEvent KeyboardEvent
+    HTMLCanvasElement CanvasRenderingContext2D getSelection Selection UIEvent MouseEvent KeyboardEvent
     StorageEvent PopStateEvent Navigator Location requestIdleCallback AbstractRange StaticRange
     MutationRecord IntersectionObserverEntry ResizeObserverEntry ResizeObserverSize
     SharedWorker ServiceWorker Worklet WebSocketStream caches WebGLRenderingContext WebGL2RenderingContext
