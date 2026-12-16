@@ -26,7 +26,7 @@ pub(crate) mod focus;
 pub(crate) mod gauge;
 mod history;
 mod parts;
-mod picker;
+pub(crate) mod picker;
 pub(crate) mod pointer;
 mod rich;
 pub(crate) mod select;

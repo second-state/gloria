@@ -110,7 +110,7 @@ impl PartSearch {
 /// Finds the part of a box that the user sees at a point of the viewport. With `of`, the result has the parts of
 /// that box (`None` is the viewport) and the place of the point, which can be out of the box.
 pub(crate) fn find_parts<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, x: f32, y: f32, of: Option<Option<NodeId>>) -> Option<Parts> {
-    let mut state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None, root: crate::toplayer::can_have_inert(input.dom).then_some(root), parts: None };
+    let mut state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None, root: crate::toplayer::can_have_inert(input.dom).then_some(root), inert: Default::default(), owners: None, parts: None };
     state.parts = Some(PartSearch { of, found: None });
     let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new() };
     b.context(root, Point::default(), true);
@@ -127,12 +127,12 @@ impl Builder<'_> {
         if b.inline || !(viewport || (b.style.clips_overflow() && b.style.visibility == Visibility::Visible)) {
             return;
         }
+        // The user does not operate the parts of an inert box. The viewport scrolls under a modal dialog.
+        if !viewport && self.hit.as_mut().is_some_and(|h| h.parts.is_some() && h.is_inert(self.input.dom, f)) {
+            return;
+        }
         if let Some(h) = &self.hit {
             let Some(search) = &h.parts else { return };
-            // The user does not operate the parts of an inert box. The viewport scrolls under a modal dialog.
-            if !viewport && h.root.is_some_and(|root| super::is_inert(root, self.input.dom, f)) {
-                return;
-            }
             let node = if viewport { None } else { b.node };
             let point = match search.of {
                 Some(of) if of != node || (node.is_none() && !viewport) => return,

@@ -3458,7 +3458,10 @@ Ctrl key or the Alt key (`Page::set_modifiers`) copies. A drop of a selection on
 
 **The end.** The release of the button gives `drop` (or `dragleave` if the place takes no drop) and then `dragend` with
 the operation that the drop did. The Escape key and `InputEvent::PointerCancel` end the operation without a drop. If the
-document of the source goes away, the operation ends without events at the source.
+document of the source goes away, the operation ends without events at the source. If the document of the page goes
+away, the heap goes away too: the operation forgets its nodes (`Operation::forget_nodes`). A listener can remove each
+node of the operation, so a step keeps the nodes that it uses after an event in `Operation::held`. The related target of
+`dragenter` and `dragleave` is an element of the same document, not only of the same frame.
 
 **The data.** `DataTransfer` has `items`, `files`, `types`, `getData`, `setData`, and `clearData`. A listener of
 `dragstart` writes the data, a listener of `drop` reads it, and the other events are in the protected mode: a script sees
@@ -3563,6 +3566,8 @@ Rules of the changes:
   the end of a block has a second `br` element for the same reason. The next text removes that element.
 - An element that the user cannot edit in a host (`contenteditable="false"`), a replaced element, and a form
   control are one piece: the caret goes around it, and one key removes it.
+- A link in a host is text: it does not get the focus, and a click does not follow it. A link in a part that the user
+  cannot edit is a usual link.
 - A selection whose two ends are not in one editing host is not edited.
 - A `plaintext-only` host takes text and line breaks only: a format does nothing, and HTML goes in as its text.
 
@@ -6035,7 +6040,10 @@ Implemented:
   fragment gives `popstate` (the state is `null`) and then `hashchange`; `location.hash = text` does nothing if the
   document has the fragment already (tests: `crates/gloria/tests/event_trusted.rs`). A navigation that a listener
   of these events asks for runs after both events, not in them (`Core::acting`). The page does at most 100 actions
-  (`MAX_ACTIONS`) after one task, and the others wait for the next `pump`. A method that dispatches a
+  (`MAX_ACTIONS`) after one task, and the others wait for the next `pump`. The actions of a listener of `beforeunload`,
+  `pagehide`, or `unload` run in the event, in one loop, and a navigation has no effect then (`Page::unload_events`).
+  The actions from before the event wait, so the last navigation of a script wins (tests:
+  `crates/gloria/tests/actions_review.rs`). A method that dispatches a
   trusted event checks the interface of `this`, and `initEvent` makes an event not trusted (tests:
   `crates/gloria/tests/input_review.rs`).
 
@@ -6246,7 +6254,12 @@ logs of Chrome 159. The tests are `crates/gloria/tests/popover.rs` and `tests/di
 
 **The list.** Each document has a list of the elements of its top layer: the modal dialogs and the popovers that show
 (`auto`, `hint`, `manual`). A hint popover whose parent is an auto popover is in the list of the auto popovers. An
-element that goes out of the tree leaves the list without events, and the popovers over it leave it too.
+element that goes out of the tree leaves the list without events, and the popovers over it leave it too. A popover that
+a listener shows while another popover hides goes away too, as in Chrome. A script controls the length of the list, so
+an operation for one element does not read the full list (`toplayer::Ordered`); a list for the bindings counts as steps.
+
+**The source.** `source` of a `ToggleEvent` and of a `CommandEvent` is the element that the listener can see: a button in
+a closed shadow tree gives the host of the tree.
 
 **The style.** An element of the top layer has the state `MODAL` or `POPOVER_OPEN` (`ElementState`). The cascade gives
 it `position: absolute` in place of `static` and `relative`, `display: block` in place of `contents`, and the style of
@@ -6260,12 +6273,14 @@ over each `z-index` of the document. A press on a backdrop has the element of th
 **Inert content.** `toplayer::is_inert` is the one check: the `inert` attribute of an element or of an ancestor in the
 flat tree, and all elements outside of the topmost modal dialog. An inert element is not in the hit test, it cannot
 have the focus, and it loses the focus at the next update of the layout. An element that loses its box loses the focus
-too. A script can still call `click()`.
+too. A script can still call `click()`. `toplayer::InertNodes` has the answers for many nodes: the hit test reads each
+ancestor one time.
 
 **The focus.** A popover moves the focus only to an element with `autofocus`. A dialog gives the focus to such an element,
 or to its first element that can have it, or to itself. The focus goes back to the element that had it. The Tab key
 goes from the button of a popover into the popover, and then to the element after the button
-(`input::focus::sequential_focus_order`).
+(`input::focus::sequential_focus_order`). The focus of a document is an element of that document: `set_focus` does nothing
+for an element that moved to another document.
 
 **The close requests.** The Escape key goes to the page as `keydown`, then to a drop-down list, and then to the last group
 of the close watchers (`Page::close_request`). A popover, a dialog that permits it (`closedby`), and an object
@@ -6514,11 +6529,15 @@ Not implemented:
 ### The files of a file control
 
 `crates/gloria/src/input/picker.rs`, `dom::ControlFile`, and `S.files` of `js/net.js`; tests:
-`crates/gloria/tests/file_control.rs`. The page has no picker and reads no file: the host does both.
+`crates/gloria/tests/file_control.rs` and `tests/file_review.rs` (attacks). The page has no picker and reads no file: the host does both.
 
 - The request: `PageEvent::PickerRequested` with `PickerKind::Files { multiple, accept }`. It needs a user activation
-  of the document, so `input.click()` opens a picker only in or after an event of the user. The control can be hidden:
+  of the document, so `input.click()` opens a picker only in or after an event of the user. One action of the user gives
+  one request, for each kind of picker (`Page::picker_spent`). The control can be hidden, or it can be out of the tree:
   then `rect` is empty.
+- **A late answer.** `Page::file_requests` has the last 16 requests. The collector keeps their nodes, so no other node
+  gets the id of a control that asked. An answer goes only to the document that asked: a control that moved to another
+  document gets nothing, and an id of the heap of an earlier document gets nothing.
 - The answer: `Page::set_picked_files(node, files)`, or `Page::cancel_picker(node)` for the `cancel` event. The files
   replace the old ones. The `accept` attribute is a hint for the picker: the page does not compare the files with it, as
   in other browsers.
@@ -6527,7 +6546,8 @@ Not implemented:
 - **One copy.** The host gives the bytes as a `Vec`. The vector becomes the block of an ArrayBuffer of the heap, and the
   `File` object, the file control, and each `FormData` use that buffer. No script gets the buffer. The submission of a form
   makes the only copy: the body of the request. The entry list names the control and the index of the file
-  (`FormFile::selected`).
+  (`FormFile::selected`). Many controls can have the same files, so the body has a limit: it counts in the budget of the
+  messages (`NavRequest::held`) until the response comes.
 - **The limit.** The bytes count in the budget of the Blob objects of the document (`Page::set_blob_limit`): a foreign
   document has at most one half. They also count for the heap limit. A selection above a limit changes nothing.
 - A script can set `input.files` to a `FileList` (of another control, or of a `DataTransfer`), and `input.value` to the

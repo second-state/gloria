@@ -897,7 +897,7 @@ The page has no picker of its own. A date or time control is a text field: the u
 How to show a picker:
 
 1. Read `PageEvent::PickerRequested { node, kind, value, rect }` from `take_events`. The event comes after a
-   click of the user on the control. A script alone cannot cause it.
+   click of the user on the control. A script alone cannot cause it. One action of the user gives at most one event.
 2. Show the picker of the host for `kind` near `rect`, with `value` as the start value. `page.dom().attr(node, "min")`,
    `"max"`, and `"step"` give the limits of the page, in the format of the value.
 3. When the user accepts, call `page.set_picked_value(node, value)`. The formats: `2024-02-29` (date), `2024-02`
@@ -933,6 +933,13 @@ ignores the event: the control then stays empty.
    if the page has no memory: the bytes count in `Page::set_blob_limit` (default 256 MiB; a frame of another origin has at
    most one half). Compare the size of the files with that limit before you read them.
 5. When the user closes the picker without a selection, call `page.cancel_picker(node)`: the page fires `cancel`.
+6. When the page shows a new document (`PageEvent::NavigationCommitted`), close the picker and give no files. The page
+   refuses a late answer. But a control of the new document can have the same `node`: if it asked too, the page
+   cannot see that the answer is for the old control.
+
+A MIME type with a character outside of the printable ASCII characters becomes empty. The body of a form with files
+counts in `Page::set_message_limit` (default 128 MiB) until the server answers. The page does not send a larger
+form, and the log gets an `Error` line.
 
 The scripts of the page can read the bytes after this call. Thus give only files that the user selected.
 

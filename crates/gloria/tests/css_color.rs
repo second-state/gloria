@@ -33,7 +33,7 @@ fn the_computed_value_keeps_the_color_space() {
     );
     assert_eq!(
         got,
-        r#"["oklch(0.7 0.1 30)","oklch(0.7 0.1 30)","lab(50 20 -30)","color(display-p3 1 0.5 0)","rgb(0, 128, 0)","color(srgb 0 1 0 / 0.5)","color(srgb 0.5 0 0.5)","color(srgb 1 1 1)","rgba(10, 20, 30, 0.502)","oklab(0.4 0 0.2)"]"#
+        r#"["oklch(0.7 0.1 30)","oklch(0.7 0.1 30)","lab(50 20 -30)","color(display-p3 1 0.5 0)","rgb(0, 128, 0)","color(srgb 0 1 0 / 0.5)","color(srgb 0.5 0 0.5)","color(srgb 1 1 1)","rgba(10, 20, 30, 0.5)","oklab(0.4 0 0.2)"]"#
     );
 }
 

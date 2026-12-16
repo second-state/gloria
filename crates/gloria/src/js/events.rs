@@ -1093,7 +1093,9 @@ fn dispatch_as(vm: &mut Vm, this: Value, args: &[Value], trusted: bool) -> R {
 /// Moves the focus to an element, or away from all elements. The function dispatches the focus events.
 pub(crate) fn set_focus(vm: &mut Vm, to: Option<NodeId>, checkpoint: bool) -> JsResult<()> {
     let old = vm.document_data().focus;
-    if old == to {
+    // A script can call `focus` of its document for an element of another document, or the element moved to it.
+    let other = to.is_some_and(|n| vm.document_of(n) != vm.document());
+    if old == to || other {
         return Ok(());
     }
     // A shadow host matches `:focus` while an element of its shadow tree has the focus.
@@ -1138,7 +1140,7 @@ pub(crate) fn focusable(vm: &Vm, n: NodeId) -> bool {
         || vm.has_attr(n, "contenteditable")
         || ["button", "select", "textarea"].iter().any(|t| vm.is_html(n, t))
         || (vm.is_html(n, "input") && vm.attr(n, "type") != Some("hidden"))
-        || ((vm.is_html(n, "a") || vm.is_html(n, "area")) && vm.has_attr(n, "href"))
+        || ((vm.is_html(n, "a") || vm.is_html(n, "area")) && vm.has_attr(n, "href") && !crate::editing::is_editable(vm, n))
 }
 
 /// `$.focus(el)` and `$.blur(el)`.

@@ -17,6 +17,16 @@ use gloria_js::{JsResult, Value, Vm};
 /// The largest number of requests for files that the page remembers.
 const MAX_FILE_REQUESTS: usize = 16;
 
+/// A file control that asked the host for files. The collector keeps its node, so no other node gets its id while the
+/// page remembers the request.
+pub(crate) struct FileRequest {
+    pub(crate) node: NodeId,
+    /// The document that asked (`Core::doc_id`).
+    doc: u64,
+    /// The page has a new heap since the request: the id can name a node of the new heap.
+    pub(crate) old_heap: bool,
+}
+
 /// The kind of picker that a control asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PickerKind {
@@ -162,9 +172,12 @@ fn step_part(ty: &str, value: &str, at: usize, up: bool) -> Option<String> {
 pub(crate) fn host_files(vm: &mut Vm, files: Vec<PickedFile>) -> JsResult<Value> {
     let mut list = Vec::new();
     for f in files {
+        // The type goes into the header of a part of a multipart body, so it has the rule of a Blob object (File API).
+        let valid = f.mime_type.bytes().all(|b| (0x20..=0x7E).contains(&b));
+        let mime_type = if valid { f.mime_type.to_ascii_lowercase() } else { String::new() };
         let name = f.name.rsplit(['/', '\\']).next().unwrap_or("").to_string();
         let buffer = Value::obj(vm.new_array_buffer_from(f.bytes)?);
-        let parts = vec![vm.str(&name), vm.str(&f.mime_type), Value::num(f.last_modified), buffer];
+        let parts = vec![vm.str(&name), vm.str(&mime_type), Value::num(f.last_modified), buffer];
         list.push(Value::obj(vm.new_array(parts)));
     }
     Ok(Value::obj(vm.new_array(list)))
@@ -246,16 +259,18 @@ impl Page {
         };
         let files = matches!(kind, PickerKind::Files { .. });
         let active = self.c.hosts.clock.now() - self.c.activated <= ACTIVATION_MS;
-        if !active || forms::is_disabled(&self.dom, n) || (kind != PickerKind::Color && !files && self.dom.has_attr(n, "readonly")) {
+        // One action of the user opens one picker (HTML Standard, "show the picker": it consumes the activation).
+        if !active || self.picker_spent || forms::is_disabled(&self.dom, n) || (kind != PickerKind::Color && !files && self.dom.has_attr(n, "readonly")) {
             return true;
         }
         let value = forms::value(&self.dom, n);
         // A page often hides its file control and calls `click()` from a button. Then the rectangle is empty.
         if let Some(rect) = self.rect_in_page(n).or(files.then(Rect::default)) {
+            self.picker_spent = true;
             if files {
-                self.file_requests.retain(|(node, _)| *node != n);
+                self.file_requests.retain(|r| r.node != n);
                 self.file_requests.truncate(MAX_FILE_REQUESTS - 1);
-                self.file_requests.insert(0, (n, self.c.doc_id));
+                self.file_requests.insert(0, FileRequest { node: n, doc: self.c.doc_id, old_heap: false });
             }
             self.events.push(PageEvent::PickerRequested { node: n, kind, value, rect });
         }
@@ -280,7 +295,12 @@ impl Page {
     /// Runs `f` with the document of a file control as the current document. A new document can have a node with the
     /// same id: the answer to the request of an old document must not go to it.
     fn with_file_control<T>(&mut self, node: NodeId, f: impl FnOnce(&mut Page) -> T) -> Option<T> {
-        if !self.dom.is_html(node, "input") || !self.dom.is_connected(node) || forms::input_type(&self.dom, node) != "file" {
+        if self.file_requests.iter().any(|r| r.node == node && r.old_heap) {
+            return None;
+        }
+        let asked = self.file_requests.iter().any(|r| r.node == node);
+        // A page often makes a file control only for the picker: it is not in the tree.
+        if !self.dom.is_html(node, "input") || !(asked || self.dom.is_connected(node)) || forms::input_type(&self.dom, node) != "file" {
             return None;
         }
         let document = self.dom.document_of(node);
@@ -288,8 +308,8 @@ impl Page {
         if id != self.frame {
             return self.in_frame(id, |page| page.with_file_control(node, f))?;
         }
-        let asked = self.file_requests.iter().find(|(n, _)| *n == node);
-        asked.is_none_or(|(_, doc)| *doc == self.c.doc_id).then(|| f(self))
+        let asked = self.file_requests.iter().find(|r| r.node == node);
+        asked.is_none_or(|r| r.doc == self.c.doc_id).then(|| f(self))
     }
 
     /// Collects the heap if the budget of the Blob objects has no room for the files of the host: the files that the

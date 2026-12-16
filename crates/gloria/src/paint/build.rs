@@ -142,6 +142,9 @@ struct HitState<'a> {
     found: Option<*const Fragment>,
     /// The viewport fragment, if the document can have inert elements: the search does not find them.
     root: Option<&'a Fragment>,
+    inert: crate::toplayer::InertNodes,
+    /// The nodes of the boxes around the fragments without a node, after the first such fragment at the point.
+    owners: Option<HashMap<*const Fragment, NodeId>>,
     /// The search for a scroll bar or for a resize handle. `None`: the hit test does not look for them.
     parts: Option<parts::PartSearch>,
 }
@@ -161,7 +164,7 @@ impl HitState<'_> {
 /// A box takes the point in its border box (with the border radii) if it has `visibility: visible` and
 /// `pointer-events: auto`. A clip of `overflow` or of `clip-path` and a transform apply as in paint.
 pub fn hit_test<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, x: f32, y: f32) -> Vec<&'f Fragment> {
-    let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None, root: crate::toplayer::can_have_inert(input.dom).then_some(root), parts: None };
+    let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None, root: crate::toplayer::can_have_inert(input.dom).then_some(root), inert: Default::default(), owners: None, parts: None };
     let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new() };
     b.context(root, Point::default(), true);
     let mut path = Vec::new();
@@ -171,24 +174,37 @@ pub fn hit_test<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, x: f32, y: f3
     path
 }
 
-/// True if the fragment is a part of an inert element (`crate::toplayer::is_inert`).
-fn is_inert(root: &Fragment, dom: &Dom, f: &Fragment) -> bool {
-    let node = |f: &Fragment| match &f.kind {
+fn node_of(f: &Fragment) -> Option<NodeId> {
+    match &f.kind {
         FragKind::Box(b) => b.node,
         FragKind::Text(t) => t.node,
         FragKind::Line => None,
-    };
-    let inert = |n: NodeId| crate::toplayer::is_inert(dom, n);
-    if let Some(n) = node(f) {
-        return inert(n);
     }
-    // The fragment has no node: the box of a pseudo-element or an anonymous box. A backdrop is not inert, because
-    // its element is in the top layer, over the boxes that a modal dialog blocks.
-    let mut path = Vec::new();
-    find_path(root, f, &mut path);
-    match path.iter().rev().find_map(|f| node(f)) {
-        Some(n) => inert(n),
-        None => false,
+}
+
+impl HitState<'_> {
+    /// True if the fragment is a part of an inert element (`crate::toplayer::is_inert`).
+    fn is_inert(&mut self, dom: &Dom, f: &Fragment) -> bool {
+        let Some(root) = self.root else { return false };
+        if let Some(n) = node_of(f) {
+            return self.inert.has(dom, n);
+        }
+        // The fragment has no node: the box of a pseudo-element or an anonymous box. A backdrop is not inert, because
+        // its element is in the top layer, over the boxes that a modal dialog blocks.
+        let owners = self.owners.get_or_insert_with(|| {
+            let mut owners = HashMap::new();
+            let mut stack = vec![(root, None)];
+            while let Some((f, around)) = stack.pop() {
+                let own = node_of(f).or(around);
+                if let (None, Some(n)) = (node_of(f), around) {
+                    owners.insert(f as *const Fragment, n);
+                }
+                stack.extend(f.children.iter().map(|c| (c, own)));
+            }
+            owners
+        });
+        let owner = owners.get(&(f as *const Fragment)).copied();
+        owner.is_some_and(|n| self.inert.has(dom, n))
     }
 }
 
@@ -648,7 +664,7 @@ impl<'a> Builder<'a> {
             return;
         }
         if h.point().is_some_and(|p| rounded_contains(&rect, &radii, p)) {
-            if h.root.is_some_and(|root| is_inert(root, self.input.dom, f)) {
+            if h.is_inert(self.input.dom, f) {
                 return;
             }
             h.found = Some(f as *const Fragment);

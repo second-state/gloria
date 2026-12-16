@@ -409,6 +409,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`Page::drag_hit`): a new path that gives the data to a document must keep this check. Only `drop` gives the data to a
   script; each other event after `dragstart` uses `Access::Protected`. A press that can start a drag is
   `InputState::press`: a new default action of a press must leave the selection alone if `Press::keeps_selection`.
+  A listener can remove each node of the operation: a step that uses a node after an event puts it into
+  `Operation::held` first (attack tests: `tests/drag_review.rs`).
 - Editing hosts are done: `contenteditable`, `designMode`, the keys, the input events, undo and redo, the editing
   commands, and the paste (`docs/browser-design.md`, section 7, "Editing hosts", has the lists of the input types
   and of the commands; tests: `crates/gloria/tests/contenteditable.rs`, `crates/gloria-ref/pages/editable.html`).
@@ -436,12 +438,14 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   - The page has no picker. The date and time types are text fields with value sanitization at the commit
     (`input/picker.rs`). A click of the user gives the host `PageEvent::PickerRequested`, and the host answers
     with `Page::set_picked_value` (`docs/embedding.md`, section 4.5; tests: `tests/interaction_pickers.rs`).
-    A new kind of picker must need the user activation, as `request_picker` does.
+    A new kind of picker must need the user activation, as `request_picker` does, and one action of the user opens one
+    picker (`Page::picker_spent`: each place that sets `Core::activated` clears it).
   - `input type=file` takes the files that the host gives (`Page::set_picked_files`; `docs/browser-design.md`,
     section 12, "The files of a file control"; `docs/embedding.md`, section 4.6; tests: `tests/file_control.rs`). A script
     must never read a path: a new way for a file into the page goes through `picker::host_files`, which keeps only the
     name. The bytes are one time in the heap, in a buffer that no script gets (`dom::ControlFile`), and in the Blob
-    budget. `selected_bytes` of `forms.rs` reads the bytes of a file of an entry list.
+    budget. `selected_bytes` of `forms.rs` reads the bytes of a file of an entry list. `S.setFiles` of `js/dom.js` changes
+    the files of a control. `Page::file_requests` decides which control gets an answer (attack tests: `tests/file_review.rs`).
   - A text control has undo and redo with limits (`input/history.rs`, `Page::undo`, `Page::redo`; tests:
     `tests/interaction_undo.rs`), and `text-align` moves its lines (`input/text.rs`).
   - `progress` and `meter` are replaced boxes that the page paints (`input/gauge.rs`; tests: `tests/gauges.rs`).
@@ -459,7 +463,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   it: change both only with `toplayer::add` and `toplayer::take_out`. The boxes of the top layer are not in the box of
   their parent (`tree::Boxes::top`), so code that walks the boxes or the fragments of a document reads the children of
   the viewport too. New code that gives an element the focus or an event of the pointer asks `toplayer::is_inert`.
-  A new thing that the Escape key closes is a watcher of `js/popover.js`.
+  A new thing that the Escape key closes is a watcher of `js/popover.js`. Code that asks `is_inert` for many nodes uses
+  `toplayer::InertNodes`. An event with a `source` uses `S.exposeSource` (attack tests: `tests/toplayer_review.rs`).
+- The events of a document that the page leaves go only through `Page::unload_events`. It keeps the older actions for
+  later, and it forgets the actions that the listeners leave (`docs/browser-design.md`, section 12; tests:
+  `tests/actions_review.rs`). A new kind of `page::Action` that holds a node must be in `held_nodes` and in
+  `Page::forget_removed_nodes`.
 - `details` and `summary` are done (`docs/browser-design.md`, section 12, "Interaction, forms, and navigation";
   tests: `crates/gloria/tests/dom_details.rs`). The box tree hides the content of a closed element
   (`Builder::details_children`); the cascade does not. `dom::details_after_open` records each change of `open`

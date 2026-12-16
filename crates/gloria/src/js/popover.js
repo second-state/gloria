@@ -5,7 +5,7 @@
   'use strict';
   const win = globalThis;
   const doc = win.document;
-  const { P, mix, dispatch, fail, setTimer, str, member, fill, props, eventType, eventInit, exposeEvents, expose, handlerAccessor, isNode, connected, ownerOf, tree, reflect, enumMember, ToggleEvent, isSignal, isAborted, follow } = S;
+  const { P, mix, dispatch, fail, setTimer, str, member, fill, props, eventType, eventInit, exposeEvents, expose, handlerAccessor, isNode, connected, ownerOf, tree, reflect, enumMember, ToggleEvent, exposeSource, isSignal, isAborted, follow } = S;
   const Event = win.Event;
 
   const isElement = (v) => isNode(v) && $.kind(v) === 1;
@@ -29,8 +29,9 @@
   };
   // Rust calls the hooks only if a popover, a dialog, or an object `CloseWatcher` can close.
   const count = (change) => { scripts += change; $.closeWatchers(scripts); };
-  const establish = (w) => {
-    refresh();
+  // `again`: the caller called `refresh` for this list of watchers.
+  const establish = (w, again = false) => {
+    if (!again) refresh();
     if (groups.length < allowed) groups.push([w]);
     else groups[groups.length - 1].push(w);
     fresh = true;
@@ -84,14 +85,15 @@
       count(1);
       establish(w);
       if (signal !== undefined) {
-        if (isAborted(signal)) this.destroy();
-        else follow(signal, () => this.destroy());
+        if (isAborted(signal)) this.#destroy();
+        else follow(signal, () => this.#destroy());
       }
     }
+    #destroy() { if (!this.#w.dead) { this.#w.dead = true; count(-1); } }
     requestClose() { requestWatcher(this.#w, false); }
     close() { closeWatcher(this.#w); }
-    // A script can give the object its own `destroy`, so the abort step calls the function of the class.
-    destroy() { if (!this.#w.dead) { this.#w.dead = true; count(-1); } }
+    // A subclass can have its own `destroy`, so the abort step calls the private function.
+    destroy() { this.#destroy(); }
   }
   for (const name of ['requestClose', 'close', 'destroy']) Object.defineProperty(CloseWatcher.prototype, name, { enumerable: true });
   Object.defineProperty(CloseWatcher.prototype, Symbol.toStringTag, { value: 'CloseWatcher', configurable: true });
@@ -192,7 +194,8 @@
     }
     for (;;) {
       const at = $.topList(kind).indexOf(end);
-      if (at < 0) return;
+      // A listener hid the popover that is the end: then all others of the list hide.
+      if (at < 0) { closeList(kind, focus, events); return; }
       const last = $.topList(kind)[at + 1];
       if (last === undefined) return;
       while (showing(last)) {
@@ -271,7 +274,8 @@
       }
       if (events) {
         beforeToggle(el, 'open', 'closed', false, source);
-        if (kind !== MANUAL && lastOf($.topList(kind)) !== el) hideUntil(el, focus, false);
+        // The listeners showed other popovers. A hint popover does not stay without the auto popovers before it.
+        if (kind !== MANUAL && (lastOf($.topList(kind)) !== el || (kind === AUTO && $.topList(HINT).length > 0))) hideUntil(el, focus, false);
         if (!valid(el, true, throws, owner)) return;
       }
       $.topRemove(el);
@@ -347,17 +351,17 @@
     if (v === 'any' || v === 'closerequest' || v === 'none') return v;
     return isModal(el) ? 'closerequest' : 'none';
   };
-  const watchDialog = (el) => {
+  const watchDialog = (el, again = false) => {
     const s = dialog(el);
     if (!connected(el) || (s.watcher !== null && alive(s.watcher))) return;
     s.watcher = establish({
       dead: false, running: false, active: () => isOpen(el) && connected(el), enabled: () => s.forced || closedBy(el) !== 'none',
       cancel: (can) => dispatch.call(el, new Event('cancel', { __proto__: null, cancelable: can })),
       close: () => closeDialog(el, s.request, s.source),
-    });
+    }, again);
   };
   // A dialog can open with its attribute only. It gets its watcher when the user does something.
-  const watchDialogs = () => { for (const el of $.openDialogs()) watchDialog(el); };
+  const watchDialogs = () => { refresh(); for (const el of $.openDialogs()) watchDialog(el, true); };
   const focusDialog = (el) => {
     const to = $.focusArea(el, $.attr(el, 'autofocus') !== null ? 0 : 2);
     if (to !== null) $.focus(to);
@@ -552,7 +556,7 @@
       this.#d = fill(init, commandF);
       if (this.#d.source !== null && !isElement(this.#d.source)) throw new TypeError('The member source is not an Element');
     }
-    static { props(this, commandF, (o) => o.#d); }
+    static { props(this, commandF, (o) => o.#d); exposeSource(this, (o) => o.#d); }
   }
   exposeEvents({ CommandEvent });
   // The activation behavior of a button with `popovertarget` or `commandfor`. `target` is the target of the `click`.

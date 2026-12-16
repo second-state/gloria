@@ -319,7 +319,7 @@ pub(crate) fn block_name(dom: &Dom, host: NodeId, at: NodeId) -> &'static str {
 /// The value of a format at a node: the computed style of its element.
 pub(crate) fn value_of(dom: &Dom, n: NodeId, what: Valued) -> String {
     let Some(style) = element_of(dom, n).and_then(|e| dom.style(e)) else { return String::new() };
-    let rgb = |c: crate::geom::Color| if c.a == 255 { format!("rgb({}, {}, {})", c.r, c.g, c.b) } else { format!("rgba({}, {}, {}, {})", c.r, c.g, c.b, (f32::from(c.a) / 255.0 * 1000.0).round() / 1000.0) };
+    let rgb = crate::css::color::legacy_text;
     match what {
         Valued::ForeColor => rgb(style.color),
         Valued::BackColor => {

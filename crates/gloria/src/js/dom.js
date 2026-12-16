@@ -131,13 +131,19 @@
     constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, transitionF); }
     static { props(this, transitionF, (o) => o.#d); }
   }
+  const currentTarget = Object.getOwnPropertyDescriptor(Event.prototype, 'currentTarget').get;
+  // The source of an event can be in a closed shadow tree: a listener gets the element that it can see.
+  const exposeSource = (C, get) => Object.defineProperty(C.prototype, 'source', {
+    get() { const { source } = get(this); return source === null ? null : $.retarget(source, currentTarget.call(this)); }, enumerable: true, configurable: true,
+  });
+  S.exposeSource = exposeSource;
   const toggleF = { oldState: '', newState: '', source: null };
   class ToggleEvent extends Event {
     #d;
     constructor(type, init) { super(eventType(arguments.length, type), eventInit(init)); this.#d = fill(init, toggleF);
       if (this.#d.source !== null && !(isNode(this.#d.source) && $.kind(this.#d.source) === 1)) throw new TypeError('The member source is not an Element');
     }
-    static { props(this, toggleF, (o) => o.#d); }
+    static { props(this, toggleF, (o) => o.#d); exposeSource(this, (o) => o.#d); }
   }
   const animationF = { animationName: '', elapsedTime: 0, pseudoElement: '' };
   class AnimationEvent extends Event {
@@ -159,6 +165,8 @@
     handlerAccessor(P('HTMLElement'), kind);
     handlerAccessor(P('Document'), kind);
   }
+  // The events of the clipboard have no handler at the window (Clipboard API and events).
+  for (const kind of ['copy', 'cut', 'paste']) for (const name of ['HTMLElement', 'SVGElement', 'Document']) handlerAccessor(P(name), kind);
   handlerAccessor(P('Document'), 'readystatechange');
   for (const kind of new Set([...elementHandlers, ...windowHandlers, 'unhandledrejection'])) handlerAccessor(win, kind);
   for (const kind of windowHandlers) handlerAccessor(P('HTMLBodyElement'), kind, win);
@@ -948,13 +956,15 @@
     fileLists.set(el, made);
     return made;
   };
+  // The old list goes away with its files: the budget of the Blob objects gets their bytes back.
+  const setFiles = S.setFiles = (el, files) => { fileLists.delete(el); $.setFiles(el, files); };
   // The user selected files with the picker of the host.
-  hooks.pickedFiles = (el, files) => { $.setFiles(el, S.files.native(files.map((f) => S.files.fromHost(...f)))); };
+  hooks.pickedFiles = (el, files) => { setFiles(el, S.files.native(files.map((f) => S.files.fromHost(...f)))); };
   // `v` is a string that the caller converted.
   const setInputValue = (el, v) => {
     switch (inputType(el)) {
       case 'checkbox': case 'radio': case 'hidden': case 'submit': case 'image': case 'reset': case 'button': $.setAttr(el, 'value', v); break;
-      case 'file': if (v !== '') fail('InvalidStateError', 'A script cannot set the value of a file input'); $.setFiles(el, []); break;
+      case 'file': if (v !== '') fail('InvalidStateError', 'A script cannot set the value of a file input'); setFiles(el, []); break;
       // The page runs the value sanitization algorithm of the type (`forms::sanitize`).
       default: $.setControl(el, 'value', v);
     }

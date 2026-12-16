@@ -94,7 +94,7 @@ fn a_composition_in_a_text_control() {
     assert_eq!(log(&mut h), [] as [&str; 0]);
     // The next text is text without a composition.
     h.page.handle_event(InputEvent::Text("x".to_string()));
-    assert_eq!(log(&mut h), ["keydown Unidentified 229 !", "beforeinput insertText \"x\" !", "input insertText null", "keyup Unidentified 229 !"]);
+    assert_eq!(log(&mut h), ["keydown Unidentified 229 !", "beforeinput insertText \"x\" !", "input insertText \"x\"", "keyup Unidentified 229 !"]);
 }
 
 #[test]

@@ -112,7 +112,7 @@ fn a_replacement_of_the_host_replaces_the_selection() {
     assert!(h.page.replace_text("the"));
     assert_eq!(h.marked("t"), "the| cat");
     // A text control has the text in `data`, and `dataTransfer` is null (Input Events, section 5.1.3).
-    assert_eq!(h.page.eval("log.splice(0).join(';')").unwrap(), "beforeinput insertReplacementText the null;input insertReplacementText null null");
+    assert_eq!(h.page.eval("log.splice(0).join(';')").unwrap(), "beforeinput insertReplacementText the null;input insertReplacementText the null");
     // A listener can cancel the replacement.
     h.page.eval("t.addEventListener('beforeinput', (e) => e.preventDefault()); 0").unwrap();
     assert!(!h.page.replace_text("x"));

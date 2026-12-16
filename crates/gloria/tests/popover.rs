@@ -155,7 +155,8 @@ fn a_listener_of_beforetoggle_can_refuse() {
     assert_eq!(eval(&mut h, "$('p').onbeforetoggle = () => $('p').remove(); try { $('p').showPopover(); return 'none'; } catch (e) { return e.name; }"), "\"InvalidStateError\"");
     // A listener that shows and hides the popover again does not loop.
     assert_eq!(eval(&mut h, "$('q').onbeforetoggle = (e) => { try { $('q').togglePopover(); } catch {} }; $('q').showPopover(); $('q').onbeforetoggle = null; return open()"), "\"q\"");
-    assert_eq!(eval(&mut h, "$('q').hidePopover(); $('h').onbeforetoggle = (e) => { if (e.newState === 'closed') $('q').showPopover(); }; $('h').showPopover(); $('h').hidePopover(); return open()"), "\"q\"");
+    // A popover that shows while another one hides goes away too, as in Chrome.
+    assert_eq!(eval(&mut h, "$('q').hidePopover(); $('h').onbeforetoggle = (e) => { if (e.newState === 'closed') $('q').showPopover(); }; $('h').showPopover(); $('h').hidePopover(); return open()"), "\"\"");
 }
 
 #[test]
