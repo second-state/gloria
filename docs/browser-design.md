@@ -4180,7 +4180,7 @@ scripts of the page. Two rules keep a script out of it. The tests are `tests/bin
 `tests/trusted_review.rs` has the attack tests of an independent review.
 
 **Rule 1: the bindings do not see what a script changes in the objects of the start.** The page compiles each
-file of the bindings as trusted code (`Vm::eval_trusted_script`), and it guards each object of the realm after the
+file of the bindings as trusted code (`Vm::eval_shared_trusted_script`), and it guards each object of the realm after the
 last file (`Vm::guard_realm` in `js::run_parts`). js-engine-design.md, section 2c, has the mechanism. The effect:
 
 - A method, an accessor, or a constructor that a script replaced, removed, or added on a built-in object, on an
@@ -4194,6 +4194,11 @@ place of each function and each accessor of the built-in objects and the interfa
 fails if a function of the bindings called one of them. Without the guard, the test reports 99 functions.
 Add the operations of a new binding to `OPERATIONS` of that test. The last test of the file does the same in the
 global scope of a worker (`WORKER_OPERATIONS`).
+
+The documents of a heap share the compiled code of the bindings, and most functions compile at their first call
+(js-engine-design.md, section 2c, "One compilation for all realms"). The objects, the variables, and the template
+objects belong to one document. `tests/realm_size.rs` has limits for the bytes of a new document, a frame, and a
+worker.
 
 **Rule 2: a native function does not trust a value from the bindings for a decision of security.** The identity
 of the caller comes from `page::Core`, not from an argument (`Hub::owned`, `Hub::accept`, `End::claim`,

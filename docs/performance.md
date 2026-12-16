@@ -725,9 +725,8 @@ it makes 40 workers from a `data:` URL, one after the other. Measured on 2026-12
 | The resident set for one worker that lives (32 workers) | 2.4 MB |
 
 The page creation took 31.4 ms before the workers, so it did not change. Most of the start time of a worker is
-the compilation of the bindings (`prelude.js`, `net.js`, `common.js`): each engine compiles them again.
-The next cost to remove is that compilation: an engine that shares the compiled functions of another engine
-needs it one time for a process.
+the parse and the compilation of the bindings: each engine does them again. "The size of a new document" below
+has newer numbers.
 
 ### A long task of a worker
 
@@ -745,6 +744,67 @@ The interpreter runs 220 000 000 steps of this loop in one second. The slices ha
 shows: the differences of the time of the task are in the noise. The default slice is 1 000 000 steps, so that a
 call of `pump` with one long worker stays shorter than one frame of 16 ms on a machine that is three times slower.
 The default budget of a whole task is 10 000 000 000 steps: 45 s of this loop on this machine.
+
+## The size of a new document
+
+```sh
+cargo run --release -p gloria-ref --example realm_size
+```
+
+The program is `crates/gloria-ref/examples/realm_size.rs`. It makes a page with an empty document and 10 frames
+with an empty document, and it reads the bytes of the heap by part after a full collection (`Page::heap_parts`).
+Before is commit `2b6627c`. The bindings have 688 KB of text. The numbers are KB (1024 bytes).
+
+| Part | The page, before | The page, after | Each more frame, before | Each more frame, after |
+|---|---:|---:|---:|---:|
+| Source text | 688 | 0 | 688 | 0 |
+| Instructions | 1526 | 381 | 1526 | 0 |
+| Cells of the inline caches | 431 | 80 | 431 | 0 |
+| Constants and lists | 118 | 197 | 118 | 0 |
+| Position tables | 54 | 12 | 54 | 0 |
+| Function records | 912 | 454 | 912 | 0 |
+| Function objects | 853 | 683 | 854 | 683 |
+| Other objects | 328 | 300 | 328 | 300 |
+| Dictionary shapes | 133 | 133 | 135 | 135 |
+| Other shapes | 1248 | 353 | 1221 | 343 |
+| Strings, symbols, boxes | 871 | 646 | 431 | 293 |
+| Interned names | 236 | 198 | 0 | 0 |
+| Free slots and other memory | 469 | 426 | 52 | 84 |
+| **Total** | **7866** | **3862** | **6750** | **1837** |
+
+The guarded copies have no line: an empty document has none, because no script changed a guarded object.
+
+| Time | Before | After |
+|---|---:|---:|
+| A page with an empty document (two engines) | 77.2 ms | 66.2 ms |
+| A frame with an empty document | 38.1 ms | 3.6 ms |
+| From `new Worker(url)` to the first message of the worker | 20.6 to 20.8 ms | 17.6 to 18.3 ms |
+| The resident set for one worker that lives (32 workers) | 4.4 to 4.8 MB | 1.4 to 1.7 MB |
+
+Measured on 2026-12-16, Apple M2 Ultra, rustc 1.100.1. The two builds ran in turns, and other programs used the
+machine (the load was 15 to 30). The time of a page and of a frame is the median of 3 runs of the program. The
+two ranges of the worker are from 2 runs of `worker_time`.
+
+What changed, in the order of the commits (the page, and each more frame):
+
+1. The realms of a heap share the compiled code of the bindings, and the text stays in the program of the host:
+   7995 KB and 3113 KB. The page became larger, because the code that runs one time also stays.
+2. The records of functions and shapes are smaller. Each eighth shape has a lookup table, not each shape. The
+   realms share the strings of the function names: 5731 KB and 1965 KB.
+3. A function of the bindings compiles at its first call: 1968 of the 2769 functions wait after the load of an
+   empty document, and the functions in them do not exist. The list of the private elements of an object is one
+   pointer: 3862 KB and 1837 KB.
+
+The parse and the compilation of all functions at their first calls take 27 ms together for 3328 functions.
+The code of all functions is the upper limit of the growth of the shared code.
+The next cost of a page is the parse of the full text of the bindings (12 ms for each engine). The next cost of a
+frame is the function objects and their shapes: they belong to one realm.
+
+The benchmark programs did not change. Each binary ran each program 9 times with `--runs 1`, the binaries in
+turns. The sum of the medians of the 25 programs was 1937.8 ms before and 1938.6 ms after (+0.0 %). The program
+with the largest increase is `mixed-scheduler` (287.6 ms and 293.1 ms, +1.9 %), and the one with the largest
+decrease is `string-split-join` (26.6 ms and 25.4 ms, -4.5 %).
+
 
 ## The DOM tree in a loop of a script
 
