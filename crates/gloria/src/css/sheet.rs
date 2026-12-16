@@ -700,7 +700,8 @@ pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Decla
     let mut parser = Parser::new(&mut input);
     if has_var(&mut parser) {
         let canonical = super::properties::canonical_name(&name);
-        if super::properties::Prop::from_name(canonical).is_none()
+        if canonical != "all"
+            && super::properties::Prop::from_name(canonical).is_none()
             && super::properties::shorthand(canonical).is_none()
         {
             return None;
@@ -710,6 +711,9 @@ pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Decla
             important,
             logical,
         }]);
+    }
+    if name == "all" {
+        return Some(vec![Declaration { decl: Decl::All(super::properties::parse_all(value)?), important, logical }]);
     }
     let mut input = ParserInput::new(value);
     let mut parser = Parser::new(&mut input);
@@ -1267,6 +1271,9 @@ impl<'i> QualifiedRuleParser<'i> for KeyframeParser {
         for d in parse_declaration_block(input, self.quirk) {
             match &d.decl {
                 _ if d.important => {}
+                // `all` sets no property of a keyframe, as in Chrome.
+                Decl::All(_) => {}
+                Decl::WithVar(name, ..) if name == "all" => {}
                 Decl::Longhand(Prop::AnimationTimingFunction, PValue::Value(Sv::List(list))) => {
                     if let Some(Sv::Easing(e)) = list.first() {
                         easing = Some(e.clone());

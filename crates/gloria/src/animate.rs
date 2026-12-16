@@ -22,7 +22,7 @@
 mod timing;
 
 use crate::budget::{Budget, Charge};
-use crate::css::properties::{shorthand, Decl, Declaration, PValue, Prop};
+use crate::css::properties::{all_sets, shorthand, Decl, Declaration, PValue, Prop};
 use crate::css::sheet::Keyframes;
 use crate::css::values::{CssColor, Ctx, LP};
 use crate::dom::{Dom, DomTree, NodeId, Pseudo};
@@ -1561,6 +1561,22 @@ impl Anim {
 /// The values that effects gave to custom properties. `None`: the property has no value.
 type CustomChanges = Vec<(Rc<str>, Option<Rc<str>>)>;
 
+/// The properties that have an `!important` declaration in the cascade of an element: no animation changes them, and a
+/// transition does (CSS Cascade 5, section 6.1).
+#[derive(Default)]
+pub(crate) struct Important {
+    pub(crate) props: Vec<Prop>,
+    pub(crate) customs: Vec<Rc<str>>,
+    /// `all` is important: each property but `direction` and `unicode-bidi`.
+    pub(crate) all: bool,
+}
+
+impl Important {
+    fn has(&self, p: Prop) -> bool {
+        self.props.contains(&p) || self.all && all_sets(p)
+    }
+}
+
 /// The base style of an element with effects.
 struct Element {
     /// The style of the cascade, without the effects.
@@ -1576,6 +1592,8 @@ struct Element {
     shown: Option<(CustomChanges, Rc<ComputedStyle>)>,
     /// `tick` found other values than `shown`: the cascade runs for the element after it.
     stale: bool,
+    /// `None`: the element has no `!important` declaration.
+    important: Option<Box<Important>>,
     /// The memory of the large values of custom properties that the effects of the element hold, in the layout budget.
     _texts: Option<Charge>,
 }
@@ -1760,7 +1778,8 @@ fn declared_props(frames: &[ScriptFrame]) -> Vec<Prop> {
         let props = match &d.decl {
             Decl::Longhand(p, _) => vec![*p],
             Decl::WithVar(name, ..) => shorthand(name).unwrap_or_else(|| Prop::from_name(name).into_iter().collect()),
-            Decl::Custom(..) => Vec::new(),
+            // `all` sets no property of a keyframe, as in Chrome.
+            Decl::Custom(..) | Decl::All(_) => Vec::new(),
         };
         for p in props {
             if animated(p) && !out.contains(&p) {
@@ -1769,6 +1788,19 @@ fn declared_props(frames: &[ScriptFrame]) -> Vec<Prop> {
         }
     }
     out
+}
+
+/// The longhands that a declaration sets on an element with the style. `all` and a custom property have none.
+pub(crate) fn longhands_of(d: &Declaration, style: &ComputedStyle) -> Vec<Prop> {
+    let mut props = match &d.decl {
+        Decl::Longhand(p, _) => vec![*p],
+        Decl::WithVar(name, ..) => shorthand(name).unwrap_or_else(|| Prop::from_name(name).into_iter().collect()),
+        Decl::Custom(..) | Decl::All(_) => Vec::new(),
+    };
+    if d.logical {
+        props.iter_mut().for_each(|p| *p = p.physical(crate::writing::Mode::of(style.writing_mode), style.direction));
+    }
+    props
 }
 
 /// The custom properties that the declarations of the keyframes of a script name.
@@ -1844,8 +1876,16 @@ fn apply_custom(e: &Effect, values: &mut [(Rc<str>, CustomValue)], p: f64) {
 /// effect value of a keyframe effect). The value of `s` before the call is the underlying value. `iteration` is
 /// the current iteration: with `iterationComposite: accumulate`, each iteration before it adds the value of the
 /// last keyframe (Web Animations Level 2, section 5.3.4).
-fn apply_frames(e: &Effect, s: &mut ComputedStyle, p: f64, iteration: f64) {
+/// A property of `important` gets its value of the style `base` again, also after a transition, as in Chrome.
+fn apply_frames(e: &Effect, s: &mut ComputedStyle, p: f64, iteration: f64, important: Option<&Important>, base: &ComputedStyle) {
     for &prop in &e.props {
+        if important.is_some_and(|i| i.has(prop)) {
+            prop.copy(s, base);
+            if prop == Prop::Color && s.inherited.color_wide != base.inherited.color_wide {
+                s.inherited.color_wide = base.inherited.color_wide;
+            }
+            continue;
+        }
         // The keyframes of the property. `None` is a neutral keyframe: the underlying value.
         let mut points: Vec<(f64, Option<&Frame>)> = Vec::new();
         let own = || e.frames.iter().filter(|f| f.props.contains(&prop));
@@ -2377,7 +2417,14 @@ impl Animator {
                             }
                         }
                         (Body::Transition, _) => {}
-                        _ => apply_custom(e, &mut values, p),
+                        _ => {
+                            apply_custom(e, &mut values, p);
+                            for name in el.important.iter().flat_map(|i| &i.customs).filter(|n| e.customs.contains(n)) {
+                                if let (Some(slot), Some(base)) = (values.iter_mut().find(|(n, _)| n == name), el.customs.iter().find(|(n, _)| n == name)) {
+                                    slot.1 = base.1.clone();
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2409,7 +2456,7 @@ impl Animator {
                     match (&e.body, &a.owner) {
                         (Body::Transition, Owner::Transition { prop: Name::Prop(prop), from, to, .. }) => set(*prop, &mut s, &mix(from, to, p as f32)),
                         (Body::Transition, _) => {}
-                        _ => apply_frames(e, &mut s, p, c.iteration.unwrap_or(0.0)),
+                        _ => apply_frames(e, &mut s, p, c.iteration.unwrap_or(0.0), el.important.as_deref(), el.under()),
                     }
                 }
             }
@@ -2514,10 +2561,31 @@ impl Animator {
         self.start_transition(node, name, (current, new_value), timing, reversing, t);
     }
 
+    /// The properties that the animations of an element change now. A transition of such a property does not start, as in
+    /// Chrome. `source` has the rules of animations that have no values yet.
+    fn animated_now(&self, node: Who, t: f64, base: &ComputedStyle, source: Option<&dyn KeyframeSource>) -> Vec<Prop> {
+        let mut out = Vec::new();
+        for a in self.targets.get(&node).into_iter().flatten().filter_map(|id| self.anims.get(id)) {
+            let Some(e) = a.effect.as_ref().filter(|e| !matches!(e.body, Body::Transition) && a.replace != Replace::Removed) else { continue };
+            if e.timing.compute(a.local(t), a.play.rate).progress.is_none() {
+                continue;
+            }
+            match (&e.body, &a.owner, source) {
+                (Body::Rule, Owner::Css { name, .. }, Some(source)) => {
+                    let frames = source.keyframes(name).into_iter().flat_map(|rule| &rule.frames);
+                    out.extend(frames.flat_map(|k| &k.declarations).flat_map(|d| longhands_of(d, base)));
+                }
+                (Body::Script(_), ..) => out.extend(&e.declared),
+                _ => out.extend(&e.props),
+            }
+        }
+        out
+    }
+
     /// Gives the style of an element or of a pseudo-element with its effects. `style` is the style of the cascade. `slot` is the style
     /// slot: the style of the last pass. `starting` is the starting style (`@starting-style`): the style before
     /// the change of an element that had no style or no box. `again` gives the style of the cascade with other values of
-    /// custom properties. See the comment of the module.
+    /// custom properties. `important` has the properties that no animation changes. See the comment of the module.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn restyle(
         &mut self,
@@ -2528,6 +2596,7 @@ impl Animator {
         parent: &ComputedStyle,
         source: &dyn KeyframeSource,
         again: &dyn Fn(&crate::css::custom::Effects) -> ComputedStyle,
+        important: Option<Box<Important>>,
     ) -> ComputedStyle {
         self.dirty = true;
         self.unscanned = true;
@@ -2540,6 +2609,8 @@ impl Animator {
             (None, Some(el)) => Some(el.base.clone()),
             (None, None) => slot.filter(|s| s.display != Display::None).cloned().or_else(|| starting.map(Rc::new)),
         };
+        // Most elements with effects have only transitions.
+        let mut held = if before.is_some() && self.targets.contains_key(&node) { self.animated_now(node, t, &base, None) } else { Vec::new() };
         // An element without a box has no animations of `animation-name`. It has a box only while a transition
         // of `display` runs.
         let hidden = base.display == Display::None;
@@ -2549,10 +2620,11 @@ impl Animator {
             Some(el) => {
                 el.base = base.clone();
                 el.pass = pass;
+                el.important = important;
             }
             None => {
                 self.next_order += 1;
-                self.elements.insert(node, Element { base: base.clone(), pass, order: self.next_order, customs: Vec::new(), shown: None, stale: false, _texts: None });
+                self.elements.insert(node, Element { base: base.clone(), pass, order: self.next_order, customs: Vec::new(), shown: None, stale: false, important, _texts: None });
             }
         }
 
@@ -2653,12 +2725,15 @@ impl Animator {
         if let Some(before) = before {
             let discrete = base.transition_behavior.0.contains(&TransitionBehavior::AllowDiscrete);
             let has_running = self.owned.contains_key(&node);
+            if self.targets.contains_key(&node) {
+                held.extend(self.animated_now(node, t, &base, Some(source)));
+            }
             // The properties with a `Value` come first, in their order; then the other properties.
             let others: &[Prop] = if discrete || has_running { Prop::ALL } else { &[] };
             for &p in ANIMATABLE.iter().chain(others.iter().filter(|p| !ANIMATABLE.contains(p))) {
                 let name = Name::Prop(p);
                 let running = if has_running { self.running(node, &name) } else { None };
-                if !transitionable(p) || (running.is_none() && p.same(&before, &base)) {
+                if !transitionable(p) || (running.is_none() && p.same(&before, &base)) || held.contains(&p) {
                     continue;
                 }
                 self.change(node, name, running, (value_of(p, &before), value_of(p, &base)), &base, t);

@@ -1,0 +1,56 @@
+a inline rgb(0, 0, 0) 0px 0px ltr isolate 16px 0px 
+b block rgb(0, 0, 255) 0px 0px ltr isolate 10px 0px 
+c inline rgb(0, 0, 0) 0px 0px ltr normal 10px 0px 
+c2 inline-block rgb(0, 0, 0) 0px 1px 6px ltr normal 10px 0px 
+d inline rgb(0, 0, 0) 0px 0px rtl embed 16px 0px 1
+e block rgb(1, 2, 3) 7px 0px rtl isolate 30px 0px 
+f block rgb(1, 2, 3) 30px 0px 0px rtl isolate 30px 0px 
+g block rgb(1, 2, 3) 30px 0px 0px rtl isolate 30px 0px 
+h block rgb(1, 1, 1) 1px 0px ltr isolate 10px 0px 
+i inline rgb(0, 0, 0) 0px 0px ltr isolate 10px 0px 
+j inline rgb(255, 0, 0) 0px 0px ltr isolate 10px 0px 
+l inline rgb(1, 2, 3) 0px 0px rtl isolate 30px 0px 
+m inline rgb(255, 0, 0) 0px 0px rtl isolate 30px 0px 
+q inline rgb(1, 2, 3) 0px 40px 0px 0px 0px rtl isolate 30px 0px 
+r block rgb(255, 0, 0) 0px 0px 0px 4px 0px ltr isolate 10px 0px 
+k inline rgb(0, 0, 0) none
+k2 inline rgb(0, 0, 0) "y"
+s 2 all|color  all=   color= red margin= unset mt= unset dir= 
+all: initial 1 all [all: initial;] all= initial  color= initial margin= initial mt= initial dir= 
+color: red; all: unset 1 all [all: unset;] all= unset  color= unset margin= unset mt= unset dir= 
+all: unset; all: initial 1 all [all: initial;] all= initial  color= initial margin= initial mt= initial dir= 
+margin: 1px; all: revert; --x: 1; direction: rtl 3 all|--x|direction  all= revert  color= revert margin= revert mt= revert dir= rtl
+direction: rtl; all: unset; unicode-bidi: embed 3 direction|all|unicode-bidi  all= unset  color= unset margin= unset mt= unset dir= rtl
+all: unset !important; color: red 1 all [all: unset !important;] all= unset important color= unset margin= unset mt= unset dir= 
+all: var(--u) 1 all [all: var(--u);] all= var(--u)  color=  margin=  mt=  dir= 
+all: red 0   all=   color=  margin=  mt=  dir= 
+color: red; all: var(--u) 1 all [all: var(--u);] all= var(--u)  color=  margin=  mt=  dir= 
+all: unset; margin: 1px 2px 5 all|margin-top|margin-right|margin-bottom|margin-left  all=   color= unset margin= 1px 2px mt= 1px dir= 
+all:unset 1 all [all: unset;] all= unset  color= unset margin= unset mt= unset dir= 
+set color 2 all|color  all=   color= red margin= unset mt= unset dir= 
+rm color 1 all [all: unset;] all= unset  color= unset margin= unset mt= unset dir= 
+rm all 0   all=   color=  margin=  mt=  dir= 
+color: red; margin: 1px 5 color|margin-top|margin-right|margin-bottom|margin-left  all=   color= red margin= 1px mt= 1px dir= 
+set all 1 all [all: initial;] all= initial  color= initial margin= initial mt= initial dir= 
+set all imp 1 all [all: unset !important;] all= unset important color= unset margin= unset mt= unset dir= 
+all empty 0   all=   color=  margin=  mt=  dir= 
+all red 0   all=   color=  margin=  mt=  dir= 
+color:red; all: unset; color: blue 2 all|color  all=   color= blue margin= unset mt= unset dir= 
+re-all 1 all [all: inherit;] all= inherit  color= inherit margin= inherit mt= inherit dir= 
+true false true  true inherit false
+#a { all: initial; }
+button { all: unset; }
+#e { all: inherit; }
+#f { all: revert; }
+#g { all: revert; }
+@layer two {
+  #h { all: revert-layer; }
+}
+#k::before { all: unset; }
+composite,computedOffset,easing,offset,opacity
+inline 0px
+block 30px 0px
+rgb(255, 0, 0)
+rgb(0, 0, 0)
+rgb(0, 0, 0)
+rgb(255, 0, 0) 4px

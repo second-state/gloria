@@ -446,7 +446,7 @@ fn the_effects_apply_in_the_composite_order() {
     eval(&mut h, &format!("{A} a.className = 'on'"));
     h.page.pump();
     step(&mut h, 5000.0);
-    // The animation of CSS wins over the transitions of the width and of the height.
+    // The animation of CSS changes the width and the height: they have no transition, as in Chrome.
     let r = h.rect("a");
     assert_eq!((r.x, r.width, r.height), (50.0, 150.0, 50.0));
     // An animation of a script wins over the animation of CSS, and a later one wins over an earlier one.
@@ -455,9 +455,16 @@ fn the_effects_apply_in_the_composite_order() {
     let r = h.rect("a");
     assert_eq!((r.x, r.width, r.height), (7.0, 110.0, 50.0));
     let out = json(&mut h, "return a.getAnimations().map((n) => n.constructor.name + ' ' + (n.transitionProperty || n.animationName || (n === x ? 'x' : 'y')))");
-    assert_eq!(out, r#"["CSSTransition height","CSSTransition margin-left","CSSTransition width","CSSAnimation k","Animation x","Animation y"]"#);
-    // An important declaration of the author does not win over an animation here: the effect is the last step.
+    assert_eq!(out, r#"["CSSTransition margin-left","CSSAnimation k","Animation x","Animation y"]"#);
     eval(&mut h, "y.cancel()");
+    h.page.pump();
+    assert_eq!(h.rect("a").width, 120.0);
+    // An important declaration wins over each animation, and it goes away with its declaration.
+    eval(&mut h, "a.style.setProperty('width', '33px', 'important')");
+    h.page.pump();
+    assert_eq!(h.rect("a").width, 33.0);
+    h.page.check_incremental().unwrap();
+    eval(&mut h, "a.style.width = ''");
     h.page.pump();
     assert_eq!(h.rect("a").width, 120.0);
     // The base value of a transition is the value without the effects.

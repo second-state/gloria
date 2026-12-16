@@ -1,0 +1,41 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css><script src=lib.js></script>
+<!-- The shorthand `all`. Chrome writes each longhand in `cssText` if another declaration follows `all`, and it gives `all`
+ as the value of a custom property: the page does not write these values. -->
+<style>
+#a { color: red; all: initial } #b { all: unset; display: revert; color: blue }
+button { all: unset } #c2 { all: unset; display: revert; padding: revert }
+#d { direction: rtl; unicode-bidi: embed; --x: 1; all: initial }
+#p { color: rgb(1,2,3); direction: rtl; margin: 7px; font-size: 30px }
+#e { all: inherit } #f { margin: 3px; all: revert } #g { margin-inline-start: 5px; margin-left: 6px; all: revert; }
+@layer one { #h { color: rgb(1,1,1); margin: 1px } } @layer two { #h { all: revert-layer } }
+#i { all: unset !important; color: red } #j { color: red !important; all: unset }
+#k::before { content: "x"; color: red; all: unset; } #k2::before { color: red; all: unset; content: "y" }
+#l { all: var(--u) } #m { all: var(--none); color: red }  #n { --v: initial; }
+#q { all: unset; margin-inline-start: revert; direction: rtl }
+@keyframes k { from { all: initial } to { all: initial; margin-left: 10px } }
+#r { animation: k 5s paused; color: red; margin-left: 4px }
+</style>
+<div id=a>a</div><div id=b>b</div><button id=c>c</button><button id=c2>c</button><div id=d>d</div>
+<div id=p><div id=e>e</div><p id=f>f</p><p id=g>g</p><div id=l style="--u: initial">l</div><div id=m>l</div><blockquote id=q>q</blockquote></div>
+<div id=h>h</div><div id=i>i</div><div id=j>i</div><div id=k>k</div><div id=k2>k</div><div id=r>r</div>
+<div id=s style="all: unset; color: red"></div>
+<script>test(() => {
+for (const id of ['a','b','c','c2','d','e','f','g','h','i','j','l','m','q','r']) { const s = getComputedStyle(el('#'+id)); out(id, s.display, s.color, s.margin, s.padding, s.direction, s.unicodeBidi, s.fontSize, s.borderTopWidth, s.getPropertyValue('--x')); }
+for (const id of ['k','k2']) { const s = getComputedStyle(el('#'+id), '::before'); out(id, s.display, s.color, s.content); }
+const st = el('#s').style;
+const dump = (n) => out(n, st.length, [...st].join('|'), st.length === 1 ? '['+st.cssText+']' : '', 'all=', st.getPropertyValue('all'), st.getPropertyPriority('all'), 'color=', st.color.replace(/var.*/, ''), 'margin=', st.margin, 'mt=', st.marginTop.replace(/var.*/, ''), 'dir=', st.direction);
+dump('s');
+const t = (text) => { el('#s').setAttribute('style', text); dump(text); };
+t('all: initial'); t('color: red; all: unset'); t('all: unset; all: initial'); t('margin: 1px; all: revert; --x: 1; direction: rtl'); t('direction: rtl; all: unset; unicode-bidi: embed');
+t('all: unset !important; color: red'); t('all: var(--u)'); t('all: red'); t('color: red; all: var(--u)'); t('all: unset; margin: 1px 2px');
+t('all:unset'); st.color = 'red'; dump('set color'); st.color=''; dump('rm color'); st.removeProperty('all'); dump('rm all');
+t('color: red; margin: 1px'); st.all = 'initial'; dump('set all'); st.setProperty('all','unset','important'); dump('set all imp'); st.all=''; dump('all empty'); st.all='red'; dump('all red');
+t('color:red; all: unset; color: blue'); st.all='inherit'; dump('re-all');
+out(CSS.supports('all','unset'), CSS.supports('all','red'), CSS.supports('all: revert-layer'), getComputedStyle(el('#s')).all, 'all' in st, st.all, [...getComputedStyle(el('#s'))].includes('all'));
+const all = [...document.styleSheets].at(-1).cssRules; out([...all].map((r) => r.cssText).filter((t) => !t.startsWith('#j') && /^[^;]*all: [a-z-]+;[^;]*$/.test(t)).join('\n'));
+const an = el('#a').animate({ all: ['initial', 'unset'], opacity: [0.5, 0.5] }, 100); out(Object.keys(an.effect.getKeyframes()[0]).filter((k) => k !== 'computed').sort());
+// A change of the style gives the same values as a new document.
+el('#f').style.all = 'unset'; out(style('#f', 'display'), style('#f', 'margin')); el('#f').style.all = ''; out(style('#f', 'display'), style('#f', 'margin'));
+const p = document.createElementNS('http://www.w3.org/2000/svg', 'path'); p.setAttribute('fill', 'red'); document.body.append(p); out(style(p, 'fill')); p.style.all = 'initial'; out(style(p, 'fill')); p.style.all = 'revert'; out(style(p, 'fill'));
+out(getComputedStyle(el('#r')).color, getComputedStyle(el('#r')).marginLeft);
+});</script>

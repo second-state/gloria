@@ -421,12 +421,31 @@ The order, from low to high:
 2. author declarations (in order of the cascade layer, then of specificity, then of the scoping proximity, then of
    source order)
 3. the `style` attribute
-4. author `!important` declarations, then the `style` attribute `!important`
-5. user-agent `!important` declarations
+4. the animations of CSS, then the animations of scripts
+5. author `!important` declarations, then the `style` attribute `!important`
+6. user-agent `!important` declarations
+7. transitions
+
+The cascade gives the animator the properties that have an `!important` declaration (`cascade::important`,
+`animate::Important`), and an animation does not change them. An element without animations or transitions does no
+work for it. As in Chrome, such a property shows its base value if an animation names it, also while a transition of it
+runs, and a transition does not start for a property that an animation changes at that time.
 
 Presentational attributes (`width`, `height`, `bgcolor`, `align`, `border`, `cellpadding`, `cellspacing`, `color`, `hidden`,
 `frameborder` of an `iframe`) are author declarations with specificity 0.
 There is no user style sheet.
+
+### The shorthand `all`
+
+`all` is one declaration (`Decl::All`), not one for each longhand. It accepts only the CSS-wide keywords, and it does not
+change `direction`, `unicode-bidi`, and the custom properties (`properties::all_sets`). A style starts with the
+values of `unset`. Thus `cascade::apply_all` drops the declarations below the last `all` of an element; `unset` needs no more
+work, `initial` and `inherit` copy the values of the other half of the properties, and `revert` and `revert-layer`
+filter the declarations with `rollback_bound`. A page without `all` does one test for each declaration.
+
+A declaration block keeps `all` as one item. `cssText` gives `all: unset; color: red;`, where Chrome writes each
+longhand. `all` in a keyframe has no effect, as in Chrome. The tests are `crates/gloria/tests/css_all.rs` and
+`all.html` and `important-effects.html` of `crates/gloria-ref/tests/chrome`.
 
 ### Cascade layers
 
@@ -1387,7 +1406,7 @@ the next one. A property without a keyframe at 0% or at 100% uses the value of t
 A property that is not in `ANIMATABLE` takes the value of the nearer keyframe (it changes at the middle);
 `display`, `position`, and `float` in a keyframe are dropped. The delay (also negative), the iteration count (also
 a fraction and `infinite`), the direction, the fill mode, and the play state are those of CSS Animations Level 1.
-An animation wins over a transition of the same property.
+An animation wins over a transition of the same property, and the transition does not start while the animation runs.
 
 **The style slot.** The style slot of an element holds the style with the effects, and the children inherit from
 it. `getComputedStyle`, layout, and paint read the slot, so they see the animated values. The `Animator` keeps the
@@ -1542,8 +1561,7 @@ Not implemented in the Web Animations API: `ScrollTimeline`, `ViewTimeline`, and
 defined); effects on the pseudo-elements other than `::before`, `::after`, and `::marker`
 (`pseudoElement` keeps its value, and the effect has its timing but shows nothing);
 `getKeyframes` of an animation of CSS gives only the keyframes of the rule, without the keyframes that the
-specification adds at 0% and at 100%. An `!important` declaration does not win over an animation of a script. The
-API is not in the global scope of a worker.
+specification adds at 0% and at 100%. The API is not in the global scope of a worker.
 
 Not implemented: `overlay`; the special steps of `content-visibility` (it changes as the other discrete properties);
 `display` in a keyframe; `animation-composition` and `animation-timeline`;
@@ -2902,7 +2920,7 @@ property (`Prop::drawing_bit`) that an element declares with the value of its pa
 property of a drawing needs a bit and a line in `ComputedStyle::same_drawing`.
 
 *Differences from Chrome that stay.* A selector matches the original element, not its copy in a `use` element, and an animation
-runs on the original. A declaration with `!important` does not win over an animation. Chrome does not draw a link in a link. Chrome ignores
+runs on the original. Chrome does not draw a link in a link. Chrome ignores
 the `clip-path` of a `clipPath` that names itself, and the `mask` of the content of a `mask` that names it; here the element does not show.
 
 The tests are `crates/gloria/tests/svg_css.rs` and `tests/svg_css_review.rs`. The colors of `svg_css/cases.txt` and of

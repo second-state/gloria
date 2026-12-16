@@ -173,7 +173,7 @@ fn frames_arg(vm: &mut Vm, v: Value) -> JsResult<(Vec<ScriptFrame>, usize)> {
             vm.tick((name.len() + value.len()) as u64 / super::BYTES_PER_STEP + 1)?;
             bytes += name.len() + value.len();
             if let Some(list) = crate::css::sheet::parse_declaration(&name, &value, false) {
-                decls.extend(list.into_iter().filter(|d| !d.important));
+                decls.extend(list.into_iter().filter(|d| !d.important && !matches!(d.decl, crate::css::properties::Decl::All(_))));
             }
         }
         bytes += KEYFRAME_BYTES + decls.len() * std::mem::size_of::<crate::css::properties::Declaration>();

@@ -119,6 +119,9 @@ pub enum Decl {
     Longhand(Prop, PValue),
     /// A custom property: the name with `--` and the text of the value.
     Custom(Rc<str>, VarText),
+    /// The shorthand `all`: one CSS-wide keyword for each longhand but `direction` and `unicode-bidi`. It is one
+    /// declaration and not a list of longhands: the cascade reads what it means for the full list (`Cx::apply_all`).
+    All(PValue),
     /// A declaration that contains `var()`: the name of the property (a longhand or a shorthand), the text, and
     /// the URL of the style sheet. A relative URL in the result is relative to the sheet of this declaration, also
     /// if it comes from a custom property of another sheet: a custom property is only text.
@@ -981,31 +984,38 @@ pub fn standard_name(name: &str) -> Option<String> {
         name if LOGICAL_LONGHANDS.contains(&name) => name,
         name => canonical_name(name),
     };
-    let known = LOGICAL_LONGHANDS.contains(&name) || Prop::from_name(name).is_some() || shorthand(name).is_some();
+    let known = name == "all" || LOGICAL_LONGHANDS.contains(&name) || Prop::from_name(name).is_some() || shorthand(name).is_some();
     known.then(|| name.to_string())
 }
 
-/// The group of a longhand that has a flow-relative form (CSS Logical 1, "logical property group"), as a number.
+/// The groups of longhands that have flow-relative forms (CSS Logical 1, "logical property group").
+const LOGICAL_GROUPS: [&[Prop]; 15] = [
+    &SCROLL_PADDING,
+    &SCROLL_MARGIN,
+    &[P::OverscrollBehaviorX, P::OverscrollBehaviorY],
+    &[P::ContainIntrinsicWidth, P::ContainIntrinsicHeight],
+    &MARGIN,
+    &PADDING,
+    &INSET,
+    &BORDER_WIDTH,
+    &BORDER_STYLE,
+    &BORDER_COLOR,
+    &RADIUS,
+    &[P::Width, P::Height],
+    &[P::MinWidth, P::MinHeight],
+    &[P::MaxWidth, P::MaxHeight],
+    &[P::OverflowX, P::OverflowY],
+];
+
+/// The longhands of the group of a longhand.
+pub(super) fn group_of(prop: Prop) -> Option<&'static [Prop]> {
+    LOGICAL_GROUPS.iter().copied().find(|g| g.contains(&prop))
+}
+
+/// The number of the group of a longhand.
 pub fn logical_group(name: &str) -> Option<usize> {
     let prop = Prop::from_name(canonical_name(name))?;
-    let groups: [&[Prop]; 15] = [
-        &SCROLL_PADDING,
-        &SCROLL_MARGIN,
-        &[P::OverscrollBehaviorX, P::OverscrollBehaviorY],
-        &[P::ContainIntrinsicWidth, P::ContainIntrinsicHeight],
-        &MARGIN,
-        &PADDING,
-        &INSET,
-        &BORDER_WIDTH,
-        &BORDER_STYLE,
-        &BORDER_COLOR,
-        &RADIUS,
-        &[P::Width, P::Height],
-        &[P::MinWidth, P::MinHeight],
-        &[P::MaxWidth, P::MaxHeight],
-        &[P::OverflowX, P::OverflowY],
-    ];
-    groups.iter().position(|g| g.contains(&prop))
+    LOGICAL_GROUPS.iter().position(|g| g.contains(&prop))
 }
 
 thread_local! {
@@ -1076,7 +1086,7 @@ pub(crate) fn position_try_takes(decl: &Decl) -> bool {
     match decl {
         Decl::Longhand(prop, _) => position_try_property(prop.name()),
         Decl::WithVar(name, ..) => position_try_property(name),
-        Decl::Custom(..) => false,
+        Decl::Custom(..) | Decl::All(_) => false,
     }
 }
 
@@ -3718,6 +3728,31 @@ fn parse_layers(input: &mut Parser, out: &mut Out, props: &[(Prop, LayerSyn, Sv)
     Ok(found)
 }
 
+/// Parses a CSS-wide keyword that is the full value.
+fn parse_wide(input: &mut Parser) -> PR<PValue> {
+    let v = match parse_ident(input)?.as_str() {
+        "inherit" => PValue::Inherit,
+        "initial" => PValue::Initial,
+        "unset" => PValue::Unset,
+        "revert" => PValue::Revert,
+        "revert-layer" => PValue::RevertLayer,
+        _ => return Err(()),
+    };
+    input.expect_exhausted().map_err(|_| ())?;
+    Ok(v)
+}
+
+/// The value of the shorthand `all`. `None`: the text is not a value of it.
+pub fn parse_all(text: &str) -> Option<PValue> {
+    let mut input = ParserInput::new(text);
+    parse_wide(&mut Parser::new(&mut input)).ok()
+}
+
+/// True for a longhand that the shorthand `all` sets (CSS Cascade 5, section 3.2).
+pub fn all_sets(prop: Prop) -> bool {
+    !matches!(prop, P::Direction | P::UnicodeBidi)
+}
+
 /// Parses the value of one property (a longhand or a shorthand) and adds the longhands to `out`.
 /// `name` is in lower case. `input` holds only the value, without `!important`.
 /// Returns an error for an unknown property and for a value that is not valid.
@@ -3733,21 +3768,7 @@ pub fn parse_property(
     if longhands.is_none() && prop.is_none() {
         return Err(());
     }
-    // The CSS-wide keywords.
-    let wide = input.try_parse(|i| {
-        let s = parse_ident(i)?;
-        let v = match s.as_str() {
-            "inherit" => PValue::Inherit,
-            "initial" => PValue::Initial,
-            "unset" => PValue::Unset,
-            "revert" => PValue::Revert,
-            "revert-layer" => PValue::RevertLayer,
-            _ => return Err(()),
-        };
-        i.expect_exhausted().map_err(|_| ())?;
-        Ok(v)
-    });
-    if let Ok(v) = wide {
+    if let Ok(v) = input.try_parse(parse_wide) {
         match (prop, longhands) {
             (Some(p), _) => out.push((p, v)),
             (None, Some(list)) => out.extend(list.into_iter().map(|p| (p, v.clone()))),
