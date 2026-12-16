@@ -123,14 +123,15 @@ impl<'a> Customs<'a> {
             let mut cycle = None;
             let in_cycle = top.cycle;
             let end = !top.text.has_references() || top.work.run(top.text, &mut |name| {
+                // `done` can have the value of such a property already: the order of the properties must not matter.
+                if self.held.contains(name) {
+                    return Found::Value(None);
+                }
                 match done.get(name) {
                     // The fallback of a property in a cycle does not run, so it makes no other cycle (as in Chrome).
                     Some(None) if in_cycle => return Found::Cycle,
                     Some(value) => return Found::Value(value.clone()),
                     None => {}
-                }
-                if self.held.contains(name) {
-                    return Found::Value(None);
                 }
                 if let Some(&place) = places.get(name) {
                     cycle = Some(cycle.map_or(place, |c: usize| c.min(place)));
