@@ -55,6 +55,11 @@ impl FloatCtx {
         self.left.is_empty() && self.right.is_empty()
     }
 
+    /// The sides that have a float, as bits: 1 is the left side, and 2 is the right side.
+    pub fn sides(&self) -> u8 {
+        !self.left.is_empty() as u8 | (!self.right.is_empty() as u8) << 1
+    }
+
     /// The left and right limits of the space between the floats, for the band from `y` to `y + height`,
     /// inside the range from `x0` to `x1`.
     pub fn band(&self, y: f32, height: f32, x0: f32, x1: f32) -> (f32, f32) {

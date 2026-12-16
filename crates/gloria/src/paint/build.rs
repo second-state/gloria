@@ -90,8 +90,12 @@ struct Entry<'f> {
     off: Point,
     clips: Vec<(Rect, Radii)>,
     z: i32,
+    /// The place in the order of the document among the boxes with the same `z`.
+    order: u32,
     /// True if the box makes a stacking context.
     real: bool,
+    /// The entry paints only the scroll bars and the resize handle of the box (`Builder::late_parts`).
+    parts: bool,
 }
 
 struct Builder<'a> {
@@ -112,6 +116,9 @@ struct Builder<'a> {
     space: Option<Box<Space>>,
     /// The planes of the 3D rendering context that paints now.
     planes: Option<Box<Planes>>,
+    /// The scroll containers without a stacking context that have a positioned box in them: the stacking context
+    /// paints their scroll bars after that box, because the box can cover the place of the bars.
+    late_parts: Vec<*const Fragment>,
 }
 
 struct Space {
@@ -201,7 +208,7 @@ impl HitState<'_> {
 /// `pointer-events: auto`. A clip of `overflow` or of `clip-path` and a transform apply as in paint.
 pub fn hit_test<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, x: f32, y: f32) -> Vec<&'f Fragment> {
     let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None, root: crate::toplayer::can_have_inert(input.dom).then_some(root), inert: Default::default(), owners: None, parts: None };
-    let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None };
+    let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new() };
     b.context(root, Point::default(), true);
     let mut path = Vec::new();
     if let Some(target) = b.hit.and_then(|h| h.found) {
@@ -421,7 +428,7 @@ pub fn build(root: &Fragment, input: &PaintInput) -> DisplayList {
 /// layout limit"). Returns the list and the bytes of the items of the document. `None`: the items need more
 /// bytes. The builder stops soon after it knows this.
 pub(crate) fn build_within(root: &Fragment, input: &PaintInput, room: usize) -> Option<(DisplayList, usize)> {
-    let mut b = Builder { input, items: Vec::new(), hit: None, mask: None, room, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None };
+    let mut b = Builder { input, items: Vec::new(), hit: None, mask: None, room, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new() };
     b.context(root, Point::default(), true);
     if b.full() {
         return None;
@@ -720,6 +727,16 @@ pub(crate) fn transform_matrix(style: &ComputedStyle, rect: &Rect) -> [f32; 6] {
         m = mul(m, t);
     }
     mul(m, [1.0, 0.0, 0.0, 1.0, -ox, -oy])
+}
+
+/// Adds an entry for the scroll bars of `f` after the entries from `from` on, which are the boxes in `f`.
+#[inline(never)]
+fn defer_parts<'f>(f: &'f Fragment, pos: Point, from: usize, clips: &[(Rect, Radii)], out: &mut Vec<Entry<'f>>) {
+    if !f.as_box().is_some_and(|b| b.style.scrolls()) {
+        return;
+    }
+    let Some((z, order)) = out[from..].iter().map(|e| (e.z, e.order)).max().filter(|(z, _)| *z >= 0) else { return };
+    out.push(Entry { frag: f, off: pos, clips: clips.to_vec(), z, order, real: false, parts: true });
 }
 
 impl<'a> Builder<'a> {
@@ -1021,7 +1038,8 @@ impl<'a> Builder<'a> {
             self.collect(f, pos, &mut clips, &mut entries);
             // Boxes with the same `z-index` paint in the order-modified document order. A box with more than one
             // fragment keeps the order of its fragments.
-            entries.sort_by_key(|e| (e.z, e.frag.as_box().map_or(0, |b| b.order)));
+            entries.sort_by_key(|e| (e.z, e.order));
+            self.late_parts.extend(entries.iter().filter(|e| e.parts).map(|e| e.frag as *const Fragment));
         }
         let effect = if group && self.hit.is_none() && !split_planes {
             let bounds = b.overflow.translate(pos.x, pos.y).union(&rect);
@@ -1100,7 +1118,13 @@ impl<'a> Builder<'a> {
         for (rect, radii) in &e.clips {
             self.push_clip(*rect, *radii);
         }
-        self.context(e.frag, e.off, e.real);
+        if e.parts {
+            let place = e.frag as *const Fragment;
+            self.late_parts.retain(|f| *f != place);
+            self.parts(e.frag, e.off);
+        } else {
+            self.context(e.frag, e.off, e.real);
+        }
         for _ in &e.clips {
             self.pop_clip();
         }
@@ -1143,14 +1167,18 @@ impl<'a> Builder<'a> {
                     let top = viewport && b.order >= crate::layout::tree::TOP_ORDER;
                     let real = top || b.style.stacks(b.inline);
                     let z = if top { i32::MAX } else { b.style.z_index.unwrap_or(0) };
-                    out.push(Entry { frag: c, off, clips: clips.clone(), z, real });
+                    out.push(Entry { frag: c, off, clips: clips.clone(), z, order: b.order, real, parts: false });
                     if !real {
                         // The positioned boxes inside a positioned box without `z-index` belong to this context.
                         let o = c.origin();
                         let cpos = Point::new(off.x + o.x, off.y + o.y);
                         let clip = rect_clip(b, Rect::new(cpos.x, cpos.y, c.rect.width, c.rect.height));
                         clips.extend(clip.map(|c| (c, Radii::default())));
+                        let from = out.len();
                         self.collect(c, cpos, clips, out);
+                        if out.len() > from {
+                            defer_parts(c, cpos, from, clips, out);
+                        }
                         if clip.is_some() {
                             clips.pop();
                         }
@@ -1159,7 +1187,11 @@ impl<'a> Builder<'a> {
                 _ => {
                     let o = c.origin();
                     let cpos = Point::new(child_off.x + o.x, child_off.y + o.y);
+                    let from = out.len();
                     self.collect(c, cpos, clips, out);
+                    if out.len() > from {
+                        defer_parts(c, cpos, from, clips, out);
+                    }
                 }
             }
         }

@@ -164,7 +164,7 @@ pub struct LayoutCx<'a> {
     /// The results of `collapses_through` and of `top_margin_chain` for a box and the width of its containing
     /// block. Without them, the time for nested blocks grows with the third power of the depth.
     through: std::cell::RefCell<HashMap<(*const LayoutBox, u32), bool>>,
-    top_margins: std::cell::RefCell<HashMap<(*const LayoutBox, u32), block::Margin>>,
+    top_margins: std::cell::RefCell<HashMap<(*const LayoutBox, u32, u8), block::Margin>>,
     /// The results of `layout_box`. A container can lay out one child more than one time (a flex item: one time
     /// for its content size and one time for its used size). Without this table, the time for nested containers
     /// grows exponentially with the depth. The value is `None` after the first layout and the result after the
@@ -238,7 +238,7 @@ pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn
     let cb = Cb { width: viewport.width, height: Some(viewport.height) };
     let mut floats = FloatCtx::new();
     // The top margin of the root box collapses with the margins of its first children, as for other boxes.
-    let top = cx.top_margin_chain(root, cb.width).value();
+    let top = cx.top_margin_chain(root, cb.width, 0).value();
     let mut style = ComputedStyle::initial();
     style.direction = direction;
     let style = crate::writing::logical_style(&Rc::new(style), mode);

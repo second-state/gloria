@@ -325,3 +325,35 @@ fn the_resize_handle_writes_the_size_without_the_zoom() {
     h.up(132.0, 72.0);
     assert_eq!(eval(&mut h, "t.style.width + ' ' + t.style.height + ' ' + t.getBoundingClientRect().width"), "70px 40px 140");
 }
+
+/// A positioned box in a scroll container that makes no stacking context paints after the container. The scroll bar
+/// of the container paints after that box, and it takes the press.
+#[test]
+fn a_positioned_child_does_not_cover_the_scroll_bar() {
+    for (outer, inner, covers) in [
+        ("", "position:relative", false),
+        ("", "position:relative;z-index:3", false),
+        ("", "opacity:0.99", false),
+        ("position:relative", "position:absolute;top:0;left:0;width:200px;z-index:1", false),
+        ("", "position:relative;z-index:-1", false),
+        ("float:left", "position:relative", false),
+        // A box out of the container that is above the container is above its scroll bar.
+        ("", "position:relative\"></div></div><div style=\"position:absolute;z-index:9;top:0;left:0;width:200px;height:90px;background:red", true),
+    ] {
+        let html = format!("<style>#s{{overflow:auto;width:200px;height:100px}} .in{{height:400px;background:red}}</style><div id=s style=\"{outer}\"><div class=in style=\"{inner}\"></div></div>");
+        let mut h = harness(&format!("{PLAIN}{html}"));
+        let colors: Vec<Color> = h.page.display_list().items.iter().filter_map(|i| match i {
+            DisplayItem::Rect { color, .. } if *color == RED || *color == THUMB => Some(*color),
+            _ => None,
+        })
+        .collect();
+        assert_eq!(colors.iter().filter(|c| **c == THUMB).count(), 1, "{outer} {inner}");
+        assert_eq!(colors.last(), Some(if covers { &RED } else { &THUMB }), "{outer} {inner}");
+        h.down(196.0, 10.0);
+        h.moved(196.0, 40.0);
+        h.up(196.0, 40.0);
+        h.settle();
+        let top: f32 = eval(&mut h, "document.getElementById('s').scrollTop").parse().unwrap();
+        assert_eq!(top > 50.0, !covers, "{outer} {inner}: {top}");
+    }
+}
