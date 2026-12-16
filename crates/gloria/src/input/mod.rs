@@ -500,7 +500,10 @@ impl Page {
 
         // A press on the selection or on a draggable element does not start a selection: a move can drag it.
         self.input.press = to.and_then(|n| self.drag_press(n, Point::new(x, y), count));
-        let target = to.and_then(|n| self.focus_target(n));
+        // A `use` element gets the focus only for the link at the point in its copy.
+        let from = to.filter(|n| !crate::svg::inline::is_svg(&self.dom, *n, "use") || self.dom.has_attr(*n, "tabindex") || self.link_in_copy(*n, x, y).is_some());
+        let from = from.or_else(|| self.dom.flat_parent_element(to?));
+        let target = from.and_then(|n| self.focus_target(n));
         // A press on a label moves the focus when the click activates the label, not before.
         let on_label = target.is_none() && to.is_some_and(|n| self.label_of(n).is_some());
         if !on_label {

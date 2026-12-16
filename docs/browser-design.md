@@ -2924,6 +2924,10 @@ with units and percentages.
 - **`shape-rendering`.** `crispEdges` and `optimizeSpeed` draw a shape without soft edges: a pixel is in the shape if its
   middle is in it (`raster::scan`). A line thinner than one pixel gets one pixel and less opacity. A clip path and text
   keep soft edges. All this is as in Chrome. `geometricPrecision` is `auto`.
+- **`outline`.** Each element can have an outline, and the focus ring is one (`svg/outline.rs`). It is a rectangle around the bounding
+  box with the strokes, in the coordinates of the element and after its content. The clip path of the element makes the box
+  smaller. The opacity, the filters, and the clip path do not apply to the outline. All this is as in Chrome. The outline of an `a`
+  or `tspan` element in a text is one box around its text, also for more than one line. `groove`, `ridge`, `inset`, and `outset` are `solid`.
 - **Conditions.** `systemLanguage` reads the languages of the page (`NavSettings::accept_language`). An element with
   `requiredExtensions` does not show. `switch` shows its first child that the engine can draw and whose conditions
   are true: it skips a `foreignObject`.
@@ -3016,8 +3020,13 @@ the cursor and no color, as Chrome does. An animation of `href` changes the draw
 - An element of a drawing has no box. It takes the focus if the drawing shows it (`svg::inline::rendered`), so not in
   `defs`, and not with `display: none` or `visibility: hidden`. `Core::svg_rect` gives its place: the scroll to the
   focus and to a fragment use it.
-- Not done: a focus ring in a drawing, and a link in the copy of a `use` element. `document.links` has no element of
-  SVG, and the element has no `click()`, as in Chrome.
+- The focus ring is the `outline` of the element ("What the renderer draws").
+- A link in the copy of a `use` element is a link too. The copy has no nodes in Gloria: the `use` element is the target of the
+  events, and it has the focus, as a shadow host in Chrome. The hit test gives the link around the shape at the point
+  (`Page::link_in_copy`), and the Enter key follows the first link in the copy (`svg::inline::Copies`). The page gives the
+  link to the dispatch of its own `click` event (`DocumentData::copied_link`), so an event of a script follows no link of a copy.
+- Not done: the listeners of an original element do not run for its copies. Thus a listener that cancels the clicks on a link does
+  not cancel the click on a copy. `document.links` has no element of SVG, and the element has no `click()`, as in Chrome.
 
 The tests are `crates/gloria/tests/svg_links.rs`.
 

@@ -5,6 +5,7 @@
 //! is different from the value of the parent. An element that a `use` element shows thus inherits from the `use`
 //! element, as SVG says.
 
+use super::outline::Outline;
 use super::sheet::{document_bytes, styler_bytes, Css, Styler};
 use super::style::{mixed_color, parse_len, parse_transform, Len, PaintSpec, Spec, TransformSpec, Weight, MAX_STYLE_WORK, PRESENTATION};
 use super::smil::{Timeline, MAX_WORK};
@@ -59,6 +60,58 @@ pub fn href_text(dom: &Dom, node: NodeId) -> Option<&str> {
 /// The URL of `href` or `xlink:href` of an element, if it is not empty and not a reference in the document.
 pub fn href(dom: &Dom, node: NodeId) -> Option<&str> {
     href_text(dom, node).map(crate::ascii::trim_c0_space).filter(|h| !h.is_empty() && !h.starts_with('#'))
+}
+
+/// The search for the links in the copies of `use` elements. It has a limit for the nodes that it reads.
+pub(crate) struct Copies {
+    /// The ids, for a search from many elements.
+    ids: Option<Ids>,
+    room: usize,
+}
+
+impl Copies {
+    /// For one element.
+    pub fn one() -> Copies {
+        Copies { ids: None, room: 1000 }
+    }
+
+    /// For the elements of a document.
+    pub fn many() -> Copies {
+        Copies { ids: Some(Ids::default()), room: 100_000 }
+    }
+
+    fn target(&mut self, dom: &Dom, node: NodeId) -> Option<NodeId> {
+        let id = href_text(dom, node)?.strip_prefix('#')?;
+        let scope = scope_of(dom, node);
+        match &mut self.ids {
+            Some(ids) => ids.get(dom, scope, id),
+            None => dom.element_by_id(scope, id),
+        }
+    }
+
+    /// The first link in the copy that a `use` element shows. The `use` element has the focus for it. `None` for another
+    /// element, and for a `use` element in an editing host.
+    pub fn link(&mut self, dom: &Dom, node: NodeId) -> Option<NodeId> {
+        if !is_svg(dom, node, "use") || crate::editing::is_editable(dom, node) {
+            return None;
+        }
+        let mut work: Vec<NodeId> = self.target(dom, node).into_iter().collect();
+        // The limit ends a cycle of references too.
+        while let Some(n) = work.pop().filter(|_| self.room > 0) {
+            self.room -= 1;
+            if is_svg(dom, n, "a") && href_text(dom, n).is_some() {
+                return Some(n);
+            }
+            if is_svg(dom, n, "use") {
+                work.extend(self.target(dom, n));
+            } else {
+                let children: Vec<NodeId> = dom.children(n).take(self.room).collect();
+                self.room -= children.len();
+                work.extend(children.into_iter().rev());
+            }
+        }
+        None
+    }
 }
 
 /// The elements whose content does not show at its own place.
@@ -275,6 +328,10 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
             if let Some(value) = &s.rarer.svg.transform_box.0 {
                 spec.set("transform-box", value);
             }
+        }
+        if s.outline_style.is_visible() && s.outline_width > 0.0 {
+            let color = s.outline_color.resolve(s.color);
+            spec.outline = Some(Box::new(Outline { width: s.outline_width * k, offset: s.outline_offset * k, color, style: s.outline_style }));
         }
         let id = |url: &str| url.strip_prefix('#').filter(|id| id.len() <= 1024).map(Rc::from);
         if let Some(Form::Url(url)) = s.clip_path.as_ref().map(|c| &c.form) {

@@ -1235,6 +1235,8 @@ pub(crate) struct Core {
     pub(crate) style_version: u64,
     /// The work of the hit tests in drawings since the last hit test of a script, in steps of a task.
     pub(crate) hit_steps: std::cell::Cell<u64>,
+    /// The `use` element that the last hit test found, and the link around the shape at the point in the copy.
+    pub(crate) copied_link: std::cell::Cell<Option<(NodeId, NodeId)>>,
     /// The gaps of the underlines of the page.
     pub(crate) ink: RefCell<crate::paint::decoration::InkCache>,
     image_urls: HashMap<String, ImageState>,
@@ -3008,10 +3010,14 @@ impl Core {
             let zoom = dom.style(node).map_or(1.0, |s| s.used_zoom());
             let mut text = self.hosts.text.borrow_mut();
             let env = crate::svg::Env { fonts: crate::svg::Fonts::Page(&mut text), images: &self.images, languages: &self.settings.accept_language };
-            let (index, steps) = document.hit(env, [size.width / zoom, size.height / zoom], (at.x / zoom, at.y / zoom));
+            let (index, link, steps) = document.hit(env, [size.width / zoom, size.height / zoom], (at.x / zoom, at.y / zoom));
             self.hit_steps.set(self.hit_steps.get() + steps);
-            nodes.get(index? as usize).copied()
+            let found = nodes.get(index? as usize).copied()?;
+            let link = link.and_then(|l| nodes.get(l as usize)).filter(|_| crate::svg::inline::is_svg(dom, found, "use"));
+            self.copied_link.set(link.map(|l| (found, *l)));
+            Some(found)
         };
+        self.copied_link.set(None);
         let input = PaintInput {
             dom,
             background: &|_| None,
@@ -3442,6 +3448,7 @@ impl Page {
             svgs: RefCell::default(),
             style_version: 0,
             hit_steps: Default::default(),
+            copied_link: Default::default(),
             ink: RefCell::default(),
             image_urls: HashMap::new(),
             tainted_images: HashSet::new(),
@@ -5620,6 +5627,9 @@ impl Page {
             Some(Cursor::Auto) | None => {}
             Some(c) => return c,
         }
+        if self.link_in_copy(n, x, y).is_some() {
+            return Cursor::Pointer;
+        }
         let mut cur = Some(n);
         while let Some(e) = cur {
             if !dom.is_html(e, "area") && crate::navigate::link_href(dom, e).is_some() {
@@ -5638,6 +5648,16 @@ impl Page {
         } else {
             Cursor::Default
         }
+    }
+
+    /// The link at a point in the copy that a `use` element shows. `None`: the element is not a `use` element, or the point
+    /// is in no link. A `use` element in an editing host is content.
+    pub(crate) fn link_in_copy(&self, node: NodeId, x: f32, y: f32) -> Option<NodeId> {
+        if !crate::svg::inline::is_svg(&self.dom, node, "use") || crate::editing::is_editable(&self.dom, node) {
+            return None;
+        }
+        self.hit_test(x, y)?;
+        self.c.copied_link.take().filter(|l| l.0 == node).map(|l| l.1)
     }
 
     /// The element at a point, or the parent element of the text at the point. The element can be in a shadow
@@ -5879,7 +5899,9 @@ impl Page {
                     // The element that captured the mouse gets the `click` too.
                     let target = captured.filter(|n| self.dom.is_connected(*n)).unwrap_or(target);
                     let pointer = self.touch.tap.map_or(MOUSE, |tap| tap.pointer);
+                    self.dom.document_data_mut().copied_link = self.link_in_copy(target, x, y).map(|link| (target, link));
                     self.dispatch_event(target, pointer.event("click", Point::new(x, y), button, false));
+                    self.dom.document_data_mut().copied_link = None;
                 }
             }
             InputEvent::Wheel { x, y, dx, dy } => {

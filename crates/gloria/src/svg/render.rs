@@ -173,6 +173,10 @@ pub(super) struct Renderer<'a> {
     /// The number of characters that the drawing can still lay out.
     pub(super) chars: usize,
     pub(super) work: u64,
+    /// The link around the shape that the hit test found, also in the copy of a `use` element.
+    pub(super) link: Option<u32>,
+    /// True if a bounding box has the strokes of the shapes.
+    pub(super) strokes: bool,
     /// The targets of the references that are open. A target that is in the list is not opened again, so a
     /// reference cycle ends.
     pub(super) open: Vec<u32>,
@@ -213,6 +217,8 @@ pub(super) fn renderer<'a>(doc: &'a Document, env: Env<'a>, (w, h): (usize, usiz
         points: MAX_POINTS,
         chars: super::text::MAX_CHARS,
         work: MAX_WORK,
+        link: None,
+        strokes: false,
         open: Vec::new(),
         files: 0,
         base: State::initial(doc),
@@ -533,6 +539,9 @@ impl<'a> Renderer<'a> {
                 Some(filters) => self.filtered(id, tf, &st, vp, size, root, filters),
                 None => self.content(id, tf, &st, vp, size, root),
             }
+            if n.spec.outline.is_some() {
+                self.element_outline(id, tf, &st, vp, size);
+            }
             return;
         }
         // A group: the element goes to its own layer, and the layer goes to the layer below with the opacity,
@@ -560,6 +569,9 @@ impl<'a> Renderer<'a> {
         };
         let Some(top) = self.layered(draw) else { return };
         self.put(&top, opacity.min(1.0), shape.as_ref(), n.spec.blend);
+        if n.spec.outline.is_some() {
+            self.element_outline(id, tf, &st, vp, size);
+        }
     }
 
     /// Draws an element with its filters. The element goes into a buffer with the axes of its user space, the filters
@@ -845,6 +857,10 @@ impl<'a> Renderer<'a> {
                     Part::Markers => {}
                 }
             }
+        }
+        if runs.iter().any(|r| r.node != id) {
+            let boxes: Vec<_> = runs.iter().map(|r| (r.node, r.corners())).collect();
+            self.text_outlines(id, &boxes, tf, st);
         }
     }
 
@@ -1139,7 +1155,7 @@ impl<'a> Renderer<'a> {
         self.bounds_within(id, tf, st, vp, None)
     }
 
-    fn bounds_within(&mut self, id: u32, tf: Tf, st: &State, vp: Viewport, size: Option<UseSize>) -> Option<[f32; 4]> {
+    pub(super) fn bounds_within(&mut self, id: u32, tf: Tf, st: &State, vp: Viewport, size: Option<UseSize>) -> Option<[f32; 4]> {
         if id == USER {
             return self.user;
         }
@@ -1175,6 +1191,11 @@ impl<'a> Renderer<'a> {
             }
             "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => {
                 let (subs, _) = self.lines(n, &tf, st, vp);
+                if self.strokes && !matches!(st.stroke, PaintSpec::None) {
+                    let [x, y, w, h] = box_of(subs.iter().flat_map(|s| &s.pts).copied())?;
+                    let d = self.stroke_reach(&n.name, &subs, st, vp);
+                    return box_of([(x - d, y - d), (x + w + d, y - d), (x - d, y + h + d), (x + w + d, y + h + d)].into_iter().map(|(x, y)| tf.apply(x, y)));
+                }
                 box_of(subs.iter().flat_map(|s| &s.pts).map(|p| tf.apply(p.0, p.1)))
             }
             "image" => {
@@ -1187,6 +1208,29 @@ impl<'a> Renderer<'a> {
             }
             _ => None,
         }
+    }
+
+    /// The largest distance of a stroke from the lines of its shape. A corner can be far from them.
+    fn stroke_reach(&self, name: &str, subs: &[Sub], st: &State, vp: Viewport) -> f32 {
+        let half = st.stroke_width(vp).max(0.0) / 2.0;
+        let corners = matches!(name, "path" | "polyline" | "polygon") && st.join == Join::Miter && subs.iter().any(|s| s.pts.len() > 2);
+        half * if corners { st.miter_limit.max(1.0) } else { 1.0 }
+    }
+
+    /// The bounding box of the shapes of a `clipPath` element in the coordinates of the element `user`.
+    pub(super) fn clip_bounds(&mut self, clip: u32, user: u32, st: &State, vp: Viewport) -> Option<[f32; 4]> {
+        let doc = self.doc;
+        let n = &doc.tree.nodes[clip as usize];
+        self.read(clip);
+        let tf = self.units(n, "clipPathUnits", user, Tf::IDENTITY, st, vp)?;
+        let st = self.inherited(clip);
+        let tf = tf.then(&self.transform_of(clip, &st, vp));
+        if !self.enter(clip) {
+            return None;
+        }
+        let boxes: Vec<[f32; 4]> = n.children.iter().filter_map(|&c| self.child_bounds(c, tf, &st, vp, None)).collect();
+        self.open.pop();
+        box_of(boxes.into_iter().flat_map(|[x, y, w, h]| [(x, y), (x + w, y + h)]))
     }
 
     /// The bounding box of a child element in the coordinates of its parent.

@@ -9,6 +9,7 @@ use crate::geom::Rect;
 use crate::navigate::PageEvent;
 use crate::page::Page;
 use crate::style::Visibility;
+use crate::svg::inline::Copies;
 use std::collections::HashSet;
 
 /// The value of the `tabindex` attribute, if the rules for parsing integers give a number in the range of `i32`.
@@ -31,6 +32,10 @@ pub(crate) fn has_default_summary(dom: &Dom, n: NodeId) -> bool {
 /// True if the element can get the focus: it has a box or a drawing shows it, it is not disabled, and it is a link,
 /// a form control, the `summary` of a `details`, or an element with `tabindex`.
 pub fn is_focusable(dom: &Dom, n: NodeId) -> bool {
+    is_focusable_with(dom, n, &mut Copies::one())
+}
+
+fn is_focusable_with(dom: &Dom, n: NodeId, copies: &mut Copies) -> bool {
     if !dom.is_element(n) || forms::is_disabled(dom, n) || crate::toplayer::is_inert(dom, n) {
         return false;
     }
@@ -44,7 +49,8 @@ pub fn is_focusable(dom: &Dom, n: NodeId) -> bool {
         || dom.is_html(n, "select")
         || dom.is_html(n, "textarea")
         || (dom.is_html(n, "input") && !dom.attr(n, "type").is_some_and(|t| t.eq_ignore_ascii_case("hidden")))
-        || is_details_summary(dom, n);
+        || is_details_summary(dom, n)
+        || copies.link(dom, n).is_some();
     // An editing host is focusable (HTML Standard, "focusable area").
     (native || tab_index(dom, n).is_some() || crate::editing::editing_host(dom, n) == Some(n)) && (dom.layout_rect(n).is_some() || crate::svg::inline::rendered(dom, n))
 }
@@ -57,8 +63,9 @@ pub fn sequential_focus_order(dom: &Dom) -> Vec<NodeId> {
     let mut positive: Vec<(i32, NodeId)> = Vec::new();
     let mut rest = Vec::new();
     // The order of the flat tree: the elements of a shadow tree are at the place of their host.
+    let mut copies = Copies::many();
     for n in dom.flat_descendants(dom.document()) {
-        if !is_focusable(dom, n) {
+        if !is_focusable_with(dom, n, &mut copies) {
             continue;
         }
         if forms::is_radio(dom, n) && !dom.checked(n) {

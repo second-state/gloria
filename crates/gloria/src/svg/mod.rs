@@ -11,6 +11,7 @@ mod filter;
 pub(crate) mod geometry;
 pub mod inline;
 mod marker;
+mod outline;
 pub mod path;
 pub mod raster;
 mod render;
@@ -436,9 +437,9 @@ impl Document {
         render::cover(self, env, size, part, alpha, w, h)
     }
 
-    /// The index of the element that shows at a point of the box of the root, and the work in steps of a task. The size
-    /// is the one of the box.
-    pub(crate) fn hit<'a>(&'a self, env: Env<'a>, size: [f32; 2], at: (f32, f32)) -> (Option<u32>, u64) {
+    /// The index of the element that shows at a point of the box of the root, the index of the link around the shape at the
+    /// point, and the work in steps of a task. The size is the one of the box.
+    pub(crate) fn hit<'a>(&'a self, env: Env<'a>, size: [f32; 2], at: (f32, f32)) -> (Option<u32>, Option<u32>, u64) {
         geometry::hit(self, env, size, at)
     }
 

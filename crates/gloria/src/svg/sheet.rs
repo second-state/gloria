@@ -328,6 +328,7 @@ impl Styler {
         }
         // `display: none` has no effect on the root of an image. Its background covers the full image.
         document.tree.nodes[0].spec.hidden = None;
+        document.tree.nodes[0].spec.outline = None;
         document.background = self.style(0).map_or(Color::TRANSPARENT, |s| s.background_color.resolve(s.color));
         count
     }

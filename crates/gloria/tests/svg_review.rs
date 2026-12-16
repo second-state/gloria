@@ -169,6 +169,34 @@ fn the_files_in_a_file_share_the_limit_for_their_styles() {
     });
 }
 
+/// The outline of an element reads all elements in it.
+#[test]
+fn the_outlines_of_a_file_count_their_work() {
+    let r = "<rect width='9' height='9' stroke='red'/>";
+    for (css, content) in [
+        ("g { outline: 1px solid red }", format!("{}{}{}", "<g>".repeat(250), r.repeat(50_000), "</g>".repeat(250))),
+        ("* { outline: 9999px dotted red }", r.repeat(50_000)),
+        ("tspan { outline: 1px dashed red }", format!("<text>{}{}{}</text>", "<tspan>".repeat(250), "<tspan x='1'>a</tspan>".repeat(20_000), "</tspan>".repeat(250))),
+        ("g { outline: 1px solid red; clip-path: url(#c) }", format!("<clipPath id='c'>{}</clipPath>{}", r.repeat(10_000), format!("<g>{r}</g>").repeat(10_000))),
+    ] {
+        within(10, move || drop(file(&format!("<style>{css}</style>{content}"))));
+    }
+}
+
+/// The Tab key looks for links in the copies of `use` elements.
+#[test]
+fn many_copies_do_not_stop_the_tab_key() {
+    within(15, || {
+        let uses = "<use href='#g'/>".repeat(20_000);
+        let body = format!("<svg><defs><g id=g>{}</g><g id=h><use href='#h'/></g></defs>{uses}<use href='#h'/><use href='#none'/></svg>", "<rect/>".repeat(50_000));
+        for body in [body.clone(), format!("<div><template shadowrootmode=open>{body}</template></div>"), format!("{body}<i id=g></i>")] {
+            let mut h = load(&body, "");
+            h.key("Tab");
+            h.key("Tab");
+        }
+    });
+}
+
 /// Each size of an image can need its own styles.
 #[test]
 fn the_looks_of_a_file_share_the_limits_of_the_page() {
@@ -386,7 +414,7 @@ impl Random {
             }
             "patternUnits" | "patternContentUnits" | "gradientUnits" | "maskUnits" | "primitiveUnits" | "filterUnits" | "clipPathUnits" => self.of(&["userSpaceOnUse", "objectBoundingBox"]).to_string(),
             "begin" | "end" => format!("{}.{}{}", self.next(12), self.of(&["begin", "end", "click", "repeat(1)"]), self.of(&["", "+1s", "-1e30s", "+1e30s"])) + self.of(&["", ";0", ";1s", ";-3e38s"]),
-            "style" => self.of(&["fill:calc(1px)", "stroke-width:calc(2px*3);stroke:red", "display:inline", "--a:1;opacity:var(--a)", "transform:translate(50%)", "all:unset", "font:inherit", "filter:blur(1e30px)", "fill:initial"]).to_string(),
+            "style" => self.of(&["fill:calc(1px)", "stroke-width:calc(2px*3);stroke:red", "display:inline", "--a:1;opacity:var(--a)", "transform:translate(50%)", "all:unset", "font:inherit", "filter:blur(1e30px)", "fill:initial", "outline:2px dashed red", "outline:1e30px double;outline-offset:-1e30px"]).to_string(),
             "dur" | "min" | "max" | "repeatDur" => format!("{}{}", self.number(), self.of(&["s", "ms", "h", ""])),
             "repeatCount" => self.of(&["indefinite", "1e30", "0.1", "3", "-1"]).to_string(),
             "values" | "keyTimes" | "keySplines" | "keyPoints" | "from" | "to" | "by" | "points" | "viewBox" | "stroke-dasharray" | "tableValues" | "kernelMatrix" | "dx" | "dy" | "rotate" | "stdDeviation" | "radius" | "baseFrequency" | "order" => self.numbers(),
@@ -457,6 +485,7 @@ const SHEETS: &[&str] = &[
     "* { transform-box: fill-box; transform-origin: 50% 1e30px; translate: 10% 1px; scale: -1; mix-blend-mode: screen }",
     ":root { transform: scale(0); display: none; width: 1px } svg svg { transform: none; overflow: visible }",
     "@scope (g) to (rect) { :scope > * { visibility: hidden } } text { text-transform: uppercase; font: 1e30px/2 serif }",
+    "* { outline: 3px solid red; outline-offset: -2px } text * { outline: 1e-30px dotted blue }",
     "@keyframes a { 10% { fill: lime; transform: rotate(1turn) } 50% { --p: 1e30px; stroke-dasharray: 1 2 3; opacity: 0 } } * { animation: a 70ms infinite alternate }",
     "@keyframes b { from { color: red; font-size: 1px } to { transform: scale(1e30); display: none; visibility: hidden; d: none } } g, svg { animation: b 1s -300ms 2 both, a 1ms 3 }",
     "@starting-style { * { fill: lime; opacity: 0 } } rect { transition: all 100ms }",

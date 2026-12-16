@@ -279,6 +279,7 @@ pub struct Spec {
     pub opacity: Option<f32>,
     /// The operator of `mix-blend-mode`.
     pub blend: Option<Op>,
+    pub outline: Option<Box<super::outline::Outline>>,
     /// True for `isolation: isolate`.
     pub isolate: Option<bool>,
     /// True for `display: none`.

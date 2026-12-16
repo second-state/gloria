@@ -264,3 +264,53 @@ fn shape_rendering_is_a_property() {
     assert_eq!(eval("['auto', 'OPTIMIZESPEED', 'geometricPrecision', 'optimizeQuality', 'initial'].map((v) => (a.style.shapeRendering = v, of(b))).join()"), "auto,optimizespeed,geometricprecision,geometricprecision,auto");
     assert_eq!(eval("[CSS.supports('shape-rendering', 'crispEdges'), CSS.supports('shape-rendering', 'sharp')].join()"), "true,false");
 }
+
+// `outline`.
+
+/// The box of the red pixels of an image: the left, the top, the right, and the bottom side.
+fn red_box(image: &Image) -> Option<[usize; 4]> {
+    let red = |p: &[u8]| p[3] > 127 && p[0] > 100 && p[1] < 60 && p[2] < 60;
+    let w = image.width as usize;
+    let found: Vec<(usize, usize)> = image.rgba.chunks(4).enumerate().filter(|(_, p)| red(p)).map(|(i, _)| (i % w, i / w)).collect();
+    let (x, y) = (|| found.iter().map(|p| p.0), || found.iter().map(|p| p.1));
+    Some([x().min()?, y().min()?, x().max()? + 1, y().max()? + 1])
+}
+
+/// The outlines have the boxes of Chrome.
+#[test]
+fn an_element_of_a_drawing_has_an_outline() {
+    let o = "style='outline:4px solid red'";
+    let r = "width=40 height=30 fill=silver";
+    let cases = [
+        (format!("<g {o}><rect x=20.3 y=20.3 {r} /></g>"), [16, 16, 64, 54]),
+        (format!("<g {o}><rect x=20.7 y=20.7 {r} /></g>"), [17, 17, 65, 55]),
+        (format!("<rect {o} x=20.5 y=20.5 {r} />"), [17, 17, 65, 55]),
+        (format!("<g {o}><path d='M20 20L60 50' stroke=black stroke-width=6 /></g>"), [13, 13, 67, 57]),
+        (format!("<g {o}><path d='M20 50L40 20L60 50' stroke=black stroke-width=6 fill=none /></g>"), [4, 4, 76, 66]),
+        (format!("<g {o} transform='scale(2)'><rect x=10.3 y=10.3 width=20 height=10 /></g>"), [12, 12, 68, 48]),
+        (format!("<g {o} opacity=.5><rect x=20 y=20 {r} /></g>"), [16, 16, 64, 54]),
+        (format!("<g {o}><rect x=20 y=20 {r} visibility=hidden /><rect x=50 y=50 width=10 height=10 /></g>"), [16, 16, 64, 64]),
+        (format!("<g {o} clip-path='url(#c)'><rect x=20 y=20 {r} /></g><clipPath id=c><rect x=10 y=10 width=30 height=80 /></clipPath>"), [16, 16, 44, 54]),
+        (format!("<g {o}><g clip-path='url(#c)'><rect x=20 y=20 {r} /></g></g><clipPath id=c><rect x=10 y=10 width=30 height=80 /></clipPath>"), [16, 16, 64, 54]),
+        (format!("<svg {o} x=20 y=20 width=40 height=30><rect width=10 height=10 /></svg>"), [16, 16, 34, 34]),
+        (format!("<g style='outline:6px double red'><rect x=20 y=20 {r} /></g>"), [14, 14, 66, 56]),
+        (format!("<g style='outline:4px dashed red'><rect x=20 y=20 {r} /></g>"), [16, 16, 64, 54]),
+        (format!("<g style='outline:4px dotted red'><rect x=20 y=20 {r} /></g>"), [16, 16, 64, 54]),
+        (format!("<g {o}><rect x=20 y=20 width=40 height=30 fill=none /></g>"), [16, 16, 64, 54]),
+        (format!("<defs><rect id=c x=20 y=20 {r} /></defs><use {o} href='#c' x=5 />"), [21, 16, 69, 54]),
+        (format!("<g {o}><rect x=20 y=20 {r} /></g><rect x=10 y=10 width=90 height=30 fill=blue />"), [16, 40, 64, 54]),
+        ("<g style='outline:4px solid red;outline-offset:3px'><rect x=20 y=20 width=40 height=30 /></g>".to_string(), [13, 13, 67, 57]),
+    ];
+    for (content, expected) in cases {
+        let h = load(&format!("<svg width=100 height=100>{content}</svg>"), &[]);
+        assert_eq!(red_box(images(&h)[0]), Some(expected), "{content}");
+    }
+    for content in [format!("<g {o}></g>"), format!("<g {o} visibility=hidden><rect x=20 y=20 {r} /></g><circle r=9 />")] {
+        let h = load(&format!("<svg width=100 height=100>{content}</svg>"), &[]);
+        assert!(images(&h).iter().all(|i| red_box(i).is_none()), "{content}");
+    }
+    // A file has the same outlines, also around a link in a text.
+    let text = "<text x='10' y='50' font-size='20'>T<a>ext</a></text>";
+    let h = load("<img src='/a.svg' alt=''><img src='/b.svg' alt=''>", &[("/a.svg", file("rect { outline: 2px solid red; outline-offset: -7px }", "R")), ("/b.svg", file("a { outline: 1px solid red }", text))]);
+    assert_eq!(red_box(images(&h)[0]), Some([5, 5, 15, 15]));
+}

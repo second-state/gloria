@@ -860,6 +860,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   the design, "The styles of a file"; tests: `tests/svg_css.rs`). Its work has a limit: a new loop of the cascade over
   rules, declarations, or text calls `select::use_steps`. A file with `@keyframes` has an `Animator` of its own in its
   look (`sheet::Styler`), and only a paint that shows the file moves it.
+  The outlines of the elements are in `svg/outline.rs`. The copy of a `use` element has no nodes: the hit test and
+  `svg::inline::Copies` find its links, and the page gives the link to its own `click` event (`DocumentData::copied_link`).
   `svg::inline::Store` keeps the drawings of a page by source and size, and it frees the ones that the display list
   does not show. The text of SVG (`svg/text.rs`) has the outlines of `TextHost::outline`; an SVG file gets the fonts
   of the host only (`PageText::plain`). Patterns, markers, and `image` are in `svg/server.rs` and `svg/marker.rs`; a

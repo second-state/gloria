@@ -224,7 +224,15 @@ impl Renderer<'_> {
                 }
                 among(self, &n.children, tf.then(&inner), inner_vp)
             }
-            "g" | "a" => among(self, &n.children, tf, vp),
+            "g" => among(self, &n.children, tf, vp),
+            "a" => {
+                let found = among(self, &n.children, tf, vp)?;
+                // The innermost link counts.
+                if self.link.is_none() && (n.attr("href").is_some() || n.attr("xlink:href").is_some()) {
+                    self.link = Some(id);
+                }
+                Some(found)
+            }
             "switch" => {
                 let child = self.switched(id)?;
                 among(self, &[child], tf, vp)
@@ -292,12 +300,12 @@ impl Renderer<'_> {
     }
 }
 
-/// `Document::hit`: the index of the element at a point of the box of the root, and the work in steps of a task.
-pub(super) fn hit<'a>(doc: &'a Document, env: Env<'a>, [w, h]: [f32; 2], at: (f32, f32)) -> (Option<u32>, u64) {
+/// `Document::hit`.
+pub(super) fn hit<'a>(doc: &'a Document, env: Env<'a>, [w, h]: [f32; 2], at: (f32, f32)) -> (Option<u32>, Option<u32>, u64) {
     let mut r = renderer(doc, env, (1, 1), Viewport { w, h }, Tf::IDENTITY);
     let state = r.base.clone();
     let found = r.hit(0, Tf::IDENTITY, &state, r.outer, None, at);
-    (found, r.steps())
+    (found, r.link, r.steps())
 }
 
 /// True if a point is in a rectangle (x, y, width, height) after the transform.
