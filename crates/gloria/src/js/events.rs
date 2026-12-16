@@ -941,6 +941,8 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
         let target = path.first().and_then(|v| NodeId::from_value(vm, *v)).filter(|n| crate::input::focus::has_default_summary(vm, *n));
         // The copy of a `use` element has no nodes: its link comes from the page.
         let link = vm.document_data_mut().copied_link.take().filter(|l| same(path[0], l.0.value())).map(|l| l.1);
+        // A listener can remove the link from the document.
+        vm.document_data_mut().pinned.extend(link);
         target.or(link).or_else(|| path.iter().take(if bubbles { path.len() } else { 1 }).filter_map(|v| NodeId::from_value(vm, *v)).find(|n| has_activation(vm, *n)))
     } else {
         None

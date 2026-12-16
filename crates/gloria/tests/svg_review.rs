@@ -197,6 +197,20 @@ fn many_copies_do_not_stop_the_tab_key() {
     });
 }
 
+/// A name of a box is a name of its own tree. Each tree has its own names, and each paint finds them.
+#[test]
+fn many_shadow_trees_with_masks_have_an_end() {
+    within(15, || {
+        let tree = "<style>b::before{content:'';display:block;width:3px;height:3px;filter:url(#f);mask:url(#m);clip-path:url(#c)}</style><svg width=0 height=0><filter id=f><feOffset/></filter><mask id=m><use href=#m /></mask><clipPath id=c><use href=#r /></clipPath><rect id=r width=3 height=3 /></svg><b></b>";
+        let host = format!("<div><template shadowrootmode=open>{tree}</template></div>");
+        let mut h = load(&format!("<div id=x></div>{}", host.repeat(2_000)), "");
+        for i in 0..3 {
+            h.page.eval(&format!("document.getElementById('x').style.background = 'rgb({i}, 0, 0)'")).unwrap();
+            h.settle();
+        }
+    });
+}
+
 /// Each size of an image can need its own styles.
 #[test]
 fn the_looks_of_a_file_share_the_limits_of_the_page() {

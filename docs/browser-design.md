@@ -3131,6 +3131,12 @@ as in Chrome. `mask-mode` selects the luminance or the alpha; `match-source` rea
 without a `clipPath` element has no effect. `url()` with a reference box does not parse. `CSS.supports` is true for a
 name of the document (`#id`) and false for another file. A hit test does not read this clip path.
 
+**The tree of a name.** A name in `filter`, `mask`, or `clip-path` is a name of the tree of the box (its shadow tree or the
+document), not of the tree of the style sheet, as in Chrome (tests: `tests/svg.rs`). There is no search in the document after
+the search in the shadow tree: Chrome has none. Thus a box that a `::slotted()` or `:host` rule selects uses the elements of
+the document. The box of a pseudo-element has no node, so the paint finds its element with the address of its style
+(`Builder::owner`).
+
 `mask-clip: text`, the other operators of `-webkit-mask-composite`, and `mask-border` do not parse.
 
 **Basic shapes.** `crates/gloria/src/shape.rs` has the shapes of `clip-path` and `shape-outside`: `inset()`,

@@ -17,8 +17,8 @@ use std::rc::Rc;
 
 pub(crate) mod parts;
 
-/// A function from the id, the size of the box, and the zoom to a filter.
-type FindFilter<'a> = dyn Fn(&str, [f32; 2], f32) -> Option<Rc<crate::svg::SvgFilter>> + 'a;
+/// A function from the id, the element of the box, the size of the box, and the zoom to a filter.
+type FindFilter<'a> = dyn Fn(&str, Option<NodeId>, [f32; 2], f32) -> Option<Rc<crate::svg::SvgFilter>> + 'a;
 
 /// What the builder needs from the page.
 pub struct PaintInput<'a> {
@@ -32,8 +32,8 @@ pub struct PaintInput<'a> {
     pub svg: &'a dyn Fn(crate::svg::inline::Source, f32, f32) -> crate::svg::inline::Drawing,
     /// The SVG `filter` element with an id, for a box with this size and zoom. `None`: there is no such element.
     pub filter: &'a FindFilter<'a>,
-    /// The SVG element with this id and this name (`mask` or `clipPath`).
-    pub cover: &'a dyn Fn(&str, &str) -> Option<NodeId>,
+    /// The SVG element with this id and this name (`mask` or `clipPath`) in the tree of an element.
+    pub cover: &'a dyn Fn(&str, &str, Option<NodeId>) -> Option<NodeId>,
     /// For a hit test: the element that an `svg` element shows at a point of its content box, and the size of that box.
     pub shape: &'a dyn Fn(NodeId, Point, GSize) -> Option<NodeId>,
     /// The image of the bitmap of a `canvas` element and its size in pixels. `None`: the canvas has no bitmap.
@@ -114,6 +114,8 @@ struct Entry<'f> {
 
 struct Builder<'a> {
     input: &'a PaintInput<'a>,
+    /// The elements of the pseudo-elements by the addresses of their styles, after the first use (`Builder::owner`).
+    owners: Option<HashMap<*const ComputedStyle, NodeId>>,
     items: Vec<DisplayItem>,
     /// The state of a hit test. With it, the builder makes no items: it finds the last box that it paints at one point.
     hit: Option<HitState<'a>>,
@@ -227,7 +229,7 @@ impl HitState<'_> {
 /// The node is the element of the drawing at the point, if the last fragment is an `svg` element.
 pub fn hit_test<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, x: f32, y: f32) -> (Vec<&'f Fragment>, Option<NodeId>) {
     let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None, root: crate::toplayer::can_have_inert(input.dom).then_some(root), inert: Default::default(), owners: None, parts: None };
-    let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new() };
+    let mut b = Builder { input, owners: None, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new() };
     b.context(root, Point::default(), true);
     let mut path = Vec::new();
     let Some((target, shape)) = b.hit.and_then(|h| h.found) else { return (path, None) };
@@ -452,7 +454,7 @@ pub fn build(root: &Fragment, input: &PaintInput) -> DisplayList {
 /// layout limit"). Returns the list and the bytes of the items of the document. `None`: the items need more
 /// bytes. The builder stops soon after it knows this.
 pub(crate) fn build_within(root: &Fragment, input: &PaintInput, room: usize) -> Option<(DisplayList, usize)> {
-    let mut b = Builder { input, items: Vec::new(), hit: None, mask: None, room, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new() };
+    let mut b = Builder { input, owners: None, items: Vec::new(), hit: None, mask: None, room, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new() };
     b.context(root, Point::default(), true);
     if b.full() {
         return None;
@@ -521,10 +523,10 @@ fn canvas_color(root: &Fragment, dom: &Dom) -> Color {
 /// A stacking context is an isolated group (Compositing and Blending 1, section 3.2): a box with a blend mode
 /// blends only with the items of its stacking context. The builder makes a group for a stacking context only if
 /// a box of its `entries` has a blend mode; for the others the group changes no pixel.
-fn effect_of(input: &PaintInput, style: &ComputedStyle, rect: Rect, bounds: Rect, entries: &[Entry], mask: Option<Box<super::GroupMask>>) -> Option<DisplayItem> {
+fn effect_of(input: &PaintInput, style: &ComputedStyle, rect: Rect, bounds: Rect, entries: &[Entry], mask: Option<Box<super::GroupMask>>, owner: Option<NodeId>) -> Option<DisplayItem> {
     // A list that names an element that is not there shows the box without the filter.
     let mut svg = |url: &str| {
-        let filter = (input.filter)(url.strip_prefix('#')?, [rect.width, rect.height], style.used_zoom())?;
+        let filter = (input.filter)(url.strip_prefix('#')?, owner, [rect.width, rect.height], style.used_zoom())?;
         Some(Filter::Svg { filter, origin: Point::new(rect.x, rect.y), zoom: style.used_zoom() })
     };
     let filters = paint_filters(&style.filter, style.color, &mut svg).unwrap_or_default();
@@ -1090,10 +1092,11 @@ impl<'a> Builder<'a> {
         }
         let effect = if group && self.hit.is_none() && !split_planes {
             let bounds = b.overflow.translate(pos.x, pos.y).union(&rect);
-            let mut mask = if style.has_mask() && !tints(f, style) { self.group_mask(b, rect, bounds) } else { None };
+            let owner = self.owner(b);
+            let mut mask = if style.has_mask() && !tints(f, style) { self.group_mask(b, owner, rect, bounds) } else { None };
             if let Some(crate::shape::Form::Url(url)) = style.clip_path.as_ref().map(|c| &c.form) {
                 // A `clipPath` element: its coverage is one more layer of the mask.
-                if let Some(items) = self.cover(url, "clipPath", None, rect, bounds, style.used_zoom()) {
+                if let Some(items) = self.cover(url, "clipPath", owner, None, rect, bounds, style.used_zoom()) {
                     let layer = super::MaskLayer { items, luminance: false, composite: MaskComposite::Intersect };
                     mask.get_or_insert_with(|| Box::new(super::GroupMask { layers: Vec::new() })).layers.push(layer);
                 }
@@ -1102,7 +1105,7 @@ impl<'a> Builder<'a> {
                 // The mask covers nothing: the box and its descendants do not show.
                 return;
             }
-            effect_of(self.input, style, rect, bounds, &entries, mask)
+            effect_of(self.input, style, rect, bounds, &entries, mask, owner)
         } else {
             None
         };
@@ -2010,7 +2013,7 @@ impl<'a> Builder<'a> {
 
     /// The mask of a box at `rect` (its border box), or `None` if it has no layer. `bounds` has the items of the box.
     #[inline(never)]
-    fn group_mask(&mut self, b: &BoxFrag, rect: Rect, bounds: Rect) -> Option<Box<super::GroupMask>> {
+    fn group_mask(&mut self, b: &BoxFrag, owner: Option<NodeId>, rect: Rect, bounds: Rect) -> Option<Box<super::GroupMask>> {
         let style = &b.style;
         let radii = border_radii(style, &rect);
         self.full();
@@ -2034,7 +2037,7 @@ impl<'a> Builder<'a> {
                         mode => Some(*mode == MaskMode::Alpha),
                     };
                     // A layer that names no `mask` element is transparent.
-                    let items = self.cover(url, "mask", alpha, rect, bounds, style.used_zoom()).unwrap_or_default();
+                    let items = self.cover(url, "mask", owner, alpha, rect, bounds, style.used_zoom()).unwrap_or_default();
                     layers.push(super::MaskLayer { items, luminance: false, composite });
                     continue;
                 }
@@ -2061,11 +2064,36 @@ impl<'a> Builder<'a> {
         (!layers.is_empty()).then(|| Box::new(super::GroupMask { layers }))
     }
 
+    /// The element of a box whose tree has the targets of `filter`, `clip-path`, and `mask`. The box of a pseudo-element has the
+    /// element of the pseudo-element.
+    #[inline(never)]
+    fn owner(&mut self, b: &BoxFrag) -> Option<NodeId> {
+        let (s, dom) = (&b.style, self.input.dom);
+        // Most boxes name no element, and most pages have one tree.
+        let names = || {
+            let url = |f: &FilterFn<_>| matches!(f, FilterFn::Url(_));
+            s.clip_path.as_ref().is_some_and(|c| matches!(c.form, crate::shape::Form::Url(_))) || s.has_mask() || s.filter.iter().chain(s.backdrop_filter.iter()).any(url)
+        };
+        if b.node.is_some() || !dom.has_shadow_trees() || !names() {
+            return b.node;
+        }
+        let owners = self.owners.get_or_insert_with(|| {
+            let mut owners = HashMap::new();
+            for n in dom.composed_descendants(dom.document()) {
+                // Each pseudo-element has its own style (`tree::patch_styles`).
+                owners.extend(Pseudo::ALL.iter().filter_map(|p| dom.pseudo_style(n, *p)).map(|s| (Rc::as_ptr(s), n)));
+            }
+            owners
+        });
+        owners.get(&Rc::as_ptr(s)).copied()
+    }
+
     /// The items of the coverage that a `mask` or a `clipPath` element gives a box, for the area `bounds`. `None`: the
     /// document has no such element, and the box shows without it.
-    fn cover(&self, url: &str, name: &str, alpha: Option<bool>, rect: Rect, bounds: Rect, zoom: f32) -> Option<Vec<DisplayItem>> {
+    #[allow(clippy::too_many_arguments)]
+    fn cover(&self, url: &str, name: &str, owner: Option<NodeId>, alpha: Option<bool>, rect: Rect, bounds: Rect, zoom: f32) -> Option<Vec<DisplayItem>> {
         use crate::svg::inline::{Cover, Source};
-        let element = (self.input.cover)(url.strip_prefix('#')?, name)?;
+        let element = (self.input.cover)(url.strip_prefix('#')?, name, owner)?;
         let part = [bounds.x - rect.x, bounds.y - rect.y, bounds.width, bounds.height].map(|v| v / zoom);
         let cover = Cover::new(element, alpha, [rect.width / zoom, rect.height / zoom], part);
         let drawing = if bounds.is_empty() { None } else { (self.input.svg)(Source::Cover(cover), bounds.width, bounds.height).flatten() };

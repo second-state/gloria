@@ -186,6 +186,11 @@ fn scope_of(dom: &Dom, el: NodeId) -> NodeId {
     dom.containing_shadow_root(el).unwrap_or_else(|| dom.document_of(el))
 }
 
+/// The tree for the references of an HTML box: the shadow tree of its element or the document, as in Chrome.
+fn tree_of(dom: &Dom, owner: Option<NodeId>) -> NodeId {
+    owner.and_then(|n| dom.containing_shadow_root(n)).unwrap_or_else(|| dom.document())
+}
+
 /// The largest number of elements whose hidden styles a page keeps.
 pub(super) const MAX_HIDDEN: usize = 20_000;
 /// The largest number of bytes of the styles that one hidden element and its descendants get.
@@ -1193,8 +1198,8 @@ impl Store {
     /// element, or the filters of the page need too much work. The box shows without the filter. `ratio` is the
     /// device pixel ratio.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn filter(&mut self, dom: &Dom, id: &str, [width, height]: [f32; 2], zoom: f32, ratio: f32, around: &Surroundings, mut env: Env) -> Option<Rc<SvgFilter>> {
-        let node = self.ids.get(dom, dom.document(), id).filter(|n| is_svg(dom, *n, "filter"))?;
+    pub(crate) fn filter(&mut self, dom: &Dom, id: &str, owner: Option<NodeId>, [width, height]: [f32; 2], zoom: f32, ratio: f32, around: &Surroundings, mut env: Env) -> Option<Rc<SvgFilter>> {
+        let node = self.ids.get(dom, tree_of(dom, owner), id).filter(|n| is_svg(dom, *n, "filter"))?;
         let key = (node, [width, height, zoom].map(f32::to_bits));
         let filter = match self.filters.get(&key) {
             Some(filter) => filter.clone(),
@@ -1212,9 +1217,9 @@ impl Store {
         fits.then_some(filter)
     }
 
-    /// The `mask` or the `clipPath` element with this id.
-    pub(crate) fn cover(&mut self, dom: &Dom, id: &str, name: &str) -> Option<NodeId> {
-        self.ids.get(dom, dom.document(), id).filter(|n| is_svg(dom, *n, name))
+    /// The `mask` or the `clipPath` element with this id in the tree of the element `owner`.
+    pub(crate) fn cover(&mut self, dom: &Dom, id: &str, name: &str, owner: Option<NodeId>) -> Option<NodeId> {
+        self.ids.get(dom, tree_of(dom, owner), id).filter(|n| is_svg(dom, *n, name))
     }
 
     /// The drawing of a source for a box of `width` by `height` CSS pixels: the image and its size in pixels.

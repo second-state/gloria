@@ -330,4 +330,8 @@ fn a_link_in_a_copy_is_a_link() {
     eval(&mut h, "u.dispatchEvent(new MouseEvent('click', { bubbles: true }))");
     h.settle();
     assert_eq!(eval(&mut h, "return location.hash"), "");
+    // A link that goes away during the click is followed, as each other link.
+    eval(&mut h, "u.onclick = () => { l.remove(); l = null; for (let i = 0; i < 30000; i++) ({ i }) }");
+    click(&mut h);
+    assert_eq!(eval(&mut h, "return location.hash"), "#x");
 }
