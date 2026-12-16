@@ -406,7 +406,27 @@ fn svg_page() {
         // `mask-image`: the disc of the file in the green background color of the box. The bar is not transparent.
         let green = (0x1e, 0x96, 0x32);
         assert_eq!((at("icon", 24.0, 24.0), at("icon", 24.0, 12.0), at("icon", 4.0, 4.0)), (green, green, white));
+        // Row 7. The letter M has a full stem at its left side, and the corner of its cell is empty.
+        assert!((12..20).any(|x| at("text", x as f32, 24.0) == blue));
+        assert_eq!(at("text", 2.0, 2.0), white);
+        assert_eq!((at("pattern", 4.0, 4.0), at("pattern", 12.0, 4.0), at("pattern", 36.0, 36.0)), (red, white, red));
+        assert_eq!((at("marker", 10.0, 24.0), at("marker", 13.0, 20.5), at("marker", 24.0, 20.5), at("marker", 34.0, 20.5)), (blue, blue, white, blue));
+        assert_eq!((at("image", 24.0, 24.0), at("image", 24.0, 12.0), at("image", 2.0, 2.0)), (white, blue, white));
+        assert_ne!(at("image", 42.0, 6.0), white);
+        assert_eq!((at("order", 24.0, 10.0), at("order", 24.0, 4.0)), (green, red));
+        // Row 8. The shadow of the square is black, and it shows 8 pixels from the square.
+        let black = (0, 0, 0);
+        assert_eq!((at("filter", 10.0, 10.0), at("filter", 33.0, 33.0), at("filter", 33.0, 10.0)), (blue, black, white));
+        assert_eq!((at("box-filter", 4.0, 4.0), at("box-filter", 25.0, 25.0), at("box-filter", 25.0, 4.0)), (blue, black, white));
+        assert_ne!(at("noise", 10.0, 10.0), at("noise", 30.0, 30.0));
+        assert_eq!((at("box-mask", 4.0, 4.0), at("box-mask", 24.0, 24.0)), (blue, white));
+        assert_eq!((at("box-clip", 10.0, 10.0), at("box-clip", 40.0, 40.0)), (blue, white));
         // The parts that the engine does not draw show nothing.
+        // The animations: the arc made a quarter of a turn, a dot is at its top, and the square is at a quarter of its path.
+        let blue = (0x1e, 0x64, 0xc8);
+        assert_eq!([at("spin", 36.7, 36.7), at("spin", 36.7, 11.3)], [blue, white]);
+        assert_eq!([at("dots", 8.0, 8.0), at("dots", 8.0, 24.0)], [(0x1e, 0x96, 0x32), white]);
+        assert_eq!(at("motion", 12.7, 12.7), (0xc8, 0x28, 0x28));
         let r = rect("nothing");
         for y in 0..(48.0 * ratio) as u32 {
             for x in 0..(48.0 * ratio) as u32 {

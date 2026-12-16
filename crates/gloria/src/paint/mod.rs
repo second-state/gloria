@@ -80,7 +80,7 @@ pub enum Sampling {
 ///
 /// The builder clamps each amount to its range, so the values are finite and not negative. The lengths are in
 /// CSS pixels of the coordinates of the item: a transform scales a blur and moves a shadow.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Filter {
     /// A Gaussian blur with this standard deviation.
     Blur(f32),
@@ -102,6 +102,10 @@ pub enum Filter {
     /// A copy of the alpha of the group, blurred with the standard deviation `std_dev`, moved by `offset`, and
     /// filled with `color`. The group is drawn over the shadow.
     DropShadow { offset: Point, std_dev: f32, color: Color },
+    /// An SVG `filter` element (`filter: url(#id)`). `origin` is the origin of its user space in the coordinates of the
+    /// item, and `zoom` is the number of CSS pixels of one unit. A host applies it with `filter::apply`. A host that
+    /// does not know it draws the group without the filter.
+    Svg { filter: std::rc::Rc<crate::svg::SvgFilter>, origin: Point, zoom: f32 },
 }
 
 /// A blend mode of Compositing and Blending Level 1, section 10 (`mix-blend-mode`).

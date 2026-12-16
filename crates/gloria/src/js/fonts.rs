@@ -99,14 +99,14 @@ fn font_new(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         }
     }
     let token = Rc::new(());
-    let Some(id) = c.fonts.add_script_face(rule, &token, &mut c.hosts.text) else {
+    let Some(id) = c.fonts.add_script_face(rule, &token, c.hosts.text.get_mut()) else {
         vm.request_gc();
         return vm.range_err("The document has too many FontFace objects");
     };
     if bytes.is_some() {
         let data = super::net::buffer_bytes(vm, arg(args, 2));
         let Some(c) = core(vm) else { return Ok(Value::NULL) };
-        match c.fonts.load_script_bytes(id, &data, &mut c.hosts.text) {
+        match c.fonts.load_script_bytes(id, &data, c.hosts.text.get_mut()) {
             Ok(held) if held > size => charges.push(Charge::force(&c.blob_held, held - size, foreign)),
             Ok(_) => {}
             Err(reason) => {
@@ -152,7 +152,7 @@ fn font_member(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     if let Some(c) = core(vm) {
         // The state of the set can change: the bindings get the states at the next `pump`.
         c.fonts_changed = true;
-        if c.fonts.set_member(id, member, &mut c.hosts.text) {
+        if c.fonts.set_member(id, member, c.hosts.text.get_mut()) {
             // The text can have another font, or it can need the file of the face.
             c.layout_dirty = true;
         }
@@ -181,7 +181,7 @@ fn font_descriptor(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         }
         None => rule.family = value,
     }
-    if c.fonts.set_script_rule(id, rule, &mut c.hosts.text) {
+    if c.fonts.set_script_rule(id, rule, c.hosts.text.get_mut()) {
         c.layout_dirty = true;
     }
     Ok(Value::TRUE)

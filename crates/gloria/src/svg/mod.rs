@@ -7,17 +7,28 @@
 //! An SVG document is input that the engine does not trust. The limits are constants of this module and of
 //! `xml`. A document never loads a file, and a script in it never runs.
 
+mod filter;
+pub(crate) mod geometry;
 pub mod inline;
+mod marker;
 pub mod path;
 pub mod raster;
 mod render;
+mod server;
+mod smil;
 pub mod stroke;
 pub mod style;
+mod text;
 pub mod xml;
 
+use crate::font::PageText;
 use crate::geom::Color;
+use crate::host::TextHost;
+use crate::paint::{Image, ImageId};
 use std::collections::HashMap;
 use std::rc::Rc;
+pub use filter::SvgFilter;
+pub(crate) use render::box_of;
 pub use style::{Len, PaintSpec, Spec};
 
 /// The largest size of an SVG file in bytes.
@@ -26,6 +37,11 @@ pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_PIXELS: usize = 8 * 1024 * 1024;
 /// The largest width and height of one drawing in pixels.
 pub const MAX_SIDE: u32 = 8192;
+
+/// The largest number of `image` elements of an SVG file that have a picture.
+const MAX_PICTURES: usize = 64;
+/// The largest number of pixels of the decoded pictures of an SVG file and of the files in it.
+const MAX_PICTURE_PIXELS: usize = 64 * 1024 * 1024;
 
 /// A transform of the plane: `x' = a x + c y + e` and `y' = b x + d y + f`, as `matrix()` of CSS.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,6 +63,12 @@ impl Tf {
 
     pub fn scale(x: f32, y: f32) -> Tf {
         Tf { a: x, d: y, ..Tf::IDENTITY }
+    }
+
+    /// A turn around the origin by an angle in degrees.
+    pub fn rotate(angle: f32) -> Tf {
+        let (s, c) = angle.to_radians().sin_cos();
+        Tf { a: c, b: s, c: -s, d: c, e: 0.0, f: 0.0 }
     }
 
     /// The transform that applies `inner` first and then `self`.
@@ -87,7 +109,7 @@ pub struct Node {
     pub name: Box<str>,
     pub attrs: Vec<(Box<str>, Box<str>)>,
     pub children: Vec<u32>,
-    /// The text of a `style` element.
+    /// The text of a `style` element, or of a text node (`Node::of_text`).
     pub text: String,
     /// The presentation properties that the element specifies.
     pub spec: Spec,
@@ -98,6 +120,15 @@ impl Node {
         Node { name: name.into(), attrs: Vec::new(), children: Vec::new(), text: String::new(), spec: Spec::default() }
     }
 
+    /// A text node of a `text` element. A renderer reads the text with its neighbors (`text`).
+    pub fn of_text(text: &str) -> Node {
+        Node { text: text.to_string(), ..Node::new("#text") }
+    }
+
+    pub fn is_text(&self) -> bool {
+        &*self.name == "#text"
+    }
+
     pub fn attr(&self, name: &str) -> Option<&str> {
         self.attrs.iter().find(|a| &*a.0 == name).map(|a| &*a.1)
     }
@@ -106,9 +137,86 @@ impl Node {
         &*self.name == "style"
     }
 
+    /// The URL of `href` or `xlink:href`.
+    fn source(&self) -> Option<&str> {
+        self.attr("href").or_else(|| self.attr("xlink:href")).map(crate::ascii::trim_c0_space)
+    }
+
     /// The id that `href` or `xlink:href` names, if the reference is in the same document.
     fn href(&self) -> Option<&str> {
-        self.attr("href").or_else(|| self.attr("xlink:href")).map(crate::ascii::trim_c0_space)?.strip_prefix('#')
+        self.source()?.strip_prefix('#')
+    }
+}
+
+/// The picture of an `image` element.
+#[derive(Clone, Debug)]
+pub(crate) enum Picture {
+    /// The pixels of a `data:` URL in an SVG file.
+    Own(Rc<Image>),
+    /// A decoded image of the page, its width, and its height.
+    Page(ImageId, u32, u32),
+    Drawing(Rc<Document>),
+}
+
+impl PartialEq for Picture {
+    fn eq(&self, other: &Picture) -> bool {
+        match (self, other) {
+            (Picture::Own(a), Picture::Own(b)) => Rc::ptr_eq(a, b),
+            (Picture::Page(a, w, h), Picture::Page(b, x, y)) => (a, w, h) == (b, x, y),
+            (Picture::Drawing(a), Picture::Drawing(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Picture {
+    fn size(&self) -> (f32, f32) {
+        match self {
+            Picture::Own(i) => (i.width as f32, i.height as f32),
+            Picture::Page(_, w, h) => (*w as f32, *h as f32),
+            Picture::Drawing(d) => {
+                let n = d.natural();
+                (n.width, n.height)
+            }
+        }
+    }
+
+    /// The pixels (RGBA), the width, and the height. `None`: it is a drawing, or the page does not have the image.
+    fn pixels<'a>(&'a self, images: &'a [Image]) -> Option<(&'a [u8], usize, usize)> {
+        let image = match self {
+            Picture::Own(i) => &**i,
+            Picture::Page(id, ..) => images.get(id.0 as usize)?,
+            Picture::Drawing(_) => return None,
+        };
+        let (w, h) = (image.width as usize, image.height as usize);
+        (w > 0 && h > 0 && image.rgba.len() == w * h * 4).then_some((&image.rgba[..], w, h))
+    }
+}
+
+/// The text interface of a drawing.
+pub(crate) enum Fonts<'a> {
+    Host(&'a mut dyn TextHost),
+    /// The text of an `svg` element has the web fonts of the document, and the text of a file in it has not.
+    Page(&'a mut PageText),
+}
+
+/// What a drawing reads from its surroundings.
+pub(crate) struct Env<'a> {
+    pub fonts: Fonts<'a>,
+    /// The images of the page (`Picture::Page`).
+    pub images: &'a [Image],
+    /// The languages of the user, as in `Accept-Language`.
+    pub languages: &'a str,
+}
+
+impl Env<'_> {
+    /// The same surroundings for a shorter time.
+    fn reborrow(&mut self) -> Env<'_> {
+        let fonts = match &mut self.fonts {
+            Fonts::Host(host) => Fonts::Host(&mut **host),
+            Fonts::Page(page) => Fonts::Page(page),
+        };
+        Env { fonts, images: self.images, languages: self.languages }
     }
 }
 
@@ -146,6 +254,10 @@ pub struct Document {
     /// The value of `currentColor` at the root.
     color: Color,
     font_size: f32,
+    /// The pictures of the `image` elements by their URLs.
+    pictures: HashMap<Box<str>, Picture>,
+    /// True if the document has an element that starts an animation (`smil`).
+    animated: bool,
 }
 
 /// Reads the `viewBox` attribute: four numbers, and the width and the height are more than zero.
@@ -164,6 +276,11 @@ pub fn sniff(data: &[u8]) -> bool {
 impl Document {
     /// Parses an SVG file. Returns `None` if the bytes are not a well-formed XML document with the root `svg`.
     pub fn parse(data: &[u8]) -> Option<Document> {
+        Document::parse_within(data, &mut MAX_PICTURE_PIXELS.clone())
+    }
+
+    /// `parse` with the number of pixels that the pictures can still have.
+    fn parse_within(data: &[u8], room: &mut usize) -> Option<Document> {
         if data.len() > MAX_BYTES || !sniff(data) {
             return None;
         }
@@ -173,7 +290,35 @@ impl Document {
             return None;
         }
         style::apply_sheets(&mut tree);
-        Some(Document::new(tree, true, Color::BLACK, 16.0))
+        let mut document = Document::new(tree, true, Color::BLACK, 16.0);
+        document.read_pictures(room);
+        Some(document)
+    }
+
+    /// Decodes the `data:` URLs of the `image` elements of a file. Another URL has no picture: a file loads nothing.
+    fn read_pictures(&mut self, room: &mut usize) {
+        if crate::guard::stack_low() {
+            return;
+        }
+        for node in self.tree.nodes.iter().filter(|n| matches!(&*n.name, "image" | "feImage")) {
+            let Some(url) = node.source().filter(|u| !u.starts_with('#')) else { continue };
+            if self.pictures.len() >= MAX_PICTURES || self.pictures.contains_key(url) {
+                continue;
+            }
+            let Some(bytes) = crate::page::data_url(url) else { continue };
+            let picture = if crate::image::sniff(&bytes).is_some() {
+                crate::image::decode(&bytes).filter(|i| i.rgba.len() / 4 <= *room).map(|i| {
+                    *room -= i.rgba.len() / 4;
+                    Picture::Own(Rc::new(i))
+                })
+            } else {
+                // A file in a file is shorter than the file around it, so the depth has an end.
+                Document::parse_within(&bytes, room).map(|d| Picture::Drawing(Rc::new(d)))
+            };
+            if let Some(picture) = picture {
+                self.pictures.insert(url.into(), picture);
+            }
+        }
     }
 
     /// Makes a document from a tree whose nodes have their presentation properties.
@@ -196,7 +341,8 @@ impl Document {
         };
         let (width, height) = (side("width"), side("height"));
         let view_box = root.attr("viewBox").and_then(parse_view_box);
-        Document { tree, ids, parents, width, height, view_box, image, color, font_size }
+        let animated = tree.nodes.iter().any(smil::is_animation);
+        Document { tree, ids, parents, width, height, view_box, image, color, font_size, pictures: HashMap::new(), animated }
     }
 
     /// The `width` and the `height` attributes of the root as absolute lengths, and the ratio of the width to
@@ -227,9 +373,53 @@ impl Document {
     }
 
     /// Draws the document into a box of `width` by `height` CSS pixels, as an image of `px_width` by `px_height`
-    /// pixels. The caller gets the size in pixels from `raster_size`.
-    pub fn render(&self, width: f32, height: f32, px_width: u32, px_height: u32) -> crate::paint::Image {
-        render::render(self, width, height, px_width, px_height)
+    /// pixels. The caller gets the size in pixels from `raster_size`. `text` gives the shapes of the glyphs.
+    /// The document does not read images of a page: see `draw`.
+    pub fn render(&self, text: &mut dyn TextHost, width: f32, height: f32, px_width: u32, px_height: u32) -> Image {
+        self.draw(Env { fonts: Fonts::Host(text), images: &[], languages: "en" }, width, height, px_width, px_height)
+    }
+
+    /// `render` with the fonts, the images, and the languages of a page.
+    pub(crate) fn draw<'a>(&'a self, env: Env<'a>, width: f32, height: f32, px_width: u32, px_height: u32) -> Image {
+        render::render(self, env, width, height, px_width, px_height)
+    }
+
+    /// The filter of a document whose root is a `filter` element, for a box with this width and height at the origin.
+    /// `None`: the box does not show.
+    pub(crate) fn filter<'a>(&'a self, env: Env<'a>, [width, height]: [f32; 2]) -> Option<SvgFilter> {
+        render::filter(self, env, width, height)
+    }
+
+    /// The coverage of a document whose root is a `mask` or a `clipPath` element, as the alpha of an image of
+    /// `w` by `h` pixels. `size` is the size of the box at the origin, and `part` is the rectangle of the image.
+    pub(crate) fn cover<'a>(&'a self, env: Env<'a>, size: [f32; 2], part: [f32; 4], alpha: Option<bool>, w: u32, h: u32) -> Image {
+        render::cover(self, env, size, part, alpha, w, h)
+    }
+
+    /// The index of the element that shows at a point of the box of the root, and the work in steps of a task. The size
+    /// is the one of the box.
+    pub(crate) fn hit<'a>(&'a self, env: Env<'a>, size: [f32; 2], at: (f32, f32)) -> (Option<u32>, u64) {
+        geometry::hit(self, env, size, at)
+    }
+
+    /// Gives an attribute the value of an animation.
+    fn set_attribute(&mut self, node: u32, name: &str, value: &str) {
+        let n = &mut self.tree.nodes[node as usize];
+        match n.attrs.iter_mut().find(|a| &*a.0 == name) {
+            Some(attr) => attr.1 = value.into(),
+            None => n.attrs.push((name.into(), value.into())),
+        }
+        if style::PRESENTATION.contains(&name) {
+            n.spec.set(name, value);
+        }
+        if node == 0 && name == "viewBox" {
+            self.view_box = parse_view_box(value);
+        }
+    }
+
+    /// True if the document has text. The fonts of the page are then a part of its drawing.
+    pub fn has_text(&self) -> bool {
+        self.tree.nodes.iter().any(Node::is_text)
     }
 }
 

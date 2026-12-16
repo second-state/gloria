@@ -85,17 +85,39 @@
   <div class="cell" id="icon" style="background-color:#1e9632;-webkit-mask:url(badge.svg) center / 32px 32px no-repeat;mask:url(badge.svg) center / 32px 32px no-repeat"></div>
 </div>
 
-<!-- Row 6: what the engine does not draw shows nothing: text, an image, a pattern, a filter. -->
+<!-- Row 6: what the engine does not draw shows nothing: HTML and another file. -->
 <div class="row">
   <svg id="nothing" width="48" height="48">
-    <text x="4" y="24">text</text>
-    <image href="scene.png" width="48" height="48"/>
-    <pattern id="p" width="4" height="4" patternUnits="userSpaceOnUse"><rect width="2" height="2"/></pattern>
-    <rect width="48" height="48" fill="url(#p)"/>
     <foreignObject width="48" height="48"><div class="fill" style="width:48px;height:48px"></div></foreignObject>
     <use href="other.svg#shape"/>
   </svg>
   <ul style="margin:0"><li id="item">item</li></ul>
+</div>
+
+<!-- Row 7: text, a pattern, markers, images, and the order of the fill and the stroke. -->
+<div class="row">
+  <svg id="text" width="48" height="48"><text x="24" y="24" font-size="30" font-weight="bold" text-anchor="middle" dominant-baseline="central" fill="#1e64c8">M</text></svg>
+  <svg id="pattern" width="48" height="48"><pattern id="p" width="16" height="16" patternUnits="userSpaceOnUse"><rect width="8" height="8" fill="#c82828"/></pattern><rect width="48" height="48" fill="url(#p)"/></svg>
+  <svg id="marker" width="48" height="48"><marker id="m" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#1e64c8"/></marker><path d="M4 24H44" stroke="#1e64c8" stroke-width="2" marker-start="url(#m)" marker-end="url(#m)"/></svg>
+  <svg id="image" width="48" height="48"><image href="badge.svg" width="48" height="48"/><image href="scene.png" x="36" width="12" height="12"/></svg>
+  <svg id="order" width="48" height="48"><circle cx="24" cy="24" r="16" fill="#1e9632" stroke="#c82828" stroke-width="12" paint-order="stroke"/></svg>
+</div>
+
+<!-- Row 8: filters in a drawing, and a filter, a mask, and a clip path of a drawing for a box of HTML. -->
+<div class="row">
+  <svg id="filter" width="48" height="48"><filter id="f" color-interpolation-filters="sRGB"><feOffset dx="8" dy="8" in="SourceAlpha"/><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter><rect x="8" y="8" width="24" height="24" fill="#1e64c8" filter="url(#f)"/></svg>
+  <svg id="noise" width="48" height="48"><filter id="n" x="0" y="0" width="1" height="1"><feTurbulence baseFrequency=".05" numOctaves="2"/><feColorMatrix values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 0 1"/></filter><rect width="48" height="48" filter="url(#n)"/></svg>
+  <svg width="0" height="0"><mask id="bm"><rect width="48" height="48" fill="white"/><circle cx="24" cy="24" r="12"/></mask><clipPath id="bc"><path d="M0 0H48L0 48z"/></clipPath></svg>
+  <div id="box-filter" style="background:#1e64c8;width:24px;height:24px;margin:8px 16px 16px 8px;filter:url(#f)"></div>
+  <div id="box-mask" style="background:#1e64c8;width:48px;height:48px;mask:url(#bm)"></div>
+  <div id="box-clip" style="background:#1e64c8;width:48px;height:48px;clip-path:url(#bc)"></div>
+</div>
+
+<!-- Row 9: animations. The first picture of each one is at a quarter of its duration. -->
+<div class="row">
+  <svg id="spin" width="48" height="48" fill="none" stroke="#1e64c8" stroke-width="6"><path d="M24 6a18 18 0 0 1 18 18"><animateTransform attributeName="transform" type="rotate" values="0 24 24;360 24 24" begin="-.25s" dur="1s" repeatCount="indefinite"/></path></svg>
+  <svg id="dots" width="48" height="48" fill="#1e9632"><circle cx="8" cy="24" r="6"><animate attributeName="cy" values="24;8;24;24" begin="-.25s" dur=".75s" repeatCount="indefinite"/></circle><circle cx="24" cy="24" r="6"><animate attributeName="opacity" values="1;.2;1" begin="-.5s" dur="1s" repeatCount="indefinite"/></circle><circle cx="40" cy="24" r="6"/></svg>
+  <svg id="motion" width="48" height="48"><path id="mp" d="M8 24A16 16 0 0 1 40 24" fill="none" stroke="#888"/><rect x="-5" y="-5" width="10" height="10" fill="#c82828"><animateMotion begin="-1s" dur="4s" repeatCount="indefinite" rotate="auto"><mpath href="#mp"/></animateMotion></rect></svg>
 </div>
 
 </body>

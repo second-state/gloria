@@ -724,6 +724,10 @@ it makes 40 workers from a `data:` URL, one after the other. Measured on 2026-12
 | The heap of the engine of a worker after its script | 5501 items (the engine of the page: 22000) |
 | The resident set for one worker that lives (32 workers) | 2.4 MB |
 
+The interfaces of the SVG elements (`js/svg.js`, 2026-12-16) came after the table of "The size of a new document": with
+them a page needs 4411 KB and each more frame needs 2129 KB (with the limits of `font-size-adjust` and the selectors,
+commit `a367fb6`, as the base).
+
 The page creation took 31.4 ms before the workers, so it did not change. Most of the start time of a worker is
 the parse and the compilation of the bindings: each engine does them again. "The size of a new document" below
 has newer numbers.

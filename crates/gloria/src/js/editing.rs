@@ -125,7 +125,7 @@ fn sel_modify(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         core.update_sticky(vm);
         let fragment = core.current_fragment(vm)?;
         let map = Map::build(vm, fragment, core.scroll);
-        let to = map.moved(vm, core.hosts.text.as_mut(), focus, way, grain, root);
+        let to = map.moved(vm, core.hosts.text.get_mut().as_mut(), focus, way, grain, root);
         Some((to, map.lines.len() as u64))
     })
     .flatten();
@@ -318,7 +318,7 @@ fn unit_from(vm: &mut Vm, doc: NodeId, host: NodeId, pos: Pos, forward: bool, un
         core.update_sticky(vm);
         let root = core.current_fragment(vm)?;
         let map = Map::build(vm, root, core.scroll);
-        let text = core.hosts.text.as_mut();
+        let text = core.hosts.text.get_mut().as_mut();
         match unit {
             Unit::Char => map.step(vm, text, pos, forward, host),
             Unit::Word => map.word(vm, text, pos, forward, host),

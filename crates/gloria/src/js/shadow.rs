@@ -189,9 +189,11 @@ fn shadow_hit(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     }
     let hit = with_core(vm, |vm, c| {
         c.update_layout(vm);
-        c.hit_test(vm, x, y)
-    })
-    .flatten();
+        c.hit_steps.set(0);
+        (c.hit_test(vm, x, y), c.hit_steps.get())
+    });
+    let (hit, steps) = hit.unwrap_or_default();
+    vm.tick(steps)?;
     let el = hit.and_then(|n| if vm.is_element(n) { Some(n) } else { vm.flat_parent_element(n) });
     Ok(nv(el.map(|e| super::events::retarget(vm, e, root))))
 }

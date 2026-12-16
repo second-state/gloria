@@ -924,7 +924,7 @@ impl Page {
         if swept {
             // The host removes the web fonts of the font sets of the workers that went away.
             let faces = self.c.fonts.loaded().clone();
-            self.c.hosts.text.set_faces(&faces);
+            self.c.hosts.text.get_mut().set_faces(&faces);
         }
     }
 

@@ -559,7 +559,8 @@ impl TextHost for FixedText {
         let mut out = Vec::new();
         let mut x = 0.0;
         let mut buffer = [0u8; 4];
-        for c in text.chars() {
+        // U+202E at the start has no glyph.
+        for c in text.strip_prefix('\u{202e}').unwrap_or(text).chars() {
             let width = self.measure(font, size, c.encode_utf8(&mut buffer));
             if width > 0.0 && !gloria_js::unicode::is_white_space(c) {
                 let top = -size * 0.8;

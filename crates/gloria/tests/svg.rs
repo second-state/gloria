@@ -257,7 +257,8 @@ fn an_svg_image_starts_no_request_and_runs_no_script() {
         <foreignObject width='10' height='10'><img xmlns='http://www.w3.org/1999/xhtml' src='/foreign.png'/></foreignObject></svg>";
     let html = "<img id=i src='/a.svg' alt=a><svg id=s width=10 height=10 onload='window.ran = 3'><image href='/inline.png' width=10 height=10 /><use href='/use.svg#a' /><rect width=10 height=10 fill='url(/paint.svg#p) red' /></svg>";
     let mut h = load(html, &[("/a.svg", "image/svg+xml", file)]);
-    assert_eq!(asked(&h), ["/a.svg"]);
+    // Only the `image` element of the document loads its file.
+    assert_eq!(asked(&h), ["/a.svg", "/inline.png"]);
     assert_eq!((px(drawing(&h, "i"), 5, 5), px(drawing(&h, "s"), 5, 5)), (BLUE, RED));
     assert_eq!(eval(&mut h, "return typeof window.ran;"), "\"undefined\"");
 }
@@ -321,11 +322,11 @@ fn mask_image_shows_the_background_color_in_the_shape_of_an_svg_file() {
     let all = images(&h);
     let (rect, b) = all.iter().find(|(rect, _)| (rect.x - r.x - 5.0).abs() < 0.01).expect("the tile of the mask");
     assert_eq!((rect.width, rect.height, px(b, 5, 5)), (10.0, 10.0, [255, 0, 0, 128]));
-    // A mask image that failed: the box shows nothing. The other masks are groups (`tests/masks.rs`), and a mask that
-    // names an element has no effect.
+    // A mask image that failed: the box shows nothing. The other masks are groups (`tests/masks.rs`). A mask that names an
+    // element that is not there hides the box.
     let rects: Vec<Rect> = h.page.display_list().items.iter().filter_map(|i| if let DisplayItem::Rect { rect, .. } = i { Some(*rect) } else { None }).collect();
     let has = |id: &str| rects.iter().any(|rect| (rect.x - h.rect(id).x).abs() < 0.01 && rect.width == 20.0);
-    assert_eq!(["a", "b", "c", "d", "e", "f", "g", "h"].map(has), [false, false, false, false, true, true, true, false]);
+    assert_eq!(["a", "b", "c", "d", "e", "f", "g", "h"].map(has), [false, false, false, false, true, true, false, false]);
     // The mask from the GIF file has the pixels of the file, which are transparent.
     assert_eq!(all.len(), 3);
     let dot = drawing(&h, "d");
@@ -334,7 +335,7 @@ fn mask_image_shows_the_background_color_in_the_shape_of_an_svg_file() {
     eval(&mut h, "document.getElementById('a').style.color = 'red'; return 0;");
     assert_eq!(px(drawing(&h, "a"), 10, 10), RED);
     let supports = "return [CSS.supports('mask-image', 'url(a.svg)'), CSS.supports('-webkit-mask', 'url(a.svg) no-repeat 50% / contain'), CSS.supports('mask', 'red'), CSS.supports('mask-image', 'url(#a)')];";
-    assert_eq!(eval(&mut h, supports), "[true,true,false,false]");
+    assert_eq!(eval(&mut h, supports), "[true,true,false,true]");
     h.page.check_incremental().expect("the incremental update");
 }
 
@@ -410,4 +411,309 @@ fn a_view_box_without_a_size_in_a_box_that_shrinks_to_fit() {
     assert_eq!(size(&h, "header"), (60.0, 30.0));
     assert_eq!(size(&h, "row"), (20.0, 10.0));
     assert_eq!(size(&h, "high"), (48.0, 24.0));
+}
+
+/// The drawing of an element as rows of letters: `R`, `G`, `B`, `K` for black, `.` for transparent, `?` for another color.
+fn rows(h: &Harness, id: &str) -> Vec<String> {
+    let image = drawing(h, id);
+    let letter = |x, y| match px(image, x, y) {
+        RED => 'R',
+        GREEN => 'G',
+        BLUE => 'B',
+        [0, 0, 0, 255] => 'K',
+        NONE => '.',
+        _ => '?',
+    };
+    (0..image.height).map(|y| (0..image.width).map(|x| letter(x, y)).collect()).collect()
+}
+
+#[test]
+fn text_has_the_styles_of_the_document() {
+    // The host draws a character as a rectangle of 0.5 em by 0.8 em.
+    let html = "<style>.t{font-size:10px;fill:red} .end{text-anchor:end} .up{text-transform:uppercase;letter-spacing:5px}</style>
+        <svg id=a width=40 height=10><text class=t y=9>a b</text></svg>
+        <svg id=b width=40 height=10><text class='t end' x=20 y=9>ab</text></svg>
+        <svg id=c width=40 height=10><text class='t up' y=9>\u{df}</text></svg>
+        <div style='font-size:10px;color:blue'><svg id=d width=40 height=10 fill=currentColor><text y=9>a<tspan fill=green> \u{e9} </tspan></text></svg></div>
+        <svg id=e width=40 height=10 font-size=10 font-family=serif><text xml:space=preserve y=9> a</text></svg>
+        <img id=f alt=f src='/t.svg'>";
+    let file = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='10'><text y='9' font-size='10' fill='green'>ab</text></svg>";
+    let mut h = load(html, &[("/t.svg", "image/svg+xml", file)]);
+    assert_eq!(rows(&h, "a")[4], "RRRRR.....RRRRR.........................");
+    assert_eq!(rows(&h, "b")[4], "..........RRRRRRRRRR....................");
+    // `\u{df}` in upper case is two letters.
+    assert_eq!(rows(&h, "c")[4], "RRRRR.....RRRRR.........................");
+    assert_eq!(rows(&h, "d")[4], "BBBBB.....GGGGG.........................");
+    assert_eq!(rows(&h, "e")[4], ".....KKKKK..............................");
+    assert_eq!(rows(&h, "f")[4], "GGGGGGGGGG..............................");
+    // A change of the text makes a new drawing, and so does a change of a style.
+    eval(&mut h, "document.querySelector('#a text').firstChild.data = 'abc'; document.querySelector('#b text').classList.remove('end'); return 0;");
+    assert_eq!(rows(&h, "a")[4], "RRRRRRRRRRRRRRR.........................");
+    assert_eq!(rows(&h, "b")[4], "....................RRRRRRRRRR..........");
+    eval(&mut h, "document.querySelector('#a text').setAttribute('text-anchor', 'middle'); document.querySelector('#a text').setAttribute('x', 20); return 0;");
+    assert_eq!(rows(&h, "a")[4].find('R'), Some(13).or(Some(12)));
+    h.page.check_incremental().expect("the incremental update");
+    assert_eq!(eval(&mut h, "const s = getComputedStyle(document.querySelector('#a text')); return [s.textAnchor, s.dominantBaseline, s.baselineShift, s.getPropertyValue('alignment-baseline')];"), "[\"middle\",\"auto\",\"0px\",\"auto\"]");
+    assert_eq!(eval(&mut h, "return [CSS.supports('text-anchor', 'end'), CSS.supports('text-anchor', 'left'), CSS.supports('dominant-baseline: central')];"), "[true,false,true]");
+}
+
+/// A PNG file with a red pixel at the left and a blue pixel at the right.
+const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR42mP4z8AAQv8BD/kD/Zh51wAAAAAASUVORK5CYII=";
+
+/// A file that is green.
+const FIELD: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><rect width='8' height='8' fill='green'/></svg>";
+
+#[test]
+fn an_image_element_loads_its_file_as_an_img_element_does() {
+    let html = "<script>window.log = []; document.addEventListener('load', (e) => log.push('load ' + e.target.id), true); document.addEventListener('error', (e) => log.push('error ' + e.target.id), true);</script>
+        <svg id=s width=8 height=8><image id=one href=/a.svg width=4 height=8 /><image id=two xlink:href=b.svg x=4 width=4 height=8 /><image href='' /><image href='#s' /></svg>";
+    let mut h = load(html, &[("/a.svg", "image/svg+xml", FIELD), ("/c.svg", "image/svg+xml", HALVES)]);
+    assert_eq!(asked(&h), ["/a.svg", "/b.svg"]);
+    let image = drawing(&h, "s");
+    assert_eq!((px(image, 1, 4), px(image, 6, 4)), (GREEN, NONE));
+    assert_eq!(eval(&mut h, "return log.sort();"), "[\"error two\",\"load one\"]");
+    // A script changes the URL: the page loads the new file, and the drawing changes.
+    eval(&mut h, "document.getElementById('two').setAttribute('href', '/c.svg'); return 0;");
+    assert_eq!(asked(&h), ["/c.svg"]);
+    let image = drawing(&h, "s");
+    assert_eq!((px(image, 1, 4), px(image, 4, 4), px(image, 7, 4)), (GREEN, RED, BLUE));
+    // A canvas takes the element as an image source.
+    assert_eq!(eval(&mut h, "const x = document.createElement('canvas').getContext('2d'); x.drawImage(document.getElementById('one'), 0, 0); return [...x.getImageData(1, 1, 1, 1).data];"), "[0,128,0,255]");
+}
+
+#[test]
+fn an_image_in_a_file_is_only_a_data_url() {
+    let file = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><image href='/a.svg' width='4' height='8'/><image x='4' width='4' height='8' href=\"PNG\" preserveAspectRatio='none'/></svg>".replace("PNG", PNG);
+    let h = load("<img id=i alt=i src=/f.svg>", &[("/a.svg", "image/svg+xml", FIELD), ("/f.svg", "image/svg+xml", &file)]);
+    assert_eq!(asked(&h), ["/f.svg"]);
+    assert_eq!((rows(&h, "i")[4].get(..4).unwrap(), px(drawing(&h, "i"), 4, 4), px(drawing(&h, "i"), 7, 4)), ("....", RED, BLUE));
+}
+
+#[test]
+fn the_rules_of_the_document_apply_in_a_hidden_svg_element() {
+    let html = "<style>.c{fill:green} div .d{fill:blue;stroke-width:0} :root{--x:red} .e{fill:var(--x)} div{color:blue}</style>
+        <div style='display:none'><p><svg><symbol id=s viewBox='0 0 4 1'><rect class=c width=1 height=1 /><g class=d><rect x=1 width=1 height=1 /></g><rect class=e x=2 width=1 height=1 /><rect x=3 width=1 height=1 fill=currentColor /></symbol></svg></p></div>
+        <svg id=a width=4 height=1><use href='#s' /></svg>";
+    let mut h = load(html, &[]);
+    // The elements inherit from the `use` element, which has no color.
+    assert_eq!(rows(&h, "a")[0], "GBRK");
+    eval(&mut h, "document.querySelector('.c').setAttribute('class', 'd'); return 0;");
+    assert_eq!(rows(&h, "a")[0], "BBRK");
+    // The elements still have no box and no style of their own.
+    assert_eq!(eval(&mut h, "const e = document.querySelector('.d'); return [getComputedStyle(e).fill, e.getClientRects().length];"), "[\"\",0]");
+}
+
+#[test]
+fn patterns_and_markers_have_the_styles_of_the_document() {
+    let html = "<style>.m{marker-end:url(#m)} #m rect{fill:blue} .v{overflow:visible}</style>
+        <svg style='display:none'><pattern id=p width=2 height=8 patternUnits=userSpaceOnUse><rect width=1 height=8 fill=red /></pattern>
+        <marker id=m markerWidth=2 markerHeight=1 orient=auto><rect width=4 height=1 /></marker></svg>
+        <svg id=a width=8 height=8><rect width=8 height=8 fill='url(#p)' /></svg>
+        <svg id=b width=8 height=1><path class=m d='M0 0H2' /></svg>
+        <svg id=c width=8 height=1><switch><rect systemLanguage=fr width=8 height=1 fill=red /><rect systemLanguage=en width=8 height=1 fill=green /></switch></svg>";
+    let mut h = load(html, &[]);
+    assert_eq!((rows(&h, "a")[3].as_str(), rows(&h, "b")[0].as_str(), rows(&h, "c")[0].as_str()), ("R.R.R.R.", "..BB....", "GGGGGGGG"));
+    eval(&mut h, "document.getElementById('m').setAttribute('class', 'v'); return 0;");
+    assert_eq!(rows(&h, "b")[0], "..BBBB..");
+    eval(&mut h, "document.getElementById('m').setAttribute('overflow', 'hidden'); document.getElementById('m').removeAttribute('class'); return 0;");
+    assert_eq!(rows(&h, "b")[0], "..BB....");
+    assert_eq!(eval(&mut h, "const s = getComputedStyle(document.querySelector('.m')); return [s.markerEnd, s.markerStart, s.paintOrder, s.vectorEffect, s.maskType, s.floodColor];"), "[\"url(\\\"#m\\\")\",\"none\",\"normal\",\"none\",\"luminance\",\"rgb(0, 0, 0)\"]");
+    assert_eq!(eval(&mut h, "const e = document.querySelector('.m'); e.style.marker = 'url(#x)'; const a = [e.style.markerMid, e.style.marker]; e.style.markerMid = 'none'; return a.concat(e.style.marker, CSS.supports('paint-order', 'stroke fill'), CSS.supports('paint-order', 'stroke stroke'));"), "[\"url(\\\"#x\\\")\",\"url(\\\"#x\\\")\",\"\",true,false]");
+}
+
+/// The groups of the display list that have a filter, or a mask.
+fn groups(h: &Harness) -> Vec<(Rect, &[gloria::paint::Filter], Option<&gloria::paint::GroupMask>)> {
+    h.page
+        .display_list()
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::PushEffect { bounds, filters, mask, .. } => Some((*bounds, &filters[..], mask.as_deref())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Applies the filters of the only group to a picture of the page with the box of `a` in red.
+fn filtered(h: &Harness) -> Image {
+    let (w, h_) = (60, 60);
+    let [(_, filters, _)] = groups(h)[..] else { panic!("one group: {:?}", h.page.display_list().items) };
+    let r = h.rect("a");
+    let mut rgba = vec![0; w * h_ * 4];
+    for (i, p) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = ((i % w) as f32, (i / w) as f32);
+        if x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height {
+            *p = RED;
+        }
+    }
+    assert!(gloria::filter::apply(filters, &mut rgba, w, h_, true, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], gloria::filter::Edge::Transparent));
+    Image { width: w as u32, height: h_ as u32, rgba }
+}
+
+#[test]
+fn a_filter_element_changes_an_html_box() {
+    let html = |zoom: &str| {
+        format!(
+            "<style>body{{margin:0}} svg{{display:none}} #a{{position:absolute;left:10px;top:20px;width:20px;height:10px;filter:url(#f);{zoom}}} .c{{flood-color:blue}}</style>
+            <svg><defs><filter id=f x=0 y=0 width=2 height=1 color-interpolation-filters=sRGB><feFlood class=c x=0 y=0 width=5 height=5 result=b /><feOffset id=o in=SourceGraphic dx=10 /><feMerge><feMergeNode /><feMergeNode in=b /></feMerge></filter></defs></svg><div id=a></div>"
+        )
+    };
+    let mut h = load(&html(""), &[]);
+    let image = filtered(&h);
+    // The origin of the user space is the corner of the border box.
+    assert_eq!((px(&image, 12, 22), px(&image, 12, 27), px(&image, 22, 27), px(&image, 38, 27), px(&image, 41, 27)), (BLUE, NONE, RED, RED, NONE));
+    // A change of the element changes the page.
+    eval(&mut h, "document.getElementById('o').setAttribute('dx', '0')");
+    assert_eq!(px(&filtered(&h), 12, 27), RED);
+    eval(&mut h, "document.querySelector('.c').style.floodColor = 'lime'");
+    assert_eq!(px(&filtered(&h), 12, 22), [0, 255, 0, 255]);
+    h.page.check_incremental().expect("the incremental update");
+    // Without the element the box shows without the filter. An empty element hides the box.
+    eval(&mut h, "document.getElementById('f').replaceChildren()");
+    assert!(filtered(&h).rgba.iter().all(|b| *b == 0));
+    eval(&mut h, "document.getElementById('f').remove()");
+    assert!(groups(&h).is_empty());
+    let image = filtered(&load(&html("zoom:2"), &[]));
+    let r = load(&html("zoom:2"), &[]).rect("a");
+    let at = |x: f32, y: f32| px(&image, (r.x + x) as u32, (r.y + y) as u32);
+    assert_eq!((at(8.0, 8.0), at(11.0, 8.0), at(21.0, 8.0)), (BLUE, NONE, RED));
+}
+
+#[test]
+fn a_mask_element_and_a_clip_path_element_cut_an_html_box() {
+    let page = |style: &str| {
+        load(
+            &format!(
+                "<style>body{{margin:0}} svg{{display:none}} #a{{position:absolute;left:10px;top:20px;width:20px;height:10px;background:red;{style}}}</style>
+                <svg><mask id=m><rect width=10 height=10 fill=white /><rect id=r x=10 width=10 height=5 fill=red /></mask>
+                <mask id=b maskContentUnits=objectBoundingBox><rect width=.5 height=1 fill=white /></mask>
+                <clipPath id=c><rect width=5 height=10 /></clipPath><clipPath id=e clipPathUnits=objectBoundingBox><rect width=.5 height=1 /></clipPath></svg><div id=a></div>"
+            ),
+            &[],
+        )
+    };
+    let alpha = |h: &Harness, layer: usize, points: &[(f32, f32)]| -> Vec<u8> {
+        let groups = groups(h);
+        let [(_, _, Some(mask))] = groups[..] else { panic!("one mask: {groups:?}") };
+        let [DisplayItem::Image { rect, image, .. }] = &mask.layers[layer].items[..] else { panic!("one picture") };
+        let image = h.page.image(*image).expect("the picture of the mask");
+        let r = h.rect("a");
+        points.iter().map(|(x, y)| px(image, (r.x + x - rect.x) as u32, (r.y + y - rect.y) as u32)[3]).collect()
+    };
+    let points = [(2.0, 2.0), (8.0, 8.0), (12.0, 2.0), (12.0, 8.0)];
+    let mut h = page("mask:url(#m)");
+    assert_eq!(alpha(&h, 0, &points), [255, 255, 54, 0]);
+    eval(&mut h, "document.getElementById('r').setAttribute('fill', 'white')");
+    assert_eq!(alpha(&h, 0, &points), [255, 255, 255, 0]);
+    h.page.check_incremental().expect("the incremental update");
+    assert_eq!(alpha(&page("mask:url(#m) alpha"), 0, &points), [255, 255, 255, 0]);
+    assert_eq!(alpha(&page("mask:url(#b)"), 0, &points), [255, 255, 0, 0]);
+    assert_eq!(alpha(&page("clip-path:url(#c)"), 0, &points), [255, 0, 0, 0]);
+    assert_eq!(alpha(&page("clip-path:url(#e)"), 0, &points), [255, 255, 0, 0]);
+    // The clip path is one more layer of the mask.
+    let h = page("mask:url(#m);clip-path:url(#c)");
+    assert_eq!((alpha(&h, 0, &points), alpha(&h, 1, &points)), (vec![255, 255, 54, 0], vec![255, 0, 0, 0]));
+    // A reference to an element of another kind: a clip path has no effect, and a mask hides the box.
+    let red = |h: &Harness| h.page.display_list().items.iter().any(|i| matches!(i, DisplayItem::Rect { color, .. } if color.r == 255));
+    for (style, shows) in [("clip-path:url(#none)", true), ("clip-path:url(#m)", true), ("mask:url(#c)", false), ("mask:url(#none)", false)] {
+        let h = page(style);
+        assert_eq!((red(&h), groups(&h).iter().filter(|g| g.2.is_some()).count()), (shows, 0), "{style}");
+    }
+    let mut h = page("clip-path:url(#c)");
+    assert_eq!(eval(&mut h, "const s = getComputedStyle(document.getElementById('a')); return [s.clipPath, CSS.supports('clip-path', 'url(#c)'), CSS.supports('clip-path', 'url(c.svg#c)')]"), r##"["url(\"#c\")",true,false]"##);
+}
+
+#[test]
+fn the_styles_of_css_filter_and_cut_the_elements_of_a_drawing() {
+    let h = load(
+        "<style>.f{filter:url(#f)} .g{filter:invert(1)} .c{clip-path:url(#c)} .m{mask:url(#m)}</style>
+        <svg id=a width=40 height=10><filter id=f color-interpolation-filters=sRGB><feFlood flood-color=blue /></filter><clipPath id=c><rect width=40 height=5 /></clipPath><mask id=m><rect width=40 height=5 fill=white /></mask>
+        <rect class=f width=10 height=10 /><rect class=g x=10 width=10 height=10 fill=aqua /><g class=c><rect x=20 width=10 height=10 fill=red /></g><rect class=m x=30 width=10 height=10 fill=red /></svg>",
+        &[],
+    );
+    let image = drawing(&h, "a");
+    assert_eq!([(5, 8), (15, 8), (25, 2), (25, 8), (35, 2), (35, 8)].map(|(x, y)| px(image, x, y)), [BLUE, RED, RED, NONE, RED, NONE]);
+    // The box of the `svg` element has the effects of that element: they apply one time.
+    let h = load("<svg id=a width=40 height=10 filter='url(#f)' mask='url(#m)'><filter id=f><feFlood flood-color=blue flood-opacity=.5 /></filter><mask id=m><rect width=40 height=5 fill=gray /></mask><rect width=40 height=10 fill=red /></svg>", &[]);
+    assert_eq!(px(drawing(&h, "a"), 5, 8), RED);
+    assert_eq!(groups(&h).len(), 1);
+}
+
+#[test]
+fn filters_and_masks_of_many_boxes_have_a_limit() {
+    let costly = "<feTurbulence baseFrequency=.1 numOctaves=9 />".repeat(20);
+    let boxes = "<p></p>".repeat(300);
+    let h = load(&format!("<style>p{{width:300px;height:200px;margin:0;filter:url(#f)}}</style><svg><filter id=f>{costly}</filter></svg>{boxes}"), &[]);
+    let filters = groups(&h).iter().filter(|g| !g.1.is_empty()).count();
+    assert!((1..50).contains(&filters), "{filters}");
+    // A mask that uses itself, and one with a filter that uses the mask, end.
+    let h = load(
+        "<style>#a{width:20px;height:20px;background:red;mask:url(#m);clip-path:url(#c);filter:url(#f)}</style>
+        <svg><filter id=f filter='url(#f)' mask='url(#m)'><feOffset/></filter><mask id=m mask='url(#m)' filter='url(#f)'><rect width=20 height=20 fill=white mask='url(#m)' filter='url(#f)' /></mask>
+        <clipPath id=c clip-path='url(#c)'><rect width=20 height=20 clip-path='url(#c)' /></clipPath></svg><div id=a></div>",
+        &[],
+    );
+    assert_eq!(groups(&h).len(), 1);
+    // A very large box: the picture of the mask is inside the limits for an image.
+    let h = load("<svg><mask id=m><rect width=99999 height=99999 fill=white /></mask></svg><div style='width:99999px;height:99999px;background:red;mask:url(#m)'></div>", &[]);
+    assert!(images(&h).len() <= 1);
+    let total: usize = h.page.display_list().items.iter().filter_map(|i| if let DisplayItem::PushEffect { mask: Some(m), .. } = i { Some(m) } else { None }).flat_map(|m| &m.layers).flat_map(|l| &l.items).filter_map(|i| if let DisplayItem::Image { image, .. } = i { h.page.image(*image) } else { None }).map(|i| i.rgba.len()).sum();
+    assert!(total <= 4 * gloria::svg::MAX_PIXELS, "{total}");
+}
+
+#[test]
+fn the_transform_properties_of_css_move_the_elements_of_a_drawing() {
+    let mut h = load(
+        "<style>svg { display: block } .t { transform: translate(50%) } .b { transform-box: fill-box } .c { transform: scale(.5); transform-origin: center }</style>\
+         <svg id=a width=40 height=10><rect width=10 height=10 class=t /></svg><svg id=b width=40 height=10><rect width=10 height=10 class='t b' /></svg>\
+         <svg id=c width=40 height=10><g class=c><rect width=40 height=10 /></g></svg><svg id=d width=40 height=10><rect width=40 height=10 class='c b' transform='translate(20)' /></svg>\
+         <svg id=e width=40 height=10 style='zoom: 2'><rect width=10 height=10 transform='translate(10)' style='translate: 10px' /></svg>",
+        &[],
+    );
+    let full = |h: &Harness, id: &str| {
+        let i = drawing(h, id);
+        (0..i.width).filter(|x| px(i, *x, i.height / 2)[3] > 127).collect::<Vec<_>>()
+    };
+    for (id, range) in [("a", 20..30), ("b", 5..15), ("c", 10..30), ("d", 10..30), ("e", 40..60)] {
+        assert_eq!(full(&h, id), range.collect::<Vec<_>>(), "{id}");
+    }
+    let code = "const s = getComputedStyle(document.querySelector('.b')); return [s.transformOrigin, s.transformBox, getComputedStyle(document.querySelector('svg')).transformBox, CSS.supports('transform-box', 'stroke-box')];";
+    assert_eq!(eval(&mut h, code), "[\"0px 0px\",\"fill-box\",\"view-box\",false]");
+    // The functions of the DOM read the same transform.
+    assert_eq!(eval(&mut h, "const r = document.querySelector('#a rect'); return [r.getCTM().e, r.getBoundingClientRect().x, document.elementFromPoint(25, 5) === r];"), "[20,20,true]");
+    h.page.check_incremental().expect("the incremental update");
+    // A file has the same properties in its style sheet.
+    let file = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='10'><style>.t { transform: translate(50%); transform-box: fill-box } .n { transform: none }</style><rect width='10' height='10' class='t'/><rect width='10' height='10' class='n' transform='translate(30)' fill='red'/></svg>";
+    let h = load("<img id=i src='/a.svg' alt=a>", &[("/a.svg", "image/svg+xml", file)]);
+    assert_eq!(full(&h, "i"), (0..15).collect::<Vec<_>>());
+}
+
+#[test]
+fn the_effects_of_css_have_values_between_two_values_of_svg() {
+    let mut h = load(
+        "<style>@keyframes dash { from { stroke-dasharray: 0, 200; stroke-dashoffset: 0 } to { stroke-dasharray: 40px 200px; stroke-dashoffset: -20px } } @keyframes fill { to { fill: lime; fill-opacity: 0 } }\
+         path { stroke: red; stroke-width: 10; animation: dash 1s linear forwards } rect { animation: fill 1s linear; color: blue; fill: currentColor; stroke-width: 2; transition: stroke-width 1s linear }</style>\
+         <svg id=a width=100 height=10 style='display: block'><path d='M0 5H100' /></svg><svg id=b width=10 height=10 style='display: block'><rect width=10 height=10 /></svg>",
+        &[],
+    );
+    h.clock.advance(500.0);
+    h.settle();
+    let i = drawing(&h, "a");
+    assert_eq!([5, 15, 25, 35].map(|x| px(i, x, 5)[3]), [0, 255, 255, 0]);
+    let [r, g, b, a] = px(drawing(&h, "b"), 5, 5);
+    assert!(r == 0 && g.abs_diff(128) < 3 && b.abs_diff(128) < 3 && a.abs_diff(128) < 3, "{r} {g} {b} {a}");
+    eval(&mut h, "document.querySelector('rect').style.strokeWidth = '6px'; return 0;");
+    h.clock.advance(250.0);
+    h.settle();
+    assert_eq!(eval(&mut h, "return getComputedStyle(document.querySelector('rect')).strokeWidth;"), "\"3px\"");
+}
+
+#[test]
+fn the_boxes_of_transforms_in_transforms_have_a_limit() {
+    // The box of each group needs the boxes of the groups in it, with their transforms.
+    let start = std::time::Instant::now();
+    let groups = "<g>".repeat(400);
+    let h = load(&format!("<style>g, rect {{ transform-box: fill-box; transform-origin: center; rotate: 1deg }}</style><svg id=a width=20 height=20>{groups}{}</svg>", "<rect width=9 height=9 />".repeat(200)), &[]);
+    assert_eq!(px(drawing(&h, "a"), 19, 19)[3], 0);
+    assert!(start.elapsed() < std::time::Duration::from_secs(if cfg!(debug_assertions) { 40 } else { 5 }), "{:?}", start.elapsed());
 }

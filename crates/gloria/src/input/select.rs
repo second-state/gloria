@@ -64,7 +64,7 @@ impl Page {
         let mut cur = editing::element_of(&self.dom, pos.node);
         while let Some(e) = cur {
             if editing::is_block(&self.dom, e) {
-                let host = self.c.hosts.text.as_mut();
+                let host = self.c.hosts.text.get_mut().as_mut();
                 return (map.edge(&self.dom, host, e, false), map.edge(&self.dom, host, e, true));
             }
             cur = self.dom.flat_parent_element(e);
@@ -109,7 +109,7 @@ impl Page {
         let found = |page: &mut Page| {
             page.update_layout();
             let map = page.selection_map()?;
-            let pos = map.position_at(&page.dom, page.c.hosts.text.as_mut(), x, y, Some(to), false)?;
+            let pos = map.position_at(&page.dom, page.c.hosts.text.get_mut().as_mut(), x, y, Some(to), false)?;
             Some((map, pos))
         };
         let Some((_, pos)) = found(self) else {
@@ -149,7 +149,7 @@ impl Page {
         let Some(map) = self.selection_map() else { return };
         // An editing host keeps the selection. A selection that starts outside of the editing hosts can go
         // over one.
-        let Some(pos) = map.position_at(&self.dom, self.c.hosts.text.as_mut(), x, y, root, root.is_some()) else { return };
+        let Some(pos) = map.position_at(&self.dom, self.c.hosts.text.get_mut().as_mut(), x, y, root, root.is_some()) else { return };
         if [base.0, base.1].iter().any(|p| !self.dom.is_connected(p.node)) {
             self.input.doc_drag = None;
             return;
@@ -195,7 +195,7 @@ impl Page {
         self.update_layout();
         let Some(map) = self.selection_map() else { return false };
         let dom = &self.dom;
-        let text = self.c.hosts.text.as_mut();
+        let text = self.c.hosts.text.get_mut().as_mut();
         let word = m.ctrl || m.alt;
         let rtl = editing::element_of(dom, focus.node).and_then(|e| dom.style(e)).is_some_and(|s| s.direction == Direction::Rtl);
         let place = map.place(dom, text, focus);
@@ -265,7 +265,7 @@ impl Page {
         }
         self.update_layout();
         let Some(map) = self.selection_map() else { return false };
-        let text = self.c.hosts.text.as_mut();
+        let text = self.c.hosts.text.get_mut().as_mut();
         let range = (map.edge(&self.dom, text, root, false), map.edge(&self.dom, text, root, true));
         self.set_user_selection(Some(range));
         true
@@ -339,7 +339,7 @@ impl Page {
         // The text of a composition in an editing host has a line under it.
         if let Some((from, to)) = self.rich_composition_range() {
             if let Some(map) = self.selection_map() {
-                for part in map.range_parts(&self.dom, self.c.hosts.text.as_mut(), from, to) {
+                for part in map.range_parts(&self.dom, self.c.hosts.text.get_mut().as_mut(), from, to) {
                     let color = editing::element_of(&self.dom, part.node).and_then(|e| self.dom.style(e)).map_or(Color::BLACK, |s| s.color);
                     if part.text.is_some() {
                         let key = (part.node, part.src.0 as u32, part.src.1 as u32);
@@ -357,7 +357,7 @@ impl Page {
         let Some(map) = self.selection_map() else { return out };
         let active = self.c.has_focus;
         if start != end {
-            let parts = map.range_parts(&self.dom, self.c.hosts.text.as_mut(), start, end);
+            let parts = map.range_parts(&self.dom, self.c.hosts.text.get_mut().as_mut(), start, end);
             for part in parts {
                 let Some(element) = editing::element_of(&self.dom, part.node) else { continue };
                 if editing::user_select(&self.dom, element) == UserSelect::None {
@@ -377,7 +377,7 @@ impl Page {
             return out;
         }
         // The caret of the editing host.
-        let Some(place) = map.place(&self.dom, self.c.hosts.text.as_mut(), focus) else { return out };
+        let Some(place) = map.place(&self.dom, self.c.hosts.text.get_mut().as_mut(), focus) else { return out };
         let color = editing::element_of(&self.dom, focus.node).and_then(|e| self.dom.style(e)).map_or(Color::BLACK, |s| s.caret_color());
         match (place.leaf.and_then(|at| map.leaf_key(at)), place.boxed) {
             (Some((key, rect)), _) => {
@@ -397,7 +397,7 @@ impl Page {
     pub(crate) fn document_caret_rect(&mut self) -> Option<Rect> {
         let (_, focus) = self.dom.doc_selection()?;
         let map = self.selection_map()?;
-        map.place(&self.dom, self.c.hosts.text.as_mut(), focus).map(|p| p.rect)
+        map.place(&self.dom, self.c.hosts.text.get_mut().as_mut(), focus).map(|p| p.rect)
     }
 
     /// The default action of a key in the document, outside of a text control: the shortcuts of the clipboard
@@ -549,7 +549,7 @@ impl Page {
         self.update_layout();
         let within = self.element_at(x, y);
         let map = self.selection_map()?;
-        map.position_at(&self.dom, self.c.hosts.text.as_mut(), x, y, within, false)
+        map.position_at(&self.dom, self.c.hosts.text.get_mut().as_mut(), x, y, within, false)
     }
 
     /// The selection of the document of the page: the anchor and the focus.

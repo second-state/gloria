@@ -18,7 +18,7 @@ fn bytes(h: &mut Harness) -> usize {
 fn a_new_document_has_a_limit_of_bytes() {
     let mut h = harness("<!doctype html><title>t</title><body></body>");
     let page = bytes(&mut h);
-    assert!(page < 4100 * KIB, "a page with an empty document: {} KiB", page / KIB);
+    assert!(page < 4700 * KIB, "a page with an empty document: {} KiB", page / KIB);
 
     // A document of a frame has the same bindings. It shares their code with the page.
     const FRAMES: usize = 4;
@@ -29,7 +29,7 @@ fn a_new_document_has_a_limit_of_bytes() {
         sizes.push(bytes(&mut h));
     }
     for (i, w) in sizes.windows(2).enumerate() {
-        assert!(w[1] - w[0] < 2000 * KIB, "the frame {i}: {} KiB", (w[1] - w[0]) / KIB);
+        assert!(w[1] - w[0] < 2300 * KIB, "the frame {i}: {} KiB", (w[1] - w[0]) / KIB);
     }
 
     // Most functions of the bindings wait for their first call.

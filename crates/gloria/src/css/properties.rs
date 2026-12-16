@@ -652,6 +652,21 @@ properties! {
     StrokeDashoffset, "stroke-dashoffset", inherited.stroke_dashoffset, true, Syn::Svg("stroke-dashoffset");
     FillRule, "fill-rule", inherited.fill_rule, true, Syn::Svg("fill-rule");
     ClipRule, "clip-rule", inherited.clip_rule, true, Syn::Svg("clip-rule");
+    TextAnchor, "text-anchor", inherited.svg.text_anchor, true, Syn::Svg("text-anchor");
+    DominantBaseline, "dominant-baseline", inherited.svg.dominant_baseline, true, Syn::Svg("dominant-baseline");
+    AlignmentBaseline, "alignment-baseline", rarer.svg.alignment_baseline, false, Syn::Svg("alignment-baseline");
+    BaselineShift, "baseline-shift", rarer.svg.baseline_shift, false, Syn::Svg("baseline-shift");
+    MarkerStart, "marker-start", inherited.svg.marker_start, true, Syn::Svg("marker-start");
+    MarkerMid, "marker-mid", inherited.svg.marker_mid, true, Syn::Svg("marker-mid");
+    MarkerEnd, "marker-end", inherited.svg.marker_end, true, Syn::Svg("marker-end");
+    PaintOrder, "paint-order", inherited.svg.paint_order, true, Syn::Svg("paint-order");
+    ColorInterpolationFilters, "color-interpolation-filters", inherited.svg.color_interpolation_filters, true, Syn::Svg("color-interpolation-filters");
+    VectorEffect, "vector-effect", rarer.svg.vector_effect, false, Syn::Svg("vector-effect");
+    MaskType, "mask-type", rarer.svg.mask_type, false, Syn::Svg("mask-type");
+    TransformBox, "transform-box", rarer.svg.transform_box, false, Syn::Svg("transform-box");
+    FloodColor, "flood-color", rarer.svg.flood_color, false, Syn::Svg("flood-color");
+    FloodOpacity, "flood-opacity", rarer.svg.flood_opacity, false, Syn::Svg("flood-opacity");
+    LightingColor, "lighting-color", rarer.svg.lighting_color, false, Syn::Svg("lighting-color");
     StopColor, "stop-color", stop_color, false, Syn::Svg("stop-color");
     StopOpacity, "stop-opacity", stop_opacity, false, Syn::Svg("stop-opacity");
 }
@@ -773,6 +788,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
                 P::BackgroundAttachment,
             ]
         }
+        "marker" => vec![P::MarkerStart, P::MarkerMid, P::MarkerEnd],
         "mask" => vec![P::MaskImage, P::MaskPosition, P::MaskSize, P::MaskRepeat, P::MaskOrigin, P::MaskClip, P::MaskComposite, P::MaskMode],
         "font" => vec![
             P::FontStyle,
@@ -837,13 +853,13 @@ const NUMERIC: &[&[&str]] =
     &[&["lining-nums", "oldstyle-nums"], &["proportional-nums", "tabular-nums"], &["diagonal-fractions", "stacked-fractions"], &["ordinal"], &["slashed-zero"]];
 const EAST_ASIAN: &[&[&str]] = &[&["jis78", "jis83", "jis90", "jis04", "simplified", "traditional"], &["full-width", "proportional-width"], &["ruby"]];
 
-pub const SHORTHANDS: [&str; 67] = [
+pub const SHORTHANDS: [&str; 68] = [
     "animation", "background", "border", "border-block", "border-block-color", "border-block-end", "border-block-start",
     "border-block-style", "border-block-width", "border-bottom", "border-color", "border-image", "border-inline",
     "border-inline-color", "border-inline-end", "border-inline-start", "border-inline-style", "border-inline-width", "border-left", "border-radius",
     "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "contain-intrinsic-size", "container", "flex", "flex-flow", "font", "font-synthesis", "font-variant", "gap",
     "grid", "grid-area", "grid-column", "grid-row", "grid-template", "inset", "inset-block", "inset-inline", "list-style",
-    "margin", "margin-block", "margin-inline", "mask", "outline", "overflow", "overscroll-behavior", "padding",
+    "margin", "margin-block", "margin-inline", "marker", "mask", "outline", "overflow", "overscroll-behavior", "padding",
     "padding-block", "padding-inline", "place-content", "place-items", "place-self", "scroll-margin", "scroll-margin-block",
     "scroll-margin-inline", "scroll-padding", "scroll-padding-block", "scroll-padding-inline", "text-decoration", "text-emphasis", "text-wrap", "transition", "white-space",
 ];
@@ -3078,6 +3094,11 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         }
         "background" => parse_background(input, out),
         "border-image" => parse_border_image(input, out),
+        "marker" => {
+            let value = parse_longhand(P::MarkerStart.syntax(), input, false)?;
+            out.extend([P::MarkerStart, P::MarkerMid, P::MarkerEnd].map(|p| (p, value.clone())));
+            Ok(())
+        }
         "mask" => parse_mask(input, out),
         "font" => {
             let (mut style, mut weight, mut caps, mut width) = (None, None, None, None);
@@ -3548,12 +3569,11 @@ pub fn has_effect(decls: &[Declaration]) -> bool {
         Decl::Longhand(p, _) if FONT_ABILITIES.iter().any(|(list, _)| list.contains(p)) => {
             HOST_FONTS.with(|h| FONT_ABILITIES.iter().all(|(list, ability)| !list.contains(p) || h.get().0.contains(*ability)))
         }
-        // The paint does not draw an SVG filter.
-        Decl::Longhand(P::Filter | P::BackdropFilter, PValue::Value(Sv::Filters(list))) => !list.iter().any(|f| matches!(f, FilterFn::Url(_))),
+        // Only an element of the document is a filter, a clip path, or a mask element.
+        Decl::Longhand(P::Filter | P::BackdropFilter, PValue::Value(Sv::Filters(list))) => !list.iter().any(|f| matches!(f, FilterFn::Url(u) if !u.starts_with('#'))),
+        Decl::Longhand(P::ClipPath, PValue::Value(Sv::Shape(Some(shape)))) => !matches!(&shape.form, crate::shape::Form::Url(u) if !u.starts_with('#')),
         // Only an image from a URL is a list marker.
         Decl::Longhand(P::ListStyleImage, PValue::Value(Sv::Image(BgImage::Gradient(_)))) => false,
-        // A mask that names an element of the document has no effect.
-        Decl::Longhand(P::MaskImage, PValue::Value(Sv::List(layers))) => !layers.iter().any(|l| matches!(l, Sv::Image(BgImage::Url(u)) if u.starts_with('#'))),
         Decl::Longhand(p, PValue::Value(Sv::Kw(k))) => !matches!(
             (p, k.as_str()),
                 // The layout of each value of `text-wrap-style` is the layout of `auto`.

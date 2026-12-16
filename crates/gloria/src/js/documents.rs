@@ -178,7 +178,7 @@ fn text_rects(vm: &mut Vm, _: Value, args: &[Value]) -> R {
             c.boxes(vm).map(|b| b.text(n).collect()).unwrap_or_default()
         } else if let Some(root) = c.current_fragment(vm) {
             let map = crate::editing::geom::Map::build(vm, root, c.scroll);
-            map.text_parts(vm, c.hosts.text.as_mut(), n, part)
+            map.text_parts(vm, c.hosts.text.get_mut().as_mut(), n, part)
         } else {
             Vec::new()
         };

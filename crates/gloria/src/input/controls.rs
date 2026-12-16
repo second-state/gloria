@@ -254,7 +254,7 @@ impl Page {
             };
             rows.push(PopupRow { label, option: Some(i), enabled: !forms::is_disabled(&self.dom, o), grouped: parent.is_some() });
         }
-        let host = self.c.hosts.text.as_mut();
+        let host = self.c.hosts.text.get_mut().as_mut();
         let font = font_of(host, &style);
         let bold = host.font(&FontQuery { families: &style.font_family, weight: 700, italic: false, web_fonts: &[] });
         let size = style.font_size;
@@ -518,7 +518,7 @@ impl Page {
                 let font = if row.option.is_some() { layout.font } else { layout.bold };
                 let indent = if row.grouped { GROUP_INDENT } else { 0.0 };
                 let origin = Point::new(inner.x + POPUP_PAD - 1.0 + indent, y + (layout.row - layout.ascent - layout.descent) / 2.0 + layout.ascent);
-                super::text::push_line(out, self.c.hosts.text.as_mut(), font, layout.size, label, origin, color);
+                super::text::push_line(out, self.c.hosts.text.get_mut().as_mut(), font, layout.size, label, origin, color);
             }
             out.push(DisplayItem::PopClip);
             out.push(DisplayItem::Border { rect, widths: Edges::new(1.0, 1.0, 1.0, 1.0), colors: [border; 4], styles: [BorderStyle::Solid; 4], radii: Radii::ZERO });
@@ -527,7 +527,7 @@ impl Page {
         let Some((node, message)) = self.input.validation.clone() else { return };
         let Some(geom) = self.box_of(node) else { return };
         let Some(style) = self.dom.style(node).cloned() else { return };
-        let host = self.c.hosts.text.as_mut();
+        let host = self.c.hosts.text.get_mut().as_mut();
         let font = font_of(host, &style);
         let size = 13.0;
         let m = host.metrics(font, size);
@@ -548,6 +548,6 @@ impl Page {
         out.push(DisplayItem::Rect { rect: Rect::new(x, y, 4.0, height), color: Color { r: 0xf2, g: 0x99, b: 0x00, a: 0xff }, radii: Radii([(4.0, 4.0), (0.0, 0.0), (0.0, 0.0), (4.0, 4.0)]) });
         out.push(DisplayItem::Border { rect, widths: Edges::new(1.0, 1.0, 1.0, 1.0), colors: [border; 4], styles: [BorderStyle::Solid; 4], radii });
         let color = if dark { Color::WHITE } else { Color::rgb(0x20, 0x21, 0x24) };
-        super::text::push_line(out, self.c.hosts.text.as_mut(), font, size, &message, Point::new(x + pad_x, y + pad_y + m.ascent), color);
+        super::text::push_line(out, self.c.hosts.text.get_mut().as_mut(), font, size, &message, Point::new(x + pad_x, y + pad_y + m.ascent), color);
     }
 }

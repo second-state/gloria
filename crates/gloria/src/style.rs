@@ -265,7 +265,10 @@ keywords!(Appearance {
     SquareButton = "square-button", Textarea = "textarea",
 });
 keywords!(UserSelect { Auto = "auto", Text = "text", None = "none", All = "all", Contain = "contain" });
-keywords!(PointerEvents { Auto = "auto" | "all" | "visible" | "painted" | "fill" | "stroke", None = "none" });
+keywords!(PointerEvents {
+    Auto = "auto", VisiblePainted = "visiblepainted", VisibleFill = "visiblefill", VisibleStroke = "visiblestroke", Visible = "visible",
+    Painted = "painted", Fill = "fill", Stroke = "stroke", All = "all", None = "none",
+});
 keywords!(TextOverflow { Clip = "clip", Ellipsis = "ellipsis" });
 keywords!(ScrollbarWidth { Auto = "auto", Thin = "thin", None = "none" });
 keywords!(ColumnSpan { None = "none", All = "all" });
@@ -1244,8 +1247,7 @@ pub enum FilterFn<L> {
     Sepia(f32),
     /// The offsets, the blur, and the color (`currentColor` if the value has no color).
     DropShadow(L, L, L, CssColor),
-    /// A reference to an SVG `filter` element. The paint does not draw it: a list with `url()` shows the box without
-    /// the filter.
+    /// A reference to an SVG `filter` element.
     Url(Rc<str>),
 }
 
@@ -1273,10 +1275,10 @@ impl FromSv for Rc<[FilterFn<f32>]> {
     }
 }
 
-/// The filter functions of a computed list for the display list, with the colors resolved. `None` if the list
-/// has a `url()`: the paint does not draw an SVG filter, so the box shows without the filter. The list has at
-/// most `filter::MAX_FILTERS` functions.
-pub fn paint_filters(list: &[FilterFn<f32>], current: Color) -> Option<Vec<crate::paint::Filter>> {
+/// The filter functions of a computed list for the display list, with the colors resolved. `svg` gives the filter of
+/// a `url()`. `None` if it gives `None`: the box shows without the filter. The list has at most
+/// `filter::MAX_FILTERS` functions.
+pub fn paint_filters(list: &[FilterFn<f32>], current: Color, svg: &mut dyn FnMut(&str) -> Option<crate::paint::Filter>) -> Option<Vec<crate::paint::Filter>> {
     use crate::paint::Filter;
     list.iter()
         .take(crate::filter::MAX_FILTERS)
@@ -1296,7 +1298,7 @@ pub fn paint_filters(list: &[FilterFn<f32>], current: Color) -> Option<Vec<crate
                 FilterFn::DropShadow(x, y, b, c) => {
                     Filter::DropShadow { offset: crate::geom::Point::new(*x, *y), std_dev: b / 2.0, color: c.resolve(current) }
                 }
-                FilterFn::Url(_) => return None,
+                FilterFn::Url(url) => return svg(url),
             })
         })
         .collect()
@@ -1912,6 +1914,31 @@ impl std::ops::DerefMut for ComputedStyle {
     }
 }
 
+/// The inherited presentation properties of SVG that few drawings set. `InheritedStyle` shares the group.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SvgInherited {
+    pub text_anchor: SvgValue,
+    pub dominant_baseline: SvgValue,
+    pub marker_start: SvgValue,
+    pub marker_mid: SvgValue,
+    pub marker_end: SvgValue,
+    pub paint_order: SvgValue,
+    pub color_interpolation_filters: SvgValue,
+}
+
+/// The presentation properties of SVG that few drawings set and that are not inherited. `RarerStyle` shares the group.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SvgRare {
+    pub alignment_baseline: SvgValue,
+    pub baseline_shift: SvgValue,
+    pub vector_effect: SvgValue,
+    pub mask_type: SvgValue,
+    pub transform_box: SvgValue,
+    pub flood_color: SvgValue,
+    pub flood_opacity: SvgValue,
+    pub lighting_color: SvgValue,
+}
+
 /// The inherited properties of `ComputedStyle` that few pages set. Each property of this group is inherited: a
 /// style shares the group of its parent.
 #[derive(Clone, Debug, PartialEq)]
@@ -1943,6 +1970,7 @@ pub struct InheritedStyle {
     pub stroke_dashoffset: SvgValue,
     pub fill_rule: SvgValue,
     pub clip_rule: SvgValue,
+    pub svg: Shared<SvgInherited>,
     /// Not a property: the product of the `zoom` of the element and of the elements around it. The lengths of the
     /// style have this factor (`crate::zoom`).
     pub used_zoom: f32,
@@ -2077,6 +2105,7 @@ pub struct RarerStyle {
     pub animation_play_state: Layers<AnimationPlayState>,
     pub stop_color: SvgValue,
     pub stop_opacity: SvgValue,
+    pub svg: Shared<SvgRare>,
     /// `perspective` in pixels. `None` is `none`.
     pub perspective: Option<f32>,
     pub perspective_origin: [LP; 2],
@@ -2176,6 +2205,12 @@ fn tracks_bytes(list: &[crate::css::grid::TrackEntry<LP>]) -> usize {
 
 thread_local! {
     static INITIAL: ComputedStyle = ComputedStyle::new_initial();
+    /// The rare properties of an SVG element without declarations of the page (`ComputedStyle::share_svg`).
+    static SVG_RARE: Shared<RareStyle> = {
+        let mut style = ComputedStyle::initial();
+        style.transform_origin = [LP::ZERO; 3];
+        style.rare.clone()
+    };
 }
 
 impl InheritedStyle {
@@ -2184,7 +2219,8 @@ impl InheritedStyle {
         // The group with the initial values counts nothing (`group_bytes`).
         let text = INITIAL.with(|initial| self.text.bytes(&initial.inherited.text, TextStyle::list_bytes));
         let font = INITIAL.with(|initial| self.font.bytes(&initial.inherited.font, FontProps::list_bytes));
-        svg(&self.fill) + svg(&self.stroke) + svg(&self.stroke_dasharray) + text + font
+        let group = INITIAL.with(|initial| self.svg.bytes(&initial.inherited.svg, |_| 0));
+        svg(&self.fill) + svg(&self.stroke) + svg(&self.stroke_dasharray) + text + font + group
     }
 }
 
@@ -2268,6 +2304,7 @@ impl RarerStyle {
             + layers_bytes(&self.animation_fill_mode)
             + layers_bytes(&self.animation_play_state)
             + part(&self.will_change.names, self.will_change.names.iter().map(|n| std::mem::size_of::<Rc<str>>() + n.len()).sum())
+            + INITIAL.with(|initial| self.svg.bytes(&initial.rarer.svg, |_| 0))
     }
 }
 
@@ -2313,6 +2350,17 @@ impl ComputedStyle {
     /// thread: the function allocates nothing after the first call.
     pub fn initial() -> ComputedStyle {
         INITIAL.with(ComputedStyle::clone)
+    }
+
+    /// The user agent style sheet gives each shape of SVG a `transform-origin`. The shapes share one group for it.
+    pub(crate) fn share_svg(&mut self) {
+        if !self.has_initial_rare() && self.transform_origin == [LP::ZERO; 3] {
+            SVG_RARE.with(|shared| {
+                if self.rare == *shared {
+                    self.rare = shared.clone();
+                }
+            });
+        }
     }
 
     /// True if the style shares the initial group of the rare properties.
@@ -2380,6 +2428,7 @@ impl ComputedStyle {
             animation_play_state: Layers::one(AnimationPlayState::Running),
             stop_color: SvgValue::default(),
             stop_opacity: SvgValue::default(),
+            svg: Shared::new(SvgRare::default()),
             perspective: None,
             perspective_origin: [LP::percent(0.5); 2],
             transform_style: TransformStyle::Flat,
@@ -2484,6 +2533,7 @@ impl ComputedStyle {
             stroke_dashoffset: SvgValue::default(),
             fill_rule: SvgValue::default(),
             clip_rule: SvgValue::default(),
+            svg: Shared::new(SvgInherited::default()),
         };
         ComputedStyle {
             display: Display::Inline,
@@ -2705,7 +2755,7 @@ impl ComputedStyle {
                 column_rule_width column_rule_style column_rule_color
                 transition_property transition_duration transition_delay transition_timing_function transition_behavior
                 animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
-                animation_direction animation_fill_mode animation_play_state stop_color stop_opacity
+                animation_direction animation_fill_mode animation_play_state stop_color stop_opacity svg
                 perspective_origin backface_visibility in_space scroll_behavior overscroll_behavior_x overscroll_behavior_y
                 overflow_clip_margin
                 container_name

@@ -85,7 +85,7 @@ fn css_supports(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     } else {
         // The text is a condition of `@supports`, or one declaration without its parentheses.
         use crate::host::TextHost;
-        let fonts = core(vm).map_or(crate::host::FontFormats::NONE, |c| crate::font::page_formats(c.hosts.text.font_formats()));
+        let fonts = core(vm).map_or(crate::host::FontFormats::NONE, |c| crate::font::page_formats(c.hosts.text.get_mut().font_formats()));
         crate::css::sheet::page_supports(&first, fonts) || crate::css::sheet::page_supports(&format!("({first})"), fonts)
     };
     Ok(Value::bool(ok))

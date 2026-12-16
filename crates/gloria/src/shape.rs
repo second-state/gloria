@@ -40,6 +40,8 @@ pub struct Shape<L> {
 pub enum Form<L> {
     /// The reference box with its corners.
     Box,
+    /// A `clipPath` element (`clip-path` only).
+    Url(Rc<str>),
     /// The distances from the top, right, bottom, and left edges, and the radii of the four corners (horizontal,
     /// vertical).
     Inset([L; 4], [[L; 2]; 4]),
@@ -115,6 +117,7 @@ impl<L> Form<L> {
         }
         Some(match self {
             Form::Box => Form::Box,
+            Form::Url(url) => Form::Url(url.clone()),
             Form::Inset(e, r) => {
                 let edges = [f(&e[0])?, f(&e[1])?, f(&e[2])?, f(&e[3])?];
                 Form::Inset(edges, [two(&r[0], f)?, two(&r[1], f)?, two(&r[2], f)?, two(&r[3], f)?])
@@ -241,7 +244,8 @@ impl Shape<LP> {
         };
         let ellipse = |c: Point, rx: f32, ry: f32| Outline::Rounded(Rect::new(c.x - rx, c.y - ry, 2.0 * rx, 2.0 * ry), Radii([(rx, ry); 4]));
         match &self.form {
-            Form::Box => Outline::Rounded(rect, corners),
+            // The paint makes a mask of a `clipPath` element.
+            Form::Box | Form::Url(_) => Outline::Rounded(rect, corners),
             Form::Inset(edges, radii) => {
                 let [top, right, bottom, left] = [edges[0].resolve(h), edges[1].resolve(w), edges[2].resolve(h), edges[3].resolve(w)];
                 let inner = Rect::new(rect.x + left, rect.y + top, (w - left - right).max(0.0), (h - top - bottom).max(0.0));

@@ -8,8 +8,11 @@
 use super::path::numbers;
 use super::stroke::{Cap, Join};
 use super::{Shared, Tf, Tree};
-use crate::css::values::CssColor;
+use crate::style::{FilterFn, PointerEvents, TransformOp};
+use crate::css::properties::{Decl, PValue, Prop, Sv};
+use crate::css::values::{CssColor, Ctx, LP};
 use crate::geom::Color;
+use crate::style::{ComputedStyle, Direction, FontProps, FontStyle};
 use std::rc::Rc;
 
 /// A length that the renderer resolves when it knows the viewport and the font size.
@@ -30,6 +33,14 @@ impl Len {
             Len::Em(v) => v * font_size,
         }
     }
+}
+
+/// Parses an angle in degrees: a number with an optional unit.
+pub fn parse_angle(text: &str) -> Option<f32> {
+    let text = text.trim_ascii();
+    let units = [("deg", 1.0), ("grad", 0.9), ("rad", 180.0 / std::f32::consts::PI), ("turn", 360.0)];
+    let (number, k) = units.iter().find_map(|(unit, k)| Some((text.strip_suffix(unit)?, *k))).unwrap_or((text, 1.0));
+    number.parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| v * k)
 }
 
 /// Parses a length: a number with an optional unit.
@@ -91,6 +102,40 @@ pub enum PaintSpec {
     Server(Rc<str>, Option<Color>),
 }
 
+/// The parts of a shape in the order of `paint-order`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Fill,
+    Stroke,
+    Markers,
+}
+
+/// Parses `paint-order`. The parts that the value does not name come after the ones that it names.
+fn parse_paint_order(text: &str) -> Option<[Part; 3]> {
+    const ALL: [Part; 3] = [Part::Fill, Part::Stroke, Part::Markers];
+    if text == "normal" {
+        return Some(ALL);
+    }
+    let mut order = Vec::new();
+    for word in text.split_ascii_whitespace() {
+        let part = match word {
+            "fill" => Part::Fill,
+            "stroke" => Part::Stroke,
+            "markers" => Part::Markers,
+            _ => return None,
+        };
+        if order.contains(&part) {
+            return None;
+        }
+        order.push(part);
+    }
+    if order.is_empty() {
+        return None;
+    }
+    order.extend(ALL.into_iter().filter(|p| !order.contains(p)).collect::<Vec<_>>());
+    order.try_into().ok()
+}
+
 /// The id of `url(#id)`, and the text after it. A reference to another file gives an empty id.
 fn parse_url(text: &str) -> Option<(&str, &str)> {
     let rest = text.trim_ascii().strip_prefix("url(").or_else(|| text.trim_ascii().strip_prefix("URL("))?;
@@ -117,6 +162,70 @@ pub fn parse_paint(text: &str) -> Option<PaintSpec> {
     }
 }
 
+/// `text-anchor`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Anchor {
+    #[default]
+    Start,
+    Middle,
+    End,
+}
+
+/// The baselines of `dominant-baseline` and `alignment-baseline` that the engine knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Baseline {
+    /// `auto`, `alphabetic`, and `baseline`.
+    #[default]
+    Alphabetic,
+    Middle,
+    Central,
+    Hanging,
+    Mathematical,
+    /// The top of the em box: `text-before-edge` and `text-top`.
+    Top,
+    /// The bottom of the em box: `text-after-edge`, `text-bottom`, and `ideographic`.
+    Bottom,
+}
+
+/// `font-weight` of one element of an SVG file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Weight {
+    Number(u16),
+    Bolder,
+    Lighter,
+}
+
+/// `baseline-shift`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shift {
+    Sub,
+    Super,
+    Len(Len),
+}
+
+/// The text properties that one element specifies. Few elements have them, so they are not in `Spec` itself.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct TextSpec {
+    pub families: Option<Rc<[String]>>,
+    pub weight: Option<Weight>,
+    pub italic: Option<bool>,
+    /// The other font properties (`font-stretch`, `font-variant`, and the others).
+    pub font: Option<Rc<FontProps>>,
+    pub letter_spacing: Option<Len>,
+    pub word_spacing: Option<Len>,
+    pub anchor: Option<Anchor>,
+    /// `dominant-baseline`.
+    pub baseline: Option<Baseline>,
+    /// True for `direction: rtl`.
+    pub rtl: Option<bool>,
+    /// True if the text keeps its spaces (`xml:space="preserve"`, `white-space: pre`).
+    pub preserve: Option<bool>,
+    // Properties that are not inherited.
+    /// `alignment-baseline`. `baseline` and `auto` are `None`.
+    pub align: Option<Baseline>,
+    pub shift: Option<Shift>,
+}
+
 /// The presentation properties that one element specifies. `None` means: the element does not specify the
 /// property. For an inherited property, the value then comes from the parent.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -137,8 +246,26 @@ pub struct Spec {
     pub fill_rule: Option<bool>,
     pub clip_rule: Option<bool>,
     pub visible: Option<bool>,
-    pub font_size: Option<f32>,
+    /// A percentage is a part of the font size of the parent.
+    pub font_size: Option<Len>,
+    pub text: Option<Box<TextSpec>>,
+    /// The ids of the `marker` elements at the first vertex, at the vertices between, and at the last vertex. An
+    /// empty id means: no marker.
+    pub markers: [Option<Rc<str>>; 3],
+    pub paint_order: Option<[Part; 3]>,
+    pub pointer: Option<PointerEvents>,
+    /// True for `color-interpolation-filters: linearRGB`.
+    pub linear_filters: Option<bool>,
     // Properties that are not inherited.
+    /// True for `overflow: visible`.
+    pub overflow: Option<bool>,
+    /// True for `vector-effect: non-scaling-stroke`.
+    pub fixed_stroke: Option<bool>,
+    /// True for `mask-type: alpha`.
+    pub alpha_mask: Option<bool>,
+    pub flood_color: Option<CssColor>,
+    pub flood_opacity: Option<f32>,
+    pub lighting_color: Option<CssColor>,
     pub opacity: Option<f32>,
     /// True for `display: none`.
     pub hidden: Option<bool>,
@@ -148,6 +275,18 @@ pub struct Spec {
     pub clip_path: Option<Rc<str>>,
     /// The id of the `mask` element.
     pub mask: Option<Rc<str>>,
+    pub filter: Option<Shared<FilterFn<f32>>>,
+    pub transform: Option<Box<TransformSpec>>,
+}
+
+/// The transform properties of CSS that an element specifies.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct TransformSpec {
+    /// The functions. `None`: the attribute `transform` gives the transform.
+    pub list: Option<Shared<TransformOp<LP>>>,
+    pub origin: Option<[LP; 2]>,
+    /// The box of the percentages: the bounding box of the element (`fill-box`), or the viewport (`view-box`).
+    pub fill_box: Option<bool>,
 }
 
 /// The names of the presentation attributes that the engine reads.
@@ -167,12 +306,38 @@ pub const PRESENTATION: &[&str] = &[
     "clip-rule",
     "visibility",
     "font-size",
+    "font-family",
+    "font-weight",
+    "font-style",
+    "font-stretch",
+    "font-variant",
+    "font-size-adjust",
+    "letter-spacing",
+    "word-spacing",
+    "direction",
+    "text-anchor",
+    "dominant-baseline",
+    "alignment-baseline",
+    "baseline-shift",
     "opacity",
     "display",
     "stop-color",
     "stop-opacity",
     "clip-path",
     "mask",
+    "filter",
+    "overflow",
+    "marker-start",
+    "marker-mid",
+    "marker-end",
+    "paint-order",
+    "vector-effect",
+    "mask-type",
+    "color-interpolation-filters",
+    "flood-color",
+    "flood-opacity",
+    "lighting-color",
+    "pointer-events",
 ];
 
 /// The largest number of values of `stroke-dasharray`.
@@ -196,7 +361,90 @@ pub fn parse_dashes(text: &str) -> Option<Shared<Len>> {
     lens.filter(|l| !l.is_empty()).map(Rc::from)
 }
 
+fn parse_baseline(text: &str) -> Option<Baseline> {
+    Some(match text {
+        "auto" | "alphabetic" | "baseline" | "use-script" | "no-change" | "reset-size" => Baseline::Alphabetic,
+        "middle" => Baseline::Middle,
+        "central" => Baseline::Central,
+        "hanging" => Baseline::Hanging,
+        "mathematical" => Baseline::Mathematical,
+        "text-before-edge" | "before-edge" | "text-top" => Baseline::Top,
+        "text-after-edge" | "after-edge" | "text-bottom" | "ideographic" => Baseline::Bottom,
+        _ => return None,
+    })
+}
+
+/// Parses `font-size`: a length that is not negative, or a keyword.
+fn parse_font_size(text: &str) -> Option<Len> {
+    Some(match text.to_ascii_lowercase().as_str() {
+        "xx-small" => Len::Px(9.0),
+        "x-small" => Len::Px(10.0),
+        "small" => Len::Px(13.0),
+        "medium" => Len::Px(16.0),
+        "large" => Len::Px(18.0),
+        "x-large" => Len::Px(24.0),
+        "xx-large" => Len::Px(32.0),
+        "xxx-large" => Len::Px(48.0),
+        "smaller" => Len::Em(1.0 / 1.2),
+        "larger" => Len::Em(1.2),
+        _ => return parse_len(text).filter(|l| matches!(l, Len::Px(v) | Len::Percent(v) | Len::Em(v) if *v >= 0.0)),
+    })
+}
+
 impl Spec {
+    pub(super) fn text(&mut self) -> &mut TextSpec {
+        self.text.get_or_insert_default()
+    }
+
+    /// Sets a text property from a declaration of an SVG file. The parser of CSS reads the value.
+    fn set_font(&mut self, name: &str, value: &str) {
+        for d in crate::css::sheet::parse_declaration(name, value, false).unwrap_or_default() {
+            let Decl::Longhand(prop, PValue::Value(value)) = d.decl else { continue };
+            let one = |em: f32, style: &mut ComputedStyle| prop.apply(style, &value, &Ctx::new(em, 16.0, 0.0, 0.0));
+            let mut style = ComputedStyle::initial();
+            match (prop, &value) {
+                (Prop::FontSize, Sv::Len(len)) => {
+                    // The size is a sum of a length and of a part of the font size of the parent.
+                    let at = |em: f32| len.to_px(&Ctx::new(em, 16.0, 0.0, 0.0), em);
+                    let part = at(1.0) - at(0.0);
+                    self.font_size = Some(if part != 0.0 { Len::Em(part) } else { Len::Px(at(0.0)) });
+                }
+                (Prop::FontSize, Sv::Kw(k)) => self.font_size = parse_font_size(k).or(self.font_size),
+                (Prop::FontWeight, Sv::Kw(k)) if k == "bolder" => self.text().weight = Some(Weight::Bolder),
+                (Prop::FontWeight, Sv::Kw(k)) if k == "lighter" => self.text().weight = Some(Weight::Lighter),
+                (Prop::FontWeight, _) => {
+                    one(16.0, &mut style);
+                    self.text().weight = Some(Weight::Number(style.font_weight));
+                }
+                (Prop::FontFamily, _) => {
+                    one(16.0, &mut style);
+                    self.text().families = Some(style.font_family.clone());
+                }
+                (Prop::FontStyle, _) => {
+                    one(16.0, &mut style);
+                    self.text().italic = Some(style.font_style == FontStyle::Italic);
+                }
+                (Prop::Direction, _) => {
+                    one(16.0, &mut style);
+                    self.text().rtl = Some(style.direction == Direction::Rtl);
+                }
+                (Prop::WhiteSpaceCollapse, _) => {
+                    one(16.0, &mut style);
+                    self.text().preserve = Some(style.keeps_spaces());
+                }
+                _ if name.starts_with("font") && prop != Prop::LineHeight => {
+                    // Each value goes into the group that the element has already.
+                    if let Some(font) = &self.text().font {
+                        *style.inherited.font = (**font).clone();
+                    }
+                    one(16.0, &mut style);
+                    self.text().font = Some(Rc::new((*style.inherited.font).clone()));
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Sets a property from the text of its value. A value that is not valid changes nothing.
     pub fn set(&mut self, name: &str, value: &str) {
         let value = value.trim_ascii();
@@ -261,17 +509,116 @@ impl Spec {
                 }
             }
             "display" => self.hidden = Some(lower == "none"),
-            "font-size" => {
-                if let Some(Len::Px(v)) = parse_len(value) {
-                    self.font_size = Some(v);
+            "font-size" => self.font_size = parse_font_size(value).or(self.font_size),
+            "letter-spacing" | "word-spacing" => {
+                let Some(len) = (if lower == "normal" { Some(Len::Px(0.0)) } else { parse_len(value) }) else { return };
+                let text = self.text();
+                *(if name == "letter-spacing" { &mut text.letter_spacing } else { &mut text.word_spacing }) = Some(len);
+            }
+            "text-anchor" => {
+                self.text().anchor = Some(match lower.as_str() {
+                    "start" => Anchor::Start,
+                    "middle" => Anchor::Middle,
+                    "end" => Anchor::End,
+                    _ => return,
+                })
+            }
+            "dominant-baseline" => {
+                if let Some(b) = parse_baseline(&lower) {
+                    self.text().baseline = Some(b);
                 }
             }
+            "alignment-baseline" => {
+                if let Some(b) = parse_baseline(&lower) {
+                    self.text().align = Some(b);
+                }
+            }
+            "baseline-shift" => {
+                let shift = match lower.as_str() {
+                    "baseline" => Some(Shift::Len(Len::Px(0.0))),
+                    "sub" => Some(Shift::Sub),
+                    "super" => Some(Shift::Super),
+                    _ => parse_len(value).map(Shift::Len),
+                };
+                if let Some(shift) = shift {
+                    self.text().shift = Some(shift);
+                }
+            }
+            "direction" | "white-space" => self.set_font(name, value),
+            _ if name.starts_with("font") => self.set_font(name, value),
             "stop-color" => self.stop_color = parse_color(value).or(self.stop_color.take()),
+            "flood-color" => self.flood_color = parse_color(value).or(self.flood_color.take()),
+            "lighting-color" => self.lighting_color = parse_color(value).or(self.lighting_color.take()),
+            "flood-opacity" => self.flood_opacity = parse_opacity(value).or(self.flood_opacity),
+            "marker-start" => self.markers[0] = reference(value).or(self.markers[0].take()),
+            "marker-mid" => self.markers[1] = reference(value).or(self.markers[1].take()),
+            "marker-end" => self.markers[2] = reference(value).or(self.markers[2].take()),
+            "marker" => {
+                if let Some(id) = reference(value) {
+                    self.markers = [Some(id.clone()), Some(id.clone()), Some(id)];
+                }
+            }
+            "pointer-events" => self.pointer = PointerEvents::from_kw(&lower).or(self.pointer),
+            "paint-order" => self.paint_order = parse_paint_order(&lower).or(self.paint_order),
+            "vector-effect" => {
+                self.fixed_stroke = match lower.as_str() {
+                    "none" => Some(false),
+                    "non-scaling-stroke" => Some(true),
+                    _ => self.fixed_stroke,
+                }
+            }
+            "transform" | "transform-origin" => {
+                let mut style = ComputedStyle::initial();
+                for d in crate::css::sheet::parse_declaration(name, value, false).unwrap_or_default() {
+                    if let Decl::Longhand(prop, PValue::Value(value)) = d.decl {
+                        prop.apply(&mut style, &value, &Ctx::new(16.0, 16.0, 0.0, 0.0));
+                        let own = self.transform.get_or_insert_default();
+                        if name == "transform" {
+                            own.list = Some(style.transform.clone());
+                        } else {
+                            own.origin = Some([style.transform_origin[0], style.transform_origin[1]]);
+                        }
+                    }
+                }
+            }
+            "transform-box" => {
+                let fill_box = match lower.as_str() {
+                    "fill-box" | "content-box" => true,
+                    "view-box" => false,
+                    _ => return,
+                };
+                self.transform.get_or_insert_default().fill_box = Some(fill_box);
+            }
+            "mask-type" => {
+                self.alpha_mask = match lower.as_str() {
+                    "luminance" => Some(false),
+                    "alpha" => Some(true),
+                    _ => self.alpha_mask,
+                }
+            }
+            "color-interpolation-filters" => {
+                self.linear_filters = match lower.as_str() {
+                    "auto" | "linearrgb" => Some(true),
+                    "srgb" => Some(false),
+                    _ => self.linear_filters,
+                }
+            }
+            "overflow" => self.overflow = Some(matches!(lower.as_str(), "visible" | "auto")),
             "clip-path" => self.clip_path = reference(value).or(self.clip_path.take()),
             "mask" => self.mask = reference(value).or(self.mask.take()),
+            "filter" => self.filter = parse_filter(value).or(self.filter.take()),
             _ => {}
         }
     }
+}
+
+/// The value of `filter` in an SVG file. A relative length has the font size of 16 pixels.
+fn parse_filter(text: &str) -> Option<Shared<FilterFn<f32>>> {
+    let mut input = cssparser::ParserInput::new(text);
+    let mut parser = cssparser::Parser::new(&mut input);
+    let list = parser.parse_entirely(|p| crate::css::properties::parse_filters(p).map_err(|_| p.new_custom_error::<(), ()>(()))).ok()?;
+    let ctx = crate::css::values::Ctx::new(16.0, 16.0, 0.0, 0.0);
+    crate::style::FromSv::from_sv(&crate::css::properties::Sv::Filters(list), &ctx)
 }
 
 /// True if the text is a valid value of the presentation property with this name.
@@ -298,8 +645,7 @@ pub fn parse_transform(text: &str) -> Tf {
             ("translate", 1 | 2) => Tf::translate(v[0], arg(1).unwrap_or(0.0)),
             ("scale", 1 | 2) => Tf::scale(v[0], arg(1).unwrap_or(v[0])),
             ("rotate", 1 | 3) => {
-                let (s, c) = v[0].to_radians().sin_cos();
-                let turn = Tf { a: c, b: s, c: -s, d: c, e: 0.0, f: 0.0 };
+                let turn = Tf::rotate(v[0]);
                 let (cx, cy) = (arg(1).unwrap_or(0.0), arg(2).unwrap_or(0.0));
                 Tf::translate(cx, cy).then(&turn).then(&Tf::translate(-cx, -cy))
             }
@@ -512,10 +858,12 @@ pub fn apply_sheets(tree: &mut Tree) {
             for (name, value) in &n.attrs {
                 if PRESENTATION.contains(&&**name) {
                     spec.set(name, value);
+                } else if &**name == "xml:space" {
+                    spec.text().preserve = Some(value.trim_ascii() == "preserve");
                 }
             }
             found.clear();
-            for (order, rule) in rules.iter().enumerate() {
+            for (order, rule) in rules.iter().enumerate().filter(|_| !n.is_text()) {
                 if matches(tree, node, &path, &rule.selector) {
                     found.push((rule.selector.specificity, order, rule.block));
                 }

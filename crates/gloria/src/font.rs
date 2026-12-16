@@ -14,9 +14,10 @@
 
 use crate::css::font_face::{FontDisplay, FontFaceRule, FontSource};
 use crate::host::{FontAbilities, FontError, FontFormats, FontId, FontMetrics, FontQuery, FontSettings, Glyph, TextHost, WebFontFace, WebFontId};
-use crate::layout::fragment::{FragKind, Fragment};
+use crate::dom::{Dom, DomTree};
+use crate::layout::fragment::{BoxContent, FragKind, Fragment};
 use crate::paint::DisplayItem;
-use crate::style::{ComputedStyle, FontSizeAdjust};
+use crate::style::{ComputedStyle, Display, FontProps, FontSizeAdjust};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
@@ -280,31 +281,44 @@ impl FontSet {
     }
 
     /// Finds the faces that the text of a fragment tree uses and that the page did not ask for. The walk
-    /// reads the text fragments: text without a box (`display: none`) asks for no font. Returns the faces in
-    /// the order of the set, not more than the document can load.
-    pub(crate) fn scan(&self, root: &Fragment) -> Vec<FaceId> {
+    /// reads the text fragments and the text of the `svg` elements: text without a box (`display: none`) asks for
+    /// no font. Returns the faces in the order of the set, not more than the document can load.
+    pub(crate) fn scan(&self, root: &Fragment, dom: &Dom) -> Vec<FaceId> {
         let mut wanted: Vec<usize> = Vec::new();
         // The faces of each font selection that are not loaded. The key has the address of the family list.
         let mut selections: HashMap<(usize, u16, bool, u32), Vec<usize>> = HashMap::new();
-        // A list of work, not recursion: the tree can be deep.
-        let mut work: Vec<&Fragment> = vec![root];
-        while let Some(f) = work.pop() {
-            work.extend(f.children.iter());
-            let FragKind::Text(t) = &f.kind else { continue };
-            let query = Wanted::of(&t.style);
-            let key = (Rc::as_ptr(&t.style.font_family) as *const u8 as usize, query.weight, query.italic, query.width.to_bits());
+        let mut add = |style: &ComputedStyle, text: &str| {
+            let query = Wanted::of(style);
+            let key = (Rc::as_ptr(&style.font_family) as *const u8 as usize, query.weight, query.italic, query.width.to_bits());
             let faces = selections.entry(key).or_insert_with(|| {
-                let mut faces = self.best(&t.style.font_family, &query);
+                let mut faces = self.best(&style.font_family, &query);
                 faces.retain(|i| self.at(*i).state == FaceState::Unloaded);
                 faces
             });
             faces.retain(|i| {
-                let uses = t.text.chars().any(|c| self.at(*i).rule.has_char(c));
+                let uses = text.chars().any(|c| self.at(*i).rule.has_char(c));
                 if uses {
                     wanted.push(*i);
                 }
                 !uses
             });
+        };
+        // A list of work, not recursion: the tree can be deep.
+        let mut work: Vec<&Fragment> = vec![root];
+        while let Some(f) = work.pop() {
+            work.extend(f.children.iter());
+            match &f.kind {
+                FragKind::Text(t) => add(&t.style, &t.text),
+                FragKind::Box(b) if matches!(b.content, BoxContent::Svg) => {
+                    for n in b.node.into_iter().flat_map(|n| dom.descendants(n)) {
+                        let style = dom.parent(n).and_then(|p| dom.style(p)).filter(|s| s.display != Display::None);
+                        if let (Some(text), Some(style)) = (dom.text(n), style) {
+                            add(style, text);
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
         wanted.sort_unstable();
         wanted.dedup();
@@ -547,8 +561,12 @@ const MAX_ADJUSTED: usize = 1024;
 /// The font of a style.
 pub(crate) fn font_of(host: &mut dyn TextHost, style: &ComputedStyle) -> FontId {
     let italic = style.font_style == crate::style::FontStyle::Italic;
-    let query = FontQuery { families: &style.font_family, weight: style.font_weight, italic, web_fonts: &[] };
-    let props = &style.inherited.font;
+    select(host, &style.font_family, style.font_weight, italic, &style.inherited.font)
+}
+
+/// The font for the font properties of a style.
+pub(crate) fn select(host: &mut dyn TextHost, families: &[String], weight: u16, italic: bool, props: &FontProps) -> FontId {
+    let query = FontQuery { families, weight, italic, web_fonts: &[] };
     let font = match props.settings() {
         Some(settings) => host.font_with(&query, &settings),
         None => host.font(&query),
@@ -568,6 +586,11 @@ impl PageText {
     /// The interface for the code that measures text.
     pub(crate) fn as_mut(&mut self) -> &mut dyn TextHost {
         self
+    }
+
+    /// The interface without the web fonts of the document: for the text of an SVG file.
+    pub(crate) fn plain(&mut self) -> &mut dyn TextHost {
+        &mut *self.host
     }
 
     /// Makes the fonts of a document the fonts of the queries that follow. The page calls it when the current

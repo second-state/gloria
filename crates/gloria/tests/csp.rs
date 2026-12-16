@@ -19,6 +19,7 @@ const PLACES: &[(&str, &str, &str)] = &[
     ("img-src", "<picture><source srcset=/r><img></picture>", "/r"),
     ("img-src", "<input type=image src=/r>", "/r"),
     ("img-src", "<video poster=/r></video>", "/r"),
+    ("img-src", "<svg><image href=/r /></svg>", "/r"),
     ("img-src", "<style>body { background-image: url(/r) }</style>", "/r"),
     ("img-src", "<div style='background-image: url(/r); height: 9px'></div>", "/r"),
     ("img-src", "<style>ul { list-style-image: url(/r) }</style><ul><li>x</ul>", "/r"),

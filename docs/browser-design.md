@@ -1233,7 +1233,7 @@ border widths and colors, the radii, `background-color`, `color`, the outline, `
 `letter-spacing`, `word-spacing`, `text-indent`, `text-decoration-thickness`, `text-underline-offset`, the gaps, `column-count` (an integer), `column-width`, the width
 and the color of the column rule, the flex factors, `box-shadow`, `text-shadow`,
 `transform`, `transform-origin`, `translate`, `rotate`, `scale`, `perspective`, `perspective-origin`,
-`object-position`, `border-spacing`, `filter`, `backdrop-filter`, and `visibility`. Two filter lists are interpolated function by function if their functions are
+`object-position`, `border-spacing`, `filter`, `backdrop-filter`, `visibility`, and the numbers and the colors of SVG (section 6, "SVG"). Two filter lists are interpolated function by function if their functions are
 the same in the same order; the shorter list (also `none`) gets the missing functions with their initial values
 (Filter Effects 1, section 14.1). Other lists, and a list with `url()`, change at the middle. Colors are interpolated in sRGB with the alpha multiplied in. Two `transform` lists with the same
 functions are interpolated function by function, and a shorter list gets identity functions. Other lists become
@@ -2628,6 +2628,10 @@ interfaces did not change: the host draws an `Image` item.
 | `stroke.rs` | The outline of a stroke: caps, joins, the miter limit, and dashes. |
 | `raster.rs` | The rasterizer: 16 lines for each row of pixels and an exact part of each pixel in the row. The fill rules are `nonzero` and `evenodd`. It has layers, masks, and gradients. |
 | `render.rs` | The walk through the tree of a document. |
+| `text.rs` | The layout of `text`, `tspan`, and `textPath`. |
+| `server.rs` | Patterns, the `image` element, and the conditions (`systemLanguage`). |
+| `marker.rs` | The vertices of a path and the markers on them. |
+| `filter.rs` | The `filter` element: `Renderer::graph` reads it into an `SvgFilter`, and `SvgFilter::run` applies it. |
 | `inline.rs` | The `svg` element of an HTML document, and the store of the drawings of a page. |
 
 **The two sources.** One renderer draws the two:
@@ -2654,10 +2658,23 @@ interfaces did not change: the host draws an `Image` item.
    `style` attribute, `:hover`, `currentColor`, and inheritance from HTML apply. A `style` element in an `svg`
    element is a style sheet of the document. The SVG properties are `fill`, `stroke`, `fill-opacity`,
    `stroke-opacity`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `stroke-dasharray`,
-   `stroke-dashoffset`, `fill-rule`, `clip-rule`, `stop-color`, and `stop-opacity`. A computed style keeps the text
-   of their values. `clip-path` and `mask` of an element in an `svg` element come only from the attributes.
-   A reference (`use`, a paint, a clip path, a mask) can name an element of another `svg` element of the same
-   document, also one with `display: none`.
+   `stroke-dashoffset`, `fill-rule`, `clip-rule`, `stop-color`, `stop-opacity`, `text-anchor`, `dominant-baseline`,
+   `alignment-baseline`, `baseline-shift`, `marker-start`, `marker-mid`, `marker-end`, `paint-order`,
+   `vector-effect`, `mask-type`, `transform-box`, `color-interpolation-filters`, `flood-color`, `flood-opacity`, and
+   `lighting-color`. A computed style keeps the text of their values. The font properties,
+   `letter-spacing`, `word-spacing`, `direction`, and `text-transform` are the ones of CSS; a number without a unit
+   is a number of pixels in their attributes. `clip-path`, `mask`, and `filter` are the properties of CSS. Of `clip-path` and
+   `mask`, only the form `url(#id)` has an effect on an element in an `svg` element.
+   `transform`, `translate`, `rotate`, `scale`, and `transform-origin` apply to the elements in an `svg` element
+   (`Renderer::css_transform`): the result is flat, and the attribute `transform` gives the value if no declaration
+   does. The user agent style sheet gives the shapes the origin `0 0`, and these styles share one group of rare
+   properties (`ComputedStyle::share_svg`). The percentages use the size of the viewport (`transform-box: view-box`, the
+   initial value) or the bounding box of the element (`fill-box`, `content-box`). `border-box` and `stroke-box` are not done.
+   An SVG file has these properties in its style sheet too.
+   A reference (`use`, a paint, a clip path, a mask, a marker, a filter) can name an element of another `svg` element of the same
+   document, also one with `display: none`. The elements in an element with `display: none` have no style in the
+   tree. The store computes the styles of the ones that a drawing shows (`RuleSet::hidden_styles`), and it keeps
+   them for one version of the tree and of the rules, for at most 20 000 elements.
 
 **Drawings.** The paint asks the store of the page (`svg::inline::Store`) for a drawing of a source at the size of
 its box in device pixels. The store keeps a drawing by its source and its size, so a new size or a new device pixel
@@ -2667,30 +2684,125 @@ the display list does not show. The id of a freed image can name a new image lat
 The base image of an SVG file (`Page::image` with the id that the layout uses) is empty; the items of the display
 list name the drawings.
 
-**What the renderer draws.** `svg` (also inside another), `g`, `a`, `switch` (its first child), `path`, `rect` with
+**What the renderer draws.** `svg` (also inside another), `g`, `a`, `switch`, `image`, `path`, `rect` with
 round corners, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `use` with `defs` and `symbol`, `viewBox` with
 `preserveAspectRatio`, the `transform` attribute with all functions, `fill`, `fill-rule`, `fill-opacity`, `stroke`
 and its properties, `opacity` of a group, `display`, `visibility`, `linearGradient` and `radialGradient`
 (`gradientUnits`, `gradientTransform`, `spreadMethod`, and `href` to another gradient), `clipPath`
-(`clipPathUnits`, `clip-rule`, and a clip path on a clip path), `mask` (the luminance of its content), the CSS colors, and
-lengths with units and percentages.
+(`clipPathUnits`, `clip-rule`, and a clip path on a clip path), `mask` (the luminance or the alpha of its content in
+its region), `pattern`, `marker`, `filter`, `paint-order`, `vector-effect: non-scaling-stroke`, the CSS colors, and lengths
+with units and percentages.
+
+- **`pattern`.** The renderer draws one tile into its own buffer with the resolution of the drawing, and the buffer
+  is the paint of the shape. The origin of the content is the corner of the tile, as in Chrome. All attributes are
+  done, and `href` to another pattern. The content outside of the tile does not show (`overflow` has no effect).
+- **`marker`.** `orient` (`auto`, `auto-start-reverse`, an angle), `markerUnits`, `viewBox`, `refX` and `refY` with
+  keywords, and `overflow` are done. The curves of one arc have no vertex between them. Not done: `context-fill` and
+  `context-stroke`.
+- **`image`.** In an SVG file, only a `data:` URL has a picture: the engine decodes it when it reads the file, and no
+  other URL starts a request. In an `svg` element, the page loads the file as it loads the file of an `img` element:
+  with the security policies, the referrer policy, the cache, and the `load` and `error` events. The element is an
+  image source of a canvas with the origin-clean flag of its file. An SVG file as the picture is drawn at the size
+  that the page shows, with its own ids and with the fonts of the host. An SVG file without a `viewBox` keeps its
+  ratio; Chrome stretches it for `slice`. Not done: `image-rendering`.
+- **`filter`.** All primitives of Filter Effects 1 are done: `feBlend`, `feColorMatrix`, `feComponentTransfer`,
+  `feComposite`, `feConvolveMatrix`, `feDiffuseLighting`, `feDisplacementMap`, `feDropShadow`, `feFlood`,
+  `feGaussianBlur`, `feImage` (a picture, not an element), `feMerge`, `feMorphology`, `feOffset`,
+  `feSpecularLighting`, `feTile`, and `feTurbulence`, with `filterUnits`, `primitiveUnits`, the subregions, the named
+  results, and `color-interpolation-filters` (linear colors at the start). The element goes into a buffer with the
+  resolution of the drawing. An element with a turn gets a straight buffer, and the result turns. A filter without a
+  primitive or without an area hides the element, and a reference to an element that is not there has no effect. The
+  edge of a filter region is at whole pixels; Chrome makes a soft edge. Not done: `BackgroundImage`, `FillPaint`,
+  `StrokePaint` (the input is then the result before it), `edgeMode` of `feGaussianBlur` (as in Chrome), and
+  `kernelUnitLength`.
+- **Conditions.** `systemLanguage` reads the languages of the page (`NavSettings::accept_language`). An element with
+  `requiredExtensions` does not show. `switch` shows its first child that the engine can draw and whose conditions
+  are true: it skips a `foreignObject`.
+
+**Text.** The shapes of the glyphs come from `TextHost::outline`, as for a canvas. A host without outlines (the
+default of the interface) shows no text in a drawing; the other shapes show. `text.rs` makes runs: the host shapes a
+run as one piece, so kerning and ligatures apply in it. A character with a position in `x`, `y`, `dx`, or `dy`, with
+a rotation, or on a path starts a run of its own. Done: the position lists of `text` and `tspan` (the index counts
+UTF-16 code units of the text after the white space rules), `rotate`, `textPath` with `href`, `startOffset`, and
+`pathLength`, `text-anchor` for each chunk, `dominant-baseline`, `alignment-baseline`, `baseline-shift`,
+`letter-spacing`, `word-spacing`, `textLength` with `lengthAdjust`, `xml:space` and `white-space`, text from right
+to left with the bidirectional algorithm, a fill and a stroke with a paint server (the bounding box is the one of
+the full text), and text in a `clipPath`. The engine asks for outlines at font sizes from 4 to 1000 pixels and
+scales the result for another size. The text of an `svg` element uses the web fonts of the document, and the page
+loads them for it. An SVG file has only the fonts of the host: a document must not give its fonts to a file of
+another origin, and a file loads nothing. Not done: `writing-mode`, `unicode-bidi`, `text-decoration`, a color glyph
+(it has no outline), `side` and `method` of `textPath`, and the opacity of a `tspan`.
 
 **What it does not draw.** Each of these shows nothing; none of them is a wrong shape:
 
-- `text` and its children. The text interface of the host measures and shapes text for the display list; it gives no
-  pixels to the engine. Thus the engine cannot put text into a drawing.
-- `image`, `foreignObject`, `marker`, and a `pattern` as a paint (the fallback color after the `url()` applies).
-- The `filter` element, and the `filter` property on an element in an `svg` element: the element shows without the
-  filter. The `filter` property of the `svg` element itself applies (section 6, "Filters and blend modes").
-- Animations (SMIL elements, and CSS animations and transitions of the SVG properties: a property takes its
-  final value at once).
-- The CSS `transform` property on an element in an `svg` element. Only the `transform` attribute applies.
+- `foreignObject`.
+- `transform: none` of CSS on an element with the attribute `transform`: the attribute applies.
 - A script in an SVG file, and each event handler attribute of a file: they never run.
 - A reference to another file (`use href="icons.svg#a"`, `fill="url(other.svg#g)"`, `@import`, an external entity).
   An SVG image starts no request.
-- The SVG interfaces of the DOM: an element has only `SVGElement`. `getBBox`, `getCTM`, `getTotalLength`,
-  `SVGSVGElement`, and the others are not defined.
-- The hit test does not know the shapes: the target of a pointer event in an `svg` element is the `svg` element.
+
+**SVG animations.** `animate`, `set`, `animateTransform`, and `animateMotion` run in an `svg` element and in an SVG file
+(`svg/smil/`). Nothing runs for a drawing without such an element.
+
+- A `Timeline` has the time of one outermost `svg` element or of one file. The time starts at the first paint of the
+  element or of the file, and it follows the clock of the page with a precision of 0.1 ms. The store keeps the timeline
+  while the element is in the document, also when a script changes the content. An animation starts again only if its
+  timing attributes change.
+- `begin` and `end` are lists of offsets, `indefinite`, and times of other animations (`a.end + 0.2s`), also in a
+  circle. `Timeline::advance` runs the ends of the intervals in the order of their times. `dur`, `repeatCount`,
+  `repeatDur`, `max`, `restart`, and `fill` are done.
+- The values are `values`, `from`, `to`, and `by`, with `keyTimes`, `keySplines`, `calcMode`, `additive`, and
+  `accumulate` (`svg/smil/value.rs`). Two values have values between them if the text around their numbers is the same
+  (`path::template`), or if they are colors. Path data needs the same commands. Other values change at the middle.
+- At a paint, the timeline gives a copy of the document with the animated values in the attributes and in the
+  presentation properties. The store compares it with the last one, and a new picture gets a new drawing. The page asks
+  for the next frame after 16 ms, or it sleeps until the next change if no value moves (`Store::wake`).
+- All uses of a file on a page have one time. A canvas, and a file as the picture of another SVG document, show the
+  file without its animations.
+- `pauseAnimations`, `unpauseAnimations`, `animationsPaused`, `setCurrentTime`, `getCurrentTime`, `beginElement`,
+  `endElement`, and their forms with an offset are done. `getCurrentTime` starts a timeline for an element without one.
+- The hit test finds a shape at its animated place. The DOM functions do not: `animVal`, `getBBox`, `getCTM`, and
+  `getComputedStyle` give the values without the animation.
+- Not done: the events (`begin="click"`, `beginEvent`, and the others), `repeat(n)`, `min`, `wallclock()`, `keyPoints`
+  without `keyTimes`, the key times of `animateMotion` with a path and without `keyPoints`, values between a
+  length and a percentage, `animate` of the `filter` and `mask` elements that only an HTML box uses, and an animation that
+  names an element of another `svg` element.
+
+The tests are `crates/gloria/tests/svg_animation.rs`.
+
+CSS animations and transitions apply to an `svg` element of a document, and not to an SVG file. `fill`, `stroke`, `stop-color`,
+the opacities, `stroke-width`, `stroke-miterlimit`, `stroke-dasharray`, and `stroke-dashoffset` have values between two
+values (`animate::svg_value`). Two lists of dashes need the same number of values and the same units. The geometry
+properties of CSS (`cx`, `r`, `d`, and the others) are not done.
+
+**The SVG DOM.** Each usual element has its interface (`js/mod.rs`, `SVG_ELEMENTS`), and `js/svg.js` has the members.
+
+- The attribute of the element is the state. An object of `baseVal` reads the attribute at each access, and a change
+  writes the attribute. `animVal` is the same object as `baseVal`. `viewBox.baseVal` is a `DOMRect`, `SVGPoint` is
+  `DOMPoint`, and `SVGMatrix` is `DOMMatrix`, as Geometry Interfaces says. The matrix of an `SVGTransform` is a copy.
+- A list (`points`, `transform`, `x` of a text) keeps its items while the text of the attribute is the same.
+- The geometry (`getBBox`, `getCTM`, `getScreenCTM`, `getTotalLength`, `getPointAtLength`, `isPointInFill`,
+  `isPointInStroke`, and the places of the characters of a text) is in `svg/geometry.rs`. The page makes a small
+  document for one element (`inline::Store::branch`): the elements around the element without their other children, the
+  element, its descendants if the answer needs them, and the targets of `use` and `textPath`. Thus a loop over the
+  elements does not copy the drawing for each one. The page keeps the lines of the last `path`, `polyline`, or
+  `polygon` that a script measured, for a loop over its points.
+- `getBoundingClientRect` and `getClientRects` of an element in an `svg` element give its bounding box without the
+  stroke. `getCTM` goes to the nearest viewport, and the matrix of an `svg` element has its own `viewBox`, as in Chrome.
+- The work is steps of the task: the elements, the points, the characters, and a part of the bytes of the attributes
+  (`Geometry::steps`). A script can read the places of at most 4096 characters of one text.
+- Not done: the attributes of the filter primitives (`SVGFEBlendElement` and the others have no members; a script uses
+  `setAttribute`: the members would cost each realm 200 KB), `SVGStringList` (`requiredExtensions`, `systemLanguage`), `getIntersectionList`, `getEnclosureList`,
+  `checkIntersection`, `checkEnclosure`, and the zoom of a drawing (`currentScale` is 1). An `a` element of SVG is not
+  a link.
+
+**The hit test.** The target of a pointer event and of `elementFromPoint` is the shape that shows last at the point
+(`Renderer::hit`). The hit test of the page asks for the shape when the point is in the content box of an outermost `svg`
+element (`PaintInput::shape`), and `Core::hit_path` gives the element after the boxes. `pointer-events` has each value
+of SVG 2 except `bounding-box`; for an HTML box, each value except `none` is like `auto`. A text takes the point in the
+boxes of its characters, and an `image` in its box. A `use` element is the target for what it shows. A clip path counts;
+a mask does not. An `svg` element takes each point of its box that no shape takes. The store keeps the document of the
+last hit test until the tree or a style changes. The tests of the two parts are `crates/gloria/tests/svg_dom.rs`.
 
 **The limits for input that is not trusted.** All numbers are constants in `svg/`.
 
@@ -2703,16 +2815,30 @@ lengths with units and percentages.
 | The pixels of all drawings of a page | 48 MiB of pixels (192 MiB of memory) | A drawing over the limit does not show. |
 | The elements that one drawing visits (a `use` counts each time) | 200 000 | The rest does not show. |
 | The segments of one path, and the points of one drawing | 500 000 and 4 000 000 | The rest does not show. |
-| The steps of the rasterizer for one drawing | 400 000 000 | The rest does not show. |
-| Open references (`use`, clip path, mask) | 24 | The reference does not show. A reference to an element around itself shows nothing. |
-| Layers at one time (groups with opacity or a mask) | 8 | A deeper group draws without its own layer. |
+| The steps of the rasterizer for one drawing: the sides on each line, and a part of each pixel that a fill, a layer, or a picture changes | 400 000 000 | The rest does not show. |
+| The characters of the text, and the values of the position lists | 200 000 (a `use` counts each time) | The rest does not show. |
+| The markers and the `image` elements | They count as elements that the drawing visits. | The rest does not show. |
+| The pictures of a file, and their pixels with the ones of the files in it | 64 and 64 MiB of pixels | The other pictures do not show. |
+| SVG files in SVG files | 4 | A deeper file does not show. The counters of a drawing count for all files in it. |
+| The tile of a pattern | 2048 pixels on a side | A larger tile is drawn with fewer pixels. |
+| The primitives of a filter, the inputs of `feMerge` | 64 and 64 | The rest has no effect. |
+| The values of a kernel and of a transfer table, the octaves of `feTurbulence` | 1024, 1024, 9 | `feConvolveMatrix` gives no picture; the other values are ignored. |
+| The pixels of a buffer of a filter, and of all its buffers | 8 388 608 and 64 MiB of pixels | A larger buffer has fewer pixels; above the sum, the element does not show. |
+| The steps of a filter | They count as steps of the rasterizer, with a cost for each primitive (`SvgFilter::cost`). | The element does not show. |
+| The animations of a document, and the numbers in their values | 4000 and 1 000 000 | The rest does not run. A value with more numbers changes without values between. |
+| The times in a list of an animation, its values, and the segments of a motion path | 256, 1000, and 20 000 | More times are ignored; an animation with more values has no effect. |
+| The work of the timelines: each interval that ends looks at all animations of the document | 1 000 000 for a timeline and 8 000 000 for a paint | The timeline runs behind its clock. It stops if it makes no progress. |
+| Open references (`use`, clip path, mask, pattern, marker, filter) | 24 | The reference does not show. A reference to an element around itself shows nothing. |
+| Layers at one time (groups with opacity, a clip path, or a mask, and the tiles of patterns) | 64, with 64 MiB of pixels | A deeper group does not show. |
 | The stops of a gradient, the length of a chain of `href` of gradients | 256 and 8 | |
 | The rules of the style sheets of a file, the numbers of a dash list, the functions of a transform | 1024, 64, 256 | |
 
 The recursive functions (`render::node`, the clip path, and the bounds) call
 `guard::stack_low()`. The XML reader and the copy of an `svg` element have no recursion. `scripts/stack-probe.sh` has the cases `svg-*`.
 
-**The elements `mask` of SVG.** A mask of CSS is in section 6, "Masks and shapes".
+**The elements for HTML boxes.** `filter: url(#f)`, `mask: url(#m)`, and `clip-path: url(#c)` of a box name elements of
+the document. The user space is the border box of the box: its corner is the origin, the percentages are parts of its
+size, and `zoom` scales it. "Masks and shapes" and "Filters and blend modes" have the rules.
 
 The tests are `crates/gloria/src/svg/` (unit tests in each file and `tests.rs`), `crates/gloria/tests/svg.rs`, and
 the page `crates/gloria-ref/pages/svg.html` with its test in `crates/gloria-ref/tests/pages.rs`.
@@ -2737,8 +2863,17 @@ and `exclude`: a mask has only one channel, so the results are the same. The box
   (for an SVG file: a drawing at the size of the tile), and the box shows it as its background.
 - A layer has at most 4096 tiles, and the items of the mask count for the layout limit of the document.
 
-A mask that names an element (`url(#id)`) has no effect: the box shows without that layer, and `CSS.supports` is
-false. `mask-clip: text`, the other operators of `-webkit-mask-composite`, and `mask-border` do not parse.
+**A `mask` element** (`mask: url(#m)`) is a layer with one image: the store makes the coverage of the box and of what
+overflows it (`svg::inline::Source::Cover`), and the host draws it as each other layer. The attributes of the element
+give the place and the region, so `mask-position`, `mask-size`, and the other properties of the place have no effect,
+as in Chrome. `mask-mode` selects the luminance or the alpha; `match-source` reads `mask-type`. A name without a
+`mask` element is a transparent layer, as in Chrome.
+
+**A `clipPath` element** (`clip-path: url(#c)`) is one more layer of the mask, with the operator `intersect`. A name
+without a `clipPath` element has no effect. `url()` with a reference box does not parse. `CSS.supports` is true for a
+name of the document (`#id`) and false for another file. A hit test does not read this clip path.
+
+`mask-clip: text`, the other operators of `-webkit-mask-composite`, and `mask-border` do not parse.
 
 **Basic shapes.** `crates/gloria/src/shape.rs` has the shapes of `clip-path` and `shape-outside`: `inset()`,
 `rect()`, `xywh()`, `circle()`, `ellipse()`, `polygon()`, `path()`, `shape()`, and the reference boxes. `css/shape.rs`
@@ -2818,8 +2953,13 @@ to 1, gives the amounts as numbers and `hue-rotate` in degrees, and resolves `cu
 `mix-blend-mode` has the 16 blend modes of Compositing and Blending 1. `plus-lighter` does not parse.
 
 **`url()`.** The parser accepts a reference to an SVG `filter` element, so that the other declarations of a fallback
-stay. The engine draws no SVG filter: a list with `url()` shows the box without the filter, and `CSS.supports` is
-false for it. The value is not `none`, so the box is still a stacking context and a containing block (section 6,
+stay. `paint_filters` gives a name of the document to the store (`svg::inline::Store::filter`), and the result is the
+function `paint::Filter::Svg` with the graph of the filter, the origin of its user space, and the zoom. The graph holds
+no node: a host applies it with `filter::apply`, and it draws the group without the filter if it does not know it. A
+list that names an element that is not there has no effect. `CSS.supports` is false for a name in another file. The
+filters of one paint have a limit for their work (`MAX_FILTER_WORK`, 1 600 000 000 steps): the next boxes show
+without their filters. A filter can read each pixel of the group, so the layer must be the full one: `filter::reach`
+gives at least `filter::EVERYWHERE` for it. `ctx.filter` of a canvas ignores `url()`. The value is not `none`, so the box is still a stacking context and a containing block (section 6,
 "Positioned layout"; Filter Effects 1, section 6).
 
 **Stacking contexts.** `filter` and `backdrop-filter` other than `none`, `mix-blend-mode` other than `normal`, and
@@ -2832,7 +2972,8 @@ without effects gets a group only if one of its boxes has a blend mode: a stacki
 (Compositing and Blending 1, section 3.2), so the blend mode blends only with the items of the stacking context. The
 blur of `drop-shadow()` is a standard deviation of one half of its length, as for `box-shadow`.
 
-**The pixel operations.** `filter::apply` changes an RGBA image with a list of functions. The canvas uses it, and
+**The pixel operations.** `filter::apply` changes an RGBA image with a list of functions and with the matrix from the
+coordinates of the items to the pixels of the image. The canvas uses it, and
 the reference backend uses it for the groups. A host can use it, or it can map the functions to the filters of its
 graphics library (`filter::color_matrix` gives the matrix of each color function). The functions operate in sRGB
 (the specification says that `color-interpolation-filters` does not apply to them). Each function clamps its result,
@@ -2863,7 +3004,7 @@ a canvas are in the table of "Canvas", "The work of a draw".
 
 **Not implemented.**
 
-- `url()` (SVG filter elements), and `color-interpolation-filters`.
+- `url()` with a name in another file.
 - `plus-lighter`, `background-blend-mode`, and `mask-border`.
 - The reference backend: `clip-path` and `mask` do not end a backdrop, and a group that only isolates a blend
   mode ends it (the specification does not end it there). The filter of a group sees only the pixels
@@ -2910,7 +3051,7 @@ computed style of the element (10 pixels for an element that is not in the docum
 `TextHost::measure` and `metrics`. A host without `outline` gets one warning in the console log, the text draws
 nothing, and `measureText` still works.
 
-**The image sources.** `drawImage` and `createPattern` take an `img` element (a decoded image file or an SVG file),
+**The image sources.** `drawImage` and `createPattern` take an `img` element or an `image` element of SVG (a decoded image file or an SVG file),
 a `canvas` element, and nothing else. An SVG file is drawn at the size of the draw, so it stays sharp. An `img`
 that is not complete draws nothing; an `img` that failed throws `InvalidStateError`. Other objects throw `TypeError`.
 
@@ -3134,8 +3275,8 @@ of `self.fonts` in a worker ("Web fonts", "The CSS Font Loading API"). The globa
 - `imageSmoothingQuality` keeps its value, and each quality is bilinear.
 - `toDataURL` and `toBlob` write PNG for each type: the standard asks for PNG when a type is not supported.
 - WebGL and `captureStream` are not defined. `getContext` gives `null` for `webgl`, `webgl2`, and `webgpu`.
-- A `video`, an `image` element of SVG, and an `ImageData` are not image sources of `drawImage` (`TypeError`).
-  A `video`, an `image` element of SVG, and a `VideoFrame` are not sources of `createImageBitmap`.
+- A `video` and an `ImageData` are not image sources of `drawImage` (`TypeError`).
+  A `video` and a `VideoFrame` are not sources of `createImageBitmap`.
 - `requestAnimationFrame` is not in the global scope of a worker: a worker draws its frames from timers and
   messages.
 - A frame of an `OffscreenCanvas` does not change the natural size of its placeholder.
@@ -6249,7 +6390,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   block in normal flow.
 - `min()`, `max()`, and `clamp()` with a percentage in two or more arguments compare only the pixel parts.
 - Canvas, not supported: the list of section 6, "Canvas" (WebGL, for example).
-- Images, not supported: the parts of SVG in the list of section 6, "SVG" (text, for example); animated images (a GIF,
+- Images, not supported: the parts of SVG in the list of section 6, "SVG" (`foreignObject`, for example); animated images (a GIF,
   an animated PNG, and an animated WebP show one frame); AVIF and the ICO format (no published `zune-*` crate decodes them); JPEG XL and HEIC (browsers do
   not show them without a setting). An image of a format that is not supported shows as an image that failed, and a
   `source` with such a `type` is skipped.
@@ -6629,7 +6770,7 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
-| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
+| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` and the interface of each usual SVG element (section 6, "The SVG DOM"), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
 | Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSRuleList`, `CSSMarginRule`, `CSSFontFeatureValuesRule`, `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |

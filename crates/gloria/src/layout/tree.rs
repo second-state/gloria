@@ -524,7 +524,8 @@ struct Builder<'a> {
     placed: Cell<Option<NodeId>>,
 }
 
-fn transform_text(text: &str, transform: TextTransform) -> String {
+/// The text after `text-transform`.
+pub(crate) fn transform_text(text: &str, transform: TextTransform) -> String {
     if transform.full_width || transform.full_size_kana {
         let cased = transform_text(text, TextTransform { case: transform.case, ..TextTransform::NONE });
         return cased

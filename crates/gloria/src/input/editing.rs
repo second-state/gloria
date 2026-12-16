@@ -75,7 +75,7 @@ impl Page {
             multiline: kind == TextInputKind::Multiline,
             preedit: preedit.as_ref().map(|(text, _)| (focus, text.as_str())),
         };
-        let layout = TextLayout::new(self.c.hosts.text.as_mut(), &style, &source, content.width, content.height);
+        let layout = TextLayout::new(self.c.hosts.text.get_mut().as_mut(), &style, &source, content.width, content.height);
         let caret = match (layout.preedit, &preedit) {
             (Some((start, _)), Some((_, cursor))) => start + cursor,
             _ => layout.to_display(focus),
@@ -87,7 +87,7 @@ impl Page {
     pub(crate) fn caret_rect(&mut self, n: NodeId) -> Option<Rect> {
         let geom = self.box_of(n)?;
         let (layout, caret) = self.text_layout(n, &geom)?;
-        let (line, x) = layout.place(self.c.hosts.text.as_mut(), caret);
+        let (line, x) = layout.place(self.c.hosts.text.get_mut().as_mut(), caret);
         let scroll = self.input.scrolls.get(&n).copied().unwrap_or_default();
         let content = geom.content();
         Some(Rect::new(content.x + x - scroll.x, content.y + layout.lines[line].y - scroll.y, 1.0, layout.line_height))
@@ -488,7 +488,7 @@ impl Page {
         }
         let Some(geom) = self.box_of(n) else { return edge };
         let Some((layout, _)) = self.text_layout(n, &geom) else { return edge };
-        let host = self.c.hosts.text.as_mut();
+        let host = self.c.hosts.text.get_mut().as_mut();
         let column = match self.input.column {
             Some(x) => x,
             None => layout.place(host, layout.to_display(from)).1,
@@ -614,7 +614,7 @@ impl Page {
         let (layout, _) = self.text_layout(n, &geom)?;
         let scroll = self.input.scrolls.get(&n).copied().unwrap_or_default();
         let content = geom.content();
-        Some(layout.value_at(self.c.hosts.text.as_mut(), x - content.x + scroll.x, y - content.y + scroll.y))
+        Some(layout.value_at(self.c.hosts.text.get_mut().as_mut(), x - content.x + scroll.x, y - content.y + scroll.y))
     }
 
     /// Starts a selection with the pointer: one press puts the caret, two select a word, three select all.
@@ -678,7 +678,7 @@ impl Page {
         let (layout, _) = self.text_layout(n, &geom)?;
         let content = geom.content();
         let old = self.input.scrolls.get(&n).copied().unwrap_or_default();
-        let size = (layout.width(self.c.hosts.text.as_mut()), layout.height());
+        let size = (layout.width(self.c.hosts.text.get_mut().as_mut()), layout.height());
         Some(text::clamp_scroll(Point::new(old.x + dx, old.y + dy), size, (content.width, content.height), None, layout.line_height))
     }
 
@@ -698,7 +698,7 @@ impl Page {
             if value.is_empty() && !composing {
                 if let Some(placeholder) = self.dom.attr(n, "placeholder").filter(|p| !p.is_empty()) {
                     let source = TextSource { value: placeholder, mask: false, multiline: kind == TextInputKind::Multiline, preedit: None };
-                    let host = self.c.hosts.text.as_mut();
+                    let host = self.c.hosts.text.get_mut().as_mut();
                     // The style of `::placeholder` gives the color and the font of the placeholder.
                     let own = self.dom.pseudo_style(n, Pseudo::Placeholder).cloned();
                     let layout = TextLayout::new(host, own.as_ref().unwrap_or(&style), &source, content.width, content.height);
@@ -722,7 +722,7 @@ impl Page {
                 }
             }
             let Some((layout, caret)) = self.text_layout(n, &geom) else { continue };
-            let host = self.c.hosts.text.as_mut();
+            let host = self.c.hosts.text.get_mut().as_mut();
             let (line, x) = layout.place(host, caret);
             let reveal = (focused && self.input.reveal_caret).then_some((x, layout.lines[line].y));
             let old = self.input.scrolls.get(&n).copied().unwrap_or_default();

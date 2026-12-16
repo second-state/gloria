@@ -1,7 +1,7 @@
 //! Builds the display list from the fragment tree, in the paint order of CSS 2.2 appendix E.
 
 use super::text_clip::Contours;
-use super::{decoration, BlendMode, BorderStyle, DisplayItem, DisplayList, GradientShape, TextFlow};
+use super::{decoration, BlendMode, BorderStyle, DisplayItem, DisplayList, Filter, GradientShape, TextFlow};
 use crate::css::values::{CssColor, LP};
 use crate::dom::{Dom, DomTree, NodeId, Pseudo};
 use crate::geom::{Color, Edges, Point, Radii, Rect, Size as GSize};
@@ -16,6 +16,9 @@ use std::rc::Rc;
 
 pub(crate) mod parts;
 
+/// A function from the id, the size of the box, and the zoom to a filter.
+type FindFilter<'a> = dyn Fn(&str, [f32; 2], f32) -> Option<Rc<crate::svg::SvgFilter>> + 'a;
+
 /// What the builder needs from the page.
 pub struct PaintInput<'a> {
     pub dom: &'a Dom,
@@ -26,6 +29,12 @@ pub struct PaintInput<'a> {
     /// The drawing of an SVG document for a box of this width and height in CSS pixels: the image and its size
     /// in pixels. The outer `None`: the source is not an SVG document. The inner `None`: the drawing does not show.
     pub svg: &'a dyn Fn(crate::svg::inline::Source, f32, f32) -> crate::svg::inline::Drawing,
+    /// The SVG `filter` element with an id, for a box with this size and zoom. `None`: there is no such element.
+    pub filter: &'a FindFilter<'a>,
+    /// The SVG element with this id and this name (`mask` or `clipPath`).
+    pub cover: &'a dyn Fn(&str, &str) -> Option<NodeId>,
+    /// For a hit test: the element that an `svg` element shows at a point of its content box, and the size of that box.
+    pub shape: &'a dyn Fn(NodeId, Point, GSize) -> Option<NodeId>,
     /// The image of the bitmap of a `canvas` element and its size in pixels. `None`: the canvas has no bitmap.
     pub canvas: &'a dyn Fn(NodeId) -> Option<(super::ImageId, u32, u32)>,
     /// The contours of a text item or of a line item, with at most this number of points (`text_clip::contours`).
@@ -160,6 +169,10 @@ enum TextShape {
     Items(Vec<DisplayItem>),
 }
 
+/// The result of a hit test: the identity of the fragment (the builder does not read through the pointer), and the
+/// element of its drawing for an `svg` element.
+pub(super) type Found = (*const Fragment, Option<NodeId>);
+
 /// The state of a hit test. The builder walks the fragments in paint order, so the last fragment that
 /// contains the point is the fragment that the user sees there.
 struct HitState<'a> {
@@ -169,8 +182,7 @@ struct HitState<'a> {
     clips: Vec<bool>,
     /// The number of open clips that do not contain the point.
     outside: usize,
-    /// The identity of the fragment. The builder does not read through the pointer.
-    found: Option<*const Fragment>,
+    found: Option<Found>,
     /// The viewport fragment, if the document can have inert elements: the search does not find them.
     root: Option<&'a Fragment>,
     inert: crate::toplayer::InertNodes,
@@ -189,7 +201,7 @@ impl HitState<'_> {
     }
 
     /// Takes the results of the hit test: the next boxes are in another plane.
-    fn take_found(&mut self) -> (Option<*const Fragment>, Option<parts::Parts>) {
+    fn take_found(&mut self) -> (Option<Found>, Option<parts::Parts>) {
         (self.found.take(), self.parts.as_mut().and_then(|s| s.found.take()))
     }
 }
@@ -198,16 +210,17 @@ impl HitState<'_> {
 /// from the viewport fragment to that fragment. It is empty if no fragment is at the point.
 ///
 /// A box takes the point in its border box (with the border radii) if it has `visibility: visible` and
-/// `pointer-events: auto`. A clip of `overflow` or of `clip-path` and a transform apply as in paint.
-pub fn hit_test<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, x: f32, y: f32) -> Vec<&'f Fragment> {
+/// `pointer-events` is not `none`. A clip of `overflow` or of `clip-path` and a transform apply as in paint.
+///
+/// The node is the element of the drawing at the point, if the last fragment is an `svg` element.
+pub fn hit_test<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, x: f32, y: f32) -> (Vec<&'f Fragment>, Option<NodeId>) {
     let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None, root: crate::toplayer::can_have_inert(input.dom).then_some(root), inert: Default::default(), owners: None, parts: None };
     let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None };
     b.context(root, Point::default(), true);
     let mut path = Vec::new();
-    if let Some(target) = b.hit.and_then(|h| h.found) {
-        find_path(root, target, &mut path);
-    }
-    path
+    let Some((target, shape)) = b.hit.and_then(|h| h.found) else { return (path, None) };
+    find_path(root, target, &mut path);
+    (path, shape)
 }
 
 fn node_of(f: &Fragment) -> Option<NodeId> {
@@ -437,8 +450,11 @@ fn item_bytes(item: &DisplayItem) -> usize {
             DisplayItem::Gradient { gradient, .. } => std::mem::size_of_val(gradient.stops.as_slice()),
             DisplayItem::PushClipPolygon { points, .. } => std::mem::size_of_val(points.as_slice()),
             DisplayItem::PushEffect { filters, backdrop, .. } => {
-                std::mem::size_of_val(filters.as_slice())
-                    + backdrop.as_ref().map_or(0, |b| std::mem::size_of::<super::Backdrop>() + std::mem::size_of_val(b.filters.as_slice()))
+                let bytes = |list: &[Filter]| {
+                    let own = |f: &Filter| if let Filter::Svg { filter, .. } = f { filter.bytes() } else { 0 };
+                    std::mem::size_of_val(list) + list.iter().map(own).sum::<usize>()
+                };
+                bytes(filters) + backdrop.as_ref().map_or(0, |b| std::mem::size_of::<super::Backdrop>() + bytes(&b.filters))
             }
             _ => 0,
         }
@@ -487,10 +503,14 @@ fn canvas_color(root: &Fragment, dom: &Dom) -> Color {
 /// A stacking context is an isolated group (Compositing and Blending 1, section 3.2): a box with a blend mode
 /// blends only with the items of its stacking context. The builder makes a group for a stacking context only if
 /// a box of its `entries` has a blend mode; for the others the group changes no pixel.
-fn effect_of(style: &ComputedStyle, rect: Rect, bounds: Rect, entries: &[Entry], mask: Option<Box<super::GroupMask>>) -> Option<DisplayItem> {
-    // A list with `url()` shows the box without the filter.
-    let filters = paint_filters(&style.filter, style.color).unwrap_or_default();
-    let backdrop = paint_filters(&style.backdrop_filter, style.color)
+fn effect_of(input: &PaintInput, style: &ComputedStyle, rect: Rect, bounds: Rect, entries: &[Entry], mask: Option<Box<super::GroupMask>>) -> Option<DisplayItem> {
+    // A list that names an element that is not there shows the box without the filter.
+    let mut svg = |url: &str| {
+        let filter = (input.filter)(url.strip_prefix('#')?, [rect.width, rect.height], style.used_zoom())?;
+        Some(Filter::Svg { filter, origin: Point::new(rect.x, rect.y), zoom: style.used_zoom() })
+    };
+    let filters = paint_filters(&style.filter, style.color, &mut svg).unwrap_or_default();
+    let backdrop = paint_filters(&style.backdrop_filter, style.color, &mut svg)
         .filter(|f| !f.is_empty())
         .map(|filters| Box::new(super::Backdrop { rect, radii: border_radii(style, &rect), filters }));
     let blend = style.mix_blend_mode;
@@ -544,7 +564,7 @@ fn layer_origin(b: &BoxFrag, rect: Rect, kind: BgBox) -> Rect {
 fn tints(f: &Fragment, style: &ComputedStyle) -> bool {
     let border = [style.border_top_style, style.border_right_style, style.border_bottom_style, style.border_left_style];
     style.mask_image.0.len() == 1
-        && style.mask_image.0[0].url().is_some()
+        && style.mask_image.0[0].url().is_some_and(|u| !u.starts_with('#'))
         && *style.mask_mode.get(0) != MaskMode::Luminance
         && *style.mask_origin.get(0) == BgBox::BorderBox
         && *style.mask_clip.get(0) == BgBox::BorderBox
@@ -688,6 +708,15 @@ impl Map {
         }
     }
 
+    /// The map as a matrix of two dimensions. A perspective does not count.
+    pub fn affine(&self) -> [f32; 6] {
+        match self {
+            Map::None => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            Map::Flat(m) => *m,
+            Map::Space(_) => self.plane().homography().near(0.0, 0.0),
+        }
+    }
+
     /// The bounds of a rectangle of the box in the plane of the page.
     pub fn bounds(&self, r: Rect) -> Rect {
         match self {
@@ -786,14 +815,21 @@ impl<'a> Builder<'a> {
     /// Records a fragment for the hit test if the point is in the rectangle.
     fn region(&mut self, f: &Fragment, rect: Rect, radii: Radii, style: &ComputedStyle) {
         let Some(h) = &mut self.hit else { return };
-        if style.visibility != Visibility::Visible || style.pointer_events != PointerEvents::Auto {
-            return;
-        }
-        if h.point().is_some_and(|p| rounded_contains(&rect, &radii, p)) {
-            if h.is_inert(self.input.dom, f) {
+        if let Some(p) = h.point().filter(|p| rounded_contains(&rect, &radii, *p)) {
+            let takes = style.visibility == Visibility::Visible && style.pointer_events != PointerEvents::None;
+            let svg = f.as_box().and_then(|b| b.node).filter(|n| crate::svg::inline::is_svg(self.input.dom, *n, "svg"));
+            if (!takes && svg.is_none()) || h.is_inert(self.input.dom, f) {
                 return;
             }
-            h.found = Some(f as *const Fragment);
+            // An element of the drawing can take the point also if the `svg` element does not.
+            let shape = svg.zip(f.as_box()).and_then(|(n, b)| {
+                let content = rect.inset(&b.border).inset(&b.padding);
+                (self.input.shape)(n, Point::new(p.x - content.x, p.y - content.y), GSize::new(content.width, content.height))
+            });
+            if !takes && shape.is_none() {
+                return;
+            }
+            h.found = Some((f as *const Fragment, shape));
             if let Some(search) = &mut h.parts {
                 search.cover();
             }
@@ -1025,12 +1061,19 @@ impl<'a> Builder<'a> {
         }
         let effect = if group && self.hit.is_none() && !split_planes {
             let bounds = b.overflow.translate(pos.x, pos.y).union(&rect);
-            let mask = if style.has_mask() && !tints(f, style) { self.group_mask(b, rect, bounds) } else { None };
-            if mask.as_ref().is_some_and(|m| m.layers.iter().all(|l| l.items.is_empty())) {
+            let mut mask = if style.has_mask() && !tints(f, style) { self.group_mask(b, rect, bounds) } else { None };
+            if let Some(crate::shape::Form::Url(url)) = style.clip_path.as_ref().map(|c| &c.form) {
+                // A `clipPath` element: its coverage is one more layer of the mask.
+                if let Some(items) = self.cover(url, "clipPath", None, rect, bounds, style.used_zoom()) {
+                    let layer = super::MaskLayer { items, luminance: false, composite: MaskComposite::Intersect };
+                    mask.get_or_insert_with(|| Box::new(super::GroupMask { layers: Vec::new() })).layers.push(layer);
+                }
+            }
+            if mask.as_ref().is_some_and(|m| m.layers.iter().all(|l| l.items.is_empty()) || m.layers.last().is_some_and(|l| l.items.is_empty() && l.composite == MaskComposite::Intersect)) {
                 // The mask covers nothing: the box and its descendants do not show.
                 return;
             }
-            effect_of(style, rect, bounds, &entries, mask)
+            effect_of(self.input, style, rect, bounds, &entries, mask)
         } else {
             None
         };
@@ -1039,7 +1082,7 @@ impl<'a> Builder<'a> {
         if let Some(clip) = rect_clip {
             self.push_clip(clip, Radii::default());
         }
-        let clip_path = style.clip_path.as_ref().filter(|_| group);
+        let clip_path = style.clip_path.as_ref().filter(|c| group && !matches!(c.form, crate::shape::Form::Url(_)));
         if let Some(shape) = clip_path {
             self.push_clip_path(shape, b, rect);
         }
@@ -1832,13 +1875,26 @@ impl<'a> Builder<'a> {
         self.seen = 0;
         let mut layers = Vec::new();
         for (i, image) in style.mask_image.0.iter().enumerate().rev() {
-            // A layer without an image is not there. A mask that names an element of the document is not
-            // implemented: the box shows without it.
-            if matches!(image, BgImage::None) || matches!(image, BgImage::Url(u) if u.starts_with('#')) {
+            // A layer without an image is not there.
+            if matches!(image, BgImage::None) {
                 continue;
             }
             if self.full() {
                 break;
+            }
+            let composite = *style.mask_composite.get(i);
+            if let BgImage::Url(url) = image {
+                if url.starts_with('#') {
+                    // A `mask` element: its own attributes give its place. The page makes the coverage.
+                    let alpha = match style.mask_mode.get(i) {
+                        MaskMode::MatchSource => None,
+                        mode => Some(*mode == MaskMode::Alpha),
+                    };
+                    // A layer that names no `mask` element is transparent.
+                    let items = self.cover(url, "mask", alpha, rect, bounds, style.used_zoom()).unwrap_or_default();
+                    layers.push(super::MaskLayer { items, luminance: false, composite });
+                    continue;
+                }
             }
             let (clip, clip_radii) = match style.mask_clip.get(i) {
                 BgBox::NoClip => (bounds, Radii::ZERO),
@@ -1854,12 +1910,26 @@ impl<'a> Builder<'a> {
             layers.push(super::MaskLayer {
                 items: std::mem::take(&mut self.items),
                 luminance: *style.mask_mode.get(i) == MaskMode::Luminance,
-                composite: *style.mask_composite.get(i),
+                composite,
             });
         }
         self.items = outer;
         self.seen = self.items.len();
         (!layers.is_empty()).then(|| Box::new(super::GroupMask { layers }))
+    }
+
+    /// The items of the coverage that a `mask` or a `clipPath` element gives a box, for the area `bounds`. `None`: the
+    /// document has no such element, and the box shows without it.
+    fn cover(&self, url: &str, name: &str, alpha: Option<bool>, rect: Rect, bounds: Rect, zoom: f32) -> Option<Vec<DisplayItem>> {
+        use crate::svg::inline::{Cover, Source};
+        let element = (self.input.cover)(url.strip_prefix('#')?, name)?;
+        let part = [bounds.x - rect.x, bounds.y - rect.y, bounds.width, bounds.height].map(|v| v / zoom);
+        let cover = Cover::new(element, alpha, [rect.width / zoom, rect.height / zoom], part);
+        let drawing = if bounds.is_empty() { None } else { (self.input.svg)(Source::Cover(cover), bounds.width, bounds.height).flatten() };
+        Some(drawing.map_or_else(Vec::new, |(image, w, h)| {
+            let source = Rect::new(0.0, 0.0, w as f32, h as f32);
+            vec![DisplayItem::Image { rect: bounds, image, source, radii: Radii::ZERO, sampling: super::Sampling::Smooth }]
+        }))
     }
 
     /// Paints a layer in the shape of the text. Without the shape, the text itself shows in the color `one`.

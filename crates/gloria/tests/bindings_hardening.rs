@@ -1295,6 +1295,55 @@ try {
   cx.stroke(path);
   say('canvas ' + cx.getImageData(0, 0, 1, 1).data[0] + ' ' + canvas.toDataURL().length + ' ' + cx.getLineDash().length);
   canvas.toBlob(P((b) => say('canvas blob ' + b.type)));
+  // The SVG DOM.
+  {
+  const sv = own(document.createElement('div'));
+  sv.innerHTML = '<svg width=100 height=50 viewBox="0 0 100 50"><g transform="translate(1 2)"><rect x=1 y=2 width="10%" height=1em /><polygon points="0,0 4,0 4,3"/></g><path d="M0 0H10"/><text x="1 2" y=20>ab</text><linearGradient id=sg href=#x></linearGradient><marker orient=45 /><set attributeName=x to=2 /></svg>';
+  document.body.appendChild(sv);
+  own(sv);
+  const [svg, sg, srect, spoly, spath, stext, sgrad, smark] = L(sv.firstChild, sv.querySelector('g'), sv.querySelector('rect'), sv.querySelector('polygon'), sv.querySelector('path'), sv.querySelector('text'), sv.querySelector('linearGradient'), sv.querySelector('marker'));
+  const six = (m) => { own(m); return m.a + ',' + m.b + ',' + m.c + ',' + m.d + ',' + m.e + ',' + m.f; };
+  const slen = own(own(srect.width).baseVal);
+  slen.value = 20;
+  slen.convertToSpecifiedUnits(5);
+  slen.newValueSpecifiedUnits(2, 30);
+  const st = own(own(sg.transform).baseVal), st0 = own(st.getItem(0));
+  st0.setTranslate(3, 4);
+  const strans = own(svg.createSVGTransform());
+  strans.setRotate(90, 0, 0);
+  st.appendItem(strans);
+  st.insertItemBefore(own(svg.createSVGTransformFromMatrix(own(svg.createSVGMatrix()))), 0);
+  st.replaceItem(own(svg.createSVGTransform()), 0);
+  st.removeItem(0);
+  say('svg lists ' + slen.value + ' ' + slen.valueAsString + ' ' + sg.getAttribute('transform') + ' ' + six(st0.matrix) + ' ' + six(own(st.consolidate()).matrix) + ' ' + st.numberOfItems + ' ' + [...st].length);
+  const sp = own(spoly.points), sp1 = own(sp.getItem(1));
+  sp1.x = 5;
+  const spt = own(svg.createSVGPoint());
+  sp.appendItem(spt);
+  spt.y = 9;
+  say('svg points ' + spoly.getAttribute('points') + ' ' + own(spt.matrixTransform(own(svg.getScreenCTM()))).y.toFixed(0).length + ' ' + (spoly.animatedPoints === sp));
+  const sbox = own(own(svg.viewBox).baseVal);
+  sbox.width = 50;
+  own(svg.preserveAspectRatio).baseVal.align = 1;
+  own(srect.className).baseVal = 'k';
+  own(sgrad.href).baseVal = '#y';
+  own(smark.orientAngle).baseVal.newValueSpecifiedUnits(2, 30);
+  smark.setOrientToAuto();
+  const snum = own(svg.createSVGNumber()), sang = own(svg.createSVGAngle()), slen2 = own(svg.createSVGLength());
+  snum.value = 3; sang.valueAsString = '3rad'; slen2.valueAsString = '2cm';
+  say('svg values ' + svg.getAttribute('viewBox') + ' ' + svg.getAttribute('preserveAspectRatio') + ' ' + srect.getAttribute('class') + ' ' + sgrad.getAttribute('href') + ' ' + smark.getAttribute('orient') + ' ' + snum.value + ' ' + sang.unitType + ' ' + slen2.unitType);
+  const sb = own(sg.getBBox()), spp = own(spath.getPointAtLength(4));
+  say('svg geometry ' + sb.width + ' ' + six(srect.getCTM()) + ' ' + spath.getTotalLength() + ' ' + spp.x + ' ' + spath.isPointInFill(D({ x: 4, y: 0 })) + ' ' + spath.isPointInStroke(D({ x: 1, y: 0 })) + ' ' + srect.ownerSVGElement.nodeName + ' ' + srect.viewportElement.nodeName + ' ' + srect.nearestViewportElement.nodeName + ' ' + srect.farthestViewportElement.nodeName + ' ' + own(srect.getBoundingClientRect()).height);
+  own(own(stext.x).baseVal).getItem(1).value = 7;
+  say('svg text ' + stext.getAttribute('x') + ' ' + stext.getNumberOfChars() + ' ' + stext.getComputedTextLength() + ' ' + stext.getSubStringLength(0, 1) + ' ' + own(stext.getStartPositionOfChar(1)).x + ' ' + own(stext.getEndPositionOfChar(0)).x + ' ' + own(stext.getExtentOfChar(0)).width + ' ' + stext.getRotationOfChar(0) + ' ' + stext.getCharNumAtPosition(D({ x: 2, y: 20 })) + ' ' + own(stext.textLength).baseVal.value + ' ' + svg.getElementById('sg').nodeName);
+  try { st.getItem(9); } catch (e) { say('svg error ' + e.name); }
+  const sset = own(svg.lastChild);
+  svg.pauseAnimations(); svg.setCurrentTime(2); sset.beginElement(); sset.beginElementAt(1); sset.endElement(); sset.endElementAt(1);
+  say('svg clock ' + svg.getCurrentTime() + ' ' + svg.animationsPaused() + ' ' + sset.targetElement.nodeName);
+  sset.setAttribute('href', '#sg');
+  svg.unpauseAnimations();
+  say('svg target ' + sset.targetElement.nodeName);
+  }
   // OffscreenCanvas and ImageBitmap.
   const oc = own(new OffscreenCanvas(4, 4));
   const og = own(oc.getContext('2d', D({ alpha: true })));
@@ -1674,7 +1723,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "objects color: blue; e c d 3 3 u rgb(0, 0, 255) u true", "attr nodes null en null P 9 6",
         "attr as node 2 data-n null 0 true 36 20 true 2 1 HierarchyRequestError nv http://www.w3.org/1999/xhtml null true", "attr removed true tc v 4 false v true", "own event false own1 true", "abort true true AbortError", "own url a=1&b=2 http://a.test/r 1",
         "own form k=v 2", "own canvas true 22 true true", "own sheet 2 1 i { color: red; }", "own rects 16 16 16", "window names true 2 true false", "own style rule u u { color: blue; margin-right: 2px; margin-bottom: 1px; margin-left: 2px; padding: 1px !important; @starting-style { color: blue; } } 8 color 8 margin-right important true", "own media rule screen, (width > 1px)|2|(width > 1px)|screen|screen, (width > 1px)|1|@media screen, (width > 1px) { p { top: 0px; } i { } }", "own rules u|z|(top:0)|a b|2|true|@keyframes a\\ b { 0% { top: 0px; } 90% { top: 2px; left: 1px; } }|url(\"z.ttf\")|@font-face { font-family: zz; src: url(\"z.ttf\"); }|a:first|@page a:first { margin: 1px; }", "own nested rules 3|true|true|p { top: 0px; & + b { top: 1px; } & > u { } left: 3px; }",
-        "own style rule2 border: 1px solid red; 1px solid red ", "own computed true -webkit-box-orient -webkit-line-clamp 16px 0px 0px none rgb(0, 0, 255) auto 0px", "own layer rules 2 2 a a", "own starting rule 1 true", "own counter rule renamed|cyclic|a b||||\"]\"|||||11 @layer l { @counter-style renamed { system: cyclic; symbols: a b; suffix: \"]\"; } }", "own more l 384 1",
+        "own style rule2 border: 1px solid red; 1px solid red ", "svg lists 30 30% translate(3 4) rotate(90) 1,0,0,1,3,4 6.123233995736766e-17,1,-1,6.123233995736766e-17,3,4 1 1", "svg points 0 0 5 0 4 3 0 9 3 true", "svg values 0 0 50 50 none meet k #y auto 3 3 6", "svg geometry 16 1.2246468525851679e-16,1,-2,6.123234262925839e-17,6,4 10 4 true true svg svg svg svg 15", "svg text 1 7 2 16 8 7 9 8 0 0 16 linearGradient", "svg error IndexSizeError", "own computed true -webkit-box-orient -webkit-line-clamp 16px 0px 0px none rgb(0, 0, 255) auto 0px", "own layer rules 2 2 a a", "own starting rule 1 true", "own counter rule renamed|cyclic|a b||||\"]\"|||||11 @layer l { @counter-style renamed { system: cyclic; symbols: a b; suffix: \"]\"; } }", "own more l 384 1",
         "own mutation attributes", "own blob own blobx", "own blob clone own blob,of o.txt 4 c/d", "state blob 2 6", "own slice blob", "own response blob own blob",
         "own response r2", "own read t", "own blob url own blob", "own stream hi",
         "own byob 104 105 false", "own byob2 33 1", "own byob3 true 0", "own auto 107 1", "own byte tee ab", "own byte tee2 97",

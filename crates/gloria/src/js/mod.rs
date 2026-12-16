@@ -27,6 +27,7 @@ pub(crate) mod internals;
 pub(crate) mod named;
 pub(crate) mod net;
 pub(crate) mod state;
+mod svg;
 pub(crate) mod node;
 pub(crate) mod pointer;
 pub(crate) mod offscreen;
@@ -58,7 +59,7 @@ pub(crate) fn count_css(vm: &mut Vm, bytes: usize) -> JsResult<()> {
 static PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
-static PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("transfer.js", include_str!("transfer.js")), ("editing.js", include_str!("editing.js")), ("touch.js", include_str!("touch.js")), ("custom.js", include_str!("custom.js")), ("popover.js", include_str!("popover.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
+static PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("transfer.js", include_str!("transfer.js")), ("editing.js", include_str!("editing.js")), ("touch.js", include_str!("touch.js")), ("custom.js", include_str!("custom.js")), ("popover.js", include_str!("popover.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("svg.js", include_str!("svg.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
 /// The parts of the bindings of the global scope of a worker, after the prelude.
 static WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
 
@@ -113,6 +114,76 @@ const INTERFACES: &[(&str, &str)] = &[
     ("Element", "Node"),
     ("HTMLElement", "Element"),
     ("SVGElement", "Element"),
+    ("SVGGraphicsElement", "SVGElement"),
+    ("SVGGeometryElement", "SVGGraphicsElement"),
+    ("SVGTextContentElement", "SVGGraphicsElement"),
+    ("SVGTextPositioningElement", "SVGTextContentElement"),
+    ("SVGGradientElement", "SVGElement"),
+    ("SVGComponentTransferFunctionElement", "SVGElement"),
+    ("SVGAnimationElement", "SVGElement"),
+    ("SVGSVGElement", "SVGGraphicsElement"),
+    ("SVGGElement", "SVGGraphicsElement"),
+    ("SVGDefsElement", "SVGGraphicsElement"),
+    ("SVGSymbolElement", "SVGGraphicsElement"),
+    ("SVGUseElement", "SVGGraphicsElement"),
+    ("SVGSwitchElement", "SVGGraphicsElement"),
+    ("SVGAElement", "SVGGraphicsElement"),
+    ("SVGImageElement", "SVGGraphicsElement"),
+    ("SVGForeignObjectElement", "SVGGraphicsElement"),
+    ("SVGPathElement", "SVGGeometryElement"),
+    ("SVGRectElement", "SVGGeometryElement"),
+    ("SVGCircleElement", "SVGGeometryElement"),
+    ("SVGEllipseElement", "SVGGeometryElement"),
+    ("SVGLineElement", "SVGGeometryElement"),
+    ("SVGPolylineElement", "SVGGeometryElement"),
+    ("SVGPolygonElement", "SVGGeometryElement"),
+    ("SVGTextElement", "SVGTextPositioningElement"),
+    ("SVGTSpanElement", "SVGTextPositioningElement"),
+    ("SVGTextPathElement", "SVGTextContentElement"),
+    ("SVGLinearGradientElement", "SVGGradientElement"),
+    ("SVGRadialGradientElement", "SVGGradientElement"),
+    ("SVGStopElement", "SVGElement"),
+    ("SVGPatternElement", "SVGElement"),
+    ("SVGMarkerElement", "SVGElement"),
+    ("SVGClipPathElement", "SVGElement"),
+    ("SVGMaskElement", "SVGElement"),
+    ("SVGFilterElement", "SVGElement"),
+    ("SVGTitleElement", "SVGElement"),
+    ("SVGDescElement", "SVGElement"),
+    ("SVGMetadataElement", "SVGElement"),
+    ("SVGStyleElement", "SVGElement"),
+    ("SVGScriptElement", "SVGElement"),
+    ("SVGViewElement", "SVGElement"),
+    ("SVGAnimateElement", "SVGAnimationElement"),
+    ("SVGAnimateMotionElement", "SVGAnimationElement"),
+    ("SVGAnimateTransformElement", "SVGAnimationElement"),
+    ("SVGSetElement", "SVGAnimationElement"),
+    ("SVGMPathElement", "SVGElement"),
+    ("SVGFEBlendElement", "SVGElement"),
+    ("SVGFEColorMatrixElement", "SVGElement"),
+    ("SVGFEComponentTransferElement", "SVGElement"),
+    ("SVGFECompositeElement", "SVGElement"),
+    ("SVGFEConvolveMatrixElement", "SVGElement"),
+    ("SVGFEDiffuseLightingElement", "SVGElement"),
+    ("SVGFEDisplacementMapElement", "SVGElement"),
+    ("SVGFEDistantLightElement", "SVGElement"),
+    ("SVGFEDropShadowElement", "SVGElement"),
+    ("SVGFEFloodElement", "SVGElement"),
+    ("SVGFEFuncAElement", "SVGComponentTransferFunctionElement"),
+    ("SVGFEFuncBElement", "SVGComponentTransferFunctionElement"),
+    ("SVGFEFuncGElement", "SVGComponentTransferFunctionElement"),
+    ("SVGFEFuncRElement", "SVGComponentTransferFunctionElement"),
+    ("SVGFEGaussianBlurElement", "SVGElement"),
+    ("SVGFEImageElement", "SVGElement"),
+    ("SVGFEMergeElement", "SVGElement"),
+    ("SVGFEMergeNodeElement", "SVGElement"),
+    ("SVGFEMorphologyElement", "SVGElement"),
+    ("SVGFEOffsetElement", "SVGElement"),
+    ("SVGFEPointLightElement", "SVGElement"),
+    ("SVGFESpecularLightingElement", "SVGElement"),
+    ("SVGFESpotLightElement", "SVGElement"),
+    ("SVGFETileElement", "SVGElement"),
+    ("SVGFETurbulenceElement", "SVGElement"),
     ("HTMLUnknownElement", "HTMLElement"),
     ("HTMLAnchorElement", "HTMLElement"),
     ("HTMLAreaElement", "HTMLElement"),
@@ -277,6 +348,73 @@ const ELEMENTS: &[(&str, &str)] = &[
     ("xmp", "HTMLPreElement"),
 ];
 
+/// The interface of each SVG element that has an interface of its own.
+const SVG_ELEMENTS: &[(&str, &str)] = &[
+    ("svg", "SVGSVGElement"),
+    ("g", "SVGGElement"),
+    ("defs", "SVGDefsElement"),
+    ("symbol", "SVGSymbolElement"),
+    ("use", "SVGUseElement"),
+    ("switch", "SVGSwitchElement"),
+    ("a", "SVGAElement"),
+    ("image", "SVGImageElement"),
+    ("foreignObject", "SVGForeignObjectElement"),
+    ("path", "SVGPathElement"),
+    ("rect", "SVGRectElement"),
+    ("circle", "SVGCircleElement"),
+    ("ellipse", "SVGEllipseElement"),
+    ("line", "SVGLineElement"),
+    ("polyline", "SVGPolylineElement"),
+    ("polygon", "SVGPolygonElement"),
+    ("text", "SVGTextElement"),
+    ("tspan", "SVGTSpanElement"),
+    ("textPath", "SVGTextPathElement"),
+    ("linearGradient", "SVGLinearGradientElement"),
+    ("radialGradient", "SVGRadialGradientElement"),
+    ("stop", "SVGStopElement"),
+    ("pattern", "SVGPatternElement"),
+    ("marker", "SVGMarkerElement"),
+    ("clipPath", "SVGClipPathElement"),
+    ("mask", "SVGMaskElement"),
+    ("filter", "SVGFilterElement"),
+    ("title", "SVGTitleElement"),
+    ("desc", "SVGDescElement"),
+    ("metadata", "SVGMetadataElement"),
+    ("style", "SVGStyleElement"),
+    ("script", "SVGScriptElement"),
+    ("view", "SVGViewElement"),
+    ("animate", "SVGAnimateElement"),
+    ("animateMotion", "SVGAnimateMotionElement"),
+    ("animateTransform", "SVGAnimateTransformElement"),
+    ("set", "SVGSetElement"),
+    ("mpath", "SVGMPathElement"),
+    ("feBlend", "SVGFEBlendElement"),
+    ("feColorMatrix", "SVGFEColorMatrixElement"),
+    ("feComponentTransfer", "SVGFEComponentTransferElement"),
+    ("feComposite", "SVGFECompositeElement"),
+    ("feConvolveMatrix", "SVGFEConvolveMatrixElement"),
+    ("feDiffuseLighting", "SVGFEDiffuseLightingElement"),
+    ("feDisplacementMap", "SVGFEDisplacementMapElement"),
+    ("feDistantLight", "SVGFEDistantLightElement"),
+    ("feDropShadow", "SVGFEDropShadowElement"),
+    ("feFlood", "SVGFEFloodElement"),
+    ("feFuncA", "SVGFEFuncAElement"),
+    ("feFuncB", "SVGFEFuncBElement"),
+    ("feFuncG", "SVGFEFuncGElement"),
+    ("feFuncR", "SVGFEFuncRElement"),
+    ("feGaussianBlur", "SVGFEGaussianBlurElement"),
+    ("feImage", "SVGFEImageElement"),
+    ("feMerge", "SVGFEMergeElement"),
+    ("feMergeNode", "SVGFEMergeNodeElement"),
+    ("feMorphology", "SVGFEMorphologyElement"),
+    ("feOffset", "SVGFEOffsetElement"),
+    ("fePointLight", "SVGFEPointLightElement"),
+    ("feSpecularLighting", "SVGFESpecularLightingElement"),
+    ("feSpotLight", "SVGFESpotLightElement"),
+    ("feTile", "SVGFETileElement"),
+    ("feTurbulence", "SVGFETurbulenceElement"),
+];
+
 /// The HTML elements that have the interface `HTMLElement`. Each other name has `HTMLUnknownElement`.
 const PLAIN: &[&str] = &[
     "abbr", "address", "article", "aside", "b", "bdi", "bdo", "cite", "code", "dd", "dfn", "dt", "em", "figcaption", "figure",
@@ -292,6 +430,7 @@ const PLAIN: &[&str] = &[
 pub struct Js {
     protos: HashMap<&'static str, ObjId>,
     elements: HashMap<&'static str, ObjId>,
+    svg_elements: HashMap<&'static str, ObjId>,
     /// The functions of the prelude that Rust calls.
     hooks: ObjId,
     /// The function that runs the task of the page (see `Page::task`).
@@ -311,7 +450,7 @@ impl Js {
 
     pub(crate) fn element_proto(&self, name: &QualName) -> ObjId {
         if name.ns == html5ever::ns!(svg) {
-            return self.proto("SVGElement");
+            return self.svg_elements.get(&*name.local).copied().unwrap_or_else(|| self.proto("SVGElement"));
         }
         if name.ns != html5ever::ns!(html) {
             return self.proto("Element");
@@ -682,6 +821,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     crypto::install_internal(vm, internal);
     fonts::install_internal(vm, internal);
     animations::install_internal(vm, internal);
+    svg::install_internal(vm, internal);
     convert::install_internal(vm, internal);
     vm.data(anchor, "internal", Value::obj(internal), WEC);
     vm.track_rejections(true);
@@ -696,7 +836,8 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
 /// Evaluates the prelude and the parts after it, and keeps the state of the bindings.
 fn run_parts(vm: &mut Vm, anchor: ObjId, internal: ObjId, protos: HashMap<&'static str, ObjId>, elements: HashMap<&'static str, ObjId>, trampoline: Value, parts: &[(&str, &'static str)]) -> Result<(), String> {
     // The native functions that the prelude calls at its start need the state of the bindings.
-    dom::state_mut(vm).js = Some(Box::new(Js { protos, elements, hooks: internal, trampoline, observing: false, custom: false, names: (u64::MAX, Vec::new()) }));
+    let svg_elements = SVG_ELEMENTS.iter().filter_map(|(local, name)| Some((*local, *protos.get(name)?))).collect();
+    dom::state_mut(vm).js = Some(Box::new(Js { protos, elements, svg_elements, hooks: internal, trampoline, observing: false, custom: false, names: (u64::MAX, Vec::new()) }));
     // The text of the bindings has no name. Without this, it gets the name of the last script of the engine:
     // in a frame, that is the URL of another document, and `error.stack` shows it to the scripts of the frame.
     let hooks = match vm.eval_shared_trusted_script(PRELUDE).and_then(|f| vm.call(f, Value::UNDEFINED, &[Value::obj(internal)])) {

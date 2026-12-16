@@ -89,7 +89,8 @@ pub(crate) fn contours(host: &mut dyn TextHost, item: &DisplayItem, budget: &mut
     Some(out)
 }
 
-fn segments(commands: &[OutlineCommand]) -> Vec<Seg> {
+/// The outlines of glyphs as path segments.
+pub(crate) fn segments(commands: &[OutlineCommand]) -> Vec<Seg> {
     let mut at = (0.0, 0.0);
     commands
         .iter()

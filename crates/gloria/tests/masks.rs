@@ -84,8 +84,9 @@ fn a_mask_without_a_picture_hides_the_box() {
         (format!("none intersect, {G}"), true, 1),
         ("url(/none.png)".to_string(), false, 0),
         (format!("url(/none.png), {G}"), true, 2),
-        // Not implemented: an element `mask` of the document.
-        ("url(#m)".to_string(), true, 0),
+        // A layer that names an element that is not there is transparent.
+        ("url(#m)".to_string(), false, 0),
+        (format!("url(#m), {G}"), true, 2),
     ] {
         let mut h = page(&format!("<div id=a style='width:10px;height:10px;background:lime;mask:{mask}'><b>x</b></div>"));
         h.settle();

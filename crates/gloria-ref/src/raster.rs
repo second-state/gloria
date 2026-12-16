@@ -315,9 +315,9 @@ impl Renderer<'_, '_> {
         let below = self.layers.last().expect("a layer");
         let Some((x0, y0, x1, y1)) = device_box(&backdrop.rect, transform, 0.0, below.width(), below.height()) else { return };
         let Some(mut part) = copy_part(below, x0, y0, x1, y1) else { return };
-        let linear = [transform.sx, transform.ky, transform.kx, transform.sy];
+        let matrix = matrix_at(transform, x0, y0);
         let (w, h) = (part.width() as usize, part.height() as usize);
-        gloria::filter::apply(&backdrop.filters, part.data_mut(), w, h, true, linear, Edge::Mirror);
+        gloria::filter::apply(&backdrop.filters, part.data_mut(), w, h, true, matrix, Edge::Mirror);
         let shape = path_of(|p| push_rounded(p, &backdrop.rect, &backdrop.radii));
         let Some(shape) = shape else { return };
         let Some(mut mask) = Mask::new(layer.width(), layer.height()) else { return };
@@ -838,6 +838,11 @@ fn copy_part(from: &Pixmap, x0: u32, y0: u32, x1: u32, y1: u32) -> Option<Pixmap
     Some(part)
 }
 
+/// The matrix from the coordinates of the items to the pixels of a part of a layer that starts at (`x0`, `y0`).
+fn matrix_at(t: Transform, x0: u32, y0: u32) -> [f32; 6] {
+    [t.sx, t.ky, t.kx, t.sy, t.tx - x0 as f32, t.ty - y0 as f32]
+}
+
 /// Applies filters to a layer: only to the part with pixels that are not transparent, and the reach of the
 /// filters around it. A filter function does not change a transparent pixel by itself.
 fn filter_layer(layer: &mut Pixmap, filters: &[Filter], transform: Transform) {
@@ -850,16 +855,21 @@ fn filter_layer(layer: &mut Pixmap, filters: &[Filter], transform: Transform) {
             }
         }
     }
-    if x0 >= x1 {
-        return;
-    }
     let linear = [transform.sx, transform.ky, transform.kx, transform.sy];
-    let reach = gloria::filter::reach(filters, linear) as usize;
+    let reach = gloria::filter::reach(filters, linear);
+    if x0 >= x1 {
+        if reach < gloria::filter::EVERYWHERE {
+            return;
+        }
+        // An SVG filter can draw in a group without a pixel.
+        (x0, y0) = (0, 0);
+    }
+    let reach = reach as usize;
     let (x0, y0) = (x0.saturating_sub(reach) as u32, y0.saturating_sub(reach) as u32);
     let (x1, y1) = ((x1 + reach).min(width) as u32, (y1 + reach).min(height) as u32);
     let Some(mut part) = copy_part(layer, x0, y0, x1, y1) else { return };
     let (w, h) = (part.width() as usize, part.height() as usize);
-    if !gloria::filter::apply(filters, part.data_mut(), w, h, true, linear, Edge::Transparent) {
+    if !gloria::filter::apply(filters, part.data_mut(), w, h, true, matrix_at(transform, x0, y0), Edge::Transparent) {
         return;
     }
     let row = w * 4;

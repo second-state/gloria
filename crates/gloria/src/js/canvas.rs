@@ -723,7 +723,7 @@ fn set_filter(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let Ok(list) = parsed else { return Ok(Value::UNDEFINED) };
     let (ctx, style) = length_context(vm, this);
     let computed: Option<Rc<[crate::style::FilterFn<f32>]>> = crate::style::FromSv::from_sv(&crate::css::properties::Sv::Filters(list), &ctx);
-    let filters = computed.and_then(|l| crate::style::paint_filters(&l, style.color)).unwrap_or_default();
+    let filters = computed.and_then(|l| crate::style::paint_filters(&l, style.color, &mut |_| None)).unwrap_or_default();
     let state = &mut cx(vm, this)?.state;
     state.filter_text = Rc::from(text.as_str());
     state.filter = Rc::from(filters);
@@ -842,7 +842,7 @@ fn shape(vm: &mut Vm, this: Value, text: &str, outline: bool) -> Option<Shaped> 
     let state = &vm.host_data::<Context>(this)?.state;
     let (font, letter, word) = (state.font.clone(), state.letter_spacing, state.word_spacing);
     with_core(vm, |_, core| {
-        let host = &mut core.hosts.text;
+        let host = core.hosts.text.get_mut();
         let id = host.font(&FontQuery { families: &font.families, weight: font.weight, italic: font.italic, web_fonts: &[] });
         let metrics = host.metrics(id, font.size);
         let spaces = text.chars().filter(|c| matches!(c, ' ' | '\u{a0}')).count();
@@ -1408,7 +1408,7 @@ pub(crate) fn picture(vm: &mut Vm, v: Value, density: &dyn Fn(f64, f64) -> f64) 
         let context = slot(vm, v, SLOT_CANVAS);
         return canvas_picture(vm, context, w, h);
     }
-    if !vm.is_html(node, "img") {
+    if !vm.is_html(node, "img") && !crate::svg::inline::is_svg(vm, node, "image") {
         return vm.type_err("The image is not an img element, a canvas, or an ImageBitmap");
     }
     // The work of the drawing of an SVG image.
@@ -1427,7 +1427,7 @@ pub(crate) fn picture(vm: &mut Vm, v: Value, density: &dyn Fn(f64, f64) -> f64) 
                 let density = if density.is_finite() { density.clamp(1.0, 8.0) as f32 } else { 1.0 };
                 let Some((pw, ph)) = crate::svg::raster_size(width as f32, height as f32, density) else { return Ok(None) };
                 work = pw as u64 * ph as u64 * PIXEL_WORK;
-                let image = document.render(width as f32, height as f32, pw, ph);
+                let image = document.render(core.hosts.text.get_mut().plain(), width as f32, height as f32, pw, ph);
                 Ok(Some(Picture { pixels: Pixels::Own(image.rgba), width: pw, height: ph, natural: (width as f64, height as f64), clean }))
             }
         }

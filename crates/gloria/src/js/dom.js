@@ -817,7 +817,7 @@
   });
 
   // An SVG element has the style, the data attributes, the focus, and the event handlers of an HTML element.
-  // The interfaces of the SVG elements (`SVGSVGElement`, `SVGPathElement`, and the others) are not implemented.
+  // `svg.js` has the members of the interfaces of the SVG elements.
   mix(P('SVGElement'), {
     // The SVG `a` element is focusable without the attribute.
     get tabIndex() { return tabIndexOf(this) ?? (localNameOf(this) === 'a' ? 0 : -1); },

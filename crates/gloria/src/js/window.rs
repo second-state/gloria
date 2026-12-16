@@ -163,7 +163,7 @@ fn dialog(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     })
 }
 
-fn numbers(vm: &mut Vm, list: &[f32]) -> Value {
+pub(super) fn numbers(vm: &mut Vm, list: &[f32]) -> Value {
     Value::obj(vm.new_array(list.iter().map(|n| Value::num(*n as f64)).collect()))
 }
 
@@ -285,24 +285,26 @@ pub(crate) fn place(vm: &mut Vm, n: NodeId, scroll: Point, sticky: &HashMap<Node
 }
 
 /// The rectangles of the fragments of an element, with the place of the element and its sticky offset.
-struct ClientRects {
+pub(super) struct ClientRects {
     /// The border boxes in the coordinates of the page: no scroll offset and no transform is in them.
     page: Vec<Rect>,
     inline: bool,
-    place: Place,
+    /// True for an element in an `svg` element: the rectangle is its bounding box, and it has no box.
+    drawn: bool,
+    pub place: Place,
     shift: Point,
 }
 
 impl ClientRects {
     /// The rectangle of a fragment in the viewport, without the transforms.
-    fn scrolled(&self, r: &Rect) -> Rect {
+    pub fn scrolled(&self, r: &Rect) -> Rect {
         r.translate(self.shift.x - self.place.scroll.x, self.shift.y - self.place.scroll.y)
     }
 }
 
 /// `None` for an element without a box. The function makes the layout current.
-fn client_rects(vm: &mut Vm, el: NodeId) -> JsResult<Option<ClientRects>> {
-    let (page, steps, inline, scroll, sticky) = with_core(vm, |vm, c| {
+pub(super) fn client_rects(vm: &mut Vm, el: NodeId) -> JsResult<Option<ClientRects>> {
+    let (mut page, steps, inline, scroll, sticky) = with_core(vm, |vm, c| {
         c.update_layout(vm);
         let sticky = c.update_sticky(vm);
         let boxes = c.boxes(vm);
@@ -313,13 +315,16 @@ fn client_rects(vm: &mut Vm, el: NodeId) -> JsResult<Option<ClientRects>> {
     })
     .unwrap_or_default();
     vm.tick(steps)?;
+    let mut el = el;
+    let mut drawn = false;
     if page.is_empty() {
-        return Ok(None);
+        let Some((root, rect)) = super::svg::drawn_rect(vm, el)? else { return Ok(None) };
+        (el, page, drawn) = (root, vec![rect], true);
     }
     let place = place(vm, el, scroll, &sticky)?;
     // A box with `position: sticky`, or a box in one, moves with the scroll offsets.
     let shift = sticky.get(&el).copied().unwrap_or_default();
-    Ok(Some(ClientRects { page, inline, place, shift }))
+    Ok(Some(ClientRects { page, inline, drawn, place, shift }))
 }
 
 /// The smallest rectangle around the rectangles that have an area (CSSOM View, `getBoundingClientRect`). It is
@@ -353,7 +358,7 @@ fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         Some(c) => {
             let r = around(c.page.iter().map(|r| c.scrolled(r)));
             let b = around(c.page.iter().map(|r| c.place.bounds(c.scrolled(r))));
-            let kind = if c.inline { 2.0 } else { 1.0 };
+            let kind = if c.drawn { 0.0 } else if c.inline { 2.0 } else { 1.0 };
             let zoom = zoom_of(vm, el);
             [r.x, r.y, r.width / zoom, r.height / zoom, c.page[0].x, c.page[0].y, kind, b.x, b.y, b.width, b.height, zoom]
         }
@@ -535,9 +540,11 @@ fn hit_test(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let (x, y) = (vm.to_number(arg(args, 0))? as f32, vm.to_number(arg(args, 1))? as f32);
     let hit = with_core(vm, |vm, c| {
         c.update_layout(vm);
-        c.hit_test(vm, x, y)
-    })
-    .flatten();
+        c.hit_steps.set(0);
+        (c.hit_test(vm, x, y), c.hit_steps.get())
+    });
+    let (hit, steps) = hit.unwrap_or_default();
+    vm.tick(steps)?;
     let el = hit.and_then(|n| if vm.is_element(n) { Some(n) } else { vm.flat_parent_element(n) });
     // For an element in a shadow tree, the document gives the host.
     let document = vm.document();
