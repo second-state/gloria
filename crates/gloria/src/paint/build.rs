@@ -63,6 +63,8 @@ pub struct PaintInput<'a> {
     pub selection: &'a SelectionPaint,
     /// The text with the highlights of `CSS.highlights`.
     pub(crate) highlights: Option<&'a crate::highlight::Shown>,
+    /// The matches of the text search, and the index of the active match.
+    pub(crate) finds: Option<(&'a crate::find::Marks, Option<u32>)>,
 }
 
 /// What the builder paints for the selection of the document. The page calculates it from the selection and
@@ -1593,6 +1595,17 @@ impl<'a> Builder<'a> {
             self.items.push(DisplayItem::Rect { rect, color: background, radii: Radii::ZERO });
             self.text_items(f, t, pos, Some(color));
             self.items.push(DisplayItem::PopClip);
+        }
+        // The matches of the text search are above all other colors.
+        if let (Some((marks, active)), Some(n)) = (self.input.finds, t.node) {
+            for m in marks.text.get(&(n, t.src.0, t.src.1)).into_iter().flatten() {
+                let (background, color) = crate::find::colors(active == Some(m.index), style.inherited.dark);
+                let rect = part(m.from, m.to);
+                self.items.push(DisplayItem::PushClip { rect, radii: Radii::ZERO });
+                self.items.push(DisplayItem::Rect { rect, color: background, radii: Radii::ZERO });
+                self.text_items(f, t, pos, Some(color));
+                self.items.push(DisplayItem::PopClip);
+            }
         }
         if combined {
             self.items.push(DisplayItem::PopTransform);

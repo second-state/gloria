@@ -21,7 +21,7 @@ use crate::input::InputState;
 use crate::js;
 use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
 use crate::net::url::{Url, MAX_URL_LEN};
-use crate::page::{ColorScheme, Core, Creator, CrossMessage, Later, DocOrigin, FrameCore, FrameRec, ImageState, InputEvent, LogLevel, Page, Phase, Prefs, Sandbox, Viewport, ACTIVATION_MS, MAX_FRAMES, MAX_FRAME_DEPTH};
+use crate::page::{ColorScheme, Core, Creator, CrossMessage, Initiator, Later, DocOrigin, FrameCore, FrameRec, ImageState, InputEvent, LogLevel, Page, Phase, Prefs, Sandbox, Viewport, ACTIVATION_MS, MAX_FRAMES, MAX_FRAME_DEPTH};
 use crate::worker::Home;
 use gloria_js::heap::{ACCESSOR, CONFIGURABLE};
 use gloria_js::{JsResult, Value, Vm};
@@ -852,7 +852,7 @@ impl Page {
                 let me = self.asker();
                 let frame_policy = crate::page::element_policy(&self.dom, self.c.frames[at].element);
                 self.about_asker = Some(me.creator());
-                self.nav_initiator = Some((me.url, frame_policy.unwrap_or(me.policy), matches!(self.c.origin, DocOrigin::Opaque(_))));
+                self.nav_initiator = Some(Initiator { policy: frame_policy.unwrap_or(me.policy), ..me.initiator() });
                 let request = self.nav_request(&target);
                 let timing = crate::resource_timing::Record::new(&self.c.origin, &target, "iframe", None, false, self.c.script_clock());
                 self.frame_timing = timing.map(|t| (self.c.doc_id, Box::new(t)));
@@ -917,6 +917,7 @@ impl Page {
         let csp = entry.core.csp.clone();
         let old = std::mem::replace(&mut *entry.core, FrameCore { dead: true, frame_id: id, csp, ..Default::default() });
         if let Some(document) = dom::frame_document(&self.dom, realm) {
+            self.c.fullscreen.leave |= crate::fullscreen::element_of(&self.dom, document).is_some();
             self.dom.doc_data_mut(document).shown = false;
         }
         self.c.release(old);
@@ -985,6 +986,7 @@ impl Page {
         // The state of the interaction has nodes of the old document.
         self.input.reset();
         self.nav.target = None;
+        self.c.fullscreen.leave |= crate::fullscreen::element_of(&self.dom, self.dom.document()).is_some();
         self.dom.document_data_mut().shown = false;
         self.dom.leave_realm(previous_realm);
         dom::sync_page(&mut self.dom, &mut self.c);
@@ -1341,6 +1343,8 @@ impl Page {
         if matches!(&event, InputEvent::PointerDown { .. }) || matches!(&event, InputEvent::KeyDown { key, .. } if *key != crate::page::Key::Escape) {
             self.c.activated = self.c.hosts.clock.now();
             self.c.picker_spent = false;
+            self.downloads = 0;
+            self.print_spent = false;
         }
         match event {
             InputEvent::Touch { id, x, y, phase } => {

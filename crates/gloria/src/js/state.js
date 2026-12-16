@@ -259,4 +259,5 @@
     return frame;
   });
   expose('close', () => { $.state('close'); });
+  expose('print', () => { $.state('print'); });
 })

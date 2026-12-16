@@ -352,7 +352,7 @@ outlines of the text, and no new kind of item. An underline has gaps where an ou
   the forward, and the text of each canvas is then absent. `gloria_ref::CosmicText::outline` is the example.
 
 **Images.** `Page::image(id) -> Option<&Image>` gives `Image { width, height, rgba }`: 8-bit RGBA, not
-premultiplied, rows from top to bottom. Gloria decodes PNG, JPEG, BMP, WebP, and the first frame of a GIF or of an animated WebP; the Exif
+premultiplied, rows from top to bottom. Gloria decodes PNG, JPEG, BMP, ICO, WebP, and the first frame of a GIF or of an animated WebP; the Exif
 orientation of a JPEG is already applied to the pixels. Gloria draws SVG itself: an SVG picture is an `Image` item
 whose image has the size of its `rect` in device pixels. When the size of the box changes, the item names another
 image, and Gloria frees the old one; the id of a freed image can name a new image later. A host that keeps its own
@@ -1044,7 +1044,15 @@ impl Page {
 | `TitleChanged { title }` | `Page::title` changed. | Show the title. |
 | `LoadFinished { url }` | The document, its style sheets, its images, and its scripts are complete. | End the progress. Run the connectivity probe (section 7). |
 | `LoadFailed { url, error }` | The request for a document failed. The page shows an error page; `NavigationCommitted` with status 0 follows. | Nothing, or show the error. |
-| `UnsupportedContent { url, content_type }` | The response is not a document that the page can show. `NavigationAborted` follows. | Offer a download, or ignore it. |
+| `UnsupportedContent { url, content_type }` | The response is not a document that the page can show. `Download` and `NavigationAborted` follow. | Nothing, if the host handles `Download`. |
+| `Download(file)` | The page gives a file to the host. | Ask the user, then save the file (section 6.3). |
+| `DownloadBlocked { url, reason }` | The page gave no file: a sandboxed frame, or too many files. | Nothing, or tell the user. |
+| `PrintRequested { origin }` | A script of a document of `origin` called `window.print()`. | Show your print window (section 6.5), or ignore it. |
+| `FullscreenRequested { origin }` | A script of a document of `origin` asks for the full screen. | Answer with `set_fullscreen` (section 6.4). |
+| `FullscreenEnded` | The page left the full screen. | Show the usual window (section 6.4). |
+| `PageInfoChanged` | The icons, the theme color, or the manifest of the page changed. | Call `page_info` (section 6.2). |
+| `IconLoaded { url, ok }` | The load of an icon ended. | Call `take_icon` if `ok` is true (section 6.2). |
+| `FindUpdated(result)` | The result of the text search changed in a `pump`. | Show the numbers (section 6.1). |
 | `OpenUrlRequest { url }` | A link or a form asks for a URL with a scheme that the page does not load (`mailto:`, `tel:`), or a script called `window.open(url)`. | Open it in another program, navigate this page to it, or ignore it. |
 | `FrameBlocked { url, reason }` | An `iframe` did not load `url`: the URL has a scheme that a frame does not show (`data:`, `blob:`, `file:`), the page has too many frames (8 levels, 32 frames or the number of `Page::set_frame_limit`), the response forbids a frame (`X-Frame-Options`, `frame-ancestors`), or the document around the frame does not permit the URL (`frame-src` of its `Content-Security-Policy`, or a URL without TLS in a document with HTTPS). The frame is an empty box. A sandboxed frame without `allow-popups-to-escape-sandbox` called `window.open(url)`: the page does not give the host a view that must keep the sandbox, and the frame keeps its document. A frame of another origin loads: it is not a cause of this event. | Nothing, or write it to a log. |
 | `ScriptError { message, url, line, column, stack }` | A script threw an error, or rejected a promise, and no code of the page handled it. `url` is the file that has the code. `line` and `column` start at 1; the line of an inline script and of an event handler attribute is a line of the document. They are `None` when the engine does not know the position (a promise that was rejected with a value that is not an Error object). `stack` is the text of `error.stack`: the message, then one line for each call (`    at name (url:line:column)`). | Write it to the log of the host. A page with such an error can show a wrong view: a script that stops does not add its listeners. |
@@ -1085,6 +1093,94 @@ fn read_events(page: &mut Page) -> bool {
 
 The session history: `can_go_back`, `can_go_forward`, `go_back`, `go_forward`, `reload`, `stop`, and
 `history() -> (Vec<&str>, usize)` (the URLs and the index of the current entry).
+
+### 6.1 Find in page
+
+```rust
+use gloria::find::{FindOptions, FindResult};
+
+let r: FindResult = page.find("text", FindOptions { match_case: false, whole_word: false, backward: false });
+let r = page.find_next(false);     // the next match; `true` is the match before
+page.end_find(true);               // ends the search and selects the active match
+```
+
+1. Call `find` each time the user changes the text. The active match stays if the longer text matches there too.
+2. Show `r.active` (the first match is 1) and `r.matches`. `r.limited` says that the page has more matches.
+3. Call `pump` and paint: the matches have a highlight, and the active match is in the view.
+4. If `r.complete` is false, the page is large. `pump` continues the search, `Pump::next_timer` asks for the next call, and
+   `PageEvent::FindUpdated` gives each new result. The event also comes when the page changes.
+5. Call `end_find` when the user closes the find bar. A new document of the page ends the search too: `find_result` is then `None`.
+
+The numbers include the frames of other origins. Do not give them to a script.
+
+### 6.2 The icons, the theme color, and the manifest
+
+`Page::page_info() -> PageInfo` has three fields:
+
+- `icons: Vec<PageIcon>`: the kind (`Icon` or `AppleTouch`), the URL, `sizes`, `any_size`, and `mime_type`. A page without
+  an icon has `/favicon.ico` of its server: this file can be missing.
+- `theme_color: Option<Color>`: the color for the frame of the browser.
+- `manifest: Option<String>`: the URL of the web app manifest. The host loads and reads it.
+
+To show an icon:
+
+1. Read `page_info` after `PageEvent::PageInfoChanged`.
+2. Select one icon. A good choice for a tab is the first `Icon` whose `sizes` has the wanted size, or `any_size`.
+3. Call `request_icon(&url, size)`. `size` is the width in pixels on the device. The page sends the request through `Network`.
+4. Wait for `PageEvent::IconLoaded { url, ok }`.
+5. Call `take_icon(&url) -> Option<Image>`. The image has RGBA pixels that are not premultiplied. Scale it to the size of the place.
+
+A new document ends the load of an icon without an event.
+
+### 6.3 Downloads
+
+`PageEvent::Download` has a `Download`:
+
+- `file_name`: a name without a path. It is safe as the name of a file. Add a number if the file is there already.
+- `url`, `mime_type`, and `length`: `mime_type` is empty and `length` is `None` if the page does not know them.
+- `origin`: the origin of the document that asked. Show it to the user.
+- `user_action`: false if the page asked without an action of the user. Ask the user before you save such a file.
+- `data: Option<FileData>`: the bytes (`FileData::bytes`). Drop the value after you saved the file: the bytes of a `blob:` URL count
+  in the memory of the page.
+- `request: Option<Request>`: the request that gets the file.
+
+To save a file:
+
+1. Use `data` if it is there.
+2. If not, send `request` with your network. It has the cookies of the page. Follow the redirects.
+3. When the headers of the response come, call `file.name_of_response(&headers)`: the server can give another name.
+
+Only a large response of a POST request has a request with another method than GET. Ask the user before you send it: the
+server can do its action two times.
+
+The page does not decide if a type is dangerous. Do not open a file without a question, and do not make it executable.
+
+`Page::set_download_limit(limit)` sets the number of files for one action of the user (default 10). 0: no files.
+
+### 6.4 The full screen
+
+The default is off: `document.fullscreenEnabled` is false, and each request of a script fails. To support it:
+
+1. Call `Page::set_fullscreen_supported(true)` before the first load.
+2. Wait for `PageEvent::FullscreenRequested { origin }`. It comes only after an action of the user.
+3. Make the window large, and give its size with `set_viewport`. Show a text that names `origin` and the Escape key.
+4. Call `set_fullscreen(true)`. To refuse, call `set_fullscreen(false)`.
+5. Wait for `PageEvent::FullscreenEnded`, then show the usual window again. The event can come at once after the answer: the
+   element can go away before it.
+
+Send the Escape key to the page as each other key: on the full screen the page leaves it and gives the script no `keydown`
+event. If the user closes the full screen in the window of the host, call `set_fullscreen(false)`; `FullscreenEnded` follows.
+`Page::is_fullscreen()` tells the state. While the page is on the full screen, a request for another element gives no event.
+
+### 6.5 Printing
+
+`PageEvent::PrintRequested { origin }` tells that a script called `window.print()`. Without a print function, ignore it.
+To print, for this event or for a command of your own:
+
+1. Call `Page::begin_print()`. The scripts get `beforeprint`.
+2. Call `pump`, then read the page: the engine has no pages of paper and no `@media print`, so the host paints the display
+   list.
+3. Call `Page::end_print()`, also if the user canceled. The scripts get `afterprint`.
 
 ## 7. How to know that a network login is done
 
@@ -1457,6 +1553,11 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `InputEvent::Touch`, `TouchPhase`, `set_touch_points`, `touch_scrolls` | New. `Touch` can get the size and the pressure of the finger. |
 | `drag_over`, `drag_leave`, `drop_content`, `DragContent`, `DropEffect` | New. An event for a drag that leaves the page can come. |
 | `set_picked_files`, `cancel_picker`, `PickedFile`, `PickerKind::Files` | New. A form that gives the bytes of a file in parts can come. |
+| `Download`, `FileData`, `set_download_limit` | New. `Download` can get fields. |
+| `set_fullscreen_supported`, `set_fullscreen`, `is_fullscreen` | New. |
+| `begin_print`, `end_print` | New. A form with the size of the paper can come. |
+| `page_info`, `request_icon`, `take_icon`, `PageInfo`, `PageIcon`, `IconKind` | New. The structures can get fields. |
+| `find`, `find_next`, `find_result`, `end_find`, `FindOptions`, `FindResult` | New. The two structures can get fields. |
 | `TextInputState`, `TextInputKind`, `EnterKeyHint` | Expected to stay. Fields can come. |
 | `PageEvent` | The variants stay. New variants will come. `#[non_exhaustive]`. |
 | `CookieJar::serialize` format | Expected to stay. A new version of the format will have a new header line. |

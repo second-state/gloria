@@ -150,7 +150,9 @@ impl TextLeaf {
     /// The pairs of an offset in the text node and the offset in the text of the fragment, for each character
     /// boundary of the range of the fragment. White space that collapsed has the offset of the next character.
     fn pairs(&self, dom: &Dom) -> Vec<(usize, usize)> {
-        let all = dom.text(self.node).unwrap_or("");
+        // Only the map of the text search has the label of a button that is an `input` element.
+        let label = if dom.is_element(self.node) { crate::layout::tree::button_label(dom, self.node) } else { None };
+        let all = label.as_deref().or(dom.text(self.node)).unwrap_or("");
         let end = self.src.1.min(all.len());
         let start = self.src.0.min(end);
         let mut out = vec![(start, 0)];
@@ -274,6 +276,8 @@ struct Walk<'a> {
     viewport_scroll: Point,
     /// For the content of a ruby annotation: `Line::base`.
     base: Option<Option<NodeId>>,
+    /// `Map::build_all`.
+    all: bool,
     map: Map,
 }
 
@@ -295,7 +299,7 @@ impl Walk<'_> {
             }
             FragKind::Text(t) => {
                 // A marker and an ellipsis are not text of the document.
-                let node = t.node.filter(|n| self.dom.text(*n).is_some() || (t.text.is_empty() && self.dom.is_html(*n, "br")));
+                let node = t.node.filter(|n| self.dom.text(*n).is_some() || (t.text.is_empty() && self.dom.is_html(*n, "br")) || (self.all && !t.text.is_empty() && self.dom.is_html(*n, "input")));
                 if let (Some(l), Some(node)) = (line, node) {
                     let leaf = TextLeaf {
                         node,
@@ -332,11 +336,11 @@ impl Walk<'_> {
                     block = b.node.or(block);
                     mode = f.flow();
                 }
-                scroll = if b.role == "viewport" { self.viewport_scroll } else { b.node.map(|n| self.dom.scroll_offset(n)).unwrap_or_default() };
+                scroll = if self.all { Point::default() } else if b.role == "viewport" { self.viewport_scroll } else { b.node.map(|n| self.dom.scroll_offset(n)).unwrap_or_default() };
             }
         }
         // The content of a piece is not text of the document.
-        if f.as_box().and_then(|b| b.node).is_some_and(|n| is_atom(self.dom, n)) {
+        if !self.all && f.as_box().and_then(|b| b.node).is_some_and(|n| is_atom(self.dom, n)) {
             return;
         }
         for c in &f.children {
@@ -358,8 +362,18 @@ fn same(a: &Place, b: &Place) -> bool {
 impl Map {
     /// Makes the map of the fragment tree of a document. `scroll` is the scroll offset of the viewport.
     pub(crate) fn build(dom: &Dom, root: &Fragment, scroll: Point) -> Map {
+        Self::make(dom, root, scroll, false)
+    }
+
+    /// The map for the text search (`crate::find`): it also has the text in the elements that the selection has as one
+    /// piece (a button, for example). Its rectangles are the rectangles of the layout: no scroll offset is in them.
+    pub(crate) fn build_all(dom: &Dom, root: &Fragment) -> Map {
+        Self::make(dom, root, Point::default(), true)
+    }
+
+    fn make(dom: &Dom, root: &Fragment, scroll: Point, all: bool) -> Map {
         let map = Map { lines: Vec::new(), by_node: HashMap::new(), boxes: HashMap::new() };
-        let mut walk = Walk { dom, viewport_scroll: scroll, base: None, map };
+        let mut walk = Walk { dom, viewport_scroll: scroll, base: None, all, map };
         walk.walk(root, Point::default(), true, None, None, Mode::Htb);
         walk.map
     }

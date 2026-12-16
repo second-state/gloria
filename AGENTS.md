@@ -653,6 +653,24 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   "The highlights of scripts"; tests: `crates/gloria/tests/highlights.rs`). A highlight has no style slot:
   `RuleSet::highlight` computes its style for the paint. New code that changes a style, a layout, or a range without
   a restyle or a layout calls `Core::highlights_changed`.
+- Downloads are done: the `download` attribute, `Content-Disposition`, and the types that the page cannot show
+  (`crates/gloria/src/download.rs`; `docs/browser-design.md`, section 12, "Downloads"; tests: `crates/gloria/tests/downloads.rs`).
+  Each file goes through `Page::give_download`: it checks the sandbox and the limit. A name for the host comes only
+  from `download::name_for`. A new field of the document that asks for a navigation goes into `page::Initiator`.
+- `window.print()`, `beforeprint`, and `afterprint` are done (`Page::ask_print`, `begin_print`, `end_print`; `docs/browser-design.md`,
+  section 12, "Printing"; tests: `crates/gloria/tests/print.rs`). A new thing that one action of the user permits a limited
+  number of times has its count in `Page`, and each place that clears `Page::downloads` clears it.
+- The Fullscreen API is done (`crates/gloria/src/fullscreen.rs`; `docs/browser-design.md`, section 12, "The Fullscreen API"; tests:
+  `crates/gloria/tests/fullscreen.rs`). The host must support it (`Page::set_fullscreen_supported`). The state of a node
+  is `TopKind::Fullscreen`: a new kind of the top layer must be in `ElementState::IN_TOP`. A new path that ends a document
+  sets `Fullscreen::leave`. `fullscreen::enabled` is the one check of the `allow` attribute.
+- The icons, the theme color, and the manifest URL of a page are done for the host (`Page::page_info`, `request_icon`;
+  `crates/gloria/src/icons.rs`; `docs/browser-design.md`, section 12, "The icons and the theme color"; tests:
+  `crates/gloria/tests/icons.rs`). Code that asks if a document has all its resources calls `Core::loads_done`.
+- The text search of the host is done (`Page::find`; `crates/gloria/src/find.rs`; `docs/browser-design.md`, section 12, "The
+  text search"; tests: `crates/gloria/tests/find.rs`). A new element that is one piece, or a new control that shows text, must
+  be in `FrameFind::node`. A change of a text that a control shows without a layout must count in `DocumentData::shown_values`.
+  `Page::reveal` shows the content of `hidden=until-found` and of a closed `details` element.
 - `::first-line` is done (`cascade::first_line`, `Builder::mark_first_line`, `layout/inline/first.rs`; `docs/browser-design.md`,
   sections 5 and 6, "The first line"; tests: `crates/gloria/tests/first_line.rs`, `first-line*.html` of
   `crates/gloria-ref/tests/chrome`). A paragraph with it has two sets of units. A new kind of unit that is not text must be
@@ -840,7 +858,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   scripts for the text of its canvases, and `Page::worker_fonts` calls `hooks.fontsUpdate` in a task of the worker. `crates/gloria-ref/pages/blocks.ttf` is a font of this
   repository; `crates/gloria-ref/tests/web_fonts.rs` makes its bytes. The tests are that file, `crates/gloria/tests/fonts.rs`, and `crates/gloria/tests/font_loading.rs`.
 - Images: `crates/gloria/src/image.rs` decodes PNG, JPEG, and BMP with `zune-png`, `zune-jpeg`, and `zune-bmp`, and
-  the first frame of a GIF with its own decoder. AVIF and the ICO format are not decoded: no `zune-*` crate does it.
+  the first frame of a GIF with its own decoder. AVIF is not decoded: no `zune-*` crate does it.
+  ICO has a decoder of this repository (`ico.rs`).
   WebP has a decoder of this repository (`webp.rs` and `webp/`: lossy, lossless, the alpha plane, and the first
   frame of an animation; `docs/browser-design.md`, section 6, "Images", has the limits for input that is not
   trusted). A lossy picture has the same pixels as `dwebp -nodither` gives. The test files of

@@ -1067,14 +1067,13 @@ const NO_BLOB_MEMORY: &str = "The page has no memory for the Blob";
 
 /// One `blob:` URL: a copy of the bytes of its Blob object.
 pub(crate) struct BlobUrl {
-    bytes: Vec<u8>,
-    content_type: String,
+    pub(crate) data: crate::download::FileData,
+    pub(crate) content_type: String,
     /// Only a global scope with this origin reads the bytes and removes the URL.
-    origin: DocOrigin,
+    pub(crate) origin: DocOrigin,
     /// The identity of the document, or of the global scope of the worker, that made the URL. The URL goes away
     /// with it (`Core::release`).
     pub(crate) doc: u64,
-    _charge: Charge,
 }
 
 /// The host data of the object that a Blob object keeps: the part of the budget of the page for the bytes of
@@ -1158,7 +1157,7 @@ fn blob(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             let Some(charge) = Charge::take(&c.blob_held, bytes.len() + target.len() + content_type.len(), foreign) else {
                 return vm.throw(ErrorType::Range, NO_BLOB_MEMORY);
             };
-            let url = BlobUrl { bytes, content_type, origin: c.origin.clone(), doc: c.doc_id, _charge: charge };
+            let url = BlobUrl { data: crate::download::FileData::new(bytes, Some(charge)), content_type, origin: c.origin.clone(), doc: c.doc_id };
             c.blobs.insert(target.clone(), url);
             Ok(vm.str(&target))
         }
@@ -1175,7 +1174,7 @@ fn blob(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             let target = string(vm, arg(args, 1))?;
             let target = target.split('#').next().unwrap_or("").to_string();
             // Only a document with the origin of the document that made the URL reads the bytes.
-            let found = core(vm).and_then(|c| c.blobs.get(&target).filter(|b| b.origin.same(&c.origin)).map(|b| (b.bytes.clone(), b.content_type.clone())));
+            let found = core(vm).and_then(|c| c.blobs.get(&target).filter(|b| b.origin.same(&c.origin)).map(|b| (b.data.bytes().to_vec(), b.content_type.clone())));
             let Some((bytes, content_type)) = found else { return Ok(Value::NULL) };
             let values = vec![vm.str(&content_type), new_buffer(vm, &bytes)?];
             Ok(Value::obj(vm.new_array(values)))

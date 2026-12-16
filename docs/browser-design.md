@@ -2550,8 +2550,16 @@ patterns of the MIME Sniffing standard say. The URL and the `Content-Type` heade
 | GIF | `image.rs` | The first frame only, on the logical screen, with the transparent color and with interlacing. |
 | WebP | `webp.rs` | Lossy, lossless, and the extended format with an alpha plane. An animation shows its first frame on a transparent canvas. |
 
-No published `zune-*` crate decodes AVIF or the ICO format, so the engine does not decode them. An image of
-such a format is an image that failed. An SVG file is an image: the engine draws it (see "SVG" below).
+| ICO, CUR | `ico.rs` | An `img` element shows the largest image of the file; of two images with one size, the one with more bits. |
+
+No published `zune-*` crate decodes AVIF, so the engine does not decode it. An image of such a format is an image that
+failed. An SVG file is an image: the engine draws it (see "SVG" below).
+
+**ICO.** The decoder is code of this repository. An entry is a PNG file, or a BMP image without its file header with 1, 4, 8,
+16, 24, or 32 bits. The mask of the entry gives the transparent pixels, except in an image with 32 bits that has alpha values.
+An entry with another compression does not decode. The decoder reads at most 256 entries, and it tries at most 4: the best one
+first. The size of an image has the limit of `image.rs` before the decoder allocates. The files of `crates/gloria/tests/ico/`
+come from `make.py` of that directory, and the pixels of the test come from Chrome 159 (`crates/gloria/tests/icons.rs`).
 
 **WebP.** No published `zune-*` crate decodes WebP, so the decoder is code of this repository (`webp.rs`,
 `webp/vp8.rs`, `webp/vp8l.rs`, `webp/tables.rs`), as the decoders of GIF, Brotli, and WOFF 2 are.
@@ -4701,7 +4709,15 @@ pub enum PageEvent {
     TitleChanged { title: String },
     LoadFinished { url: String },
     LoadFailed { url: String, error: String },
-    UnsupportedContent { url: String, content_type: String },    // the host can download the URL
+    UnsupportedContent { url: String, content_type: String },    // `Download` follows, if the page permits it
+    Download(Box<Download>),                                     // a file for the host: the name, the type, and the bytes or the request
+    DownloadBlocked { url: String, reason: String },             // the sandbox, or too many files
+    PrintRequested { origin: String },                           // a script called `window.print()`
+    FullscreenRequested { origin: String },                      // the answer is `Page::set_fullscreen`
+    FullscreenEnded,                                             // the page left the full screen
+    PageInfoChanged,                                             // read `page_info` again: the icons, the theme color, the manifest
+    IconLoaded { url: String, ok: bool },                        // the end of `request_icon`
+    FindUpdated(FindResult),                                     // the result of the text search changed (section 12, "The text search")
     OpenUrlRequest { url: String },                              // a scheme that the page does not load, for example `mailto:`
     FrameBlocked { url: String, reason: String },                // a frame did not load a document (section 9, "Frames")
     UnsupportedEncoding { url: String, encoding: String },       // the page read the bytes as windows-1252
@@ -5519,7 +5535,7 @@ More rules:
   document has an opaque origin. Without `allow-scripts` the page runs no script of the document: no `script`
   element, no event handler attribute, and no `javascript:` URL. The page enforces `allow-forms`,
   `allow-modals` (also for the question of `beforeunload`), `allow-popups`, `allow-popups-to-escape-sandbox`,
-  `allow-top-navigation`, and `allow-top-navigation-by-user-activation`. A sandboxed document navigates only its
+  `allow-top-navigation`, `allow-top-navigation-by-user-activation`, and `allow-downloads`. A sandboxed document navigates only its
   own frame, the frames in it, and, with a token, the top frame. The frames in the frame get the same limits.
   `frames::frame_sandbox` is the one function that gives the flags of a new document of a frame: the attribute
   that the element has when the document comes, with the flags of the document around the frame. Each path that
@@ -6727,7 +6743,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   block in normal flow.
 - Canvas, not supported: the list of section 6, "Canvas" (WebGL, for example).
 - Images, not supported: the parts of SVG in the list of section 6, "SVG" (`foreignObject`, for example); animated images (a GIF,
-  an animated PNG, and an animated WebP show one frame); AVIF and the ICO format (no published `zune-*` crate decodes them); JPEG XL and HEIC (browsers do
+  an animated PNG, and an animated WebP show one frame); AVIF (no published `zune-*` crate decodes it); JPEG XL and HEIC (browsers do
   not show them without a setting). An image of a format that is not supported shows as an image that failed, and a
   `source` with such a `type` is skipped.
 - Images, limits: color profiles are not applied. `loading="lazy"` loads at once. The `width` and `height`
@@ -7119,8 +7135,8 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie`, `indexedDB` with the `IDB` interfaces and `DOMStringList` (section 9, "IndexedDB"), `navigator.storage` and `navigator.locks` with `StorageManager`, `LockManager`, and `Lock` (only in a secure context), `navigator.permissions` with `Permissions` and `PermissionStatus` (section 9, "Web Locks, the storage manager, and the permissions") | `caches`, `openDatabase` |
-| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance` and its interface `Performance` (`now`, `mark`, `measure`, `getEntries`, `timing`, `setResourceTimingBufferSize`, `clearResourceTimings`), `PerformanceObserver` (the entry types `mark`, `measure`, `navigation`, and `resource` only), `PerformanceNavigationTiming`, `PerformanceResourceTiming` (section 9, "Resource timing"), `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `screen.orientation`, `navigator.geolocation`, `mediaDevices`, `credentials`, `share` |
-| Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `requestFullscreen` |
+| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `print` ("Printing" below), `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance` and its interface `Performance` (`now`, `mark`, `measure`, `getEntries`, `timing`, `setResourceTimingBufferSize`, `clearResourceTimings`), `PerformanceObserver` (the entry types `mark`, `measure`, `navigation`, and `resource` only), `PerformanceNavigationTiming`, `PerformanceResourceTiming` (section 9, "Resource timing"), `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `screen.orientation`, `navigator.geolocation`, `mediaDevices`, `credentials`, `share` |
+| Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource` |
 | Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix`, `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `OffscreenCanvas` (`getContext`, `convertToBlob`, `transferToImageBitmap`), `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `canvas.transferControlToOffscreen`; in a document and in a worker (section 6, "Canvas") | `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `drawFocusIfNeeded`, the events `contextlost` and `contextrestored` |
 | Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
 
@@ -7151,6 +7167,7 @@ Notes on the table:
   of an `output` element is in the bindings; the reset of a form resets it (`js::internals::queue_form_resets`).
   The tests are `tests/dom_elements.rs`.
 - The popovers, the dialogs, the commands of the buttons, and `CloseWatcher` are in "The top layer" below.
+- `requestFullscreen`, `exitFullscreen`, `fullscreenElement`, and `fullscreenEnabled` are in "The Fullscreen API" below.
 - `crypto` takes its bytes from the `Entropy` interface of the host (docs/embedding.md, section 3.8). The same
   interface gives the seed of `Math.random`, the boundary of a multipart body, the names of `blob:` URLs, the keys
   of `crypto.subtle.generateKey`, and the seed of RSA-OAEP.
@@ -7217,8 +7234,55 @@ without a `type` does nothing, as in Chrome.
 anchor of the popover (section 6, "Anchor positioning").
 
 Not implemented: the property `overlay` (a popover leaves the top layer at once, also with a transition of `display`),
-the attribute `anchor`, the interest invokers (`interestfor`), and `requestFullscreen`. `:fullscreen` and `:autofill`
-parse and match nothing. `:lang()` does not read `<meta http-equiv=content-language>`.
+the attribute `anchor`, and the interest invokers (`interestfor`). `:autofill` parses and matches nothing. `:lang()` does not read `<meta http-equiv=content-language>`.
+
+### The Fullscreen API
+
+Fullscreen API Standard. The state is in Rust (`crates/gloria/src/fullscreen.rs`), and the promises are in `js/popover.js`. The
+tests are `crates/gloria/tests/fullscreen.rs`.
+
+**The host.** Only the host has a screen. `Page::set_fullscreen_supported` is off by default, and `fullscreenEnabled` is
+false then. A request gives `PageEvent::FullscreenRequested` with the origin of the document that asked, and it waits for
+`Page::set_fullscreen`. More requests before the answer give no event. If the page is on the full screen, the next request
+needs no answer.
+
+**A request** needs each of these conditions, or the promise gets a `TypeError` and the element gets `fullscreenerror`:
+
+- The element is an HTML element that is not a `dialog`, or the element `svg` or `math`. It is in the document and is not an
+  open popover. The page examines this again at the answer.
+- The user did something in the document in the last 5 seconds. One action permits one request or one picker (`Core::picker_spent`).
+- Each `iframe` around the document permits it (`fullscreen::enabled`): the feature `fullscreen` of `allow`, or
+  `allowfullscreen`. Without them, only a document of the same origin has the feature. The page reads the attributes at
+  the time of the request.
+- At most 256 calls wait.
+
+**The elements.** The element is in the top layer of its document (`TopKind::Fullscreen`) and matches `:fullscreen`. Each `iframe` around its
+document is on the full screen of its own document too. The root element only matches `:fullscreen`: its box stays the
+box of the document, under the top layer. The popovers that do not contain the element hide.
+`fullscreenElement` of a document or a shadow root gives the element that this tree can see.
+
+**The end.** `exitFullscreen` takes the topmost element away, and the next element shows. If it was the last one, the document
+around the frame leaves too. An element that leaves the document, a document that goes away, the host, and the Escape
+key end it. The script gets no `keydown` for that key, so it cannot stop the user. `PageEvent::FullscreenEnded` tells the host.
+
+**The order.** `Page::fullscreen_steps` runs before the animation frames of a `pump`. The promise settles, and then the
+events `fullscreenchange` come, from the outer document to the inner one.
+
+Not done: the `Permissions-Policy` header, the names with the prefix `webkit`, and `:fullscreen` for the host of a shadow tree
+that has the element.
+
+### Printing
+
+`window.print()` gives `PageEvent::PrintRequested` with the origin of the document (tests: `crates/gloria/tests/print.rs`). The
+host prints, or it ignores the event: then nothing happens, and no script gets an event. `Page::begin_print` and
+`Page::end_print` dispatch `beforeprint` and `afterprint` at the window of each document.
+
+- A call before the `load` event waits for it. More calls in that time are one request.
+- One action of the user permits one request, and a page gets one without an action (`Page::print_spent`). Thus a listener of
+  `afterprint` cannot ask without an end.
+- A sandboxed document needs `allow-modals`.
+
+Not done: `@media print`, `@page`, the break of the layout into pages, and a request to print only the document of a frame.
 
 ### The ARIA properties
 
@@ -7357,6 +7421,107 @@ in each worker, as it did for `digest`: the first use is the login page of a net
 
 The tests are the unit tests of `crypto/*.rs` (the official vectors, with their sources), `tests/subtle.rs`, the
 attack tests of `tests/subtle_security.rs`, and the tests of an independent review (`tests/subtle_review.rs`).
+
+### Downloads
+
+The page writes no file. `PageEvent::Download` gives a file to the host (`crates/gloria/src/download.rs`; tests:
+`crates/gloria/tests/downloads.rs` and the unit tests of the module). Three things make this event:
+
+- **A link with a `download` attribute** (`a`, `area`, and `a` of SVG) with a `data:` URL, with a `blob:` URL of the origin
+  of the document, or with a URL of this origin (`Page::download_link`). The page does not navigate. For another
+  origin the attribute has no effect, and the link navigates, as in Chrome.
+- **A response of a navigation with `Content-Disposition: attachment`**, or with a type that is not known. The parameter
+  `filename*` (RFC 8187) is better than `filename`. A value of `filename` can be UTF-8 bytes or the escapes of a URL.
+- **A response of a navigation that the page cannot show.** `UnsupportedContent` comes first.
+
+Rules:
+
+- The document stays, and the session history does not change. A navigation ends with `NavigationAborted`. The other
+  events of a navigation in a frame stay in the page, but `Download` goes to the host from each frame.
+- A response with a status of 400 or more is not a file. The header has no effect then.
+- **The bytes.** `data` has the bytes for `blob:`, for `data:`, and for the response of a form with POST. A second POST can
+  repeat an action of the server, so the page reads this response, up to 64 MiB. For a GET request the page stops the
+  load at the headers, and `request` has the URL, the cookies, and the headers for the request of the host.
+- **A `blob:` URL** gives its bytes at the time of the click (`Action::SaveBlob`): most pages revoke the URL after
+  `click()`. The host shares the bytes (`FileData`), and they stay in the Blob budget until the host drops them.
+- **The name** is never a path. `clean_name` replaces the characters of a path and the characters that Windows does not
+  permit. It removes each control character and each mark of the direction, so `gpj.exe` cannot look like another type. A name has at
+  most 200 bytes and keeps its extension. A name without an extension gets one for a type of the list in `extension_of`.
+- **The limit.** One action of the user permits 10 files (`Page::set_download_limit`). Without an action in the last 5
+  seconds, the page gives one file. Only an action of the user and `Page::navigate` start the count again, so a page
+  that navigates itself gets no more files.
+- **The sandbox.** A document without `allow-downloads` gets no file, and it cannot use the navigation of another frame
+  for it (`Asker::no_downloads`). `DownloadBlocked` gives the reason.
+
+Not done: the encoded words of RFC 2047 in `filename`, and a document from a `blob:` URL (a link without `download`).
+
+### The icons and the theme color
+
+`Page::page_info` gives a host what the document of the top frame says about its look in the frame of a browser
+(`crates/gloria/src/icons.rs`; tests: `crates/gloria/tests/icons.rs`).
+
+- `Core::collect` reads the `link` and `meta` elements of the document in its walk. The elements of a shadow tree and of a
+  frame do not count. `PageEvent::PageInfoChanged` comes when the result is different, also after a change of the device.
+- **The icons.** `rel` has `icon` (also in `shortcut icon`), `apple-touch-icon`, or `apple-touch-icon-precomposed`. An icon
+  is not in the list if its `media` does not match, or if its `type` is a type that the engine does not decode. A page
+  with the scheme `http:` or `https:` and without `rel=icon` has `/favicon.ico` of its server. The host selects the icon.
+- **The theme color** is the first `<meta name=theme-color>` with a color whose `media` matches.
+- **The manifest** is the URL of the first `<link rel=manifest>`. The page does not read the file.
+- **The load.** The page loads an icon only after `Page::request_icon`. The request is the request of an `img` element: the
+  directive `img-src`, mixed content, the blocked ports, the cookies with their `SameSite` rules, `crossorigin`,
+  `referrerpolicy`, the HTTP cache, and the headers are the same. The load does not hold the `load` event, and it has no
+  entry in the performance timeline, so no script sees it.
+- **The image.** An ICO file gives the smallest image that has the wanted size, or its largest image. An SVG file gives a
+  drawing with the wanted size. `decode_icon` refuses a file above 4 MiB and an image above 1024 pixels for each side.
+- **The limits.** The page reads 64 elements with 1 MiB of text. At most 16 icons load or wait for `take_icon`.
+
+### The text search
+
+`Page::find` is the "find in page" function of a browser (`crates/gloria/src/find.rs`; tests: `crates/gloria/tests/find.rs`
+and the unit tests of the module). The rules of the text are the results of `window.find` of Chrome 159 for the list of
+cases in the first test.
+
+**The text.** The walk follows the flat tree with the styles of the last layout, and it keeps its own stack.
+
+- The text of one inline formatting context is one piece. A block, a float, a box that is out of the flow, an inline block,
+  `br`, a ruby annotation, a kept line break, and an element that is one piece (`img`, `svg`, `canvas`, `iframe`, `select`) end it.
+- White space collapses as in the layout. The soft hyphen and the characters without a width do not count.
+- The search reads the values and the placeholders of the text controls, the labels of the buttons, and the options of a list
+  box. It does not read the value of a password field, the list of a closed `select`, generated content, the text of an SVG
+  drawing, and the content of an `inert` element. Chrome finds the text of an SVG drawing.
+- It reads the content of `hidden=until-found` and of a closed `details` element. It does not read other content without a box.
+
+**The comparison.** The two texts go through one function (`fold`): NFKD, no accents, one case, hiragana for katakana, and
+straight quotation marks. With `match_case` it is NFD with the case and the accents, and `text-transform` applies. A match has
+whole characters of the source. `whole_word` uses letters, digits, and marks. A letter of Chinese or Japanese is a
+word of its own, because there is no dictionary.
+
+**The order.** The matches of a document come first, then the matches of its frames, in the order of the frames. The active
+match is a place in the folded text of one document, not a node. When the page changes, the search reads the changed document
+again: the same part of the same node stays active, or the next match.
+
+**The start.** A new search starts at the active match of the search before, else at the selection, else at the start of
+the page. It does not start at the first match that the viewport shows.
+
+**The limits.** One call has 1 Mi steps: each node, each byte of text, and a part of the length of the text to find for each
+candidate. Then `FindResult::complete` is false, and `pump` continues and asks for its next call. The page keeps at most
+100000 matches and 400000 parts (`FindResult::limited`). The text to find has at most 4096 bytes after the folding. The marks of
+the paint count for the layout limit.
+
+**The paint.** A match has a background and a text color in a clip above the selection and the highlights of scripts. The active
+match is orange, and the others are yellow. A match in an element with the dark color scheme has dark yellow and white text.
+The page paints the matches of a text control with its text (`input::text::paint_marks`).
+
+**The view.** The active match scrolls to the center of each scroll container that does not show it, of the viewport, and of
+the viewports of the frames around it. Before this, `Page::reveal` runs the "ancestor revealing algorithm" of the HTML
+Standard: a trusted `beforematch` event, then the `hidden` attribute goes away, and a closed `details` element gets `open`. The
+navigation to a fragment uses the same function.
+
+**What a script sees.** Scripts see the scroll, `beforematch`, and the changed attributes, as in Chrome. They see no other
+sign: the search changes no selection, no focus, and no style. `Page::end_find(true)` selects the active match,
+as Chrome does when the user closes its find bar. The numbers go only to the host, because they tell about frames of other origins.
+
+`window.find` is not defined: no standard has it.
 
 ### Interaction, forms, and navigation
 
@@ -7518,7 +7683,7 @@ Not implemented:
   pseudo-element (`::file-selector-button:hover`) does not parse, and the button has no transitions and no animations.
 - The grapheme clusters are an approximation: combining marks, variation selectors, zero-width joiners, regional indicator
   pairs, and Hangul are handled; the full table of UAX 29 is not there.
-- `target` and `download`: each link and each form opens in this page. A `javascript:` URL runs its script in the document.
+- `target`: each link and each form opens in this page. A `javascript:` URL runs its script in the document.
 - Reload and history traversal of an entry that came from a POST send a GET. The values of a form are not restored.
 - The public suffix list: a cookie for a public suffix is not rejected.
 - The messages of the validation are English text in the engine. A host can read `PageEvent::ValidationFailed` and show its own.

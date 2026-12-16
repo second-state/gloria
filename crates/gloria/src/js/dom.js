@@ -160,7 +160,7 @@
     'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'gotpointercapture', 'lostpointercapture', 'reset', 'resize', 'scroll', 'scrollend', 'securitypolicyviolation', 'select', 'submit', 'toggle', 'wheel',
     'transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationiteration', 'animationend', 'animationcancel'];
   const windowHandlers = ['load', 'unload', 'beforeunload', 'resize', 'scroll', 'scrollend', 'error', 'focus', 'blur', 'hashchange', 'popstate', 'pageshow',
-    'pagehide', 'message', 'online', 'offline', 'storage'];
+    'pagehide', 'message', 'online', 'offline', 'storage', 'beforeprint', 'afterprint'];
   for (const kind of elementHandlers) {
     handlerAccessor(P('HTMLElement'), kind);
     handlerAccessor(P('Document'), kind);
@@ -692,9 +692,18 @@
   const inputTypes = ['hidden', 'text', 'search', 'tel', 'url', 'email', 'password', 'date', 'month', 'week', 'time', 'datetime-local', 'number',
     'range', 'color', 'checkbox', 'radio', 'file', 'submit', 'image', 'reset', 'button'];
   reflect('Element', { id: 'str', className: ['str', 'class'], slot: 'str' });
-  reflect('HTMLElement', { title: 'str', lang: 'str', dir: 'str', hidden: 'bool', inert: 'bool', autofocus: 'bool', accessKey: 'str', translate: 'str' });
+  reflect('HTMLElement', { title: 'str', lang: 'str', dir: 'str', inert: 'bool', autofocus: 'bool', accessKey: 'str', translate: 'str' });
   // Without the attribute, an image with a source and a link with a URL are draggable.
   mix(P('HTMLElement'), {
+    get hidden() {
+      const v = $.attr(this, 'hidden');
+      return v !== null && (asciiLower(v) === 'until-found' ? 'until-found' : true);
+    },
+    // The type is (boolean or unrestricted double or DOMString).
+    set hidden(v) {
+      if (v !== null && typeof v !== 'boolean' && typeof v !== 'number') v = str(v);
+      $.setAttr(this, 'hidden', !v ? null : typeof v === 'string' && asciiLower(v) === 'until-found' ? 'until-found' : '');
+    },
     get draggable() {
       const v = asciiLower($.attr(this, 'draggable') ?? '');
       if (v === 'true' || v === 'false') return v === 'true';
@@ -704,7 +713,7 @@
   });
   const referrerPolicy = ['enum', 'referrerpolicy', ['no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin', 'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'], ''];
   reflect('HTMLAnchorElement', { referrerPolicy, href: 'url', target: 'str', rel: 'str', download: 'str', hreflang: 'str', type: 'str', name: 'str' });
-  reflect('HTMLAreaElement', { referrerPolicy, href: 'url', target: 'str', rel: 'str', alt: 'str', coords: 'str', shape: 'str' });
+  reflect('HTMLAreaElement', { referrerPolicy, href: 'url', target: 'str', rel: 'str', download: 'str', alt: 'str', coords: 'str', shape: 'str' });
   reflect('HTMLBaseElement', { href: 'url', target: 'str' });
   reflect('HTMLButtonElement', { type: ['enum', 'type', ['submit', 'reset', 'button'], 'submit'], name: 'str', value: 'str', disabled: 'bool', autofocus: 'bool' });
   reflect('HTMLFieldSetElement', { disabled: 'bool', name: 'str' });
@@ -713,7 +722,7 @@
     enctype: ['enum', 'enctype', ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'], 'application/x-www-form-urlencoded'],
     noValidate: 'bool', autocomplete: ['enum', 'autocomplete', ['on', 'off'], 'on'],
   });
-  reflect('HTMLIFrameElement', { referrerPolicy, src: 'url', name: 'str', width: 'str', height: 'str', srcdoc: 'str' });
+  reflect('HTMLIFrameElement', { referrerPolicy, src: 'url', name: 'str', width: 'str', height: 'str', srcdoc: 'str', allow: 'str', allowFullscreen: ['bool', 'allowfullscreen'] });
   mix(P('HTMLIFrameElement'), { get sandbox() { return $.collection(this, 'sandbox'); }, set sandbox(v) { $.setAttr(this, 'sandbox', str(v)); } });
   reflect('HTMLImageElement', { referrerPolicy, name: 'str', src: 'url', alt: 'str', srcset: 'str', sizes: 'str', loading: ['enum', 'loading', ['lazy', 'eager'], 'eager'],
     decoding: ['enum', 'decoding', ['sync', 'async', 'auto'], 'auto'], useMap: 'str', isMap: 'bool', crossOrigin: 'cors', hspace: 'uint', vspace: 'uint',

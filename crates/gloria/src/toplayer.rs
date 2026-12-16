@@ -1,7 +1,7 @@
 //! The top layer of a document (CSS Positioned Layout 4, section 3), and the inert elements (HTML Standard,
 //! section 6.3).
 //!
-//! The elements of the top layer are the modal dialogs and the popovers that show. Their boxes are children of the
+//! The elements of the top layer are the modal dialogs, the popovers that show, and the elements on the full screen. Their boxes are children of the
 //! viewport, and they paint over the boxes of the document in the order in which they came. This module has the
 //! list. The algorithms of popovers and dialogs run events, so they are in the bindings (`js/popover.js`).
 
@@ -17,6 +17,8 @@ pub(crate) enum TopKind {
     Auto,
     Hint,
     Manual,
+    /// An element on the full screen (`crate::fullscreen`). The bindings cannot add this kind.
+    Fullscreen,
 }
 
 impl TopKind {
@@ -30,7 +32,11 @@ impl TopKind {
     }
 
     fn state(self) -> ElementState {
-        if self == TopKind::Modal { ElementState::MODAL } else { ElementState::POPOVER_OPEN }
+        match self {
+            TopKind::Modal => ElementState::MODAL,
+            TopKind::Fullscreen => ElementState::FULLSCREEN_LAYER,
+            _ => ElementState::POPOVER_OPEN,
+        }
     }
 }
 
@@ -42,6 +48,8 @@ struct TopItem {
     attr: Option<TopKind>,
     /// The button that opened the popover. The Tab key goes from it into the popover.
     source: Option<NodeId>,
+    /// A script asked for the full screen for this element, and not only for an element of the frame in it.
+    own: bool,
 }
 
 /// Elements in the order in which they came. A script can put many elements into a list, so each operation for one
@@ -80,7 +88,9 @@ pub(crate) struct TopLayer {
     order: Ordered,
     items: HashMap<NodeId, TopItem>,
     /// The elements of each kind (`TopKind::index`).
-    kinds: [Ordered; 4],
+    kinds: [Ordered; 5],
+    /// The topmost element on the full screen left the document.
+    left: bool,
     /// The connected `dialog` elements with the `open` attribute, in the order in which they opened.
     dialogs: Ordered,
     /// The popovers that show and whose `popover` attribute changed. The bindings hide them before a script
@@ -103,6 +113,23 @@ impl TopLayer {
     /// The elements of one kind, from the lowest one.
     pub(crate) fn of_kind(&self, kind: TopKind) -> Vec<NodeId> {
         self.kinds[kind as usize].iter().collect()
+    }
+
+    /// The topmost element on the full screen.
+    pub(crate) fn fullscreen(&self) -> Option<NodeId> {
+        self.kinds[TopKind::Fullscreen as usize].nodes.last_key_value().map(|(_, n)| *n)
+    }
+
+    pub(crate) fn fullscreen_count(&self) -> usize {
+        self.kinds[TopKind::Fullscreen as usize].nodes.len()
+    }
+
+    pub(crate) fn is_own_fullscreen(&self, n: NodeId) -> bool {
+        self.items.get(&n).is_some_and(|i| i.own)
+    }
+
+    pub(crate) fn take_left(&mut self) -> bool {
+        std::mem::take(&mut self.left)
     }
 
     pub(crate) fn kind(&self, n: NodeId) -> Option<TopKind> {
@@ -168,17 +195,29 @@ pub(crate) fn add(dom: &mut Dom, n: NodeId, kind: TopKind, source: Option<NodeId
     let document = dom.document_of(n);
     let attr = popover_state(dom, n);
     let top = &mut dom.doc_data_mut(document).top;
-    top.items.insert(n, TopItem { kind, attr, source });
+    top.items.insert(n, TopItem { kind, attr, source, own: false });
     top.order.add(n);
     top.kinds[kind as usize].add(n);
     dom.set_state(n, kind.state(), true);
+}
+
+/// Puts an element on the full screen. `own`: a script asked for this element.
+pub(crate) fn add_fullscreen(dom: &mut Dom, n: NodeId, own: bool) {
+    add(dom, n, TopKind::Fullscreen, None);
+    let document = dom.document_of(n);
+    if let Some(i) = dom.doc_data_mut(document).top.items.get_mut(&n) {
+        i.own = own;
+    }
+    if dom.parent(n) == Some(document) {
+        dom.set_state(n, ElementState(ElementState::FULLSCREEN_LAYER.0 ^ ElementState::FULLSCREEN.0), false);
+    }
 }
 
 /// Takes an element out of the top layer of its document.
 pub(crate) fn take_out(dom: &mut Dom, n: NodeId) {
     let document = dom.document_of(n);
     dom.doc_data_mut(document).top.take(n);
-    dom.set_state(n, ElementState::TOP_LAYER, false);
+    dom.set_state(n, ElementState::IN_TOP, false);
 }
 
 /// The work after a node left the tree of `document`: the top layer loses the elements `gone`, which went with the
@@ -186,6 +225,7 @@ pub(crate) fn take_out(dom: &mut Dom, n: NodeId) {
 pub(crate) fn after_remove(dom: &mut Dom, document: NodeId, gone: Vec<NodeId>) {
     for n in gone {
         let top = &mut dom.doc_data_mut(document).top;
+        top.left |= top.fullscreen() == Some(n);
         let mut closed = vec![n];
         if let Some(kind) = top.kind(n).filter(|k| matches!(k, TopKind::Auto | TopKind::Hint)) {
             let list = &top.kinds[kind as usize];
@@ -193,7 +233,7 @@ pub(crate) fn after_remove(dom: &mut Dom, document: NodeId, gone: Vec<NodeId>) {
         }
         for n in closed {
             dom.doc_data_mut(document).top.take(n);
-            dom.set_state(n, ElementState::TOP_LAYER, false);
+            dom.set_state(n, ElementState::IN_TOP, false);
         }
     }
 }

@@ -804,6 +804,9 @@ The code of all functions is the upper limit of the growth of the shared code.
 The next cost of a page is the parse of the full text of the bindings (12 ms for each engine). The next cost of a
 frame is the function objects and their shapes: they belong to one realm.
 
+The bindings of the Fullscreen API came later: 4672 KB and 2252 KB before, 4762 KB and 2297 KB after. The live parts
+grew by 6 KB in the page. The other 84 KB are free slots of the tables of the heap, which grow in steps.
+
 The benchmark programs did not change. Each binary ran each program 9 times with `--runs 1`, the binaries in
 turns. The sum of the medians of the 25 programs was 1937.8 ms before and 1938.6 ms after (+0.0 %). The program
 with the largest increase is `mixed-scheduler` (287.6 ms and 293.1 ms, +1.9 %), and the one with the largest

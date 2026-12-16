@@ -1,5 +1,5 @@
 //! Image decoding: PNG, JPEG, and BMP with the zune crates, the first frame of a GIF with the decoder of this file,
-//! and WebP with the decoder of `crate::webp`.
+//! WebP with the decoder of `crate::webp`, and ICO with the decoder of `crate::ico`.
 //!
 //! The bytes of the image give its format (`sniff`). The URL and the `Content-Type` header do not.
 //! An SVG image is not in this file: `crate::svg` draws it at the size that the page shows.
@@ -20,7 +20,7 @@ pub enum Format {
     Gif,
     Bmp,
     WebP,
-    /// The engine does not decode the ICO format.
+    /// An ICO or a CUR file.
     Ico,
 }
 
@@ -47,7 +47,7 @@ pub fn sniff(data: &[u8]) -> Option<Format> {
 /// True if the engine decodes images of this MIME type. A `source` element with another `type` is skipped.
 pub fn decodes_type(mime: &str) -> bool {
     let essence = crate::ascii::trim_http(mime.split(';').next().unwrap_or("")).to_ascii_lowercase();
-    matches!(essence.as_str(), "image/png" | "image/x-png" | "image/apng" | "image/jpeg" | "image/pjpeg" | "image/gif" | "image/bmp" | "image/x-ms-bmp" | "image/webp" | "image/svg+xml")
+    matches!(essence.as_str(), "image/png" | "image/x-png" | "image/apng" | "image/jpeg" | "image/pjpeg" | "image/gif" | "image/bmp" | "image/x-ms-bmp" | "image/webp" | "image/svg+xml" | "image/x-icon" | "image/vnd.microsoft.icon")
 }
 
 /// Decodes an image to RGBA pixels. Returns `None` for a format that the engine does not decode and for data that
@@ -59,7 +59,7 @@ pub fn decode(data: &[u8]) -> Option<Image> {
         Format::Gif => decode_gif(data),
         Format::Bmp => decode_bmp(data),
         Format::WebP => crate::webp::decode(data),
-        Format::Ico => None,
+        Format::Ico => crate::ico::decode(data, None),
     }
 }
 
@@ -71,7 +71,7 @@ pub(crate) fn pixel_count(width: usize, height: usize) -> Option<usize> {
 
 /// Decodes a PNG image. A palette becomes colors, 16-bit samples become 8-bit samples, and an animated PNG gives
 /// its default image.
-fn decode_png(data: &[u8]) -> Option<Image> {
+pub(crate) fn decode_png(data: &[u8]) -> Option<Image> {
     // `to_rgba` adds the alpha channel. With the option `png_set_add_alpha_channel`, zune-png 0.5.2 gives a wrong
     // last row for a grayscale image with fewer than 8 bits for each pixel.
     let options = DecoderOptions::default().png_set_strip_to_8bit(true);
@@ -508,7 +508,7 @@ mod tests {
         assert!(decodes_type("image/png") && decodes_type("IMAGE/JPEG; q=1") && decodes_type("image/gif") && decodes_type("image/bmp"));
         // An SVG image is not a raster format: `crate::svg` draws it.
         assert!(decodes_type("image/svg+xml") && decodes_type("image/webp"));
-        assert!(!decodes_type("image/avif") && !decodes_type("image/x-icon") && !decodes_type(""));
+        assert!(decodes_type("image/x-icon") && !decodes_type("image/avif") && !decodes_type(""));
     }
 
     #[test]

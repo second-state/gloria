@@ -84,9 +84,15 @@ impl ElementState {
     /// The list of the `select` element shows (`:open`).
     pub const PICKER_OPEN: ElementState = ElementState(1024);
     /// The states of an element in the top layer (`crate::toplayer`).
-    pub const TOP_LAYER: ElementState = ElementState(256 | 512);
+    pub const TOP_LAYER: ElementState = ElementState(256 | 512 | 4096);
+    /// An element on the full screen (`:fullscreen`). The root element is one without a place in the top layer, because
+    /// it is under each other element.
+    pub const FULLSCREEN: ElementState = ElementState(2048);
+    pub const FULLSCREEN_LAYER: ElementState = ElementState(2048 | 4096);
+    /// Each state of an element that `crate::toplayer` has.
+    pub const IN_TOP: ElementState = ElementState(256 | 512 | 2048 | 4096);
     /// The number of the states.
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 13;
     pub fn contains(self, other: ElementState) -> bool {
         self.0 & other.0 == other.0
     }
@@ -556,6 +562,9 @@ pub struct DocumentData {
     changes: Option<Vec<Change>>,
     /// The number of changes of the nodes, the attributes, and the texts that have this document.
     pub(crate) tree_changes: u64,
+    /// The number of changes of the texts that the form controls show, and of the `inert` attributes. The layout does not
+    /// change with them, and a text search must read them again.
+    pub(crate) shown_values: u64,
     /// The `slot` elements whose assigned nodes changed and that did not get their `slotchange` event. They are roots.
     slot_signals: Vec<NodeId>,
     /// The `details` elements whose `open` attribute changed and that did not get their `toggle` event, each with
@@ -1124,6 +1133,7 @@ impl DocumentData {
             form_files: Vec::new(),
             changes: None,
             tree_changes: 0,
+            shown_values: 0,
             slot_signals: Vec::new(),
             details_toggles: Vec::new(),
             adopted: Vec::new(),
@@ -1496,6 +1506,9 @@ fn push_change(vm: &mut Vm, change: Change) {
     if matches!(change, Change::Attr { .. } | Change::Insert { .. } | Change::Remove { .. } | Change::Text(_)) {
         d.tree_changes += 1;
     }
+    if matches!(&change, Change::Value(_)) || matches!(&change, Change::Attr { name, .. } if matches!(&**name, "value" | "placeholder" | "inert")) {
+        d.shown_values += 1;
+    }
     if !d.shown {
         return;
     }
@@ -1545,7 +1558,7 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<
             if &*e.name.local == "dialog" && e.attr("open").is_some() {
                 dialogs.push(x);
             }
-            if !connected && e.state.intersects(ElementState::TOP_LAYER) {
+            if !connected && e.state.intersects(ElementState::IN_TOP) {
                 top.push(x);
             }
         }

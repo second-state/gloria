@@ -384,6 +384,8 @@ pub(crate) enum Pending {
     /// The font file of a face of the document: of an `@font-face` rule, or of a `FontFace` of a script
     /// (`crate::font`).
     Font(crate::font::FaceId),
+    /// An icon of the page that the host asked for (`Page::request_icon`), with the size that it wants.
+    Icon(u32),
 }
 
 /// The files of the modules of all documents of a page. The module loader of the engine and the page share it.
@@ -508,7 +510,7 @@ impl Pending {
         match self {
             Pending::Document => ResourceKind::Document,
             Pending::Sheet { .. } => ResourceKind::StyleSheet,
-            Pending::Image => ResourceKind::Image,
+            Pending::Image | Pending::Icon(_) => ResourceKind::Image,
             Pending::Script(_) | Pending::Module(_) => ResourceKind::Script,
             Pending::Font(_) => ResourceKind::Font,
         }
@@ -604,6 +606,8 @@ pub(crate) struct Timer {
 pub(crate) enum Action {
     /// The activation behavior of an element that got a `click` event that no listener canceled.
     Activate(NodeId),
+    /// The activation behavior of a link with a `download` attribute and a `blob:` URL: the file is here already.
+    SaveBlob(Box<crate::download::BlobFile>),
     /// `showPicker()` of a control. The call used the action of the user.
     ShowPicker(NodeId),
     /// `form.submit()` (`request` is false) and `form.requestSubmit()`.
@@ -625,6 +629,8 @@ pub(crate) enum Action {
     NavigateFrame { frame: u32, url: String, replace: bool },
     /// `window.close()`.
     Close,
+    /// `window.print()`.
+    Print,
     /// `reportValidity()` of a control that is not valid: the page shows the message.
     ReportValidity(NodeId, String),
 }
@@ -652,12 +658,14 @@ pub(crate) struct Sandbox {
     /// `allow-top-navigation`, and `allow-top-navigation-to-custom-protocols`. The document of a frame does not
     /// give a URL of another scheme to the host (`Page::hand_to_host`).
     pub custom_protocols: bool,
+    /// The document asks the host for no download: the attribute has no `allow-downloads`.
+    pub downloads: bool,
 }
 
 impl Sandbox {
     /// The flags with each limit on.
     pub(crate) fn all() -> Sandbox {
-        Sandbox { present: true, origin: true, scripts: true, forms: true, top_navigation: true, top_with_activation: true, modals: true, popups: true, popups_keep: true, custom_protocols: true }
+        Sandbox { present: true, origin: true, scripts: true, forms: true, top_navigation: true, top_with_activation: true, modals: true, popups: true, popups_keep: true, custom_protocols: true, downloads: true }
     }
 
     /// Reads the attribute. No attribute gives the limits of the frame around this frame.
@@ -676,6 +684,7 @@ impl Sandbox {
             popups: inherited.popups || !has("allow-popups"),
             popups_keep: inherited.popups_keep || !has("allow-popups-to-escape-sandbox"),
             custom_protocols: inherited.custom_protocols || !(has("allow-popups") || !top || has("allow-top-navigation-to-custom-protocols")),
+            downloads: inherited.downloads || !has("allow-downloads"),
         }
     }
 }
@@ -758,6 +767,22 @@ pub(crate) struct Asker {
     pub(crate) policy: crate::navigate::ReferrerPolicy,
     /// The Content Security Policies of the document. A document without a response gets a copy of them.
     pub(crate) csp: Rc<crate::csp::Policies>,
+    /// The sandbox of the document forbids a download (`Sandbox::downloads`).
+    pub(crate) no_downloads: bool,
+    /// The user did something in the document in the last time.
+    pub(crate) active: bool,
+}
+
+/// The document that asked for a navigation, for its request and for a download that it becomes.
+#[derive(Clone, Debug)]
+pub(crate) struct Initiator {
+    /// `Asker::url`.
+    pub(crate) url: String,
+    pub(crate) policy: crate::navigate::ReferrerPolicy,
+    /// The document has an opaque origin.
+    pub(crate) opaque: bool,
+    pub(crate) no_downloads: bool,
+    pub(crate) active: bool,
 }
 
 /// What a document without a response (`about:blank`, `about:srcdoc`, a `data:` URL) gets from the document that
@@ -770,6 +795,10 @@ pub(crate) struct Creator {
 }
 
 impl Asker {
+    pub(crate) fn initiator(&self) -> Initiator {
+        Initiator { url: self.url.clone(), policy: self.policy, opaque: matches!(self.origin, DocOrigin::Opaque(_)), no_downloads: self.no_downloads, active: self.active }
+    }
+
     pub(crate) fn creator(&self) -> Creator {
         Creator { origin: self.origin.clone(), origin_url: self.origin_url.clone(), csp: self.csp.clone() }
     }
@@ -858,6 +887,7 @@ frame_core! {
     revalidate: bool = false,
     activated: f64 = f64::NEG_INFINITY,
     clipboard_writes: u32 = 0,
+    print_asked: bool = false,
     constructing: Vec<(NodeId, u64)> = Vec::new(),
     task_number: u64 = 0,
     fallback_base: Option<String> = None,
@@ -955,6 +985,8 @@ frame_core! {
     observing: bool = false,
     fonts: crate::font::FontSet = Default::default(),
     highlights: Option<(crate::highlight::Shown, crate::budget::Charge)> = None,
+    layout_count: u64 = 0,
+    find: Option<Box<crate::find::FrameFind>> = None,
     highlight_edits: u64 = 0,
     hidden_styles: ((u64, u64), HashMap<NodeId, Rc<crate::style::ComputedStyle>>) = Default::default(),
     style_work: u64 = 0,
@@ -1174,6 +1206,8 @@ pub(crate) struct Core {
     pub(crate) messages: Vec<CrossMessage>,
     /// The last action of the user opened a picker already (`crate::input::picker`). All frames share it.
     pub(crate) picker_spent: bool,
+    /// The Fullscreen API (`crate::fullscreen`).
+    pub(crate) fullscreen: crate::fullscreen::Fullscreen,
     /// The workers of the page, as the native functions see them (`crate::worker`).
     pub(crate) workers: crate::worker::Hub,
     /// The open `BroadcastChannel` objects of all global scopes of the page and their messages (`crate::broadcast`).
@@ -1208,6 +1242,8 @@ pub(crate) struct Core {
     pub(crate) activated: f64,
     /// The calls of `navigator.clipboard.write` that wait for the values of their item (`js::editing`).
     pub(crate) clipboard_writes: u32,
+    /// A script called `window.print()`, and the host did not get the request.
+    pub(crate) print_asked: bool,
     /// The forms whose `formdata` event runs now, with the number of the task (`js::net::constructing`).
     pub(crate) constructing: Vec<(NodeId, u64)>,
     /// The number of the tasks of this global scope until now. A task in slices is one task.
@@ -1395,6 +1431,15 @@ pub(crate) struct Core {
     /// The highlighted parts of the text (`crate::highlight`) for the layout and the styles of now. `None`: the next
     /// paint makes them.
     highlights: Option<(crate::highlight::Shown, crate::budget::Charge)>,
+    /// The number of the fragment trees of the document that the page made or freed. A search of the text (`crate::find`)
+    /// reads it to know if its result is old.
+    pub(crate) layout_count: u64,
+    /// The elements of the document of the page with an icon, a theme color, or a manifest, and the number of the walks
+    /// that found them.
+    pub(crate) icon_items: crate::icons::Items,
+    pub(crate) icon_version: u64,
+    /// The text search in this document.
+    pub(crate) find: Option<Box<crate::find::FrameFind>>,
     /// The number of changes of the ranges that the last update saw.
     pub(crate) highlight_edits: u64,
     /// The styles that scripts read of elements without a style slot (`style_of`), for a version of the tree and of the
@@ -1679,7 +1724,7 @@ impl Core {
             Pending::Sheet { depth: 0, .. } => "link",
             Pending::Sheet { .. } | Pending::Font(_) => "css",
             Pending::Image => "img",
-            Pending::Document => "other",
+            Pending::Document | Pending::Icon(_) => "other",
         };
         // A font file and the file of a module have CORS mode without an attribute. `flush_requests` knows if a script
         // is a module.
@@ -1724,7 +1769,7 @@ impl Core {
         use crate::csp::Kind;
         let kind = match load.what {
             Pending::Sheet { .. } => Kind::Style,
-            Pending::Image => Kind::Image,
+            Pending::Image | Pending::Icon(_) => Kind::Image,
             Pending::Font(_) => Kind::Font,
             Pending::Script(_) | Pending::Module(_) => Kind::Script,
             Pending::Document => return Ok(None),
@@ -1733,7 +1778,7 @@ impl Core {
     }
 
     /// True if the document can use a resource with a `data:` URL.
-    fn admit_data(&mut self, kind: crate::csp::Kind, url: &str, options: &LoadOptions) -> bool {
+    pub(crate) fn admit_data(&mut self, kind: crate::csp::Kind, url: &str, options: &LoadOptions) -> bool {
         self.admit(&crate::policy::Ask { nonce: &options.nonce, integrity: &options.integrity, parser_inserted: options.parser_inserted, ..crate::policy::Ask::new(kind, url) }, None).is_ok()
     }
 
@@ -1761,6 +1806,11 @@ impl Core {
             return false;
         }
         true
+    }
+
+    /// True if the document has all its resources. The icons that the host asked for are not resources of the document.
+    pub(crate) fn loads_done(&self) -> bool {
+        self.loads.values().all(|load| matches!(load.what, Pending::Icon(_)))
     }
 
     fn cancel_loads(&mut self) {
@@ -1988,7 +2038,7 @@ impl Core {
                 let ok = ok && !(400..600).contains(&load.status);
                 self.install_font(id, ok.then_some(&load.data[..]), &load.url);
             }
-            Pending::Document | Pending::Script(_) | Pending::Module(_) => {}
+            Pending::Document | Pending::Script(_) | Pending::Module(_) | Pending::Icon(_) => {}
         }
     }
 
@@ -2277,8 +2327,13 @@ impl Core {
         };
         let mut has_title = false;
         self.schemes = schemes_of(dom, &nodes);
+        self.icon_items.clear();
+        self.icon_version += 1;
         for &n in &nodes {
             let scope = if shadow { dom.containing_shadow_root(n) } else { None };
+            if self.frame_id == 0 && scope.is_none() && (dom.is_html(n, "link") || dom.is_html(n, "meta")) {
+                self.icon_items.read(dom, n);
+            }
             if dom.is_html(n, "title") && !has_title && scope.is_none() {
                 has_title = true;
                 self.title = dom.text_content(n).split_ascii_whitespace().collect::<Vec<_>>().join(" ");
@@ -2888,6 +2943,7 @@ impl Core {
         self.derived = Vec::new();
         self.layout_charge = None;
         self.highlights = None;
+        self.layout_count += 1;
         self.boxes.take();
     }
 
@@ -3102,6 +3158,7 @@ impl Core {
             scrollbars,
             selection: &Default::default(),
             highlights: None,
+            finds: None,
         };
         Some(f(root, &input))
     }
@@ -3411,10 +3468,15 @@ pub struct Page {
     /// the URL that gives the origin. The new document gets this origin (`frames::doc_identity`). `None`: the
     /// attributes of the `iframe` element asked, and the document gets the origin of the document around it.
     pub(crate) about_asker: Option<Creator>,
-    /// The URL of the document that asked for the navigation that starts now (`Asker::url`). `None`: the
-    /// current document asked. With the URL: the referrer policy of the request, and true if the document has an
-    /// opaque origin.
-    pub(crate) nav_initiator: Option<(String, crate::navigate::ReferrerPolicy, bool)>,
+    /// The document that asked for the navigation that starts now. `None`: the current document asked.
+    pub(crate) nav_initiator: Option<Initiator>,
+    /// The number of the downloads since the last action of the user, and the limit (`Page::set_download_limit`).
+    pub(crate) downloads: u32,
+    pub(crate) download_limit: u32,
+    /// The host got a request to print since the last action of the user.
+    pub(crate) print_spent: bool,
+    /// The host prints the page (`Page::begin_print`).
+    printing: bool,
     /// The record of the navigation that starts now, if the `src` attribute of a frame started it.
     pub(crate) frame_timing: Option<crate::navigate::FrameTiming>,
     /// The records of such navigations that ended (true: with an error). The documents around the frames get them
@@ -3433,6 +3495,10 @@ pub struct Page {
     pub(crate) file_requests: Vec<crate::input::picker::FileRequest>,
     /// The drag and drop operation that runs now (`crate::input::drag`).
     pub(crate) dnd: Option<crate::input::drag::Operation>,
+    /// The icons of the page (`crate::icons`).
+    pub(crate) icons: crate::icons::Icons,
+    /// The text search of the host (`crate::find`).
+    pub(crate) find: Option<crate::find::Find>,
     /// The frames whose document got its `load` event: their `iframe` elements get a `load` event.
     pub(crate) frame_loaded: Vec<u32>,
     /// The frames that the page must unload because their navigation went to a document that they must not show:
@@ -3497,8 +3563,10 @@ impl Page {
             revalidate: false,
             activated: f64::NEG_INFINITY,
             clipboard_writes: 0,
+            print_asked: false,
             constructing: Vec::new(),
             picker_spent: false,
+            fullscreen: Default::default(),
             task_number: 0,
             fallback_base: None,
             sandbox: Sandbox::default(),
@@ -3601,6 +3669,10 @@ impl Page {
             history_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_HISTORY_BYTES, usize::MAX)),
             layout_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_LAYOUT_BYTES, usize::MAX)),
             highlights: None,
+            layout_count: 0,
+            icon_items: Default::default(),
+            icon_version: 0,
+            find: None,
             highlight_edits: 0,
             hidden_styles: Default::default(),
             style_work: 0,
@@ -3661,6 +3733,10 @@ impl Page {
             later: Vec::new(),
             about_asker: None,
             nav_initiator: None,
+            downloads: 0,
+            download_limit: crate::download::DEFAULT_LIMIT,
+            print_spent: false,
+            printing: false,
             frame_timing: None,
             frame_timings: Vec::new(),
             nav_policy: None,
@@ -3668,6 +3744,8 @@ impl Page {
             frame_stack: Vec::new(),
             file_requests: Vec::new(),
             dnd: None,
+            icons: Default::default(),
+            find: None,
             sides: HashMap::new(),
             frame_loaded: Vec::new(),
             frame_blocked: Vec::new(),
@@ -3798,6 +3876,7 @@ impl Page {
         held.extend(c.svgs.borrow().nodes());
         held.extend(self.input.nodes());
         held.extend(self.nav.target);
+        held.extend(c.fullscreen.nodes());
         held.extend(self.dnd.iter().flat_map(|d| d.nodes()));
         held.extend(self.file_requests.iter().filter(|r| !r.old_heap).map(|r| r.node));
         held.extend(self.c.resource_dispatch.iter().map(|(n, _)| *n));
@@ -4021,9 +4100,11 @@ impl Page {
                 Action::Open(url, name, entry) => self.open_window(url, &name, entry),
                 Action::NavigateFrame { frame, url, replace } => self.navigate_frame(frame, &url, replace),
                 Action::Close => self.events.push(PageEvent::CloseRequest),
+                Action::Print => self.ask_print(),
                 // ==== default action ====
                 // The element got a `click` event that no listener canceled: its activation behavior runs.
                 Action::Activate(n) => self.activate(n),
+                Action::SaveBlob(file) => self.save_blob(*file),
                 Action::ShowPicker(n) => self.show_picker(n),
                 Action::Submit { form, submitter, request: true } => self.submit_form(form, submitter),
                 Action::Submit { form, submitter, request: false } => self.submit_now(form, submitter),
@@ -4068,6 +4149,8 @@ impl Page {
             older = older.saturating_sub(1);
             keep
         });
+        // A document that stays can ask again. Before the `load` event the request waits without an action.
+        self.c.print_asked &= self.c.phase != Phase::Complete || self.c.actions.iter().any(|a| matches!(a, Action::Print));
         canceled
     }
 
@@ -4199,6 +4282,38 @@ impl Page {
         self.dispatch_at(None, event)
     }
 
+    /// A script called `window.print()` (HTML Standard, "printing steps"). Before the `load` event the request waits.
+    /// One action of the user permits one request, so a page cannot open the print window again and again.
+    fn ask_print(&mut self) {
+        if self.c.phase != Phase::Complete || !std::mem::take(&mut self.c.print_asked) || self.nav.unloading || self.c.sandbox.modals || self.print_spent {
+            return;
+        }
+        self.print_spent = true;
+        self.events.push(PageEvent::PrintRequested { origin: self.c.origin_text() });
+    }
+
+    /// The host starts to print the page, because of `PageEvent::PrintRequested` or for its own command. Each
+    /// document gets the event `beforeprint`. Call `pump` before you read the display list: a script can change
+    /// the document for the paper.
+    pub fn begin_print(&mut self) {
+        if !std::mem::replace(&mut self.printing, true) {
+            self.print_event("beforeprint");
+        }
+    }
+
+    /// The print ended, or the user canceled it. Each document gets the event `afterprint`.
+    pub fn end_print(&mut self) {
+        if std::mem::take(&mut self.printing) {
+            self.print_event("afterprint");
+        }
+    }
+
+    fn print_event(&mut self, kind: &'static str) {
+        for id in self.frame_ids() {
+            self.in_frame(id, |page| page.dispatch_window_event(DomEvent::new(kind, false, false)));
+        }
+    }
+
     fn dispatch_at(&mut self, target: Option<NodeId>, event: DomEvent) -> bool {
         // The caller reads the target after the event. A listener can remove the target, and the actions of the listener
         // run before this function returns.
@@ -4233,6 +4348,9 @@ impl Page {
     /// Starts the request for a document. The page changes when the response is complete.
     /// The page keeps its document and its other requests until then.
     pub fn navigate(&mut self, url: &str) {
+        // The user of the host asked.
+        self.downloads = 0;
+        self.print_spent = false;
         self.start_navigation(NavRequest::get(url));
     }
 
@@ -4250,7 +4368,7 @@ impl Page {
         }
         // The document around the frame asked (`Page::load_frame`), or the document of the frame.
         let (asker, own) = match (self.about_asker.clone(), self.nav_initiator.clone()) {
-            (Some(Creator { origin, origin_url, csp }), Some((url, policy, _))) => (Asker { doc: 0, origin, origin_url, url, policy, csp }, false),
+            (Some(Creator { origin, origin_url, csp }), Some(i)) => (Asker { doc: 0, origin, origin_url, url: i.url, policy: i.policy, csp, no_downloads: i.no_downloads, active: i.active }, false),
             _ => (self.asker(), true),
         };
         self.later.push(Later { frame: self.frame, request: request.clone(), kind, asker, own });
@@ -4262,7 +4380,7 @@ impl Page {
         // The base URL of a document is not its identity: a `base` element sets it to each URL.
         let url = if self.c.url.starts_with("about:") { self.c.origin_url().to_string() } else { self.c.url.clone() };
         let policy = self.nav_policy.unwrap_or_else(|| self.c.policy(&self.dom));
-        Asker { doc: self.c.doc_id, origin: self.c.origin.clone(), origin_url: self.c.origin_url().to_string(), url, policy, csp: self.c.csp.clone() }
+        Asker { doc: self.c.doc_id, origin: self.c.origin.clone(), origin_url: self.c.origin_url().to_string(), url, policy, csp: self.c.csp.clone(), no_downloads: self.c.sandbox.downloads, active: self.user_active() }
     }
 
     pub(crate) fn run_later(&mut self) {
@@ -4280,10 +4398,9 @@ impl Page {
                     continue;
                 }
                 // The document of an `about:` URL gets the origin of the document that asked.
-                let opaque = matches!(asker.origin, DocOrigin::Opaque(_));
                 self.about_asker = Some(asker.creator());
                 // The request has the `Referer`, the `Origin`, and the `SameSite` context of the document that asked.
-                self.nav_initiator = Some((asker.url, asker.policy, opaque));
+                self.nav_initiator = Some(asker.initiator());
                 self.in_frame(frame, move |page| page.navigate_with(request, kind));
                 self.about_asker = None;
                 self.nav_initiator = None;
@@ -4328,6 +4445,8 @@ impl Page {
         self.sides.clear();
         self.frame_loaded.clear();
         self.frame_blocked.clear();
+        self.forget_fullscreen();
+        self.printing = false;
         self.repaint.clear();
         self.frame_lists.clear();
         self.later.clear();
@@ -4366,6 +4485,7 @@ impl Page {
         core.violations.clear();
         core.activated = f64::NEG_INFINITY;
         core.clipboard_writes = 0;
+        core.print_asked = false;
         core.realm = 0;
         core.free_images.clear();
         core.cancel_loads();
@@ -4388,6 +4508,9 @@ impl Page {
         core.layout_refused = false;
         core.list_refused = false;
         core.seen_tree = None;
+        core.find = None;
+        self.find = None;
+        self.icons.forget();
         core.control_items.clear();
         core.animator = Default::default();
         core.timers.clear();
@@ -4724,7 +4847,7 @@ impl Page {
                     // The `iframe` elements of the document get their frames: the `load` event waits for them.
                     self.sync_frames();
                     self.resource_events();
-                    if !self.c.loads.is_empty() || self.child_frames_load() {
+                    if !self.c.loads_done() || self.child_frames_load() {
                         return;
                     }
                     self.c.phase = Phase::Complete;
@@ -4735,6 +4858,7 @@ impl Page {
                     self.dispatch_event(document, DomEvent::new("readystatechange", false, false));
                     self.dispatch_window_event(DomEvent::new("load", false, false));
                     self.dispatch_window_event(DomEvent::new("pageshow", false, false));
+                    self.ask_print();
                     if self.frame != 0 && !std::mem::replace(&mut self.c.load_reported, true) {
                         // The `iframe` element of this frame gets its `load` event.
                         self.frame_loaded.push(self.frame);
@@ -4775,6 +4899,10 @@ impl Page {
                 self.task(|vm| vm.continue_module_loads());
                 // The frames have one module map: a module of another frame can wait for the same file.
                 self.modules_came = !self.c.frames.is_empty();
+            }
+            Pending::Icon(size) => {
+                let ok = ok && !(400..600).contains(&load.status);
+                self.icon_done(&load.url, size, ok.then_some(&load.data[..]));
             }
             Pending::Sheet { .. } | Pending::Image | Pending::Font(_) => self.c.finish(load, ok),
         }
@@ -4844,6 +4972,7 @@ impl Page {
                 page.task(|vm| vm.continue_module_loads());
             });
         }
+        self.fullscreen_steps();
         // A child frame comes before its parent: the `load` event of a document waits for its child frames.
         self.each_frame(true, |page| page.stage_before_update());
         // The workers run after the tasks of the documents, and their messages come before the update.
@@ -4883,6 +5012,11 @@ impl Page {
             }
             needs_paint |= self.update();
         }
+        self.update_page_info();
+        if self.find.is_some() {
+            self.pump_find();
+            needs_paint |= self.update();
+        }
         // No display list has the images of the documents that went away.
         let core = &mut *self.c;
         for id in &core.stale_images {
@@ -4904,9 +5038,9 @@ impl Page {
             let actions = (!page.c.actions.is_empty()).then(|| page.c.clock_now());
             [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer, scroll_timer, actions].into_iter().flatten().reduce(f64::min)
         });
-        // A message to a window of another origin or to a `BroadcastChannel`, and the event of a violation of a
-        // policy, wait for the next call.
-        let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && !self.c.locks.has_work() && self.c.violations.is_empty() { next_timer } else { Some(self.c.clock_now()) };
+        // A message to a window of another origin or to a `BroadcastChannel`, the event of a violation of a policy, and
+        // the rest of a text search wait for the next call.
+        let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && !self.c.locks.has_work() && self.c.violations.is_empty() && !self.c.fullscreen.waits() && !self.find_waits() { next_timer } else { Some(self.c.clock_now()) };
         let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer(), self.dnd.as_ref().map(|d| d.next)].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
@@ -4961,7 +5095,7 @@ impl Page {
                         }
                         load.status = status;
                         // The URL after redirects is the base of the resource. Images keep the URL that the page asked for.
-                        if !matches!(load.what, Pending::Image) && !url.is_empty() {
+                        if !matches!(load.what, Pending::Image | Pending::Icon(_)) && !url.is_empty() {
                             load.url = url;
                         }
                         if !(200..300).contains(&status) && status != 0 {
@@ -4979,8 +5113,13 @@ impl Page {
                         if let Some(t) = &mut load.timing {
                             t.data(bytes.len());
                         }
-                        // A font file that is too large stops here: the page does not keep the rest.
-                        if matches!(load.what, Pending::Font(_)) && load.data.len() > crate::font::MAX_FONT_FILE_BYTES {
+                        // A file that is too large stops here: the page does not keep the rest.
+                        if matches!(load.what, Pending::Icon(_)) && load.data.len() > crate::icons::MAX_FILE_BYTES {
+                            self.c.hosts.network.cancel(id);
+                            if let Some(load) = self.c.loads.remove(&id) {
+                                self.finish(load, false);
+                            }
+                        } else if matches!(load.what, Pending::Font(_)) && load.data.len() > crate::font::MAX_FONT_FILE_BYTES {
                             self.c.hosts.network.cancel(id);
                             if let Some(load) = self.c.loads.remove(&id) {
                                 self.c.finish(load, true);
@@ -5345,6 +5484,7 @@ impl Page {
         let mut refused = false;
         let core = &mut *self.c;
         let now = core.script_clock();
+        let find_key = core.find_key(&self.dom);
         core.svgs.get_mut().begin(&self.dom, now, std::mem::take(&mut core.free_images), core.images.len() as u32, core.fonts.loaded(), foreign, self.frame, |id| id == 0 || core.frames.iter().any(|f| f.id == id));
         core.list = match &core.fragment {
             Some(f) => {
@@ -5391,6 +5531,7 @@ impl Page {
                     scrollbars: core.scrollbars,
                     selection: &selection,
                     highlights: core.highlights.as_ref().map(|h| &h.0),
+                    finds: core.find.as_ref().and_then(|f| f.marks(find_key)),
                 };
                 match build_within(f, &input, room) {
                     Some((mut list, bytes)) => {
@@ -5939,6 +6080,9 @@ impl Page {
     /// listener canceled the event. The changes show after the next `pump`.
     pub fn handle_event(&mut self, event: InputEvent) {
         self.run_later();
+        if matches!(&event, InputEvent::KeyDown { key: Key::Escape, .. }) && self.leave_by_key() {
+            return;
+        }
         self.busy += 1;
         // The events of the mouse and of the keys belong to the drag and drop operation while it runs.
         if !self.drag_event(&event) {
@@ -6126,7 +6270,7 @@ pub(crate) fn held_nodes(
                 held.push(*form);
                 held.extend(*submitter);
             }
-            Action::Navigate { .. } | Action::Reload | Action::Traverse(_) | Action::Refresh(_) | Action::PushState { .. } | Action::Open(..) | Action::NavigateFrame { .. } | Action::Close => {}
+            Action::SaveBlob(_) | Action::Navigate { .. } | Action::Reload | Action::Traverse(_) | Action::Refresh(_) | Action::PushState { .. } | Action::Open(..) | Action::NavigateFrame { .. } | Action::Close | Action::Print => {}
         }
     }
     held.extend(dynamic_scripts.iter().copied());

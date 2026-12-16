@@ -36,6 +36,8 @@ fn a_click_on_a_link_navigates_and_reports_the_events() {
             PageEvent::UrlChanged { url: url("/") },
             PageEvent::TitleChanged { title: "Start".to_string() },
             PageEvent::LoadFinished { url: url("/") },
+            // The default icon of the server.
+            PageEvent::PageInfoChanged,
         ]
     );
     h.net.take_requests();
@@ -353,8 +355,11 @@ fn a_response_that_is_not_html_has_a_sensible_result() {
     h.page.navigate(&url("/file.zip"));
     h.settle();
     assert_eq!(h.page.url(), url("/data.json"));
+    let mut events = h.page.take_events();
+    let file = events.remove(2);
+    assert!(matches!(&file, PageEvent::Download(d) if d.file_name == "file.zip"), "{file:?}");
     assert_eq!(
-        h.page.take_events(),
+        events,
         [
             PageEvent::NavigationStarted { url: url("/file.zip") },
             PageEvent::UnsupportedContent { url: url("/file.zip"), content_type: "application/zip".to_string() },

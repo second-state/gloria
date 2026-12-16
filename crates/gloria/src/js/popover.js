@@ -123,7 +123,7 @@
 
   // The kinds of `crate::toplayer::TopKind`. `$.topKind(el)` is 0 for an element that is not in the top layer, and
   // `$.popoverState(el)` is 0 for an element that is not a popover.
-  const MODAL = 1, AUTO = 2, HINT = 3, MANUAL = 4;
+  const MODAL = 1, AUTO = 2, HINT = 3, MANUAL = 4, FULLSCREEN = 5;
   const popovers = new WeakMap();
   const popover = (el) => {
     let s = popovers.get(el);
@@ -131,15 +131,15 @@
     if (s === undefined) popovers.set(el, s = { busy: false, previous: null });
     return s;
   };
-  const showing = (el) => $.topKind(el) > MODAL;
+  const showing = (el) => { const kind = $.topKind(el); return kind > MODAL && kind < FULLSCREEN; };
   const valid = (el, open, throws, owner = ownerOf(el)) => {
     if ($.popoverState(el) === 0) {
       if (throws) fail('NotSupportedError', 'The element is not a popover');
       return false;
     }
     if (showing(el) !== open) return false;
-    if (!connected(el) || ownerOf(el) !== owner || $.topKind(el) === MODAL) {
-      if (throws) fail('InvalidStateError', 'The element is not in a document, or it is a modal dialog');
+    if (!connected(el) || ownerOf(el) !== owner || (!open && $.topKind(el) !== 0)) {
+      if (throws) fail('InvalidStateError', 'The element is not in a document, or it is in the top layer');
       return false;
     }
     return true;
@@ -368,6 +368,8 @@
     // The dialog gets the focus if nothing in it can have the focus.
     else $.focusAny(el);
   };
+  // Hides the popovers that do not contain the element.
+  const hideOthers = (el) => hideUntil(ancestor(el, HINT, null, false) ?? ancestor(el, AUTO, null, false), false, true);
   const openDialog = (el, modal, source) => {
     const s = dialog(el);
     if (isOpen(el)) {
@@ -387,7 +389,7 @@
     if (modal) $.topAdd(el, MODAL);
     watchDialog(el);
     s.previous = $.focused();
-    hideUntil(ancestor(el, HINT, null, false) ?? ancestor(el, AUTO, null, false), false, true);
+    hideOthers(el);
     focusDialog(el);
   };
   function closeDialog(el, value, source) {
@@ -433,6 +435,41 @@
     close(value) { dialog(this); closeDialog(this, value === undefined ? null : str(value), null); },
     requestClose(value) { dialog(this); requestClose(this, value === undefined ? null : str(value), null); },
   });
+
+  // ---- The Fullscreen API ----
+
+  // Rust has the state (`crate::fullscreen`). It calls `fullscreenDone` for each promise.
+  const asks = new Map();
+  const refuse = (reject) => reject(new TypeError('The request for the full screen failed'));
+  const ask = (node) => new Promise((resolve, reject) => {
+    const id = $.fullscreenAsk(node);
+    if (id === 0) refuse(reject);
+    else asks.set(id, [resolve, reject]);
+  });
+  hooks.fullscreenDone = (id, ok) => {
+    const [resolve, reject] = asks.get(id);
+    asks.delete(id);
+    if (ok) resolve();
+    else refuse(reject);
+  };
+  hooks.fullscreenPopovers = hideOthers;
+  mix(P('Element'), {
+    async requestFullscreen(options) {
+      if (!isElement(this)) throw new TypeError('Illegal invocation');
+      enumMember(options, 'navigationUI', ['auto', 'show', 'hide']);
+      return ask(this);
+    },
+  });
+  mix(P('Document'), {
+    get fullscreenEnabled() { return $.fullscreenEnabled(this); },
+    get fullscreen() { return $.fullscreenElement(this) !== null; },
+    async exitFullscreen() {
+      if (!isNode(this) || $.kind(this) !== 9) throw new TypeError('Illegal invocation');
+      return ask(this);
+    },
+  });
+  for (const name of ['Document', 'ShadowRoot']) mix(P(name), { get fullscreenElement() { return $.fullscreenElement(this); } });
+  for (const name of ['Document', 'Element']) for (const kind of ['fullscreenchange', 'fullscreenerror']) handlerAccessor(P(name), kind);
 
   // ---- The light dismiss ----
 

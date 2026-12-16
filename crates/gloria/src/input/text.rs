@@ -593,6 +593,47 @@ pub fn paint(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, out: &
     }
 }
 
+/// Adds the matches of the text search to the items of `paint`: two byte offsets of the value, in order, and the colors of
+/// the background and of the text.
+pub(crate) fn paint_marks(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, marks: &[(usize, usize, (Color, Color))], out: &mut Vec<DisplayItem>) {
+    let top = (layout.line_height - layout.ascent - layout.descent) / 2.0 + layout.ascent;
+    for (i, line) in layout.lines.iter().enumerate() {
+        let y = line.y - p.scroll.y;
+        if y >= p.height || y + layout.line_height <= 0.0 {
+            continue;
+        }
+        let first = marks.partition_point(|m| layout.to_display(m.1) <= line.start);
+        for &(from, to, (background, color)) in &marks[first..] {
+            let (from, to) = (layout.to_display(from), layout.to_display(to));
+            if from >= line.end {
+                break;
+            }
+            for run in &layout.runs[i] {
+                let (a, b) = (from.max(run.start).max(line.start), to.min(run.end).min(line.end));
+                if a >= b {
+                    continue;
+                }
+                let xa = run.place(host, layout.font, layout.size, &layout.display, a);
+                let xb = run.place(host, layout.font, layout.size, &layout.display, b);
+                let (x, width) = (xa.min(xb) - p.scroll.x, (xa - xb).abs());
+                out.push(DisplayItem::Rect { rect: Rect::new(x, y, width, layout.line_height), color: background, radii: Radii::ZERO });
+                out.push(DisplayItem::Text {
+                    origin: Point::new(x, y + top),
+                    text: layout.display[a..b].to_string(),
+                    font: layout.font,
+                    size: layout.size,
+                    color,
+                    letter_spacing: 0.0,
+                    word_spacing: 0.0,
+                    width,
+                    rtl: run.rtl,
+                    flow: Default::default(),
+                });
+            }
+        }
+    }
+}
+
 /// The range of the scroll offset of a text control from the layout of the text that it shows.
 pub(crate) fn control_range(layout: &TextLayout, style: &ComputedStyle, content: &Rect, padding: &crate::geom::Edges) -> ScrollRange {
     let end = if style.direction == Direction::Rtl { padding.left } else { padding.right };

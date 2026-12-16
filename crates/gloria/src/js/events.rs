@@ -1037,8 +1037,11 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
                     // A script that calls `click()` reads the state of the popover after the call.
                     super::toplayer::invoke_button(vm, a, path[0])?;
                     vm.document_data_mut().pinned.push(a);
+                    // A script often revokes a `blob:` URL after `click()`: the page reads the file now.
+                    let file = crate::navigate::link_download(vm, a).map(|(href, name)| (href.to_string(), name.to_string()));
                     if let Some(c) = core(vm) {
-                        c.actions.push_back(crate::page::Action::Activate(a));
+                        let file = file.and_then(|(href, name)| c.blob_file(&href, &name));
+                        c.actions.push_back(file.map_or(crate::page::Action::Activate(a), |f| crate::page::Action::SaveBlob(Box::new(f))));
                     }
                 }
             }

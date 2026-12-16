@@ -57,7 +57,7 @@ const FUNCTIONS: &str = "
     setTimeout clearTimeout setInterval clearInterval requestAnimationFrame cancelAnimationFrame queueMicrotask
     requestIdleCallback cancelIdleCallback
     alert confirm prompt atob btoa structuredClone getComputedStyle matchMedia reportError
-    scrollTo scrollBy scroll open close focus blur stop postMessage
+    scrollTo scrollBy scroll open close print focus blur stop postMessage
     addEventListener removeEventListener dispatchEvent
     CSS.supports CSS.escape crypto.getRandomValues crypto.randomUUID crypto.subtle.digest
     crypto.subtle.encrypt crypto.subtle.decrypt crypto.subtle.sign crypto.subtle.verify crypto.subtle.importKey crypto.subtle.exportKey
@@ -113,6 +113,7 @@ const FUNCTIONS: &str = "
     document.body.addEventListener document.body.compareDocumentPosition document.body.getRootNode
     ShadowRoot HTMLSlotElement document.body.attachShadow document.body.getHTML document.body.setHTMLUnsafe Document.parseHTMLUnsafe
     ShadowRoot.prototype.getHTML ShadowRoot.prototype.elementFromPoint ShadowRoot.prototype.elementsFromPoint HTMLSlotElement.prototype.assign
+    document.body.requestFullscreen document.exitFullscreen
     document.body.showPopover document.body.hidePopover document.body.togglePopover HTMLDialogElement.prototype.showModal HTMLDialogElement.prototype.requestClose
     document.body.classList.add document.body.classList.toggle document.body.style.setProperty document.body.style.getPropertyValue
    
@@ -135,7 +136,7 @@ const VALUES: &str = "
     string:document.referrer string:document.domain string:document.URL string:document.visibilityState string:document.contentType
     string:navigator.userAgent string:navigator.language string:navigator.platform string:navigator.vendor string:navigator.appName
     string:navigator.appVersion string:navigator.product string:location.href string:name string:status string:origin
-    boolean:navigator.onLine boolean:navigator.cookieEnabled boolean:document.hidden boolean:isSecureContext boolean:closed
+    boolean:document.fullscreenEnabled boolean:document.fullscreen boolean:navigator.onLine boolean:navigator.cookieEnabled boolean:document.hidden boolean:isSecureContext boolean:closed
     number:innerWidth number:innerHeight number:outerWidth number:devicePixelRatio number:scrollX number:scrollY number:pageYOffset
     number:screen.width number:screen.height number:screen.availWidth number:screen.colorDepth number:length number:history.length
     number:navigator.maxTouchPoints number:navigator.hardwareConcurrency number:performance.timeOrigin
@@ -146,7 +147,7 @@ const VALUES: &str = "
 /// `ScrollTimeline` and the others here have no partial object in their place.
 const ABSENT: &str = "
     SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocketStream Notification caches
-    document.body.requestFullscreen ScrollTimeline ViewTimeline GroupEffect SequenceEffect
+    ScrollTimeline ViewTimeline GroupEffect SequenceEffect
     location.ancestorOrigins PerformancePaintTiming
     navigator.storage navigator.locks StorageManager LockManager Lock
     navigator.serviceWorker navigator.geolocation navigator.clipboard Clipboard ClipboardItem navigator.mediaDevices navigator.credentials navigator.share
