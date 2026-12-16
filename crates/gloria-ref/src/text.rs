@@ -614,6 +614,15 @@ impl TextHost for CosmicText {
         }
     }
 
+    fn cap_height(&mut self, font: FontId, size: f32) -> f32 {
+        let face = self.selections.get(font.0 as usize).and_then(|s| self.first_face(s)).and_then(|(id, weight)| self.fonts.get_font(id, weight));
+        let height = face.and_then(|face| {
+            let m = face.metrics();
+            m.cap_height.filter(|h| *h > 0.0 && m.units_per_em != 0).map(|h| h * size / f32::from(m.units_per_em))
+        });
+        height.unwrap_or_else(|| self.metrics(font, size).ascent)
+    }
+
     fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32 {
         let key = (font.0, size.to_bits());
         if let Some(width) = self.widths.get(&key).and_then(|texts| texts.get(text)) {

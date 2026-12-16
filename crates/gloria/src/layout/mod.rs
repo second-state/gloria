@@ -19,6 +19,7 @@ mod ruby;
 pub mod sticky;
 pub mod table;
 pub mod tree;
+mod trim;
 
 use crate::geom::{Edges, Point, Rect, Size as GSize};
 use crate::host::{FontId, FontMetrics, TextHost};
@@ -29,6 +30,7 @@ use std::collections::HashMap;
 use crate::writing::Mode;
 use std::rc::Rc;
 use tree::{BoxKind, Control, Fieldset, LayoutBox, Replaced};
+use trim::Trim;
 
 /// The containing block: the width, and the height if it is definite.
 #[derive(Clone, Copy, Debug)]
@@ -174,6 +176,9 @@ pub struct LayoutCx<'a> {
     /// What each subgrid gets from the grid of its parent (`grid::SubInfo`), with a number that is not zero.
     /// The number is a part of the key of `layout_box`: a subgrid with other tracks has another layout.
     subgrids: HashMap<*const LayoutBox, (u32, grid::SubInfo)>,
+    /// The first or the last child in normal flow of a block container in work that has `text-box-trim`: the trim of the
+    /// container at the start and at the end goes to its lines (`trim`).
+    trim: Option<(*const LayoutBox, Trim)>,
     subgrid_count: u32,
     pub abs: Vec<AbsPending<'a>>,
     /// More than zero while a layout only measures: then boxes out of flow are not recorded.
@@ -231,6 +236,7 @@ pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn
         top_margins: Default::default(),
         boxes: HashMap::new(),
         subgrids: HashMap::new(),
+        trim: None,
         subgrid_count: 0,
         abs: Vec::new(),
         measuring: 0,
@@ -1130,7 +1136,10 @@ impl<'a> LayoutCx<'a> {
             cb.height.map(f32::to_bits),
             height.key(),
             (self.measuring > 0) as u8 + (self.sizing > 0) as u8,
-            if b.kind == BoxKind::Grid { self.subgrids.get(&(b as *const LayoutBox)).map_or(0, |e| e.0) } else { 0 },
+            match b.kind {
+                BoxKind::Grid => self.subgrids.get(&(b as *const LayoutBox)).map_or(0, |e| e.0),
+                _ => self.trim_of(b).bits(),
+            },
         );
         let mark = self.abs.len();
         let seen = match self.boxes.get(&key) {

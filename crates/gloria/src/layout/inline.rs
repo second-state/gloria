@@ -900,6 +900,9 @@ pub fn layout_inline<'a>(
     let style = &b.style;
     let mut strut = cx.metrics(on_line.unwrap_or(style));
     let mut strut_lh = cx.line_height(on_line.unwrap_or(style));
+    let trim = cx.trim_of(b);
+    // The place of the baseline of the last line, and its bottom.
+    let mut last_line: Option<(f32, f32, f32)> = None;
     let measuring = !width.is_finite() || cx.is_sizing();
     // The layout finds the min-content width: only `overflow-wrap: anywhere` breaks a word there.
     let min_content = cx.is_sizing() && width.is_finite();
@@ -1194,8 +1197,21 @@ pub fn layout_inline<'a>(
                 flow.first_baseline = Some(y + line.baseline);
             }
             flow.last_baseline = Some(y + line.baseline);
-            y += line.fragment.rect.height;
+            let height = line.fragment.rect.height;
             flow.fragments.push(line.fragment);
+            if trim.any() {
+                let (over, under) = cx.text_edges(on_line.unwrap_or(style));
+                if trim.start && first_line {
+                    // The line, its floats, and its positioned boxes move up. The floats keep their place for the lines.
+                    let up = over - line.baseline;
+                    flow.fragments.iter_mut().for_each(|f| f.rect.y += up);
+                    cx.shift_abs(abs_mark, 0.0, up);
+                    y += up;
+                    (flow.first_baseline, flow.last_baseline) = (Some(y + line.baseline), Some(y + line.baseline));
+                }
+                last_line = Some((y + line.baseline, y + height, under));
+            }
+            y += height;
             first_line = false;
             if on_line.take().is_some() && i < units.len() {
                 // The other lines have the usual styles: the rest of the content gets new units.
@@ -1221,6 +1237,10 @@ pub fn layout_inline<'a>(
     if !contained.is_empty() && !super::meter::over() {
         place_contained(cx, &mut flow, abs_mark, &boxes, contained, cb, style.direction == Direction::Rtl);
     }
+    if let Some((baseline, bottom, under)) = last_line.filter(|_| trim.end) {
+        y += baseline + under - bottom;
+    }
+    flow.trims_end = trim.end;
     flow.height = y;
     // The units go away with this function.
     super::meter::sub(unit_bytes);
@@ -2035,8 +2055,16 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         if frame.right_edge {
             *x += d.padding.right + d.border.right;
         }
-        let top = baseline - frame.shift - ib.metrics.ascent - d.padding.top - d.border.top;
-        let height = ib.metrics.ascent + ib.metrics.descent + d.bp_v();
+        // `text-box-trim` of an inline box changes its content area, not the line.
+        let (mut above, mut below) = (ib.metrics.ascent, ib.metrics.descent);
+        let trim = ib.style.text_box_trim;
+        if trim != TextBoxTrim::None {
+            let (over, under) = cx.text_edges(ib.style);
+            above = if trim.start() { over } else { above };
+            below = if trim.end() { under } else { below };
+        }
+        let top = baseline - frame.shift - above - d.padding.top - d.border.top;
+        let height = above + below + d.bp_v();
         let rect = Rect::new(frame.x, top, *x - frame.x, height);
         let mut border = d.border;
         let mut padding = d.padding;

@@ -3,6 +3,7 @@
 use super::float::FloatCtx;
 use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag};
 use super::tree::{BoxKind, Control, Fieldset, LayoutBox, Marker};
+use super::trim::Trim;
 use super::{inline, BoxHeight, Cb, Dims, LayoutCx};
 use crate::geom::{Edges, Point, Rect, Size as GSize};
 use crate::style::*;
@@ -49,6 +50,8 @@ pub struct Flow {
     pub cleared: bool,
     /// `line-clamp` gave the height (`super::clamp`): the floats do not make the box higher.
     pub clamped: bool,
+    /// The last line has the trim of `text-box-trim`.
+    pub trims_end: bool,
 }
 
 /// A block-level box after layout, at its position in the content box of its container.
@@ -239,13 +242,19 @@ impl<'a> LayoutCx<'a> {
             return inline::layout_inline(self, b, content_w, cb_height, floats, origin);
         }
         let cb = Cb { width: content_w, height: cb_height };
-        let mut flow = Flow::default();
+        let trim = self.trim_of(b);
+        let outer_trim = self.trim;
+        // The first and the last child in normal flow.
+        let in_flow = |c: &LayoutBox| !matches!(c.kind, BoxKind::Marker(_)) && !c.is_out_of_flow() && !c.is_floating();
+        let mut first = trim.start;
+        let last = if trim.end { b.children.iter().rposition(in_flow) } else { None };
+        let mut flow = Flow { trims_end: trim.end, ..Flow::default() };
         let mut y = 0.0f32;
         let mut pending = Margin::default();
         let mut at_top = collapse_top;
         // The floats of this box before the child.
         let mut own_floats = 0;
-        for c in &b.children {
+        for (i, c) in b.children.iter().enumerate() {
             if matches!(c.kind, BoxKind::Marker(_)) {
                 continue;
             }
@@ -294,7 +303,11 @@ impl<'a> LayoutCx<'a> {
                 }
                 at_top = false;
             }
+            if trim.any() {
+                self.trim_child(c, Trim { start: std::mem::take(&mut first), end: last == Some(i) }, content_w);
+            }
             let placed = self.layout_block_level(c, cb, floats, origin, cy, Some(&b.style));
+            self.trim = outer_trim;
             let frag = placed.fragment;
             if placed.through {
                 pending = total;

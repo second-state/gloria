@@ -1,0 +1,133 @@
+true 
+none auto = [0:0+60] 0:10 0:40 [0:60+30] 0:70
+none text = [0:0+60] 0:10 0:40 [0:60+30] 0:70
+none cap alphabetic = [0:0+60] 0:10 0:40 [0:60+30] 0:70
+none ex alphabetic = [0:0+60] 0:10 0:40 [0:60+30] 0:70
+none text alphabetic = [0:0+60] 0:10 0:40 [0:60+30] 0:70
+none cap text = [0:0+60] 0:10 0:40 [0:60+30] 0:70
+none ex text = [0:0+60] 0:10 0:40 [0:60+30] 0:70
+trim-start auto = [0:0+50] 0:0 0:30 [0:50+30] 0:60
+trim-start text = [0:0+50] 0:0 0:30 [0:50+30] 0:60
+trim-start cap alphabetic = [0:0+50] 0:0 0:30 [0:50+30] 0:60
+trim-start ex alphabetic = [0:0+46] 0:-4 0:26 [0:46+30] 0:56
+trim-start text alphabetic = [0:0+50] 0:0 0:30 [0:50+30] 0:60
+trim-start cap text = [0:0+50] 0:0 0:30 [0:50+30] 0:60
+trim-start ex text = [0:0+46] 0:-4 0:26 [0:46+30] 0:56
+trim-end auto = [0:0+50] 0:10 0:40 [0:50+30] 0:60
+trim-end text = [0:0+50] 0:10 0:40 [0:50+30] 0:60
+trim-end cap alphabetic = [0:0+48] 0:10 0:40 [0:48+30] 0:58
+trim-end ex alphabetic = [0:0+48] 0:10 0:40 [0:48+30] 0:58
+trim-end text alphabetic = [0:0+48] 0:10 0:40 [0:48+30] 0:58
+trim-end cap text = [0:0+50] 0:10 0:40 [0:50+30] 0:60
+trim-end ex text = [0:0+50] 0:10 0:40 [0:50+30] 0:60
+trim-both auto = [0:0+40] 0:0 0:30 [0:40+30] 0:50
+trim-both text = [0:0+40] 0:0 0:30 [0:40+30] 0:50
+trim-both cap alphabetic = [0:0+38] 0:0 0:30 [0:38+30] 0:48
+trim-both ex alphabetic = [0:0+34] 0:-4 0:26 [0:34+30] 0:44
+trim-both text alphabetic = [0:0+38] 0:0 0:30 [0:38+30] 0:48
+trim-both cap text = [0:0+40] 0:0 0:30 [0:40+30] 0:50
+trim-both ex text = [0:0+36] 0:-4 0:26 [0:36+30] 0:46
+small = [0:0+8] 0:0 [0:8+30] 0:18
+one = [0:0+8] 0:0 [0:8+30] 0:18
+size = [0:0+16] 0:0 [0:16+30] 0:26
+leading = [0:0+18] 0:0 0:10 [0:18+30] 0:28
+bigger = [0:0+8] 0:0 10:-8 [0:8+30] 0:18
+biggerLine = [0:0+8] 0:0 10:0 [0:8+30] 0:18
+smaller = [0:0+8] 0:4 [0:8+30] 0:18
+image = [0:0+8] 0:0 [10:-32+40] [0:8+30] 0:18
+imageTop = [0:0+8] 0:0 [10:-10+40] [0:8+30] 0:18
+imageOnly = [0:0+8] [0:-32+40] [0:8+30] 0:18
+padding = [0:0+16] 0:5 [0:16+30] 0:26
+height = [0:0+40] 0:0 [0:40+30] 0:50
+minHeight = [0:0+40] 0:0 [0:40+30] 0:50
+empty = [0:0+0] [0:0+30] 0:10
+nested = [0:0+98] [0:0+50] [0:0+50] 0:0 0:30 [0:50+48] 0:60 0:90 [0:98+30] 0:108
+nestedMargin = [0:5+43] [0:5+20] 0:5 [0:30+18] 0:40 [0:53+30] 0:63
+nestedFont = [0:0+48] [0:0+30] 0:0 [0:30+18] 0:40 [0:48+30] 0:58
+nestedEdge = [0:0+38] [0:0+20] 0:0 [0:20+18] 0:30 [0:38+30] 0:48
+nestedPadding = [0:0+38] [0:0+38] 0:14 [0:38+30] 0:48
+nestedEmpty = [0:0+30] [0:0+0] [0:0+30] 0:10 [0:30+0] [0:30+30] 0:40
+nestedHeight = [0:0+50] [0:0+50] 0:0 [0:50+30] 0:60
+nestedReplaced = [0:0+28] [0:0+10] [0:10+18] 0:20 [0:28+30] 0:38
+nestedTwice = [0:0+26] [0:0+8] 0:0 [0:8+18] 0:18 [0:26+30] 0:36
+nestedFlowRoot = [0:0+8] [0:0+8] 0:0 [0:8+30] 0:18
+nestedFlex = [0:0+30] [0:0+30] 0:10 [0:30+30] 0:40
+nestedFloat = [0:0+8] [0:0+30] 0:10 [0:0+8] 10:0 [0:8+30] 10:18
+nestedBlock = [0:0+68] 0:0 [0:20+30] 0:30 0:60 [0:68+30] 0:78
+anonymous = [0:0+38] [0:0+20] 0:0 0:30 [0:38+30] 0:48
+flowRoot = [0:0+8] 0:0 [0:8+30] 0:18
+inlineBlock = 0:10 [10:10+8] 10:10 [0:30+30] 0:40
+flexItem = [0:0+8] [0:0+8] 0:0 [0:8+30] 0:18
+flex = [0:0+30] 0:10 [0:30+30] 0:40
+grid = [0:0+30] 0:10 [0:30+30] 0:40
+cell = [0:0+8] [0:0+8] 0:0 [0:8+30] 0:18
+item = [0:0+8] 0:0 [0:8+30] 0:18
+absolute = [0:0+8] 0:0 [0:0+30] 0:10
+float = [0:0+8] 0:0 [0:0+30] 10:10
+floatInside = [0:0+8] [0:-10+10] 8:0 [0:8+30] 8:18
+innerEdge = [0:0+10] [0:0+10] 0:0 [0:10+30] 0:20
+innerEdge2 = [0:0+4] [0:0+4] 0:-4 [0:4+30] 0:14
+innerTrim = [0:0+4] [0:0+4] 0:-4 [0:4+30] 0:14
+innerTrim2 = [0:0+10] [0:0+10] 0:0 [0:10+30] 0:20
+paddingTop = [0:0+22] [0:0+22] 0:14 [0:22+30] 0:32
+paddingBottom = [0:0+24] [0:0+24] 0:0 [0:24+30] 0:34
+borderTop = [0:0+19] [0:0+19] 0:11 [0:19+30] 0:29
+innerMin = [0:0+50] [0:0+50] 0:0 [0:50+30] 0:60
+innerMax = [0:0+8] [0:0+8] 0:0 [0:8+30] 0:18
+overflow = [0:0+8] [0:0+8] 0:0 [0:8+30] 0:18
+list = [0:10+38] [40:10+20] 40:10 [40:30+18] 40:40 [0:58+30] 0:68
+table = [0:0+30] [0:0+30] [0:0+30] 0:10 [0:30+30] 0:40
+fieldset = [0:0+30] 0:10 [0:30+30] 0:40
+button = [0:10+8] 0:10 [0:30+30] 0:40
+buttonHeight = [0:0+50] 0:21 [0:50+30] 0:60
+contents = [0:0+8] [0:0+8] 0:0 [0:8+30] 0:18
+break = [0:0+8] 0:0 [0:8+30] 0:18
+breaks = [0:0+68] 0:30 [0:68+30] 0:78
+pre = [0:0+8] 0:0 10:0 [0:8+30] 0:18
+absFirst = [0:0+8] [0:0+30] 0:10 [0:0+8] 0:0 [0:8+30] 0:18 [0:8+30] 0:18
+absInline = [0:0+8] [0:-10+30] 0:0 0:0 [10:0+30] 10:10 [0:8+30] 0:18
+absLine = [0:0+28] 0:0 [10:-5+20] 10:0 0:20 [10:15+20] 10:20 [0:28+30] 0:38
+inlineNested = 0:13 [10:13+8] 10:13 [20:5+20] 20:5 [0:33+30] 0:43
+inlineInherit = [0:10+10] 0:10 [10:14+6] 10:10 [20:10+8] 20:10 [0:30+30] 0:40
+inlineLine = [0:0+60] [0:25+8] 0:25 [0:60+30] 0:70
+inlineWrap = [0:0+68] [0:0+8|0:30+8|0:60+8] 0:0 0:30 0:60 [0:68+30] 0:78
+bottomOnly = [0:0+18] [0:0+18] 0:10 [0:23+30] 0:33
+negative = [0:-5+8] [0:-5+8] 0:-5 [0:-2+30] 0:8
+clear = [0:0+10] [0:10+8] 0:10 [0:18+30] 0:28
+clearInside = [0:0+18] [0:0+10] [0:10+8] 0:10 [0:18+30] 0:28
+floatTall = [0:0+68] [0:-10+35] 8:0 8:30 0:60 [0:68+30] 0:78
+floatRoot = [0:0+35] [0:-10+35] 8:0 [0:35+30] 0:45
+inColumns = [0:0+60] [0:0+60|105:0+48] 0:0 0:30 105:10 105:40 [0:60+30] 0:70
+inline = 0:10 [10:10+8] 10:10 [0:30+30] 0:40
+inlineText = 0:10 [10:10+10] 10:10 [0:30+30] 0:40
+inlinePadding = 0:10 [10:7+14] 13:10 [0:30+30] 0:40
+firstLine = [0:0+43] 0:0 0:35 [0:43+30] 0:53
+vertical = [0:0+30] 28:0 -2:0 [0:30+30] 0:40
+baseline = [0:0+30] [0:13+8] 0:13 [10:0+30] 10:5 [0:30+30] 0:40
+percent = [0:0+8] 0:0 [10:15+5] 10:25 [0:8+30] 0:18
+mixed = [0:0+49] 0:0 30:8 0:41 [0:49+30] 0:59
+trim-both cap alphabetic | cap alphabetic | trim-both | cap alphabetic | cap alphabetic | trim-both | cap alphabetic
+auto | trim-both | trim-both | auto | trim-both | trim-both | auto
+none | normal | none | auto | normal | none | auto
+none auto | normal | none | auto | normal | none | auto
+none cap |  |  |  | normal | none | auto
+trim-both auto | trim-both | trim-both | auto | trim-both | trim-both | auto
+normal | normal | none | auto | normal | none | auto
+trim-start text | trim-start text | trim-start | text | trim-start text | trim-start | text
+cap alphabetic trim-end | trim-end cap alphabetic | trim-end | cap alphabetic | trim-end cap alphabetic | trim-end | cap alphabetic
+text | text | trim-both | text | text | trim-both | text
+trim-both | trim-both | trim-both | auto | trim-both | trim-both | auto
+trim-both cap |  |  |  | normal | none | auto
+none text alphabetic | none text alphabetic | none | text alphabetic | none text alphabetic | none | text alphabetic
+auto true
+text true
+cap false
+ex false
+alphabetic false
+text text true
+text alphabetic true
+cap alphabetic true
+ex text true
+alphabetic cap false
+ideographic false
+none ex text

@@ -27,6 +27,7 @@ pub struct TextStyle {
     /// `orphans` and `widows`: the smallest number of lines of a block before a break and after it.
     pub orphans: Lines,
     pub widows: Lines,
+    pub box_edge: TextBoxEdge,
 }
 
 impl TextStyle {
@@ -44,6 +45,7 @@ impl TextStyle {
             scrollbar_color: ScrollbarColor(None),
             orphans: Lines(2),
             widows: Lines(2),
+            box_edge: TextBoxEdge::Auto,
         }
     }
 
@@ -74,6 +76,23 @@ keywords!(TextJustify { Auto = "auto", None = "none", InterWord = "inter-word", 
 keywords!(SkipInk { Auto = "auto", None = "none", All = "all" });
 keywords!(DecorStyle { Solid = "solid", Double = "double", Dotted = "dotted", Dashed = "dashed", Wavy = "wavy" });
 keywords!(BoxOrient { Horizontal = "horizontal" | "inline-axis", Vertical = "vertical" | "block-axis" });
+
+// `text-box-trim` and `text-box-edge` (CSS Inline 3, section 5). The second word of an edge is the one at the end.
+keywords!(TextBoxTrim { None = "none", TrimStart = "trim-start", TrimEnd = "trim-end", TrimBoth = "trim-both" });
+keywords!(TextBoxEdge {
+    Auto = "auto", Text = "text", TextAlphabetic = "text alphabetic", Cap = "cap text", CapAlphabetic = "cap alphabetic",
+    Ex = "ex text", ExAlphabetic = "ex alphabetic",
+});
+
+impl TextBoxTrim {
+    pub fn start(self) -> bool {
+        matches!(self, TextBoxTrim::TrimStart | TextBoxTrim::TrimBoth)
+    }
+
+    pub fn end(self) -> bool {
+        matches!(self, TextBoxTrim::TrimEnd | TextBoxTrim::TrimBoth)
+    }
+}
 
 /// A number of lines that is 1 or more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -369,7 +369,8 @@ impl Strip {
         if k == b.count {
             return (Appeal::Perfect, p);
         }
-        let start = lines.partition_point(|l| *l < t);
+        // No break is before the first column: a line that starts above it is in it.
+        let start = if t > 0.0 { lines.partition_point(|l| *l < t) } else { 0 };
         // A part after a break has the lines before this break that the break before it needs after itself.
         let least = if start == 0 { b.orphans } else { b.orphans.max(b.widows) };
         if k - start < least {

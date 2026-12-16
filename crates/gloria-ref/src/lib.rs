@@ -89,6 +89,9 @@ impl TextHost for SharedText {
     fn add_font(&mut self, face: &gloria::host::WebFontFace, bytes: &[u8]) -> Result<gloria::host::WebFontId, gloria::host::FontError> {
         self.0.borrow_mut().add_font(face, bytes)
     }
+    fn cap_height(&mut self, font: FontId, size: f32) -> f32 {
+        self.0.borrow_mut().cap_height(font, size)
+    }
     fn remove_font(&mut self, font: gloria::host::WebFontId) {
         self.0.borrow_mut().remove_font(font)
     }    fn outline(&mut self, font: FontId, size: f32, text: &str, letter_spacing: f32, word_spacing: f32) -> Option<Vec<gloria::host::OutlineCommand>> {

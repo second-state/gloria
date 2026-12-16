@@ -318,6 +318,11 @@ const CASES: &[(&str, &str)] = &[
          <script>document.querySelector('section').scrollTop = 15</script>",
     ),
     (
+        "text boxes",
+        "<style>.a { text-box: trim-both cap alphabetic } .b { text-box-edge: ex text } .on { text-box-trim: trim-start } .hl { padding: 2px 0 } div:hover { text-box: trim-end } span.on { border: 1px solid }</style>
+         <div class=a><p>one<br>two</p><div><p class=b>three</p></div></div><div class='b on'>four <span class=on>five</span><br>six</div><section class=a><p class=hl>seven</p><p>eight <span class=a>nine</span></p></section>",
+    ),
+    (
         "columns",
         "<style>section { columns: 3; column-gap: 4px; width: 300px } .a { break-inside: avoid } .b { break-after: avoid; orphans: 3 } .on { widows: 4; break-before: avoid-column } .hl { break-before: column }
          div:hover { orphans: 1; widows: 1 } .on > p { break-inside: avoid-column; margin-bottom: 7px }</style>

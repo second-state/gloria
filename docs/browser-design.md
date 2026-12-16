@@ -869,7 +869,7 @@ Round 1 (this round):
 `list-style-image`, `flex-direction`,
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
 `row-gap`, `column-gap`, `column-count`, `column-width`, `column-fill`, `column-span`, `column-rule-width`,
-`column-rule-style`, `column-rule-color`, `break-before`, `break-after`, `break-inside`, `orphans`, `widows`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
+`column-rule-style`, `column-rule-color`, `break-before`, `break-after`, `break-inside`, `orphans`, `widows`, `text-box-trim`, `text-box-edge`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
 `outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path`, `shape-outside`, `shape-margin`, the `mask` properties, `image-orientation` (section 6, "Masks and shapes"), `clip`, `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `perspective`, `perspective-origin`, `transform-style`, `backface-visibility` (section 7, "3D transforms"),
@@ -921,7 +921,7 @@ pseudo-element only on an element that can use it, and only if a selector of an 
 
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
 `border-style`, `border-color`, `border-radius`, `border-image`, `background`, `font`, `font-variant`, `font-synthesis`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
-`outline`, `text-decoration`, `text-emphasis`, `inset`, `transition`, `animation`, `columns`, `column-rule`.
+`outline`, `text-decoration`, `text-emphasis`, `text-box`, `inset`, `transition`, `animation`, `columns`, `column-rule`.
 `page-break-inside` and `-webkit-column-break-inside` are names of `break-inside`, and `-webkit-column-break-before`
 and `-webkit-column-break-after` are names of `break-before` and `break-after`. `page-break-before` and
 `page-break-after` are old shorthands of them, with `always` as the name of `page`.
@@ -1701,7 +1701,24 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 - `text-indent` has `hanging` (the indent is on all other lines) and `each-line` (also after a forced line break).
 - `text-transform` has `full-width` and `full-size-kana` (`layout/kana.rs`).
 - Not done: the tab stops of a text control (a tab has the width that the font gives it), `hanging-punctuation`,
-  `text-box-trim`, and `text-align: justify-all`. They do not parse.
+  and `text-align: justify-all`. The last two do not parse.
+
+**`text-box-trim`** (`layout/trim.rs`; CSS Inline 3, section 5). The first line of a block container with
+`text-box-trim: trim-start` has no space above its text, and the last line with `trim-end` has no space below it.
+`trim-both` is both. `text-box-edge` (inherited) says where the text starts and ends: the ascent and the descent of the
+font (`auto` and `text`), the height of the capital letters (`cap`, `TextHost::cap_height`), the x-height (`ex`), or
+the baseline (`alphabetic`). The shorthand is `text-box`.
+
+- `layout_inline` moves the first line up with its floats and its positioned boxes, and it makes the content shorter
+  after the last line. The distance is from the baseline of the line to the edge in the style of the block container, so a
+  high image or a large `line-height` on the line can overflow the box.
+- The trim of a container goes to its first and to its last child in normal flow, if that child is a block container
+  without a border and a padding at that edge (`LayoutCx::trim`). The edge is the one of the block with the line. A child
+  without lines ends the search. The trim of a container is in the key of `layout_box`.
+- The trim of an inline box changes the height of its content area (its background and its border), not the line.
+- It has no effect on a flex container, a grid, a table, and a `fieldset`.
+- The results are the results of Chrome (`crates/gloria-ref/tests/chrome/text-box.html`). Not done: a multi-column
+  container trims only its first and its last column, and the balanced height has the space below the last line.
 
 **`line-clamp`** (`layout/clamp.rs`; CSS Overflow 4, section 5). `display: -webkit-box` with
 `-webkit-box-orient: vertical` and a `-webkit-line-clamp` is a block container that makes a formatting context (the
@@ -4146,6 +4163,7 @@ pub trait TextHost {
     fn font(&mut self, query: &FontQuery) -> FontId;
     /// The metrics of the first font of the selection at this size, in CSS pixels.
     fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics;
+    fn cap_height(&mut self, font: FontId, size: f32) -> f32 { self.metrics(font, size).ascent }
     /// The advance width of the text on one line, in CSS pixels. The text has no line breaks.
     fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32;
     /// The positions of the glyphs. The default returns an empty list: then the host shapes the string again at paint time.

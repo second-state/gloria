@@ -289,6 +289,8 @@ pub enum Syn {
     Emphasis,
     /// `text-emphasis-position`: `[over | under] && [right | left]?`.
     EmphasisPosition,
+    /// `text-box-edge`: `auto | text | [text | cap | ex] [text | alphabetic]`.
+    BoxEdge,
     /// `text-underline-position`: `auto | [under || [left | right]]`.
     UnderlinePosition,
     Gap,
@@ -607,6 +609,8 @@ properties! {
     TextEmphasisStyle, "text-emphasis-style", inherited.text.emphasis_style, true, Syn::Emphasis;
     TextFillColor, "-webkit-text-fill-color", inherited.text_fill_color, true, Syn::Color;
     TextEmphasisColor, "text-emphasis-color", inherited.text.emphasis_color, true, Syn::Color;
+    TextBoxTrim, "text-box-trim", text_box_trim, false, kw!(TextBoxTrim);
+    TextBoxEdge, "text-box-edge", inherited.text.box_edge, true, Syn::BoxEdge;
     TextEmphasisPosition, "text-emphasis-position", text_emphasis_position, true, Syn::EmphasisPosition;
     TextUnderlinePosition, "text-underline-position", text_underline_position, true, Syn::UnderlinePosition;
     TextTransform, "text-transform", text_transform, true, Syn::Words(&["none"], &[&["capitalize", "uppercase", "lowercase"], &["full-width"], &["full-size-kana"]]);
@@ -840,6 +844,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "page-break-after" => vec![P::BreakAfter],
         "column-rule" => vec![P::ColumnRuleWidth, P::ColumnRuleStyle, P::ColumnRuleColor],
         "text-decoration" => vec![P::TextDecorationLine, P::TextDecorationThickness, P::TextDecorationStyle, P::TextDecorationColor],
+        "text-box" => vec![P::TextBoxTrim, P::TextBoxEdge],
         "text-emphasis" => vec![P::TextEmphasisStyle, P::TextEmphasisColor],
         "transition" => TRANSITION.to_vec(),
         "animation" => ANIMATION.to_vec(),
@@ -862,7 +867,7 @@ const NUMERIC: &[&[&str]] =
     &[&["lining-nums", "oldstyle-nums"], &["proportional-nums", "tabular-nums"], &["diagonal-fractions", "stacked-fractions"], &["ordinal"], &["slashed-zero"]];
 const EAST_ASIAN: &[&[&str]] = &[&["jis78", "jis83", "jis90", "jis04", "simplified", "traditional"], &["full-width", "proportional-width"], &["ruby"]];
 
-pub const SHORTHANDS: [&str; 68] = [
+pub const SHORTHANDS: [&str; 69] = [
     "animation", "background", "border", "border-block", "border-block-color", "border-block-end", "border-block-start",
     "border-block-style", "border-block-width", "border-bottom", "border-color", "border-image", "border-inline",
     "border-inline-color", "border-inline-end", "border-inline-start", "border-inline-style", "border-inline-width", "border-left", "border-radius",
@@ -870,7 +875,7 @@ pub const SHORTHANDS: [&str; 68] = [
     "grid", "grid-area", "grid-column", "grid-row", "grid-template", "inset", "inset-block", "inset-inline", "list-style",
     "margin", "margin-block", "margin-inline", "mask", "outline", "overflow", "overscroll-behavior", "padding",
     "padding-block", "padding-inline", "place-content", "place-items", "place-self", "position-try", "scroll-margin", "scroll-margin-block",
-    "scroll-margin-inline", "scroll-padding", "scroll-padding-block", "scroll-padding-inline", "text-decoration", "text-emphasis", "text-wrap", "transition", "white-space",
+    "scroll-margin-inline", "scroll-padding", "scroll-padding-block", "scroll-padding-inline", "text-box", "text-decoration", "text-emphasis", "text-wrap", "transition", "white-space",
 ];
 
 /// The flow-relative longhands. `canonical_name` gives the longhand of each for `horizontal-tb` and `ltr`.
@@ -1703,6 +1708,20 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             }
             let side = side.ok_or(())?;
             Ok(Sv::Kw(if vertical.as_deref() == Some("left") { format!("{side} left") } else { side }))
+        }
+        Syn::BoxEdge => {
+            let over = ident_in(input, |s| matches!(s, "auto" | "text" | "cap" | "ex"))?;
+            if over == "auto" {
+                return Ok(Sv::Kw(over));
+            }
+            let under = ident_in(input, |s| matches!(s, "text" | "alphabetic"));
+            match under {
+                // One word is the value of the two edges, and only `text` is a value of both.
+                Err(()) if over != "text" => Err(()),
+                Err(()) => Ok(Sv::Kw(over)),
+                Ok(under) if over == under => Ok(Sv::Kw(over)),
+                Ok(under) => Ok(Sv::Kw(format!("{over} {under}"))),
+            }
         }
         Syn::UnderlinePosition => {
             if ident_in(input, |s| s == "auto").is_ok() {
@@ -2926,6 +2945,33 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             let ty = if input.try_parse(|i| i.expect_delim('/')).is_ok() { parse_longhand(kw!(ContainerType), input, quirk)? } else { Sv::Kw("normal".to_string()) };
             out.push((P::ContainerName, names));
             out.push((P::ContainerType, ty));
+            Ok(())
+        }
+        "text-box" => {
+            if input.try_parse(|i| i.expect_ident_matching("normal")).is_ok() {
+                out.extend([(P::TextBoxTrim, kwv("none")), (P::TextBoxEdge, kwv("auto"))]);
+                return Ok(());
+            }
+            let (mut trim, mut edge) = (None, None);
+            loop {
+                if trim.is_none() {
+                    trim = input.try_parse(|i| parse_longhand(P::TextBoxTrim.syntax(), i, false)).ok();
+                    if trim.is_some() {
+                        continue;
+                    }
+                }
+                if edge.is_none() {
+                    edge = input.try_parse(|i| parse_longhand(Syn::BoxEdge, i, false)).ok();
+                    if edge.is_some() {
+                        continue;
+                    }
+                }
+                break;
+            }
+            if trim.is_none() && edge.is_none() {
+                return Err(());
+            }
+            out.extend([(P::TextBoxTrim, trim.unwrap_or(kwv("trim-both"))), (P::TextBoxEdge, edge.unwrap_or(kwv("auto")))]);
             Ok(())
         }
         "page-break-before" | "page-break-after" => {

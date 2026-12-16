@@ -185,6 +185,10 @@ pub trait TextHost {
     }
     /// The metrics of the first font of the selection at this size.
     fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics;
+    /// The height of the capital letters of that font (`text-box-edge: cap`). The default is the ascent.
+    fn cap_height(&mut self, font: FontId, size: f32) -> f32 {
+        self.metrics(font, size).ascent
+    }
     /// The advance width of the text on one line. The text has no line breaks.
     fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32;
     /// The positions of the glyphs. The default returns an empty list: then the host shapes the string again at paint time.

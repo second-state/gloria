@@ -172,6 +172,7 @@ pub trait TextHost {
     fn font_with(&mut self, query: &FontQuery, _settings: &FontSettings) -> FontId { self.font(query) }
     fn font_abilities(&self) -> FontAbilities { FontAbilities::NONE }
     fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics;
+    fn cap_height(&mut self, font: FontId, size: f32) -> f32 { self.metrics(font, size).ascent }
     fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32;
     fn shape(&mut self, _font: FontId, _size: f32, _text: &str) -> Vec<Glyph> { Vec::new() }
     // Web fonts. The defaults are for a host that does not add fonts.
@@ -201,6 +202,7 @@ The contract:
   The host always returns a font: if it has none of the families, it returns its default font.
 - The host does the fallback for the characters that the selected font does not have (Chinese text in a Latin font).
 - `metrics` gives the metrics of the first font of the selection at a size. All numbers are positive CSS pixels.
+  `cap_height` gives the height of the capital letters of that font. The page needs it for `text-box-edge: cap` only.
 - `measure` gives the advance width of a text on one line. The text has no line breaks. The page adds
   `letter-spacing` and `word-spacing` itself.
 - All sizes are CSS pixels. The device pixel ratio is not in them.

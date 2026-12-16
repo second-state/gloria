@@ -83,6 +83,9 @@ pub fn apply(cx: &mut LayoutCx, b: &LayoutBox, flow: &mut Flow, lines: usize, hi
     let line = &mut list[last];
     let baseline = put_ellipsis(cx, &style, line);
     let mut bottom = line.rect.bottom();
+    if flow.trims_end && boxes.iter().all(|b| b.1 == 0.0) {
+        bottom = line.rect.y + baseline + cx.text_edges(&style).1;
+    }
     let mut heights = Vec::new();
     for (y, below, keeps) in boxes.iter().rev() {
         let height = keeps.unwrap_or(bottom + below);

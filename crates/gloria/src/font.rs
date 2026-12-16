@@ -671,6 +671,10 @@ impl TextHost for PageText {
         let (font, size) = self.real(font, size);
         self.host.metrics(font, size)
     }
+    fn cap_height(&mut self, font: FontId, size: f32) -> f32 {
+        let (font, size) = self.real(font, size);
+        self.host.cap_height(font, size)
+    }
     fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32 {
         let (font, size) = self.real(font, size);
         self.host.measure(font, size, text)

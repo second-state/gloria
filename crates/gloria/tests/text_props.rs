@@ -304,3 +304,53 @@ fn css_supports_knows_the_properties() {
         assert!(!ok(s), "{s}");
     }
 }
+
+/// The other cases are in `crates/gloria-ref/tests/chrome/text-box.html`. The baseline of a line is 22.2 pixels below
+/// its top here, and the ascent is 19.2 pixels.
+#[test]
+fn text_box_trim_ends_at_the_text() {
+    let height = |style: &str, html: &str| {
+        let out = js(&mut load(&format!("<div id=e style='{style}'>{html}</div>")), "String(e.getBoundingClientRect().height)");
+        (out.parse::<f32>().unwrap() * 10.0).round() / 10.0
+    };
+    assert_eq!(height("text-box:trim-both cap alphabetic", "a<br>b"), 49.2);
+    assert_eq!(height("text-box:trim-start", "a<br>b"), 57.0);
+    // The x-height of `FixedText` is one half of the font size.
+    assert_eq!(height("text-box:ex text", "a"), 16.8);
+    // The trim goes through blocks, but not through a padding or a flex container.
+    assert_eq!(height("text-box:cap alphabetic", "<div><p>a</p></div><p>b</p>"), 49.2);
+    assert_eq!(height("text-box:cap alphabetic", "<p style='padding:1px 0'>a</p>"), 32.0);
+    assert_eq!(height("text-box:cap alphabetic", "<p style='display:flex'>a</p>"), 30.0);
+    // The line that `line-clamp` shows as the last one has the trim.
+    assert_eq!(height("text-box:cap alphabetic;line-clamp:2;width:40px", "aaa aaa aaa"), 49.2);
+    assert_eq!(height("text-box:cap alphabetic;line-clamp:2;width:40px", "<p>aaa aaa aaa</p>"), 49.2);
+}
+
+/// A host with another height of the capital letters.
+struct Capitals(gloria::host::FixedText);
+
+impl gloria::host::TextHost for Capitals {
+    fn font(&mut self, query: &gloria::host::FontQuery) -> gloria::host::FontId {
+        self.0.font(query)
+    }
+    fn metrics(&mut self, font: gloria::host::FontId, size: f32) -> gloria::host::FontMetrics {
+        self.0.metrics(font, size)
+    }
+    fn cap_height(&mut self, _font: gloria::host::FontId, size: f32) -> f32 {
+        size * 0.6
+    }
+    fn measure(&mut self, font: gloria::host::FontId, size: f32, text: &str) -> f32 {
+        self.0.measure(font, size, text)
+    }
+}
+
+#[test]
+fn the_host_gives_the_height_of_the_capital_letters() {
+    use gloria::host::{FixedText, ManualClock, ScriptedNetwork, TestEntropy};
+    use gloria::page::Hosts;
+    let hosts = Hosts { text: Box::new(Capitals(FixedText::new())), network: Box::new(ScriptedNetwork::new()), clock: Box::new(ManualClock::new()), entropy: Box::new(TestEntropy::new()) };
+    let mut page = gloria::page::Page::new(hosts, gloria::page::Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
+    page.load_html("<!doctype html><p id=e style='font:20px/40px a;text-box:trim-both cap alphabetic'>a</p>", "http://portal.test/");
+    page.pump();
+    assert_eq!(page.eval("String(e.getBoundingClientRect().height)").unwrap(), "12");
+}
