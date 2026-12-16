@@ -1,7 +1,7 @@
 //! Computed style: the values of all properties of one box after the cascade.
 
 pub use crate::css::grid::{Breadth, GridAreas, GridAutoFlow, GridLine, TrackEntry, TrackList, TrackSize};
-use crate::css::properties::Sv;
+use crate::css::properties::{Prop, Sv};
 use crate::css::values::{CalcBasis, CssColor, Ctx, Len, LP};
 use crate::css::vars::CustomMap;
 use crate::geom::{Color, Edges};
@@ -1832,6 +1832,9 @@ pub struct ComputedStyle {
     /// True if `display` was inline-level before the box became a block (CSS 2.2 section 9.7).
     /// The static position of such a box is in the line.
     pub was_inline: bool,
+    /// True if a declaration with `inherit` gave a property that is not inherited the value of the parent: the style can
+    /// change with each property of the parent (`RuleSet::restyle`).
+    pub reads_parent: bool,
     pub position: Position,
     pub float: Float,
     pub clear: Clear,
@@ -2020,6 +2023,10 @@ pub struct InheritedStyle {
     /// Not a property: the product of the `zoom` of the element and of the elements around it. The lengths of the
     /// style have this factor (`crate::zoom`).
     pub used_zoom: f32,
+    /// Not a property: the inherited properties of a drawing (`Prop::drawing_bit`) that the SVG element declares with the value
+    /// that its parent has. The copy of the element in a `use` element does not inherit them. An SVG element sets this
+    /// field; an element of HTML does not read it.
+    pub declared: u32,
     /// Not a property: the elements with `anchor-scope`.
     pub anchor_scopes: Option<Rc<ScopeLink>>,
 }
@@ -2570,6 +2577,7 @@ impl ComputedStyle {
         let inherited = InheritedStyle {
             color_wide: None,
             used_zoom: 1.0,
+            declared: 0,
             anchor_scopes: None,
             text_fill_color: CssColor::Current,
             accent_color: None,
@@ -2595,6 +2603,7 @@ impl ComputedStyle {
         ComputedStyle {
             display: Display::Inline,
             was_inline: false,
+            reads_parent: false,
             position: Position::Static,
             float: Float::None,
             clear: Clear::None,
@@ -2747,6 +2756,40 @@ impl ComputedStyle {
         }
     }
 
+    /// True if this style and the style `new` give the same styles to children that do not read a property with `inherit`
+    /// (`reads_parent`): the inherited properties, and the properties of the parent that `note_parent` and the change of
+    /// `display` of a child read, are the same.
+    pub(crate) fn same_for_children(&self, new: &ComputedStyle) -> bool {
+        let same = self.display == new.display && self.in_space == new.in_space && self.makes_space() == new.makes_space() && self.inherited == new.inherited;
+        same && ComputedStyle::inherit(self) == ComputedStyle::inherit(new)
+    }
+
+    /// The properties of the mask `declared` (`Prop::drawing_bit`) that have the same value in the two styles.
+    pub(crate) fn same_drawing(&self, other: &ComputedStyle, declared: u32) -> u32 {
+        let mut same = 0;
+        macro_rules! same {
+            ($($prop:ident $($field:ident).+,)*) => {
+                $(if declared & Prop::$prop.drawing_bit() != 0 && self.$($field).+ == other.$($field).+ {
+                    same |= Prop::$prop.drawing_bit();
+                })*
+            };
+        }
+        same!(
+            Fill inherited.fill, Stroke inherited.stroke, FillOpacity inherited.fill_opacity, StrokeOpacity inherited.stroke_opacity,
+            StrokeWidth inherited.stroke_width, StrokeLinecap inherited.stroke_linecap, StrokeLinejoin inherited.stroke_linejoin,
+            StrokeMiterlimit inherited.stroke_miterlimit, StrokeDasharray inherited.stroke_dasharray,
+            StrokeDashoffset inherited.stroke_dashoffset, FillRule inherited.fill_rule, ClipRule inherited.clip_rule,
+            TextAnchor inherited.svg.text_anchor, DominantBaseline inherited.svg.dominant_baseline,
+            MarkerStart inherited.svg.marker_start, MarkerMid inherited.svg.marker_mid, MarkerEnd inherited.svg.marker_end,
+            PaintOrder inherited.svg.paint_order, ShapeRendering inherited.svg.shape_rendering,
+            ColorInterpolationFilters inherited.svg.color_interpolation_filters, Color color, Visibility visibility,
+            PointerEvents pointer_events, FontSize font_size, FontFamily font_family, FontWeight font_weight, FontStyle font_style,
+            LetterSpacing letter_spacing, WordSpacing word_spacing, Direction direction, WhiteSpaceCollapse white_space_collapse,
+            FontStretch inherited.font,
+        );
+        same
+    }
+
     /// True if a box with the style `new` has the same layout as a box with this style: the two styles are equal,
     /// or they are different only in properties that paint reads and layout does not read. A property that is not
     /// in the list of this function counts as a property that layout reads.
@@ -2768,7 +2811,7 @@ impl ComputedStyle {
             color visibility cursor pointer_events user_select touch_action opacity z_index
             border_top_color border_right_color border_bottom_color border_left_color background_color
             text_decoration_line text_decoration_color decorations text_underline_position
-            appearance text_shadow interpolate_size image_rendering
+            appearance text_shadow interpolate_size image_rendering reads_parent
         );
         // The layout reads the groups `font` and `text`. The other properties of this group are properties of paint.
         // The zoom is in the lengths, and it gives the natural size of an image too.
@@ -3136,6 +3179,14 @@ mod size_tests {
         assert!(size_of::<ComputedStyle>() <= 864, "{}", size_of::<ComputedStyle>());
         assert!(size_of::<InheritedStyle>() <= 320, "{}", size_of::<InheritedStyle>());
         assert!(size_of::<RareStyle>() <= 576, "{}", size_of::<RareStyle>());
+    }
+
+    /// Each property with a bit is in the list of `same_drawing`.
+    #[test]
+    fn each_property_of_a_drawing_has_a_comparison() {
+        let s = ComputedStyle::initial();
+        let bits = Prop::ALL.iter().fold(0, |bits, p| bits | p.drawing_bit());
+        assert_eq!((bits, s.same_drawing(&s, bits)), (u32::MAX, u32::MAX));
     }
 
     #[test]

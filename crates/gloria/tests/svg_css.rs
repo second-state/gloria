@@ -181,7 +181,7 @@ fn an_animation_that_ends_lets_the_page_sleep() {
     let css = "@keyframes k { to { fill: lime } } rect { fill: red; animation: k 1s steps(2) 500ms forwards }";
     let mut h = load("<img src='/a.svg' alt=''>", &[("/a.svg", file(css, "R"))]);
     assert_eq!((centers(&h), wait(&mut h, 100.0)), (vec![RED], Some(400.0)));
-    assert_eq!((wait(&mut h, 1000.0), centers(&h)), (Some(16.0), vec![[128, 128, 0]]));
+    assert_eq!((wait(&mut h, 1000.0), centers(&h)), (Some(400.0), vec![[128, 128, 0]]));
     assert_eq!((wait(&mut h, 500.0), centers(&h)), (None, vec![LIME]));
     assert!(!h.page.pump().needs_paint);
 }

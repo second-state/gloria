@@ -27,6 +27,7 @@ use crate::css::sheet::Keyframes;
 use crate::css::values::{CssColor, Ctx, LP};
 use crate::dom::{Dom, DomTree, NodeId, Pseudo};
 use crate::geom::Color;
+use crate::layout::meter;
 use crate::layout::tree::Patch;
 use crate::matrix::{Matrix4, Quaternion};
 use crate::page::{Core, DomEvent, EventField, Page};
@@ -1321,6 +1322,59 @@ pub(crate) struct Effect {
     _charge: Option<Charge>,
 }
 
+/// The part of the interval from `lo` to `hi` around `p` in which a timing function with steps has one value. `None`:
+/// the function has no steps.
+fn step_around(easing: &Easing, [lo, hi]: [f64; 2], p: f64) -> Option<[f64; 2]> {
+    let Easing::Steps(count, _) = easing else { return None };
+    let (n, size) = (*count as f64, hi - lo);
+    let k = if size > 0.0 { ((p - lo) / size * n).floor().clamp(0.0, n - 1.0) } else { 0.0 };
+    Some([lo + size * k / n, lo + size * (k + 1.0) / n])
+}
+
+impl Effect {
+    /// The part of the iteration around the progress `p` (before the timing function of the effect) in which the effect
+    /// has one value: a step of `steps()`, or the full iteration for an effect without properties. `None`: the values move.
+    fn still(&self, p: f64) -> Option<[f64; 2]> {
+        let empty = self.props.is_empty() && self.customs.is_empty() && !matches!(self.body, Body::Transition);
+        if empty {
+            return Some([0.0, 1.0]);
+        }
+        if self.timing.easing != Easing::Linear {
+            return step_around(&self.timing.easing, [0.0, 1.0], p);
+        }
+        let steps = |e: &Easing| matches!(e, Easing::Steps(..));
+        let mut easings = self.frames.iter().map(|f| &f.easing).chain(self.custom_frames.iter().map(|f| &f.easing)).flatten();
+        if matches!(self.body, Body::Transition) || !(steps(&self.default_easing) || easings.any(steps)) {
+            return None;
+        }
+        // The segments between two keyframes of a property, as `apply_frames` and `apply_custom` find them.
+        let mut range = [0.0, 1.0];
+        let mut cut = |own: &mut dyn Iterator<Item = (f64, &Option<Easing>)>| {
+            let mut segment = (0.0, &None, 1.0);
+            for (offset, easing) in own {
+                if offset > p {
+                    segment.2 = offset;
+                    break;
+                }
+                // At the end, the last segment counts.
+                if offset < 1.0 {
+                    (segment.0, segment.1) = (offset, easing);
+                }
+            }
+            let part = step_around(segment.1.as_ref().unwrap_or(&self.default_easing), [segment.0, segment.2], p)?;
+            range = [f64::max(range[0], part[0]), f64::min(range[1], part[1])];
+            Some(())
+        };
+        for prop in &self.props {
+            cut(&mut self.frames.iter().filter(|f| f.props.contains(prop)).map(|f| (f.offset, &f.easing)))?;
+        }
+        for name in &self.customs {
+            cut(&mut self.custom_frames.iter().filter(|f| f.values.iter().any(|(n, _)| n == name)).map(|f| (f.offset, &f.easing)))?;
+        }
+        Some(range)
+    }
+}
+
 /// What a script gives for the effect of an animation.
 pub(crate) struct EffectInit {
     pub target: Option<NodeId>,
@@ -1471,7 +1525,8 @@ impl Anim {
     }
 
     /// The time of the document at which the animation needs the next `tick`, or `None` if time does not change it.
-    fn wake(&self, t: f64) -> Option<f64> {
+    /// `events` is true if a change of the iteration is an event for a listener.
+    fn wake(&self, t: f64, events: bool) -> Option<f64> {
         let tl = self.tl(t)?;
         if self.play.pending != Pending::None {
             return Some(t);
@@ -1481,10 +1536,19 @@ impl Anim {
         }
         let Some(e) = &self.effect else { return Some(t) };
         let local = self.play.current(Some(tl))?;
-        if e.timing.phase(Some(local), self.play.rate) == Phase::Active {
-            return Some(t + FRAME_MS);
-        }
+        let now = e.timing.compute(Some(local), self.play.rate);
         let active_end = e.timing.delay + e.timing.active_duration();
+        if now.phase == Phase::Active {
+            // `steps()` needs no frame between two steps.
+            let Some([lo, hi]) = e.still(now.directed) else { return Some(t + FRAME_MS) };
+            let forward = self.play.rate > 0.0;
+            let end = if forward { active_end - local } else { local - e.timing.delay };
+            let full = !events && [lo, hi] == [0.0, 1.0] && (e.props.is_empty() && e.customs.is_empty());
+            let part = if now.reversed == forward { now.directed - lo } else { hi - now.directed };
+            let left = if full { end } else { (part * e.timing.duration()).min(end) };
+            // A little more time: a rounded time must not be before the step.
+            return Some(t + (left / self.play.rate.abs() + 0.002).max(FRAME_MS)).filter(|at| at.is_finite());
+        }
         [e.timing.delay, active_end, e.timing.end_time(), 0.0]
             .into_iter()
             .map(|at| (at - local) / self.play.rate)
@@ -1930,7 +1994,7 @@ impl Animator {
         }
         let before = self.elements.get(&node).map(|el| el.base.clone()).or_else(|| slot.filter(|s| s.display != Display::None).cloned());
         if before.is_some() {
-            crate::layout::meter::add(crate::layout::meter::STYLE);
+            meter::add(meter::STYLE);
         }
         self.update.before.insert(node, before);
     }
@@ -2187,17 +2251,22 @@ impl Animator {
 
     /// Makes the values of the keyframes of an effect for its target.
     fn compile(&mut self, id: AnimId, base: &ComputedStyle, parent: &ComputedStyle, source: &dyn KeyframeSource) {
+        // The keyframes of an SVG file are in the limit for its styles.
+        let file = self.budget.is_none();
         let Some(a) = self.anims.get_mut(&id) else { return };
         let Some(e) = &mut a.effect else { return };
         e.frames.clear();
         e.props.clear();
         let add = |offset: f64, easing: Option<Easing>, composite: Option<Composite>, decls: &[Declaration], frames: &mut Vec<Frame>, all: &mut Vec<Prop>| {
             // An SVG file has a limit for this work: an animation without keyframes has no effect.
-            if !crate::css::select::use_steps(STEPS_PER_KEYFRAME + 64 * decls.len() as u64) {
+            if !crate::css::select::use_steps(STEPS_PER_KEYFRAME + 64 * decls.len() as u64) || (file && meter::over()) {
                 return;
             }
             let (style, props) = source.keyframe_style(decls, base, parent);
             crate::css::select::use_steps(2 * style.list_bytes() as u64);
+            if file {
+                meter::add(meter::STYLE + style.list_bytes());
+            }
             let props: Vec<Prop> = props.into_iter().filter(|p| animated(*p)).collect();
             for p in &props {
                 if !all.contains(p) {
@@ -2819,11 +2888,31 @@ impl Animator {
 
     /// The time at which the page must call `pump` again for the effects, or `None` if no effect needs it.
     pub(crate) fn next_wake(&self) -> Option<f64> {
+        self.wake(true)
+    }
+
+    /// The time of the next `tick` that can change a style. No one listens to the events.
+    pub(crate) fn next_change(&self) -> Option<f64> {
+        self.wake(false)
+    }
+
+    fn wake(&self, events: bool) -> Option<f64> {
         if !self.events.is_empty() || self.has_notes() {
             return Some(self.now);
         }
         let t = self.time();
-        self.anims.values().filter_map(|a| a.wake(t)).reduce(f64::min).map(|w| self.now + (w - t))
+        self.anims.values().filter_map(|a| a.wake(t, events)).reduce(f64::min).map(|w| self.now + (w - t))
+    }
+
+    /// The bytes of the styles and of the custom properties that the effects hold.
+    pub(crate) fn bytes(&self) -> usize {
+        let effects = self.anims.values().filter_map(|a| a.effect.as_ref());
+        let frames = effects.flat_map(|e| {
+            let styles = e.frames.iter().map(|f| meter::STYLE + f.style.list_bytes());
+            styles.chain(e.custom_frames.iter().flat_map(|f| &f.values).map(|(_, v)| v.bytes()))
+        });
+        let bases = self.elements.values().map(|el| meter::STYLE + el.base.list_bytes() + el.customs.iter().map(|(_, v)| v.bytes()).sum::<usize>());
+        frames.chain(bases).sum()
     }
 
     /// The work of one frame in steps of the drawings of SVG (`svg::sheet`): the effects read the lists in the keyframes.

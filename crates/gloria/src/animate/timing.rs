@@ -58,6 +58,9 @@ pub(crate) struct Computed {
     /// The transformed progress. `None`: the effect is not in effect.
     pub progress: Option<f64>,
     pub iteration: Option<f64>,
+    /// The progress before the timing function of the effect, and true if it gets smaller with the local time.
+    pub directed: f64,
+    pub reversed: bool,
 }
 
 impl Timing {
@@ -95,7 +98,7 @@ impl Timing {
     /// The calculated timing at the local time `local` of an animation with the playback rate `rate`.
     pub fn compute(&self, local: Option<f64>, rate: f64) -> Computed {
         let phase = self.phase(local, rate);
-        let none = Computed { phase, progress: None, iteration: None };
+        let none = Computed { phase, progress: None, iteration: None, directed: 0.0, reversed: false };
         let Some(local) = local else { return none };
         let active_duration = self.active_duration();
         let fill = if self.fill == Fill::Auto { Fill::None } else { self.fill };
@@ -135,7 +138,7 @@ impl Timing {
             AnimationDirection::AlternateReverse => !odd,
         };
         let directed = if reversed { 1.0 - simple } else { simple };
-        Computed { phase, progress: Some(super::ease(&self.easing, directed)), iteration: Some(iteration) }
+        Computed { phase, progress: Some(super::ease(&self.easing, directed)), iteration: Some(iteration), directed, reversed }
     }
 }
 
@@ -470,6 +473,10 @@ impl Playback {
 mod tests {
     use super::*;
 
+    fn told(c: Computed) -> (Phase, Option<f64>, Option<f64>) {
+        (c.phase, c.progress, c.iteration)
+    }
+
     fn timing(duration: f64) -> Timing {
         Timing { duration: Some(duration), ..Timing::default() }
     }
@@ -479,10 +486,10 @@ mod tests {
         let t = Timing { delay: 100.0, iterations: 2.0, fill: Fill::Both, ..timing(1000.0) };
         assert_eq!(t.active_duration(), 2000.0);
         assert_eq!(t.end_time(), 2100.0);
-        assert_eq!(t.compute(Some(50.0), 1.0), Computed { phase: Phase::Before, progress: Some(0.0), iteration: Some(0.0) });
-        assert_eq!(t.compute(Some(600.0), 1.0), Computed { phase: Phase::Active, progress: Some(0.5), iteration: Some(0.0) });
-        assert_eq!(t.compute(Some(1350.0), 1.0), Computed { phase: Phase::Active, progress: Some(0.25), iteration: Some(1.0) });
-        assert_eq!(t.compute(Some(2100.0), 1.0), Computed { phase: Phase::After, progress: Some(1.0), iteration: Some(1.0) });
+        assert_eq!(told(t.compute(Some(50.0), 1.0)), (Phase::Before, Some(0.0), Some(0.0)));
+        assert_eq!(told(t.compute(Some(600.0), 1.0)), (Phase::Active, Some(0.5), Some(0.0)));
+        assert_eq!(told(t.compute(Some(1350.0), 1.0)), (Phase::Active, Some(0.25), Some(1.0)));
+        assert_eq!(told(t.compute(Some(2100.0), 1.0)), (Phase::After, Some(1.0), Some(1.0)));
         assert_eq!(t.compute(None, 1.0).phase, Phase::Idle);
         let none = Timing { fill: Fill::Auto, ..t.clone() };
         assert_eq!(none.compute(Some(50.0), 1.0).progress, None);
@@ -503,7 +510,7 @@ mod tests {
         assert_eq!(t.compute(Some(100.0), 1.0).iteration, Some(1.0));
         // A duration of zero with forwards fill is at the end.
         let t = Timing { fill: Fill::Forwards, ..Timing::default() };
-        assert_eq!(t.compute(Some(0.0), 1.0), Computed { phase: Phase::After, progress: Some(1.0), iteration: Some(0.0) });
+        assert_eq!(told(t.compute(Some(0.0), 1.0)), (Phase::After, Some(1.0), Some(0.0)));
     }
 
     #[test]

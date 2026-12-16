@@ -859,6 +859,8 @@ impl RuleSet {
             matched: Vec::new(),
             partial,
             scope_roots: ScopeRoots::default(),
+            reads_parent: Cell::new(false),
+            declared: Cell::new(0),
         }
     }
 
@@ -1105,6 +1107,17 @@ impl RuleSet {
     }
 }
 
+/// The children of an element that need a new style after the element.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Children {
+    /// All descendants.
+    All,
+    /// All children: an inherited property changed.
+    Direct,
+    /// The children that read a property that is not inherited (`Cx::reads_all`).
+    Readers,
+}
+
 /// The selectors of the rule set of the document that can match one element (`RuleSet::candidates`). The element and
 /// its pseudo-elements use the same list.
 #[derive(Default)]
@@ -1185,6 +1198,10 @@ struct Cx<'a> {
     /// `None` in a pass for the full document.
     partial: Option<Partial>,
     scope_roots: ScopeRoots,
+    /// `ComputedStyle::reads_parent` of the style that `compute_with` makes now.
+    reads_parent: Cell<bool>,
+    /// The properties of `Prop::drawing_bit` that have a declaration in the style that `compute_with` makes now.
+    declared: Cell<u32>,
 }
 
 /// True if the selector of a rule matches the element.
@@ -1382,6 +1399,7 @@ impl<'a> Cx<'a> {
         let Some(parent) = parent else { return false };
         let decls = self.collect(dom, node, None);
         let mut style = self.compute(&decls, &parent, false);
+        self.note_declared(dom, node, &mut style, &parent);
         self.recycle(decls);
         style.note_parent(&parent);
         crate::layout::meter::add(crate::layout::meter::STYLE + style.list_bytes());
@@ -1410,7 +1428,7 @@ impl<'a> Cx<'a> {
     }
 
     fn style_tree(&mut self, dom: &mut Dom, node: NodeId, parent: &Rc<ComputedStyle>, parent_display: Option<Display>, all: bool) {
-        let Some((style, all)) = self.style_self(dom, node, parent, parent_display, all) else {
+        let Some((style, children)) = self.style_self(dom, node, parent, parent_display, all) else {
             return;
         };
         // The stack is low (`gloria_js::guard`): the descendants get no style, and thus no box.
@@ -1418,9 +1436,10 @@ impl<'a> Cx<'a> {
             self.clear(dom, node, false);
             return;
         }
+        let all = children == Children::All;
         let children: Vec<NodeId> = dom
             .flat_children(node)
-            .filter(|c| dom.kind(*c) == NodeKind::Element)
+            .filter(|c| dom.kind(*c) == NodeKind::Element && (children != Children::Readers || self.reads_all(dom, *c)))
             .collect();
         if self.shadow {
             self.clear_outside(dom, node);
@@ -1435,8 +1454,18 @@ impl<'a> Cx<'a> {
         self.matcher.leave(dom, node);
     }
 
-    /// Computes the style of one element and of its pseudo-elements. Returns the style and the new value of
-    /// `all` if the pass must continue with the children.
+    /// True if an element needs a new style after a change of a property of its parent that is not inherited.
+    fn reads_all(&self, dom: &Dom, node: NodeId) -> bool {
+        // A root gets its style here: the search for the rules around it has no second start.
+        if self.partial.as_ref().is_some_and(|p| p.roots.contains_key(&node)) {
+            return true;
+        }
+        // The keyframes and the `@position-try` rules have declarations of their own.
+        dom.style(node).is_none_or(|s| s.reads_parent || s.has_effects() || !s.anchor.tries.0.is_empty()) || self.animator.as_ref().is_some_and(|a| a.has(Who::element(node)))
+    }
+
+    /// Computes the style of one element and of its pseudo-elements. Returns the style and the children that need a new
+    /// style if the pass must continue with the children.
     /// This is a separate function, not inlined: it has large local values, and `style_element` calls itself
     /// for each level of the tree. Thus one level of the tree uses little stack.
     #[inline(never)]
@@ -1447,7 +1476,8 @@ impl<'a> Cx<'a> {
         parent: &Rc<ComputedStyle>,
         parent_display: Option<Display>,
         all: bool,
-    ) -> Option<(Rc<ComputedStyle>, bool)> {
+    ) -> Option<(Rc<ComputedStyle>, Children)> {
+        crate::work::style();
         let is_root = parent_display.is_none();
         // `all`: the pass computes the styles of all descendants.
         let mut all = all;
@@ -1462,6 +1492,7 @@ impl<'a> Cx<'a> {
         let sized = self.levels.stack.last().is_some_and(|l| l.sized);
         let decls = self.collect(dom, node, None);
         let mut style = self.compute(&decls, parent, is_root);
+        self.note_declared(dom, node, &mut style, parent);
         if is_root {
             self.set_root(Some(&Rc::new(style.clone())));
         }
@@ -1511,6 +1542,7 @@ impl<'a> Cx<'a> {
                 });
                 let again = |effects: &Effects| {
                     let mut s = self.compute_with(&decls, parent, is_root, effects);
+                    self.note_declared(dom, node, &mut s, parent);
                     placed(&mut s);
                     s
                 };
@@ -1719,7 +1751,7 @@ impl<'a> Cx<'a> {
         }
         if let Some(p) = &mut self.partial {
             if changed || pseudo_changed || !pseudo_paint.is_empty() {
-                p.changed.push(Restyled { node, old, new: Some(style.clone()), pseudo: pseudo_changed, pseudo_paint });
+                p.changed.push(Restyled { node, old: old.clone(), new: Some(style.clone()), pseudo: pseudo_changed, pseudo_paint });
             }
         }
 
@@ -1733,7 +1765,8 @@ impl<'a> Cx<'a> {
             // The children of an element with `display: contents` also read the `display` of the box above it.
             return None;
         }
-        Some((style, all))
+        let narrow = !all && !line_changed && style.display != Display::Contents && old.is_some_and(|o| o.same_for_children(&style));
+        Some((style, if all { Children::All } else if narrow { Children::Readers } else { Children::Direct }))
     }
 
     /// The end of the style of a box on a thread that has anchors (CSS Anchor Positioning): the values that do not come
@@ -2191,6 +2224,7 @@ impl<'a> Cx<'a> {
                 matched.push(((HINT, 0, 0, 0, 0, 0, 0), Found::Made(Box::new(d))));
             }
             if let Some(text) = crate::policy::style_text(dom, node) {
+                select::use_steps(text.len() as u64 / 4);
                 // The declarations of the attribute have no layer.
                 for d in parse_style_attribute(text, self.quirks) {
                     let key = if d.important { (AUTHOR_IMPORTANT, 0, 1, 0, 0, 0, 0) } else { (AUTHOR, 0, 1, u32::MAX, 0, 0, 0) };
@@ -2207,6 +2241,17 @@ impl<'a> Cx<'a> {
         decls.clear();
         if decls.capacity() > self.matched.capacity() {
             self.matched = decls;
+        }
+    }
+
+    /// Records the properties of a drawing that the last call of `compute` found (`InheritedStyle::declared`).
+    fn note_declared(&self, dom: &Dom, node: NodeId, style: &mut ComputedStyle, parent: &ComputedStyle) {
+        if self.declared.get() == 0 && style.inherited.declared == 0 || dom.element(node).is_none_or(|e| e.name.ns != html5ever::ns!(svg)) {
+            return;
+        }
+        let declared = style.same_drawing(parent, self.declared.get());
+        if style.inherited.declared != declared {
+            style.inherited.declared = declared;
         }
     }
 
@@ -2227,7 +2272,9 @@ impl<'a> Cx<'a> {
             &bare
         };
         let mut style = ComputedStyle::inherit(plain);
+        self.reads_parent.set(false);
         let propagates = self.compute_plain(&mut style, decls, plain, is_root, effects);
+        style.reads_parent = self.reads_parent.get();
         style.share_svg();
         let zoom = style.zoom.used(around);
         if zoom != 1.0 {
@@ -2579,6 +2626,12 @@ impl<'a> Cx<'a> {
         if reverts {
             roll_back_longhands(&mut longhands, key, |p| !first(p));
         }
+        let mut declared = 0;
+        for l in &longhands {
+            let bit = l.prop.drawing_bit();
+            declared = if matches!(*l.value, PValue::Value(_) | PValue::Initial) { declared | bit } else { declared & !bit };
+        }
+        self.declared.set(declared);
 
         // Step 4: the other properties in cascade order.
         ctx.em = style.font_size;
@@ -2661,7 +2714,10 @@ impl<'a> Cx<'a> {
         }
         match v {
             PValue::Value(sv) => p.apply(style, sv, ctx),
-            PValue::Inherit => p.copy(style, parent),
+            PValue::Inherit => {
+                self.reads_parent.set(self.reads_parent.get() || !p.inherited());
+                p.copy(style, parent)
+            }
             PValue::Initial => p.copy(style, &self.initial),
             // `revert` and `revert-layer` remain only where the cascade has nothing to roll back to, and in a
             // keyframe: there they act as `unset`.
@@ -2977,12 +3033,14 @@ fn svg_hints(el: &crate::dom::ElementData) -> Vec<Declaration> {
             // A length of an attribute needs no unit.
             out.extend(parse_declaration(name, &format!("{}px", value.trim_ascii()), false).unwrap_or_default());
         } else if name == "transform" {
+            select::use_steps(value.len() as u64 / 4);
             // The attribute has a syntax of its own. `svg::inline::spec_of` finds out if the value comes from it.
             let t = parse_transform(value);
             if t != crate::svg::Tf::IDENTITY {
                 out.extend(parse_declaration(name, &format!("matrix({}, {}, {}, {}, {}, {})", t.a, t.b, t.c, t.d, t.e, t.f), false).unwrap_or_default());
             }
         } else if PRESENTATION.contains(&name) {
+            select::use_steps(value.len() as u64 / 4);
             out.extend(parse_declaration(name, value, false).unwrap_or_default());
         }
     }

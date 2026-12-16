@@ -391,6 +391,14 @@ const CASES: &[(&str, &str)] = &[
          <details name=g>eight<p>nine</p><summary>ten</summary></details><details>eleven<p class=a>twelve</p></details><details open name=g><p>thirteen</p></details>",
     ),
     (
+        "explicit inherit",
+        "<style>div { transition: width 200ms } .a { background: yellow; width: 150px; transform: rotate(5deg); opacity: 0.5; border: 2px dotted red; --w: 30px; perspective: 90px }
+         .b { width: 90px; margin: 4px; overflow: hidden; position: relative; transform-style: preserve-3d } .on { display: flex; background: lime; float: left; text-decoration: underline } .hl { all: inherit }
+         .on > span { background: inherit; width: inherit } p { border: inherit; opacity: var(--none, inherit) } b { background: unset; margin: inherit } i { transform: inherit; animation: k 1s infinite alternate }
+         p::before { content: 'x'; background: inherit } span span { float: inherit; overflow: inherit } @keyframes k { from { width: inherit; background-color: inherit } to { width: 9px } } li { display: inherit; position: inherit }</style>
+         <div class=a><p>one <span>two <span>three</span></span></p><b>four</b></div><div class=b><span>five <i>six <b>seven</b></i></span><p>eight</p></div><div><ul class=on><li>nine <span class=hl>ten</span></li></ul></div>",
+    ),
+    (
         "style sheets in the tree",
         "<style>p { color: red }</style><style media='(min-width: 1000px)'>p { color: blue }</style>
          <div><p>one</p><p class=a>two</p></div><style>.a { font-size: 30px } @media (max-width: 500px) { .b { margin: 10px } }</style><p class=b>three</p>",
@@ -456,6 +464,34 @@ fn known_changes() {
         h.settle();
         h.check(script);
     }
+}
+
+/// A change of a property that is not inherited gives no new styles to the children, except to a child that reads it.
+#[test]
+fn a_change_for_one_element_does_not_reach_its_children() {
+    let children = "<rect width=5 height=5 />".repeat(500);
+    let mut h = common::harness(&format!(
+        "<!DOCTYPE html><style>.in {{ opacity: inherit }}</style><svg><g id=g>{children}<g class=in id=in></g></g></svg><div id=d>{}<p class=in></p></div>",
+        "<p>x</p>".repeat(500)
+    ));
+    h.check("the load");
+    for (change, few) in [
+        ("g.setAttribute('transform', 'scale(2)')", true),
+        ("g.style.opacity = 0.5", true),
+        ("d.style.width = '90px'", true),
+        ("d.style.opacity = 0.25", true),
+        ("d.style.color = 'red'", false),
+        ("g.setAttribute('fill', 'red')", false),
+        ("d.style.display = 'flex'", false),
+    ] {
+        let before = gloria::work::styles();
+        h.page.eval(&format!("{{ const g = document.getElementById('g'), d = document.getElementById('d'); {change} }}")).unwrap();
+        h.settle();
+        let made = gloria::work::styles() - before;
+        assert_eq!(made < 10, few, "{change}: {made}");
+        h.check(change);
+    }
+    assert_eq!(h.page.eval("getComputedStyle(document.getElementById('in')).opacity + getComputedStyle(document.querySelector('p.in')).opacity"), Ok("0.50.25".to_string()));
 }
 
 /// The script that makes one change of a document with shadow trees. The elements `e` and `f` are elements of the

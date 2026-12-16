@@ -1988,7 +1988,12 @@ impl Core {
     pub(crate) fn install_image(&mut self, target: &str, bytes: &[u8]) {
         // An SVG file has no pixels of its own: its image is a place holder, and the paint asks for a drawing at
         // the size that the page shows. The bytes say that the file is SVG; the `Content-Type` header does not.
-        let svg = if crate::image::sniff(bytes).is_none() { crate::svg::Document::parse(bytes) } else { None };
+        let svg = if crate::image::sniff(bytes).is_none() {
+            let (now, foreign) = (self.script_clock(), self.frame_id != 0 && self.other_origin(&self.top_url));
+            self.svgs.get_mut().parse(bytes, now, foreign)
+        } else {
+            None
+        };
         let natural = svg.as_ref().map(crate::svg::Document::natural);
         let decoded = match natural {
             Some(_) => Some(Image { width: 0, height: 0, rgba: Vec::new() }),
@@ -5627,7 +5632,8 @@ impl Page {
         if top {
             // The list of the top frame has the items of all frames: a drawing that is not in it shows nowhere.
             let core = &mut *self.c;
-            core.svgs.get_mut().sweep(&core.list, &mut core.images, &mut core.free_images);
+            let viewport = Size::new(core.viewport.width, core.viewport.height);
+            core.svgs.get_mut().sweep(&core.list, viewport, &mut core.images, &mut core.free_images);
             // The scale of the page is one transform around all items: the host draws sharp glyphs with its scale.
             if let Some(matrix) = core.view().matrix() {
                 core.list.items.insert(0, DisplayItem::PushTransform { matrix });
@@ -5891,6 +5897,9 @@ impl Page {
             format!("{what} is different.\nincremental: {}\nfull:        {}", part(a), part(b))
         }
         crate::dom::check_tree_tables(&self.dom)?;
+        // The page did not paint the last picture of an animation that does not show.
+        let now = self.c.script_clock();
+        self.c.paint_dirty |= self.c.svgs.get_mut().is_late(self.frame, now);
         self.update();
         let dirty = self.c.dirty;
         let incremental = snapshot(self);

@@ -722,6 +722,11 @@ constraint validation or the groups changed (`type`, `name`, `form`, `disabled`,
 in a document that has an element with a `form` attribute, or in a `select`; a child of the document changed; a style sheet, the viewport, or `prefers-reduced-motion`
 changed. A change of the font size of the root element computes the styles of all its descendants.
 
+If a style is different only in properties that a child does not inherit (`ComputedStyle::same_for_children`), only
+the children that can read such a property get new styles (`Cx::reads_all`): a child with an explicit `inherit` of
+such a property (`ComputedStyle::reads_parent`), with an effect, or with a `position-try` fallback. A new place that
+gives a child a value of its parent must be in one of these two functions.
+
 A pass for a part of the document keeps the object of a style whose value did not change. The `Animator` drops
 the effects of an element only when the element has no box or is not in the document.
 
@@ -2869,7 +2874,9 @@ a new feature of CSS needs no code for files.
   `color-scheme` of the file. The other media features have the values of the page.
 - One file can thus have more than one look (`inline::Look`). `Css::device_of` gives a feature that the sheets do not
   read a fixed value, so the images of most files share one document. A look stays while a drawing of it shows, and it
-  holds a `Charge` of the layout limit. Without room, and while the drawings wait, the image shows the first look: the
+  holds a `Charge` of the layout limit. The charge has the texts of the custom properties, the lists, the pseudo-elements, and the
+  keyframes too. All looks of a page have at most one quarter of the limit (`LOOK_PART`), so the drawings and the boxes keep their room.
+  Without room, and while the drawings wait, the image shows the first look: the
   natural size and the light scheme. A file in a file and a file in a canvas always show this look.
 - The natural size comes from the attributes only. `display` has no effect on the root element. `background-color` of the root fills the
   image, and `transform` of the root moves the content, as in Chrome. Not done: `background-image`, the border, and `clip-path` of the root.
@@ -2881,14 +2888,25 @@ while an animation runs. The document has an `Animator` of its own (section 5, "
 - The time starts at the first paint of the file, and all images of the file share it, as in Chrome. The animations of SVG
   (`animate`) have the same time, and they run on the result of CSS.
 - `Store::look` moves the animations at a paint (`Css::step`). Only the nodes whose style changed get new properties.
-  The store asks for the next frame only for a file that the display list shows. An image that shows again continues at the
-  time of the file.
+  The store asks for the next frame only for a drawing that the viewport shows (`inline::Shown`): not for one below the
+  viewport, in a box that clips it, or in a frame that does not show. An image that shows again continues at the
+  time of the file. An animation with `steps()` asks only for the time of its next step (`Animator::next_wake`).
 - `prefers-reduced-motion` has the value of the page.
 - The document of the styles is in the `Charge` of its look. A new animation, a keyframe, and each frame of an effect cost steps
   (`Animator::frame_steps`). A frame is in "The work of a page": a heavy file gets fewer frames.
 - A canvas and a file in a file show the file without its CSS animations.
 
-The tests are `crates/gloria/tests/svg_css.rs`. The colors of `svg_css/cases.txt` are the ones of Chrome.
+*The copies of `use`.* A copy inherits from its `use` element only the properties that the element does not declare.
+A drawing has only the properties whose value is not the one of the parent. So `InheritedStyle::declared` has one bit for each
+property (`Prop::drawing_bit`) that an element declares with the value of its parent, and `inline::spec_of` keeps it. A new inherited
+property of a drawing needs a bit and a line in `ComputedStyle::same_drawing`.
+
+*Differences from Chrome that stay.* A selector matches the original element, not its copy in a `use` element, and an animation
+runs on the original. A declaration with `!important` does not win over an animation. Chrome does not draw a link in a link. Chrome ignores
+the `clip-path` of a `clipPath` that names itself, and the `mask` of the content of a `mask` that names it; here the element does not show.
+
+The tests are `crates/gloria/tests/svg_css.rs` and `tests/svg_css_review.rs`. The colors of `svg_css/cases.txt` and of
+`svg_css_review/random.txt` (random files of `chrome.py`) are the ones of Chrome.
 
 **Drawings.** The paint asks the store of the page (`svg::inline::Store`) for a drawing of a source at the size of
 its box in device pixels. The store keeps a drawing by its source and its size, so a new size or a new device pixel
@@ -2976,7 +2994,8 @@ another origin, and a file loads nothing. Not done: `writing-mode`, `unicode-bid
   (`path::template`), or if they are colors. Path data needs the same commands. Other values change at the middle.
 - At a paint, the timeline gives a copy of the document with the animated values in the attributes and in the
   presentation properties. The store compares it with the last one, and a new picture gets a new drawing. The page asks
-  for the next frame after 16 ms, or it sleeps until the next change if no value moves (`Store::wake`).
+  for the next frame after 16 ms, or it sleeps until the next change if no value moves (`Store::wake`). It does not wake for a
+  drawing that the viewport does not show.
 - All uses of a file on a page have one time. A canvas, and a file as the picture of another SVG document, show the
   file without its animations.
 - `pauseAnimations`, `unpauseAnimations`, `animationsPaused`, `setCurrentTime`, `getCurrentTime`, `beginElement`,
@@ -2990,7 +3009,7 @@ another origin, and a file loads nothing. Not done: `writing-mode`, `unicode-bid
 
 The tests are `crates/gloria/tests/svg_animation.rs`.
 
-CSS animations and transitions apply to an `svg` element of a document, and not to an SVG file. `fill`, `stroke`, `stop-color`,
+CSS animations and transitions apply to an `svg` element of a document and to an SVG file ("Animations in a file"). `fill`, `stroke`, `stop-color`,
 the opacities, `stroke-width`, `stroke-miterlimit`, `stroke-dasharray`, and `stroke-dashoffset` have values between two
 values (`animate::svg_value`). Two lists of dashes need the same number of values and the same units. The geometry
 properties of CSS (`cx`, `r`, `d`, and the others) are not done.
@@ -3034,7 +3053,7 @@ the cursor and no color, as Chrome does. An animation of `href` changes the draw
   (`Page::link_in_copy`), and the Enter key follows the first link in the copy (`svg::inline::Copies`). The page gives the
   link to the dispatch of its own `click` event (`DocumentData::copied_link`), so an event of a script follows no link of a copy.
 - Not done: the listeners of an original element do not run for its copies. Thus a listener that cancels the clicks on a link does
-  not cancel the click on a copy. `document.links` has no element of SVG, and the element has no `click()`, as in Chrome.
+  not cancel the click on a copy. A drag that starts on a copy gives no link. `document.links` has no element of SVG, and the element has no `click()`, as in Chrome.
 
 The tests are `crates/gloria/tests/svg_links.rs`.
 
@@ -3080,7 +3099,8 @@ last hit test until the tree or a style changes. The tests of the two parts are 
 | The stops of a gradient, the length of a chain of `href` of gradients | 256 and 8 | |
 | The numbers of a dash list, the functions of a transform, and the bytes of a value of a property of SVG | 64, 256, and 1024 | |
 | The bytes of the style sheets of a file. A run of more than 1000 letters does not count: it is the data of a font. | 1 MiB | The sheet has no effect. |
-| The steps of the cascade of a file, with the files in it (`select::with_steps`) | 200 000 000 | The other rules do not apply. |
+| The steps of the cascade of a file, with the files in it (`select::with_steps`). The parts of a calculation count too. | 200 000 000 | The other rules do not apply. |
+| The steps of the cascade of all files that a page loads (`FILE_STYLE_LIMIT`), and 100 000 more for each millisecond | 1 600 000 000, and one half for the foreign documents | A file gets the steps that are left, and at least 4 000 000. |
 | The bytes of the styles of a file | 96 MiB | The other elements have only their attributes. |
 
 **The work of a page.** The limit of one drawing is not enough: a page can have many drawings, and an animation makes a
@@ -3092,6 +3112,8 @@ new one for each frame.
   foreign documents. The number goes down with the clock. Above the limit a new drawing waits: its place shows
   the last picture or nothing, and the store asks for a paint at the time when there is room. Thus a heavy animation
   has fewer frames, and the other tasks of the page run. The foreign documents have one half of the limit.
+- The drawings that wait take turns (`Store::turn`): the one that waits longest goes first. A heavy animation thus does not stop
+  another drawing, and its last picture shows until the new one is there.
 - The wake time and the work of the filters are per frame (`Store::painted`): the paint of one frame does not take the
   ones of another frame away.
 - The work that a script starts (`getBBox`, `drawImage` of an SVG file, `getCurrentTime`) is steps of its task.

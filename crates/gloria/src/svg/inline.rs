@@ -12,9 +12,11 @@ use super::smil::{Timeline, MAX_WORK};
 use super::{parse_view_box, xml, Tf, Document, Env, Fonts, Memory, Node, Picture, Tree};
 use crate::budget::{Budget, Charge};
 use crate::css::cascade::{RuleSet, Scopes};
+use crate::css::properties::Prop;
 use crate::css::sheet::{ColorScheme, Device};
 use crate::shape::Form;
 use crate::css::values::{CssColor, LP};
+use crate::geom::{Rect, Size};
 use crate::style::{BgImage, ColorSchemes, FilterFn, TransformOp};
 use crate::zoom::Scale;
 use super::SvgFilter;
@@ -41,6 +43,14 @@ pub const MAX_STORE_PIXELS: usize = 48 * 1024 * 1024;
 /// The work that the drawings of a page can do before they wait, in the steps of a drawing. After one drawing with the
 /// largest work, the next one waits.
 const LOAD_LIMIT: f64 = super::render::MAX_WORK as f64;
+/// The largest number of steps for the styles of all files that the page loads at the same time. The work of the past gets
+/// smaller with the time, as for `LOAD_LIMIT`.
+const FILE_STYLE_LIMIT: f64 = 8.0 * MAX_STYLE_WORK as f64;
+/// Each file has at least this number of steps for its styles: a usual icon needs one fourth of them.
+const FILE_STYLE_WORK: u64 = 4_000_000;
+/// The looks of the SVG files of a page have at most this part of the layout limit. The site of a file is often not the
+/// site of the page, and a page without memory for its layout shows nothing.
+const LOOK_PART: usize = 4;
 /// The steps of the work of the past that the page forgets in one millisecond. It is about one half of the steps that a
 /// fast device does in this time, so the drawings leave time for the other tasks.
 const LOAD_PER_MS: f64 = 100_000.0;
@@ -247,11 +257,13 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
         return spec;
     };
     let parent: Option<&ComputedStyle> = if root { None } else { dom.parent(node).and_then(|p| hidden.style(dom, p)).map(|p| &**p) };
+    // The parent of a copy in a `use` element is another one: a property with a value of its own stays.
+    let own = |p: Prop| s.inherited.declared & p.drawing_bit() != 0;
     macro_rules! text {
-        ($($field:ident $name:literal $initial:literal)*) => {
+        ($($field:ident $name:literal $initial:literal $prop:ident)*) => {
             $(if let Some(value) = &s.inherited.$field.0 {
                 let mixed = if value.contains('(') { mixed_color(value, s.color) } else { None };
-                if parent.is_none_or(|p| p.inherited.$field != s.inherited.$field || (mixed.is_some() && p.color != s.color)) {
+                if own(Prop::$prop) || parent.is_none_or(|p| p.inherited.$field != s.inherited.$field || (mixed.is_some() && p.color != s.color)) {
                     spec.set($name, value);
                     match (mixed, $name) {
                         (Some(color), "fill") => spec.fill = Some(PaintSpec::Color(color)),
@@ -259,26 +271,26 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
                         _ => {}
                     }
                 }
-            } else if parent.is_some_and(|p| p.inherited.$field.0.is_some()) {
+            } else if own(Prop::$prop) || parent.is_some_and(|p| p.inherited.$field.0.is_some()) {
                 // `initial` on an element whose parent has a value.
                 spec.set($name, $initial);
             })*
         };
     }
-    text!(fill "fill" "black" stroke "stroke" "none" fill_opacity "fill-opacity" "1" stroke_opacity "stroke-opacity" "1"
-        stroke_width "stroke-width" "1" stroke_linecap "stroke-linecap" "butt" stroke_linejoin "stroke-linejoin" "miter"
-        stroke_miterlimit "stroke-miterlimit" "4" stroke_dasharray "stroke-dasharray" "none"
-        stroke_dashoffset "stroke-dashoffset" "0" fill_rule "fill-rule" "nonzero" clip_rule "clip-rule" "nonzero");
-    if parent.is_none_or(|p| p.color != s.color) {
+    text!(fill "fill" "black" Fill stroke "stroke" "none" Stroke fill_opacity "fill-opacity" "1" FillOpacity stroke_opacity "stroke-opacity" "1" StrokeOpacity
+        stroke_width "stroke-width" "1" StrokeWidth stroke_linecap "stroke-linecap" "butt" StrokeLinecap stroke_linejoin "stroke-linejoin" "miter" StrokeLinejoin
+        stroke_miterlimit "stroke-miterlimit" "4" StrokeMiterlimit stroke_dasharray "stroke-dasharray" "none" StrokeDasharray
+        stroke_dashoffset "stroke-dashoffset" "0" StrokeDashoffset fill_rule "fill-rule" "nonzero" FillRule clip_rule "clip-rule" "nonzero" ClipRule);
+    if own(Prop::Color) || parent.is_none_or(|p| p.color != s.color) {
         spec.color = Some(s.color);
     }
-    if parent.is_none_or(|p| p.visibility != s.visibility) {
+    if own(Prop::Visibility) || parent.is_none_or(|p| p.visibility != s.visibility) {
         spec.visible = Some(s.visibility == Visibility::Visible);
     }
-    if parent.is_none_or(|p| p.pointer_events != s.pointer_events) {
+    if own(Prop::PointerEvents) || parent.is_none_or(|p| p.pointer_events != s.pointer_events) {
         spec.pointer = Some(s.pointer_events);
     }
-    if parent.is_none_or(|p| p.font_size != s.font_size) {
+    if own(Prop::FontSize) || parent.is_none_or(|p| p.font_size != s.font_size) {
         // The zoom of the page applies to the drawing as one (`Store::request`).
         spec.font_size = Some(Len::Px(s.rem()));
     }
@@ -295,6 +307,14 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
     }
     if matches!(&*el.name.local, "svg" | "symbol" | "marker") && s.overflow_x == crate::style::Overflow::Visible {
         spec.overflow = Some(true);
+    }
+    if !root && s.display == Display::Contents {
+        // Only the children of a container show. Another element does not show (CSS Display 3, appendix B).
+        if !matches!(&*el.name.local, "svg" | "g" | "use" | "tspan") {
+            spec.hidden = Some(true);
+        }
+        spec.transform = Some(Box::new(TransformSpec { list: Some(Rc::new([])), origin: None, fill_box: None }));
+        return spec;
     }
     // The box of the outermost `svg` element has the opacity of that element: the paint of the page applies it.
     if !root {
@@ -357,29 +377,30 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
 /// Gives a spec the text properties, and the properties that few drawings set, that are different from the ones of
 /// the parent.
 fn text_of(s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
-    let differs = |same: fn(&ComputedStyle, &ComputedStyle) -> bool| parent.is_none_or(|p| !same(p, s));
-    if differs(|a, b| Rc::ptr_eq(&a.font_family, &b.font_family) || a.font_family == b.font_family) {
+    let own = |p: Prop| s.inherited.declared & p.drawing_bit() != 0;
+    let differs = |p: Prop, same: fn(&ComputedStyle, &ComputedStyle) -> bool| own(p) || parent.is_none_or(|p| !same(p, s));
+    if differs(Prop::FontFamily, |a, b| Rc::ptr_eq(&a.font_family, &b.font_family) || a.font_family == b.font_family) {
         spec.text().families = Some(s.font_family.clone());
     }
-    if differs(|a, b| a.font_weight == b.font_weight) {
+    if differs(Prop::FontWeight, |a, b| a.font_weight == b.font_weight) {
         spec.text().weight = Some(Weight::Number(s.font_weight));
     }
-    if differs(|a, b| a.font_style == b.font_style) {
+    if differs(Prop::FontStyle, |a, b| a.font_style == b.font_style) {
         spec.text().italic = Some(s.font_style == crate::style::FontStyle::Italic);
     }
-    if differs(|a, b| a.inherited.font == b.inherited.font) {
+    if differs(Prop::FontStretch, |a, b| a.inherited.font == b.inherited.font) {
         spec.text().font = Some(Rc::new((*s.inherited.font).clone()));
     }
-    if differs(|a, b| a.letter_spacing == b.letter_spacing) {
+    if differs(Prop::LetterSpacing, |a, b| a.letter_spacing == b.letter_spacing) {
         spec.text().letter_spacing = Some(Len::Px(s.letter_spacing / s.used_zoom()));
     }
-    if differs(|a, b| a.word_spacing == b.word_spacing) {
+    if differs(Prop::WordSpacing, |a, b| a.word_spacing == b.word_spacing) {
         spec.text().word_spacing = Some(Len::Px(s.word_spacing / s.used_zoom()));
     }
-    if differs(|a, b| a.direction == b.direction) {
+    if differs(Prop::Direction, |a, b| a.direction == b.direction) {
         spec.text().rtl = Some(s.direction == crate::style::Direction::Rtl);
     }
-    if differs(|a, b| a.white_space_collapse == b.white_space_collapse) {
+    if differs(Prop::WhiteSpaceCollapse, |a, b| a.white_space_collapse == b.white_space_collapse) {
         spec.text().preserve = Some(s.keeps_spaces());
     }
     // The value `initial` has no text.
@@ -391,26 +412,26 @@ fn text_of(s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
         _ => "none",
     };
     let values = [
-        ("text-anchor", &s.inherited.svg.text_anchor, parent.map(|p| &p.inherited.svg.text_anchor)),
-        ("dominant-baseline", &s.inherited.svg.dominant_baseline, parent.map(|p| &p.inherited.svg.dominant_baseline)),
-        ("alignment-baseline", &s.rarer.svg.alignment_baseline, None),
-        ("baseline-shift", &s.rarer.svg.baseline_shift, None),
-        ("marker-start", &s.inherited.svg.marker_start, parent.map(|p| &p.inherited.svg.marker_start)),
-        ("marker-mid", &s.inherited.svg.marker_mid, parent.map(|p| &p.inherited.svg.marker_mid)),
-        ("marker-end", &s.inherited.svg.marker_end, parent.map(|p| &p.inherited.svg.marker_end)),
-        ("paint-order", &s.inherited.svg.paint_order, parent.map(|p| &p.inherited.svg.paint_order)),
-        ("color-interpolation-filters", &s.inherited.svg.color_interpolation_filters, parent.map(|p| &p.inherited.svg.color_interpolation_filters)),
-        ("shape-rendering", &s.inherited.svg.shape_rendering, parent.map(|p| &p.inherited.svg.shape_rendering)),
-        ("vector-effect", &s.rarer.svg.vector_effect, None),
-        ("mask-type", &s.rarer.svg.mask_type, None),
-        ("flood-color", &s.rarer.svg.flood_color, None),
-        ("flood-opacity", &s.rarer.svg.flood_opacity, None),
-        ("lighting-color", &s.rarer.svg.lighting_color, None),
+        ("text-anchor", &s.inherited.svg.text_anchor, parent.map(|p| &p.inherited.svg.text_anchor), own(Prop::TextAnchor)),
+        ("dominant-baseline", &s.inherited.svg.dominant_baseline, parent.map(|p| &p.inherited.svg.dominant_baseline), own(Prop::DominantBaseline)),
+        ("alignment-baseline", &s.rarer.svg.alignment_baseline, None, false),
+        ("baseline-shift", &s.rarer.svg.baseline_shift, None, false),
+        ("marker-start", &s.inherited.svg.marker_start, parent.map(|p| &p.inherited.svg.marker_start), own(Prop::MarkerStart)),
+        ("marker-mid", &s.inherited.svg.marker_mid, parent.map(|p| &p.inherited.svg.marker_mid), own(Prop::MarkerMid)),
+        ("marker-end", &s.inherited.svg.marker_end, parent.map(|p| &p.inherited.svg.marker_end), own(Prop::MarkerEnd)),
+        ("paint-order", &s.inherited.svg.paint_order, parent.map(|p| &p.inherited.svg.paint_order), own(Prop::PaintOrder)),
+        ("color-interpolation-filters", &s.inherited.svg.color_interpolation_filters, parent.map(|p| &p.inherited.svg.color_interpolation_filters), own(Prop::ColorInterpolationFilters)),
+        ("shape-rendering", &s.inherited.svg.shape_rendering, parent.map(|p| &p.inherited.svg.shape_rendering), own(Prop::ShapeRendering)),
+        ("vector-effect", &s.rarer.svg.vector_effect, None, false),
+        ("mask-type", &s.rarer.svg.mask_type, None, false),
+        ("flood-color", &s.rarer.svg.flood_color, None, false),
+        ("flood-opacity", &s.rarer.svg.flood_opacity, None, false),
+        ("lighting-color", &s.rarer.svg.lighting_color, None, false),
     ];
-    for (name, value, parent) in values {
+    for (name, value, parent, own) in values {
         match &value.0 {
-            Some(text) if parent != Some(value) => spec.set(name, text),
-            None if parent.is_some_and(|p| p.0.is_some()) => spec.set(name, initial(name)),
+            Some(text) if own || parent != Some(value) => spec.set(name, text),
+            None if own || parent.is_some_and(|p| p.0.is_some()) => spec.set(name, initial(name)),
             _ => {}
         }
     }
@@ -669,9 +690,31 @@ const MAX_FILTER_WORK: u64 = 1_600_000_000;
 /// height, and the zoom.
 type FilterKey = (NodeId, [u32; 3]);
 
-/// A drawing without pixels: the id of its image, the document, the size of the box in CSS pixels, the size in
-/// pixels, and its use.
-type Waiting = (u32, Rc<Document>, f32, f32, u32, u32, Use);
+/// The key of a drawing: its source, the number of the look of an SVG file, and the size in pixels.
+type Key = (Source, u32, u32, u32);
+
+/// A drawing without pixels.
+struct Waiting {
+    /// The id of its image.
+    id: u32,
+    key: Key,
+    document: Rc<Document>,
+    /// The size of the box in CSS pixels.
+    size: [f32; 2],
+    purpose: Use,
+    /// The time of the page from which it waits. `None`: it does not wait, because its document changed now.
+    since: Option<f64>,
+}
+
+/// A thing that can wait because the drawings of the past needed too much work (`Store::turn`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Turn {
+    Draw(Key),
+    /// The next picture of a document.
+    Step(Clocked),
+    /// The styles of a file for a size of its image.
+    Look(u32, [u32; 2]),
+}
 
 /// What a drawing without pixels is for.
 #[derive(Clone, Copy)]
@@ -778,8 +821,14 @@ impl Moving {
 /// The state of the last paint of one frame.
 #[derive(Default)]
 struct Painted {
-    /// The time of the page at which a drawing of the frame changes.
+    /// The time of the page at which the frame needs a paint because a drawing waits, or because a filter changes.
     wake: Option<f64>,
+    /// The drawings with an animation: the id of the image, and the time of the page at which the next picture comes.
+    moves: Vec<(u32, f64)>,
+    /// What had to wait.
+    waits: HashSet<Turn>,
+    /// The looks of the files: the id of the image of the file, and the number of the look.
+    looks: HashSet<(u32, u32)>,
     /// The work of the filters of the HTML boxes.
     filter_work: u64,
     foreign: bool,
@@ -804,7 +853,31 @@ struct Look {
     styler: Option<Box<Styler>>,
     /// The time of the page that the document shows.
     seen: f64,
-    _held: Charge,
+    /// The memory of the document and of the styles, in the layout limit and in `Store::look_memory`.
+    held: [Charge; 2],
+    /// The part of `held` that does not change.
+    fixed: usize,
+}
+
+/// Takes memory for a look from the layout limit and from the limit of the looks.
+fn take_memory(bytes: usize, memory: &Rc<Budget>, around: &Surroundings) -> Option<[Charge; 2]> {
+    memory.set_limit(around.held.limit() / LOOK_PART);
+    Some([Charge::take(around.held, bytes, around.foreign)?, Charge::take(memory, bytes, around.foreign)?])
+}
+
+impl Look {
+    /// Counts the memory of the styles. Without room, the look shows the document of the file without animations, and
+    /// the result is false. The look stays, so the next paint does not compute the styles again.
+    fn charge(&mut self, lists: usize, base: &Rc<Document>, memory: &Rc<Budget>, around: &Surroundings) -> bool {
+        self.held = [around.held, memory].map(|b| Charge::force(b, 0, around.foreign));
+        let held = take_memory(self.fixed + lists, memory, around);
+        let fits = held.is_some();
+        match held {
+            Some(held) => self.held = held,
+            None => (self.document, self.styler) = (base.clone(), None),
+        }
+        fits
+    }
 }
 
 /// The SVG documents of a page and their drawings.
@@ -816,10 +889,24 @@ struct Look {
 pub struct Store {
     files: HashMap<u32, File>,
     elements: HashMap<NodeId, Rc<Document>>,
-    /// The id of the image of a drawing. The second part of the key is the number of the look of an SVG file.
-    drawings: HashMap<(Source, u32, u32, u32), u32>,
+    /// The id of the image of a drawing.
+    drawings: HashMap<Key, u32>,
+    /// The last picture of a drawing whose document changed: it shows while the new picture waits.
+    old: HashMap<Key, u32>,
+    /// The things that wait: the time from which they wait, and true for a foreign document.
+    late: HashMap<Turn, (f64, bool)>,
+    /// The smallest time in `late` at the start of this paint.
+    oldest: f64,
+    /// The document that changed now: its drawing does not wait.
+    granted: Option<Clocked>,
+    /// The steps for the styles of the files that the page loaded, without and with the foreign documents, and the time
+    /// of the last one.
+    read: [f64; 2],
+    read_at: f64,
     /// The number of the last look.
     looks: u32,
+    /// The memory of the looks of all files.
+    look_memory: Rc<Budget>,
     /// The number of pixels of each image that is a drawing, and true for a drawing of a foreign document.
     pixels: HashMap<u32, (usize, bool)>,
     /// The sums of `pixels`: the documents of the origin of the page, and the foreign documents.
@@ -856,6 +943,11 @@ pub struct Store {
     fonts: Rc<Vec<LoadedFace>>,
     /// The documents with animations.
     moving: HashMap<Clocked, Moving>,
+    /// The time at which the document of this paint changes, for each document with an animation. The second number of
+    /// the key of a file is its look.
+    next_pictures: HashMap<Clocked, f64>,
+    /// The images that a part of the viewport shows, from the last list of the top frame.
+    visible: HashSet<u32>,
     /// The time of the page in this paint, and the work that is left for the timelines.
     now: f64,
     timeline_work: u64,
@@ -931,6 +1023,19 @@ impl Store {
     }
 
     /// The document of an SVG file.
+    /// Parses a file. The files that a script makes in a loop share the work for their styles.
+    pub(crate) fn parse(&mut self, data: &[u8], now: f64, foreign: bool) -> Option<Document> {
+        let time = (now - std::mem::replace(&mut self.read_at, now)).max(0.0);
+        self.read = self.read.map(|r| (r - time * LOAD_PER_MS).max(0.0));
+        let left = FILE_STYLE_LIMIT / if foreign { 2.0 } else { 1.0 } - self.read[usize::from(foreign)];
+        let room = (left.max(0.0) as u64).clamp(FILE_STYLE_WORK, MAX_STYLE_WORK);
+        let mut steps = room;
+        let document = Document::parse_with(data, &mut steps);
+        crate::work::items(room - steps);
+        self.read[usize::from(foreign)] += (room - steps) as f64;
+        document
+    }
+
     pub fn file(&self, id: ImageId) -> Option<Rc<Document>> {
         self.files.get(&id.0).map(|f| f.document.clone())
     }
@@ -963,6 +1068,9 @@ impl Store {
     pub fn remove_file(&mut self, id: u32) {
         self.files.remove(&id);
         self.moving.retain(|key, _| !matches!(key, Clocked::File(i, _) if *i == id));
+        // Another file can get this id.
+        self.drawings.retain(|key, _| key.0.file() != Some(id));
+        self.old.retain(|key, _| key.0.file() != Some(id));
     }
 
     pub fn clear(&mut self) {
@@ -995,6 +1103,9 @@ impl Store {
         self.ids = Ids::default();
         self.filters.clear();
         self.current.clear();
+        self.next_pictures.clear();
+        self.oldest = self.late.values().filter(|l| l.1 == foreign).map(|l| l.0).fold(f64::INFINITY, f64::min);
+        self.granted = None;
         self.hit = None;
     }
 
@@ -1017,6 +1128,37 @@ impl Store {
         true
     }
 
+    /// True if this thing can use time now. The thing that waits for the longest time is the first one: a heavy animation
+    /// does not stop the other drawings. A thing that gets `false` waits, and the store asks for a paint.
+    fn turn(&mut self, thing: Turn) -> bool {
+        let since = self.late.get(&thing).map_or(self.now, |l| l.0);
+        if self.must_wait() {
+        } else if since <= self.oldest {
+            self.late.remove(&thing);
+            return true;
+        } else {
+            self.wake_at(self.now + crate::animate::FRAME_MS);
+        }
+        self.wait(thing, since);
+        false
+    }
+
+    fn wait(&mut self, thing: Turn, since: f64) {
+        self.late.entry(thing).or_insert((since, self.foreign));
+        self.painted.entry(self.frame).or_default().waits.insert(thing);
+    }
+
+    /// A document changed: its drawings are old. They show until the new ones are there.
+    fn outdate(&mut self, is_old: impl Fn(&Key) -> bool) {
+        self.count(self.drawings.len() as f64);
+        let keys: Vec<Key> = self.drawings.keys().filter(|key| is_old(key)).copied().collect();
+        for key in keys {
+            if let Some(id) = self.drawings.remove(&key) {
+                self.old.insert(key, id);
+            }
+        }
+    }
+
     /// The frame of this paint needs the next paint at this time or before.
     fn wake_at(&mut self, at: f64) {
         let wake = &mut self.painted.entry(self.frame).or_default().wake;
@@ -1024,6 +1166,7 @@ impl Store {
     }
 
     fn count(&mut self, steps: f64) {
+        crate::work::items(steps as u64);
         self.load[usize::from(self.foreign)] += steps;
     }
 
@@ -1044,9 +1187,21 @@ impl Store {
     }
 
     /// The time of the page at which the next paint of a frame shows another picture, because an animation of SVG runs or
-    /// because a drawing waits.
+    /// because a drawing waits. An animation that no part of the viewport shows does not count.
     pub(crate) fn wake(&self, frame: u32) -> Option<f64> {
-        self.painted.get(&frame)?.wake
+        let painted = self.painted.get(&frame)?;
+        let moves = painted.moves.iter().filter(|m| self.visible.contains(&m.0)).map(|m| m.1);
+        moves.chain(painted.wake).reduce(f64::min)
+    }
+
+    /// True if the last paint of a frame has an old picture, also of an animation that does not show.
+    pub(crate) fn is_late(&self, frame: u32, now: f64) -> bool {
+        self.painted.get(&frame).is_some_and(|p| p.moves.iter().any(|m| m.1 <= now))
+    }
+
+    /// The document of this paint changes at this time.
+    fn next_picture(&mut self, clocked: Clocked, at: f64) {
+        self.next_pictures.entry(clocked).and_modify(|t| *t = t.min(at)).or_insert(at);
     }
 
     /// The clock of an `svg` element for a script, and the work of the timeline in steps of a task. `None`: the element
@@ -1057,6 +1212,8 @@ impl Store {
         self.hit = None;
         (self.now, self.timeline_work, self.foreign) = (now, MAX_TIMELINE_WORK, around.foreign);
         self.moving.entry(Clocked::Element(node)).or_insert_with(|| Moving::new(now));
+        // The script does not wait.
+        self.oldest = f64::INFINITY;
         let before = std::mem::take(&mut self.load);
         let found = self.element(dom, node, around).is_some();
         // The work is the one of the task of the script, not the one of the drawings.
@@ -1077,7 +1234,7 @@ impl Store {
         self.load[usize::from(self.foreign)] += spent + (left - self.timeline_work) as f64;
         let wake = moving.wake(now);
         if let Some(at) = wake {
-            self.wake_at(at);
+            self.next_picture(clocked, at);
         }
         frame
     }
@@ -1095,32 +1252,37 @@ impl Store {
             return Some((0, base));
         }
         if let Some(at) = file.looks.iter().position(|l| l.device == device) {
-            return self.look_now(id, at, &css);
+            return self.look_now(id, at, &css, around);
         }
         // Without time or memory for other styles, the image shows the styles of the file.
-        if self.must_wait() {
+        if !self.turn(Turn::Look(id, [width.to_bits(), height.to_bits()])) {
             return Some((0, base));
         }
         let bytes = document_bytes(&base) + if moves { styler_bytes(base.tree.nodes.len()) } else { 0 };
-        let Some(held) = Charge::take(around.held, bytes, around.foreign) else { return Some((0, base)) };
+        let memory = self.look_memory.clone();
+        let Some(held) = take_memory(bytes, &memory, around) else { return Some((0, base)) };
         let (now, mut work) = (self.now, MAX_STYLE_WORK);
         let start = *self.files.get_mut(&id)?.start.get_or_insert(now);
         let mut document = (*base).clone();
-        let styler = css.style(&mut document, device, moves.then_some((start, now)), &mut work);
+        let (styler, lists) = css.style(&mut document, device, moves.then_some((start, now)), &mut work);
         self.count((MAX_STYLE_WORK - work) as f64);
         self.looks = self.looks.wrapping_add(1).max(1);
-        let look = Look { number: self.looks, device, document: Rc::new(document), styler, seen: now, _held: held };
+        let mut look = Look { number: self.looks, device, document: Rc::new(document), styler, seen: now, held, fixed: bytes };
+        look.charge(lists, &base, &memory, around);
         let looks = &mut self.files.get_mut(&id)?.looks;
         looks.push(look);
         let at = looks.len() - 1;
-        self.look_now(id, at, &css)
+        self.look_now(id, at, &css, around)
     }
 
     /// The look of a file at the time of this paint.
-    fn look_now(&mut self, id: u32, at: usize, css: &Css) -> Option<(u32, Rc<Document>)> {
+    fn look_now(&mut self, id: u32, at: usize, css: &Css, around: &Surroundings) -> Option<(u32, Rc<Document>)> {
         let now = self.now;
+        let base = self.files.get(&id)?.document.clone();
         let due = |l: &Look| l.seen != now && l.styler.as_ref().is_some_and(|s| s.next().is_some_and(|t| t <= now));
-        let wait = due(self.files.get(&id)?.looks.get(at)?) && self.must_wait();
+        let look = self.files.get(&id)?.looks.get(at)?;
+        let clocked = Clocked::File(id, look.number);
+        let wait = due(look) && !self.turn(Turn::Step(clocked));
         let look = self.files.get_mut(&id)?.looks.get_mut(at)?;
         let (number, mut spent, mut changed) = (look.number, 0.0, false);
         if let Some(styler) = look.styler.as_mut().filter(|s| !wait && look.seen != now && s.next().is_some_and(|t| t <= now)) {
@@ -1130,6 +1292,8 @@ impl Store {
             changed = css.step(styler, Rc::make_mut(&mut look.document), now, &mut work);
             spent = (MAX_STYLE_WORK - work + copy as u64 / 16) as f64;
             look.seen = now;
+            let lists = styler.bytes(true);
+            changed |= !look.charge(lists, &base, &self.look_memory, around);
         }
         let (document, next) = (look.document.clone(), look.styler.as_ref().and_then(|s| s.next()));
         if next.is_none() {
@@ -1138,10 +1302,11 @@ impl Store {
         }
         self.count(spent);
         if changed {
-            self.drawings.retain(|key, _| key.1 != number || key.0.file() != Some(id));
+            self.outdate(|key| key.1 == number && key.0.file() == Some(id));
+            self.granted = Some(clocked);
         }
         if let Some(next) = next.filter(|_| !wait) {
-            self.wake_at(next.max(now + crate::animate::FRAME_MS));
+            self.next_picture(clocked, next.max(now + crate::animate::FRAME_MS));
         }
         Some((number, document))
     }
@@ -1154,11 +1319,12 @@ impl Store {
         let clocked = Clocked::File(id, number);
         let old = self.moving.get(&clocked).and_then(|m| Some((m.seen, m.frame.clone()?)));
         match old {
-            Some((seen, frame)) if seen == self.now || self.must_wait() => frame,
+            Some((seen, frame)) if seen == self.now || !self.turn(Turn::Step(clocked)) => frame,
             old => {
                 let new = self.frame(clocked, base, &[]);
                 if old.is_none_or(|(_, frame)| *frame != *new) {
-                    self.drawings.retain(|key, _| key.1 != number || key.0.file() != Some(id));
+                    self.outdate(|key| key.1 == number && key.0.file() == Some(id));
+                    self.granted = Some(clocked);
                 }
                 new
             }
@@ -1167,7 +1333,7 @@ impl Store {
 
     /// The document of an element of the page. The first request of a paint reads the element again.
     fn element(&mut self, dom: &Dom, node: NodeId, around: &Surroundings) -> Option<Rc<Document>> {
-        if !self.current.contains(&node) && self.must_wait() {
+        if !self.current.contains(&node) && !self.turn(Turn::Step(Clocked::Element(node))) {
             return self.elements.get(&node).cloned();
         }
         if !self.current.contains(&node) {
@@ -1187,7 +1353,8 @@ impl Store {
             }
             if self.elements.get(&node).is_none_or(|old| **old != *new) {
                 self.elements.insert(node, new);
-                self.drawings.retain(|key, _| key.0.element() != Some(node));
+                self.outdate(|key| key.0.element() == Some(node));
+                self.granted = Some(Clocked::Element(node));
             }
             self.current.insert(node);
         }
@@ -1205,6 +1372,9 @@ impl Store {
             Some(filter) => filter.clone(),
             None => {
                 let document = self.element(dom, node, around)?;
+                if let Some(&at) = self.next_pictures.get(&Clocked::Element(node)) {
+                    self.wake_at(at);
+                }
                 let filter = Rc::new(document.filter(env.reborrow(), [width / zoom, height / zoom]).unwrap_or_else(SvgFilter::nothing));
                 self.filters.insert(key, filter.clone());
                 filter
@@ -1263,16 +1433,37 @@ impl Store {
             }
         };
         let Some((w, h)) = super::raster_size(width, height, device_pixel_ratio) else { return Some(None) };
-        if let Some(&id) = self.drawings.get(&(source, number, w, h)) {
+        let clocked = match source {
+            Source::File(id, _) | Source::Mask(id, ..) => Clocked::File(id.0, number),
+            Source::Canvas(node) | Source::Element(node) | Source::Cover(Cover { element: node, .. }) => Clocked::Element(node),
+        };
+        let next = self.next_pictures.get(&clocked).copied();
+        let painted = self.painted.entry(self.frame).or_default();
+        if let Clocked::File(id, number @ 1..) = clocked {
+            painted.looks.insert((id, number));
+        }
+        let key = (source, number, w, h);
+        if let Some(&id) = self.drawings.get(&key) {
+            painted.moves.extend(next.map(|at| (id, at)));
             return Some(Some((ImageId(id), w, h)));
         }
         let count = w as usize * h as usize;
-        if !self.has_room(count) || self.must_wait() {
+        let old = self.old.get(&key).copied();
+        // The new picture takes the place of the old one (`draw`).
+        if old.is_none() && !self.has_room(count) {
             return Some(None);
         }
+        let since = self.late.get(&Turn::Draw(key)).map_or(self.now, |l| l.0);
+        let sure = self.granted.take_if(|g| *g == clocked).is_some();
+        if sure {
+            self.late.remove(&Turn::Draw(key));
+        } else if !self.turn(Turn::Draw(key)) {
+            return Some(old.map(|id| (ImageId(id), w, h)));
+        }
         let id = self.new_id();
-        self.drawings.insert((source, number, w, h), id);
+        self.drawings.insert(key, id);
         self.hold(id, count);
+        self.painted.entry(self.frame).or_default().moves.extend(next.map(|at| (id, at)));
         // A `zoom` makes the units of the drawing larger.
         let zoom = if let Source::Element(node) = source { dom.style(node).map_or(1.0, |s| s.used_zoom()) } else { 1.0 };
         let purpose = match source {
@@ -1280,7 +1471,7 @@ impl Store {
             Source::Cover(cover) => Use::Cover(cover),
             _ => Use::Image,
         };
-        self.waiting.push((id, document, width / zoom, height / zoom, w, h, purpose));
+        self.waiting.push(Waiting { id, key, document, size: [width / zoom, height / zoom], purpose, since: (!sure).then_some(since) });
         Some(Some((ImageId(id), w, h)))
     }
 
@@ -1316,12 +1507,22 @@ impl Store {
             self.hold(id, count);
             images[id as usize] = image;
         }
-        for (id, document, width, height, w, h, purpose) in std::mem::take(&mut self.waiting) {
-            if self.must_wait() {
-                // The image stays empty, and the next paint asks for the drawing again.
-                self.drawings.retain(|_, i| *i != id);
+        for Waiting { id, key, document, size: [width, height], purpose, since } in std::mem::take(&mut self.waiting) {
+            let old = self.old.remove(&key).map(|old| old as usize);
+            if let Some(since) = since.filter(|_| self.must_wait()) {
+                // The image has the old picture or it stays empty, and the next paint asks for the drawing again.
+                self.drawings.remove(&key);
+                self.wait(Turn::Draw(key), since);
+                if let Some(old) = old {
+                    images.swap(id as usize, old);
+                    self.old.insert(key, id);
+                }
                 continue;
             }
+            if let Some(old) = old {
+                images[old].rgba = Vec::new();
+            }
+            let (_, _, w, h) = key;
             let env = Env { fonts: Fonts::Page(text), images, languages };
             let (image, steps) = match purpose {
                 Use::Image => document.draw(env, width, height, w, h),
@@ -1339,8 +1540,15 @@ impl Store {
     }
 
     /// Frees the drawings that the display list does not show. `free` gets the ids of their images.
-    pub fn sweep(&mut self, list: &DisplayList, images: &mut [Image], free: &mut Vec<u32>) {
-        if self.pixels.is_empty() {
+    pub fn sweep(&mut self, list: &DisplayList, viewport: Size, images: &mut [Image], free: &mut Vec<u32>) {
+        self.visible.clear();
+        if self.painted.values().any(|p| !p.moves.is_empty()) {
+            Shown::at(viewport).walk(&list.items, &mut self.visible);
+        }
+        // What no frame asks for does not wait.
+        let painted = &self.painted;
+        self.late.retain(|thing, _| painted.values().any(|p| p.waits.contains(thing)));
+        if self.pixels.is_empty() && self.files.values().all(|f| f.looks.is_empty()) {
             return;
         }
         let mut used: HashSet<u32> = HashSet::new();
@@ -1364,16 +1572,78 @@ impl Store {
         });
         let pixels = &self.pixels;
         self.drawings.retain(|_, id| pixels.contains_key(id));
+        self.old.retain(|_, id| pixels.contains_key(id));
         // The document of an element stays while a drawing of the element shows.
-        let shown: HashSet<Source> = self.drawings.keys().map(|key| key.0).collect();
+        let shown: HashSet<Source> = self.drawings.keys().chain(self.old.keys()).map(|key| key.0).collect();
         let elements: HashSet<NodeId> = shown.iter().filter_map(Source::element).collect();
         self.elements.retain(|node, _| elements.contains(node));
-        // A look of a file stays while a drawing of it shows.
-        let looks: HashSet<(u32, u32)> = self.drawings.keys().filter_map(|key| Some((key.0.file()?, key.1))).collect();
+        // A look of a file stays while a drawing of it shows or waits.
+        let looks: HashSet<(u32, u32)> = self.painted.values().flat_map(|p| p.looks.iter().copied()).collect();
         for (id, file) in &mut self.files {
             file.looks.retain(|look| looks.contains(&(*id, look.number)));
         }
         self.moving.retain(|key, _| if let Clocked::File(id, number) = key { *number == 0 || looks.contains(&(*id, *number)) } else { true });
         self.canvases.retain(|node, _| shown.contains(&Source::Canvas(*node)));
+    }
+}
+
+/// The part of the viewport that an item of a display list can change: the clip in the coordinates of the viewport, and
+/// the transform to them.
+#[derive(Clone, Copy)]
+struct Shown {
+    clip: Rect,
+    tf: Tf,
+    /// A filter or a projection moves the pixels: each item can show.
+    all: bool,
+}
+
+impl Shown {
+    fn at(viewport: Size) -> Shown {
+        Shown { clip: Rect::new(0.0, 0.0, viewport.width, viewport.height), tf: Tf::IDENTITY, all: false }
+    }
+
+    /// The part of the clip that contains the points.
+    fn cut(&self, points: impl Iterator<Item = (f32, f32)>) -> Rect {
+        let around = super::box_of(points.map(|(x, y)| self.tf.apply(x, y)));
+        around.map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |[x, y, w, h]| self.clip.intersect(&Rect::new(x, y, w, h)))
+    }
+
+    fn cut_rect(&self, r: &Rect) -> Rect {
+        self.cut([(r.x, r.y), (r.right(), r.y), (r.x, r.bottom()), (r.right(), r.bottom())].into_iter())
+    }
+
+    /// Puts the ids of the images that show into `out`.
+    fn walk(self, items: &[DisplayItem], out: &mut HashSet<u32>) {
+        let mut around = Vec::new();
+        let mut now = self;
+        for item in items {
+            let mut inner = now;
+            match item {
+                DisplayItem::Image { rect, image, .. } => {
+                    if now.all || !now.cut_rect(rect).is_empty() {
+                        out.insert(image.0);
+                    }
+                    continue;
+                }
+                DisplayItem::PushClip { rect, .. } => inner.clip = now.cut_rect(rect),
+                DisplayItem::PushClipPolygon { points, .. } => inner.clip = now.cut(points.iter().map(|p| (p.x, p.y))),
+                DisplayItem::PushTransform { matrix: [a, b, c, d, e, f] } => inner.tf = now.tf.then(&Tf { a: *a, b: *b, c: *c, d: *d, e: *e, f: *f }),
+                DisplayItem::PushProjection { .. } | DisplayItem::PushBlur { .. } => inner.all = true,
+                DisplayItem::PushOpacity { .. } => {}
+                DisplayItem::PushEffect { filters, mask, .. } => {
+                    for layer in mask.iter().flat_map(|m| &m.layers) {
+                        // A layer has no group.
+                        now.walk(&layer.items, out);
+                    }
+                    inner.all |= !filters.is_empty();
+                }
+                DisplayItem::PopClip | DisplayItem::PopTransform | DisplayItem::PopProjection | DisplayItem::PopOpacity | DisplayItem::PopBlur | DisplayItem::PopEffect => {
+                    now = around.pop().unwrap_or(self);
+                    continue;
+                }
+                _ => continue,
+            }
+            around.push(std::mem::replace(&mut now, inner));
+        }
     }
 }

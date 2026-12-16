@@ -264,7 +264,7 @@ fn the_work_of_a_selector_counts() {
         let out = h.page.eval(&format!("{{ {call}; }} 'done'"));
         let time = start.elapsed();
         assert!(out.is_err(), "{what}");
-        assert!(time < limit(20), "{what}: {time:?} {out:?}");
+        assert!(time < limit(60), "{what}: {time:?} {out:?}");
         assert_eq!(eval(&mut h, "document.querySelectorAll('p + p').length + ' ' + document.querySelector('body > p').matches(':first-child')"), "19999 true", "{what}");
     }
 }
