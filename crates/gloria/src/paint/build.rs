@@ -1775,12 +1775,15 @@ impl<'a> Builder<'a> {
         }
         let Some(contours) = (self.input.outline)(item, &mut self.text.points) else { return };
         let closed = |c: Vec<Point>| Sub { pts: c.into_iter().map(|p| (p.x, p.y)).collect(), closed: true };
-        let subs: Vec<Sub> = contours.into_iter().map(closed).collect();
+        let subs: Vec<Sub> = contours.into_iter().filter(|c| !c.is_empty()).map(closed).collect();
         let line = stroke::StrokeStyle { width, cap: stroke::Cap::Butt, join: stroke::Join::Miter, miter_limit: 4.0, dashes: Vec::new(), dash_offset: 0.0 };
         let mut points = Vec::new();
         for polygon in stroke::stroke(&subs, &line, 0.1, &mut self.text.points) {
             crate::shape::join(&mut points, &polygon.into_iter().map(|(x, y)| Point::new(x, y)).collect::<Vec<_>>());
         }
+        // Each point of a wide line reaches many rows of the screen: it counts as more points.
+        let rows = width.min(self.input.viewport.height).max(0.0) as usize;
+        self.text.points = self.text.points.saturating_sub(points.len() * (rows / 64));
         if !points.is_empty() {
             // A glyph can be larger than its line.
             let room = style.font_size * 2.0 + width;
@@ -2876,7 +2879,8 @@ fn resolve_gradient(g: &Gradient, style: &ComputedStyle, rect: Rect) -> super::G
 
 /// The stops of a gradient in a color space that is not sRGB. `items` has the place of each item of the gradient.
 fn interpolated_stops(g: &Gradient, items: &[(Option<Color>, Option<f32>)], colors: &[&CssColor], method: Interpolation, current: Color) -> Vec<(f32, Color)> {
-    const PARTS: usize = 16;
+    // A host reads the stops for each pixel: a gradient with many stops has small parts already.
+    let parts = (8192 / colors.len()).clamp(1, 16);
     let mut out = Vec::new();
     let mut next = 0;
     let mut last: Option<(f32, usize)> = None;
@@ -2892,8 +2896,8 @@ fn interpolated_stops(g: &Gradient, items: &[(Option<Color>, Option<f32>)], colo
             let span = place - from;
             let middle = hint.take().map_or(0.5, |h| if span > 0.0 { ((h - from) / span).clamp(0.001, 0.999) } else { 0.5 });
             let exponent = 0.5f32.ln() / middle.ln();
-            for i in 1..if span > 0.0 && a != b || method.goes_around() { PARTS } else { 1 } {
-                let t = i as f32 / PARTS as f32;
+            for i in 1..if span > 0.0 && a != b || method.goes_around() { parts } else { 1 } {
+                let t = i as f32 / parts as f32;
                 out.push((from + span * t, method.mix(a, b, f64::from(t.powf(exponent))).to_color()));
             }
         }

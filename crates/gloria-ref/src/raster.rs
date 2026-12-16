@@ -96,6 +96,8 @@ struct Effect {
     transform: Transform,
     /// The clips that are open at the push. They apply to the result of the group, not to its items.
     clips: Vec<Mask>,
+    /// The pixels of the group, if no filter and no backdrop can change the other pixels. `Some(None)`: no pixel shows.
+    part: Option<Option<(u32, u32, u32, u32)>>,
 }
 
 const TOP: usize = 0;
@@ -206,7 +208,7 @@ impl Renderer<'_, '_> {
                 self.blurs.push((*radius, *bounds));
             }
             DisplayItem::PopBlur => self.pop_blur(),
-            DisplayItem::PushEffect { bounds: _, opacity, filters, blend, backdrop, mask } => {
+            DisplayItem::PushEffect { bounds, opacity, filters, blend, backdrop, mask } => {
                 let (width, height) = self.size();
                 let mut layer = Pixmap::new(width, height).expect("the size of the base layer is valid");
                 if let Some(backdrop) = backdrop {
@@ -216,7 +218,8 @@ impl Renderer<'_, '_> {
                 let clips = std::mem::take(&mut self.clips);
                 let opacity = if opacity.is_nan() { 1.0 } else { opacity.clamp(0.0, 1.0) };
                 let mask = mask.as_ref().map(|m| self.coverage(m));
-                self.effects.push(Effect { opacity, filters: filters.clone(), blend: *blend, mask, transform: self.transform(), clips });
+                let part = (filters.is_empty() && backdrop.is_none() && bounds.width.is_finite() && bounds.height.is_finite()).then(|| device_box(bounds, self.transform(), 2.0, width, height));
+                self.effects.push(Effect { opacity, filters: filters.clone(), blend: *blend, mask, transform: self.transform(), clips, part });
             }
             DisplayItem::PopEffect => self.pop_effect(),
             _ => {}
@@ -339,7 +342,13 @@ impl Renderer<'_, '_> {
         }
         let paint = PixmapPaint { opacity: effect.opacity, blend_mode: skia_blend(effect.blend), ..PixmapPaint::default() };
         let below = self.layers.last_mut().expect("a layer");
-        below.draw_pixmap(0, 0, group.as_ref(), &paint, Transform::identity(), self.clips.last());
+        // A page can have very many groups: the blend reads only the pixels of the group.
+        let (x, y, group) = match effect.part {
+            Some(None) => return,
+            Some(Some((x0, y0, x1, y1))) => (x0, y0, copy_part(&group, x0, y0, x1, y1).unwrap_or(group)),
+            None => (0, 0, group),
+        };
+        below.draw_pixmap(x as i32, y as i32, group.as_ref(), &paint, Transform::identity(), self.clips.last());
     }
 
     /// The coverage of a mask: each layer draws into a picture of its own, without a clip.
