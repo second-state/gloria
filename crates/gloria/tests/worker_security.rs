@@ -324,3 +324,22 @@ fn the_canvases_of_a_worker_of_a_foreign_document_hold_one_half_of_the_memory() 
     assert_eq!(ask_top(&mut h, fill), "4");
     let _ = errors(&mut h);
 }
+
+/// The copies of the small interfaces (`DOMRect`, `ImageData`, and the others) are records of the message. A worker cannot
+/// write such a record itself, and a changed `Object.prototype` of the receiver does not see the values.
+#[test]
+fn a_worker_cannot_write_the_record_of_an_interface() {
+    let mut h = pair("", None);
+    top(&mut h, "globalThis.w = new Worker('/eval.js'); 0");
+    top(
+        &mut h,
+        "globalThis.leaks = []; for (const k of ['0', '1', '2', 'x', 'y', 'width', 'height', 'data']) Object.defineProperty(Object.prototype, k, { configurable: true, get() { return undefined; }, set(v) { leaks.push(k); } });
+         ask(w, `[['Interface', 'DOMRect', [1, 2, 3, 4]], ['Interface', 'ImageData', [9, 9, 'srgb', 1]], { Interface: 'Window' }, new DOMRect(1, 2, 3, 4)]`); 0",
+    );
+    let seen = top(
+        &mut h,
+        "for (const k of ['0', '1', '2', 'x', 'y', 'width', 'height', 'data']) delete Object.prototype[k];
+         JSON.stringify([Array.isArray(answer[0]), answer[0][1], Array.isArray(answer[1]), Object.getPrototypeOf(answer[2]) === Object.prototype, answer[3] instanceof DOMRect, answer[3].right, leaks])",
+    );
+    assert_eq!(seen, r#"[true,"DOMRect",true,true,true,4,[]]"#);
+}

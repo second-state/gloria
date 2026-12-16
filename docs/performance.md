@@ -807,6 +807,20 @@ frame is the function objects and their shapes: they belong to one realm.
 The bindings of the Fullscreen API came later: 4672 KB and 2252 KB before, 4762 KB and 2297 KB after. The live parts
 grew by 6 KB in the page. The other 84 KB are free slots of the tables of the heap, which grow in steps.
 
+Measured on 2026-12-17. Before is commit `1e783aa`. After has the functions that the engine makes at the first read
+(js-engine-design.md, section 3, "Later functions"), one table for the reflected attributes (`js/reflect.rs`), a
+collection between the files of the bindings, and 1000 new members:
+
+| | Before | After |
+|---|---:|---:|
+| The page | 4763 KB | 3296 KB |
+| Each more frame | 2298 KB | 1085 KB |
+| A page with an empty document | 79 ms | 79.7 ms |
+| A frame with an empty document | 4.9 ms | 3.2 ms |
+
+The parts with the largest decrease are the function objects (373 KB for a frame, 683 KB in the table above) and the
+other shapes (128 KB and 343 KB).
+
 The benchmark programs did not change. Each binary ran each program 9 times with `--runs 1`, the binaries in
 turns. The sum of the medians of the 25 programs was 1937.8 ms before and 1938.6 ms after (+0.0 %). The program
 with the largest increase is `mixed-scheduler` (287.6 ms and 293.1 ms, +1.9 %), and the one with the largest

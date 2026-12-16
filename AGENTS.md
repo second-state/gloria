@@ -239,6 +239,15 @@ The number of tests that change from pass to fail must be zero. If it is not zer
     (`docs/js-engine-design.md`, section 2c, "One compilation for all realms"; `FunctionProto::later`). A file is one function
     that the host calls: keep this form. `crates/gloria/tests/realm_size.rs` has limits for the bytes of a new document;
     `cargo run --release -p gloria-ref --example realm_size` shows the parts (`docs/performance.md`, "The size of a new document").
+  - The engine makes a method, a getter, and a setter of the bindings at its first read (`crates/gloria-js/src/later.rs`;
+    `docs/js-engine-design.md`, section 3, "Later functions"). A reflected attribute, also one of SVG, is a row of `TABLE` in
+    `js/reflect.rs`, not a getter of JavaScript. The helpers `$.mix`, `$.replaceable`, `$.handlers`, `$.fields`, `$.constants`,
+    `$.move`, and `$.copy` define many members without a function object for each one: use them, not a loop of `defineProperty`.
+    A small interface that a message can copy calls `S.cloned`.
+  - `crates/gloria/tests/interfaces.rs` compares each interface, each member, and each reflected attribute with Chrome. A
+    difference that stays goes into `tests/interfaces/accepted.txt` with its reason. After you implement an interface of a
+    `missing` line, remove the name and run `tests/interfaces/chrome.py`. The behavior of members is in the pages
+    `members-*.html` of `crates/gloria-ref/tests/chrome/`.
   - Add the operations of a new binding to `OPERATIONS` of `tests/bindings_hardening.rs`. The first test of
     that file fails if a function of the bindings calls a function that a page can change.
   - An object that a script makes is not guarded. Read the internal state of an instance from a private name, from
