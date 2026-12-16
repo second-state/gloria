@@ -203,8 +203,7 @@ fn a_selector_in_a_condition() {
         ("selector(::-webkit-foo)", false),
         ("selector(a::first-line)", false),
         ("selector(:not(:indeterminate))", false),
-        // The engine has no nested style rules.
-        ("selector(&)", false),
+        ("selector(&)", true),
         ("font-tech(color-COLRv1)", false),
         ("font-tech(foo)", false),
         ("font-format(svg)", false),

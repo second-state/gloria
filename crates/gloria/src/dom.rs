@@ -137,10 +137,12 @@ pub enum Pseudo {
     Scrollbar,
     /// The box below an element of the top layer.
     Backdrop,
+    /// `::file-selector-button`: the button of a file control.
+    FileButton,
 }
 
 impl Pseudo {
-    pub const COUNT: usize = 8;
+    pub const COUNT: usize = 9;
     pub const ALL: [Pseudo; Pseudo::COUNT] = [
         Pseudo::Before,
         Pseudo::After,
@@ -150,6 +152,7 @@ impl Pseudo {
         Pseudo::FirstLetter,
         Pseudo::Scrollbar,
         Pseudo::Backdrop,
+        Pseudo::FileButton,
     ];
 }
 
@@ -219,13 +222,17 @@ pub(crate) fn files(vm: &Vm, n: NodeId) -> &[ControlFile] {
     }
 }
 
+fn files_size(list: &[ControlFile]) -> usize {
+    list.iter().map(|f| std::mem::size_of::<ControlFile>() + f.name.len() + f.content_type.len()).sum()
+}
+
 /// Replaces the selected files of a file control.
 pub(crate) fn set_files(vm: &mut Vm, n: NodeId, list: Vec<ControlFile>) {
+    let bytes = files_size(&list);
     let NodeData::Element(e) = &mut node_mut(vm, n).data else { return };
     if e.files.is_empty() && list.is_empty() {
         return;
     }
-    let bytes = list.iter().map(|f| std::mem::size_of::<ControlFile>() + f.name.len() + f.content_type.len()).sum();
     e.files = list;
     vm.note_host_bytes(bytes);
     note(vm, Change::Value(n));
@@ -945,11 +952,20 @@ impl Drop for Node {
 /// The host data of an event target that is not a node: the window, an `AbortSignal`.
 pub struct Target {
     pub js: JsData,
+    /// The target that gets an event after this one ("get the parent"): an object, or `undefined`.
+    pub parent: Value,
+}
+
+impl Default for Target {
+    fn default() -> Target {
+        Target { js: JsData::default(), parent: Value::UNDEFINED }
+    }
 }
 
 impl HostObject for Target {
     fn trace(&self, tracer: &mut Tracer) {
         self.js.trace(tracer);
+        tracer.mark(self.parent);
     }
 }
 
@@ -1351,11 +1367,12 @@ fn push_change(vm: &mut Vm, change: Change) {
 /// keeps the tables of the document (`Table`). A caller calls this function after it changed the parent of `n`.
 /// All nodes of one tree have the same flags, so the function does nothing if `n` has the flags already: an
 /// insertion into a tree that is not in a document, and a node without children, need no walk.
-fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) {
+/// The result is the list of the elements of the top layer that are not in the document now.
+fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<NodeId> {
     {
         let node = node(vm, n);
         if node.in_doc == in_doc && node.connected == connected {
-            return;
+            return Vec::new();
         }
     }
     let checked = state(vm).has_checked;
@@ -1363,6 +1380,7 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) {
     let (mut metas, mut nonces) = (Vec::new(), Vec::new());
     // The open dialogs that came into the document or went out of it.
     let mut dialogs = Vec::new();
+    let mut top = Vec::new();
     // The ids that came into a document or went out of it (`radios_after_id`).
     let mut ids = Vec::new();
     let mut stack = vec![(n, in_doc)];
@@ -1380,6 +1398,9 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) {
             }
             if &*e.name.local == "dialog" && e.attr("open").is_some() {
                 dialogs.push(x);
+            }
+            if !connected && e.state.intersects(ElementState::TOP_LAYER) {
+                top.push(x);
             }
         }
         let mut cur = node.first_child;
@@ -1418,6 +1439,7 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) {
     for n in dialogs {
         crate::toplayer::dialog_changed(vm, n);
     }
+    top
 }
 
 /// The policies of the owner document of a node.
@@ -2977,6 +2999,7 @@ pub trait DomTree {
                     (e.name.clone(), e.attrs.clone(), e.value.clone(), e.checked_dirty, e.selected, e.state, e.is_value.clone(), e.policy.clone(), e.files.clone())
                 };
                 let copy = self.create_element_in(doc, name, attrs);
+                self.vm_mut().note_host_bytes(value.as_ref().map_or(0, |v| v.len()) + files_size(&files));
                 if let NodeData::Element(c) = &mut node_mut(self.vm_mut(), copy).data {
                     c.value = value;
                     // As in Chrome, the copy of a file control has its files.
@@ -3108,10 +3131,10 @@ pub trait DomTree {
         node.next = None;
         let element = matches!(node.data, NodeData::Element(_));
         let document = node.document;
-        set_tree_flags(vm, n, false, false);
+        let top = set_tree_flags(vm, n, false, false);
         if let Some(document) = document {
             selection_after_remove(vm, document, n, parent, prev);
-            crate::toplayer::after_remove(vm, document);
+            crate::toplayer::after_remove(vm, document, top);
         }
         note(vm, Change::Remove { parent, element });
         state_mut(vm).structure_version += 1;

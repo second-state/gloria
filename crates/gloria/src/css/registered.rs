@@ -7,6 +7,7 @@
 
 use super::serialize::{lp, normal_names, number};
 use super::sheet::MediaList;
+use super::vars::CustomMap;
 use super::values::{parse_angle, parse_color, parse_integer, parse_len, parse_number, parse_number_or_percent, parse_percentage, parse_time, CssColor, Ctx, LP};
 use crate::geom::Color;
 use cssparser::{ParseError, Parser, ParserInput, Token};
@@ -16,6 +17,12 @@ use std::rc::Rc;
 /// The largest number of `@property` rules that the engine keeps for one sheet, and of the properties that the scripts
 /// of one document register.
 pub const MAX_PROPERTY_RULES: usize = 4096;
+
+/// The largest number of items of a value that is a list. A longer list is not valid.
+const MAX_ITEMS: usize = 16384;
+
+/// The work for one byte of a value that the parser of a syntax reads, in bytes of plain text.
+const PARSE_WORK: usize = 16;
 
 /// A data type of a syntax. The names are case-sensitive.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -127,6 +134,9 @@ impl Syntax {
                     Count::One if !transforms => return None,
                     Count::Commas => input.expect_comma().ok()?,
                     _ => {}
+                }
+                if items.len() == MAX_ITEMS {
+                    return None;
                 }
                 items.push(item(part, &mut input, ctx)?);
             }
@@ -397,6 +407,11 @@ impl Value {
         }
     }
 
+    /// The bytes that the value holds, without the texts of its items.
+    pub(crate) fn bytes(&self) -> usize {
+        std::mem::size_of_val(&*self.items)
+    }
+
     pub(crate) fn text(&self) -> String {
         if self.items.is_empty() {
             return "none".to_string();
@@ -514,7 +529,10 @@ impl Registration {
     pub(crate) fn compute(&self, text: &str, ctx: &Ctx) -> Option<String> {
         match &self.syntax.0 {
             None => Some(text.trim_ascii().to_string()),
-            Some(_) => self.syntax.value(text, ctx).map(|v| v.text()),
+            Some(_) => {
+                crate::layout::meter::text(text.len() * PARSE_WORK);
+                self.syntax.value(text, ctx).map(|v| v.text())
+            }
         }
     }
 
@@ -568,21 +586,27 @@ fn has_token(text: &str, f: &dyn Fn(&Token) -> bool) -> bool {
     super::nests_too_deep(text) || any_token(&mut Parser::new(&mut input), f)
 }
 
-/// True if the text can have a length that depends on the font of the element. `root`: the element is the root
-/// element, so the units of the root element are units of its font.
-pub(crate) fn is_font_relative(text: &str, root: bool) -> bool {
-    has_token(text, &|token| match token {
-        Token::Dimension { unit, .. } => {
-            let is = |list: &[&str]| list.iter().any(|u| unit.eq_ignore_ascii_case(u));
-            is(&FONT_UNITS) || (root && is(&ROOT_UNITS))
-        }
-        _ => false,
-    })
-}
+/// The kinds of units of `unit_kinds`: a unit of the font of the element, a unit of the font of the root element, and a unit
+/// of a line height.
+pub(super) const FONT: u8 = 1;
+pub(super) const ROOT_FONT: u8 = 2;
+pub(super) const LINE: u8 = 4;
 
-/// True if the text can have a length that depends on the line height of the element.
-pub(crate) fn is_line_relative(text: &str) -> bool {
-    has_token(text, &|token| matches!(token, Token::Dimension { unit, .. } if unit.eq_ignore_ascii_case("lh") || unit.eq_ignore_ascii_case("rlh")))
+/// The kinds of the units in a text that depend on a font.
+pub(super) fn unit_kinds(text: &str) -> u8 {
+    let kinds = std::cell::Cell::new(0);
+    let all = has_token(text, &|token| {
+        if let Token::Dimension { unit, .. } = token {
+            let is = |list: &[&str]| list.iter().any(|u| unit.eq_ignore_ascii_case(u));
+            for (kind, list) in [(FONT, &FONT_UNITS[..]), (ROOT_FONT, &ROOT_UNITS), (LINE, &["lh", "rlh"])] {
+                if is(list) {
+                    kinds.set(kinds.get() | kind);
+                }
+            }
+        }
+        false
+    });
+    if all { FONT | ROOT_FONT | LINE } else { kinds.get() }
 }
 
 /// True if a value is computationally independent: no unit and no function in it reads an element.
@@ -601,7 +625,7 @@ fn is_independent(text: &str) -> bool {
 pub(crate) struct Registered {
     pub(crate) def: Rc<Registration>,
     /// The computed initial value. `None`: the guaranteed-invalid value.
-    pub(crate) initial: Option<String>,
+    pub(crate) initial: Option<Rc<str>>,
 }
 
 /// The registered custom properties of a document.
@@ -611,7 +635,7 @@ pub(crate) struct Registry {
     /// The properties that do not inherit.
     own: Vec<Rc<Registered>>,
     /// The custom properties of an element without declarations, whose parent has no custom properties.
-    pub(crate) initial: Rc<HashMap<String, String>>,
+    pub(crate) initial: Rc<CustomMap>,
 }
 
 impl Registry {
@@ -619,11 +643,11 @@ impl Registry {
     pub(crate) fn new(list: impl Iterator<Item = Rc<Registration>>, ctx: &Ctx) -> Registry {
         let mut defs = HashMap::new();
         for def in list {
-            let initial = def.initial.as_ref().and_then(|text| def.compute(text, ctx));
+            let initial = def.initial.as_ref().and_then(|text| def.compute(text, ctx)).map(Rc::from);
             defs.insert(def.name.clone(), Rc::new(Registered { def, initial }));
         }
         let own = defs.values().filter(|r| !r.def.inherits).cloned().collect();
-        let initial = defs.values().filter_map(|r| Some((r.def.name.to_string(), r.initial.clone()?))).collect();
+        let initial = defs.values().filter_map(|r| Some((r.def.name.clone(), r.initial.clone()?))).collect();
         Registry { defs, own, initial: Rc::new(initial) }
     }
 
@@ -641,7 +665,7 @@ impl Registry {
     }
 
     /// Gives the properties that do not inherit their initial values, in a style that has the map of its parent.
-    pub(crate) fn reset_own(&self, custom: &mut Rc<HashMap<String, String>>) {
+    pub(crate) fn reset_own(&self, custom: &mut Rc<CustomMap>) {
         if Rc::ptr_eq(custom, &self.initial) {
             return;
         }
@@ -649,7 +673,7 @@ impl Registry {
             if custom.get(&*r.def.name) != r.initial.as_ref() {
                 let map = Rc::make_mut(custom);
                 match &r.initial {
-                    Some(initial) => map.insert(r.def.name.to_string(), initial.clone()),
+                    Some(initial) => map.insert(r.def.name.clone(), initial.clone()),
                     None => map.remove(&*r.def.name),
                 };
             }

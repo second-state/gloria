@@ -37,7 +37,8 @@ pub fn is_focusable(dom: &Dom, n: NodeId) -> bool {
     if dom.style(n).is_some_and(|s| s.visibility != Visibility::Visible) {
         return false;
     }
-    let native = ((dom.is_html(n, "a") || dom.is_html(n, "area")) && dom.has_attr(n, "href"))
+    // A link in an editing host is text: its host gets the focus.
+    let native = ((dom.is_html(n, "a") || dom.is_html(n, "area")) && dom.has_attr(n, "href") && !crate::editing::is_editable(dom, n))
         || dom.is_html(n, "button")
         || dom.is_html(n, "iframe")
         || dom.is_html(n, "select")

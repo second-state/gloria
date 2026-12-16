@@ -153,6 +153,8 @@ struct Source {
 pub(crate) struct Operation {
     /// `None`: the drag comes from outside of the page.
     source: Option<Source>,
+    /// The node of the source was in a heap that went away.
+    source_gone: bool,
     content: DragContent,
     /// The part of the Blob budget of the source document that `content` takes.
     _charge: Option<Charge>,
@@ -164,6 +166,8 @@ pub(crate) struct Operation {
     at: Point,
     /// The time of the next step if the pointer does not move.
     pub(crate) next: f64,
+    /// The nodes that a step uses after an event: a listener can remove them, and then only this list keeps them.
+    held: Vec<NodeId>,
 }
 
 impl Operation {
@@ -172,9 +176,21 @@ impl Operation {
         self.source.is_some()
     }
 
-    pub(crate) fn nodes(&self) -> impl Iterator<Item = NodeId> {
-        let source = self.source.as_ref().map(|s| s.place.node);
-        [source, self.source.as_ref().and_then(|s| s.editable), self.target.map(|t| t.node)].into_iter().flatten()
+    pub(crate) fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let source = self.source.as_ref().filter(|_| !self.source_gone);
+        [source.map(|s| s.place.node), source.and_then(|s| s.editable), self.target.map(|t| t.node)].into_iter().flatten().chain(self.held.iter().copied())
+    }
+
+    /// The document of the page goes away, and its heap with it: the operation forgets its nodes. An operation that
+    /// started in the page has no data now, and it ends at the next event of the pointer.
+    pub(crate) fn forget_nodes(&mut self) {
+        (self.target, self.effect) = (None, DropEffect::None);
+        self.held.clear();
+        if self.is_internal() {
+            self.source_gone = true;
+            self.content = DragContent::default();
+            self._charge = None;
+        }
     }
 }
 
@@ -308,6 +324,8 @@ impl Page {
             What::Selection => self.editing_focus(),
             _ => None,
         };
+        // A listener of `dragstart` can remove the two nodes.
+        self.hold(&[Some(press.node), editable].into_iter().flatten().collect::<Vec<_>>());
         let content = self.default_content(&press);
         let event = drag_event("dragstart", press.at, true, None);
         let fire = Fire { target: press.node, event, access: Access::Write, effect: DropEffect::None, allowed: "uninitialized", content, files_to: None };
@@ -315,12 +333,12 @@ impl Page {
         if !self.dom.is_connected(press.node) {
             return false;
         }
-        // The press ends without a click: the operation has the pointer now.
-        self.handle_local(InputEvent::PointerCancel);
+        let editable = editable.filter(|n| self.dom.is_connected(*n));
         let place = Place { frame: self.frame, doc: self.c.doc_id, node: press.node };
         let selection = matches!(press.what, What::Selection | What::Control);
         self.dnd = Some(Operation {
             source: Some(Source { place, origin: self.c.origin.clone(), editable, selection }),
+            source_gone: false,
             content: fired.content,
             _charge: fired.charge,
             allowed: fired.allowed,
@@ -328,7 +346,10 @@ impl Page {
             effect: DropEffect::None,
             at: to,
             next: self.c.hosts.clock.now() + STEP_TIME,
+            held: Vec::new(),
         });
+        // The press ends without a click: the operation has the pointer now. The operation keeps its nodes.
+        self.handle_local(InputEvent::PointerCancel);
         true
     }
 
@@ -447,9 +468,11 @@ impl Page {
         let shown = if allowed == "uninitialized" { "all" } else { allowed };
         let target = self.drag_hit(at);
         if target != old {
-            let related = |of: Option<Place>, other: Option<Place>| other.filter(|o| of.is_some_and(|t| t.frame == o.frame)).map(|o| o.node);
+            // A new document of the same frame can have another origin: it gets no node of the old document.
+            let related = |of: Option<Place>, other: Option<Place>| other.filter(|o| of.is_some_and(|t| (t.frame, t.doc) == (o.frame, o.doc))).map(|o| o.node);
             if let Some(d) = &mut self.dnd {
                 d.target = target;
+                d.held = old.iter().map(|o| o.node).collect();
             }
             if let Some(new) = target {
                 self.fire_protected(new, "dragenter", true, related(target, old), DropEffect::initial(allowed), shown);
@@ -468,6 +491,7 @@ impl Page {
             };
         }
         if let Some(d) = &mut self.dnd {
+            d.held.clear();
             d.effect = if effect.allowed_by(allowed) { effect } else { DropEffect::None };
         }
     }
@@ -587,7 +611,13 @@ impl Page {
     /// the source goes away first. Returns false if no such element is there.
     fn insert_dropped(&mut self, node: NodeId, at: Point, moves: bool) -> bool {
         let Some(mut into) = self.drop_place(node, at) else { return false };
-        let Some(d) = &self.dnd else { return false };
+        let Some(d) = &mut self.dnd else { return false };
+        match into {
+            Into::Control(n, _) => d.held = vec![n],
+            Into::Host(host, pos) => d.held = vec![host, pos.node],
+            Into::Files(_) => return false,
+        }
+        let d = &*d;
         let url = || d.content.get("text/uri-list").and_then(|l| l.lines().find(|l| !l.is_empty() && !l.starts_with('#'))).map(str::to_string);
         let text = d.content.get("text/plain").map(str::to_string).or_else(url);
         let html = d.content.get("text/html").map(str::to_string);
@@ -750,7 +780,7 @@ impl Page {
         self.run_later();
         let (target, next) = (self.dnd.take().and_then(|d| d.target), self.c.hosts.clock.now() + STEP_TIME);
         let at = Point::new(x, y);
-        self.dnd = Some(Operation { source: None, content: content.outline(), _charge: None, allowed: "all", target, effect: DropEffect::None, at, next });
+        self.dnd = Some(Operation { source: None, source_gone: false, content: content.outline(), _charge: None, allowed: "all", target, effect: DropEffect::None, at, next, held: Vec::new() });
         self.busy += 1;
         self.drag_step(at);
         self.busy -= 1;

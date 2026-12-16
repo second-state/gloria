@@ -485,7 +485,7 @@ fn a_style_rule_has_a_style_object() {
     // A rule in a group rule, the whole text, the assignment to `style`, and the selector.
     assert_eq!(
         eval(&mut h, "const rules = document.getElementById('s').sheet.cssRules; const r = rules[1].cssRules[0]; r.style.cssText = 'height: 7px; nonsense: 1'; const one = r.cssText; r.style = 'height: 9px'; rules[0].selectorText = '#b'; rules[0].selectorText = '!!'; return [one, rules[1].cssText, rules[0].selectorText, rules[2].style]"),
-        r##"["#a { height: 7px; }","@layer m { #a { height: 9px; } }","#b",null]"##
+        r##"["#a { height: 7px; }","@layer m {\n  #a { height: 9px; }\n}","#b",null]"##
     );
     h.settle();
     assert_eq!((h.rect("a").x, h.rect("a").height), (0.0, 9.0));
@@ -496,6 +496,6 @@ fn a_style_rule_keeps_its_nested_rules() {
     let mut h = harness(&format!("{PLAIN}<style id=s>#a {{ color: red; @starting-style {{ color: blue; }} width: 1px }}</style><div id=a></div>"));
     assert_eq!(
         eval(&mut h, "const r = document.getElementById('s').sheet.cssRules[0]; const one = r.style.cssText; r.style.color = 'green'; return [one, r.cssText]"),
-        r##"["color: red; width: 1px;","#a { color: green; width: 1px; @starting-style { color: blue; } }"]"##
+        r##"["color: red;","#a {\n  color: green;\n  @starting-style {\n  color: blue;\n}\n  width: 1px;\n}"]"##
     );
 }

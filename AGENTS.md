@@ -307,6 +307,22 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - `BroadcastChannel` is done for the documents of a page, of its frames, and of its workers (`crates/gloria/src/broadcast.rs`,
   `js/broadcast.rs`, `js/common.js`; `docs/browser-design.md`, section 9, "BroadcastChannel"; tests: `tests/broadcast_channel.rs`).
   Rust takes the origin of a channel from `page::Core`; a message goes only to the other channels with the same name and origin, and it is in the budget of the messages.
+- IndexedDB is done for documents and workers (`crates/gloria/src/idb/`, `js/idb.rs`, `js/indexeddb.js`;
+  `docs/browser-design.md`, section 9, "IndexedDB"; tests: `tests/indexed_db.rs`, `tests/indexed_db_security.rs`).
+  All state is in Rust, and the host has a handle (`Page::set_databases`, `Databases::snapshot`, `load`). The cases of
+  `tests/idb/cases.js` run in Chrome too: after a change of a case, write `cases.txt` again with `tests/idb/chrome.py`.
+  A value is the text of `S.packData`: a change of the format of the structured clone must still read the old texts
+  (a host keeps them), and `idb/record.rs` reads that text. The microtasks of a task run through `js::run_jobs`,
+  which ends the new transactions: do not call `promise::run_jobs` of the engine in a new place. An operation that holds
+  bytes of a script must own a `store::Hold`.
+- `navigator.locks`, `navigator.storage`, and `navigator.permissions` are done (`crates/gloria/src/locks.rs`, `js/platform.rs`,
+  `js/platform.js`; `docs/browser-design.md`, section 9, "Web Locks, the storage manager, and the permissions"; tests:
+  `tests/platform.rs`). `locks` and `storage` are there only in a secure context. Rust takes the origin and the global
+  scope of a lock from `page::Core`. A new permission of `navigator.permissions` must be one that Gloria has, with
+  the answer that the feature gives.
+- `scheduler` (`postTask`, `yield`) and `PerformanceNavigationTiming` are done (`js/platform.js`, `js/common.js`;
+  `docs/browser-design.md`, section 9, "The scheduler and the navigation entry"; tests: `tests/platform.rs`). A part of the
+  bindings that needs a task of its own calls `S.soon`, not `S.setTimer`: it has no limit of 4 ms.
 - `WebSocket` and `EventSource` are done for documents and workers (`crates/gloria/src/sockets.rs`, `js/sockets.js`,
   `js/sockets.rs`, `net/websocket.rs`, `net/event_stream.rs`; `docs/browser-design.md`, section 9, "WebSocket and
   EventSource"; tests: `tests/websocket.rs`, `tests/event_source.rs`, `tests/sockets_security.rs`, `tests/sockets_review.rs`). The host gives a network
@@ -413,6 +429,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`Page::drag_hit`): a new path that gives the data to a document must keep this check. Only `drop` gives the data to a
   script; each other event after `dragstart` uses `Access::Protected`. A press that can start a drag is
   `InputState::press`: a new default action of a press must leave the selection alone if `Press::keeps_selection`.
+  A listener can remove each node of the operation: a step that uses a node after an event puts it into
+  `Operation::held` first (attack tests: `tests/drag_review.rs`).
 - Editing hosts are done: `contenteditable`, `designMode`, the keys, the input events, undo and redo, the editing
   commands, and the paste (`docs/browser-design.md`, section 7, "Editing hosts", has the lists of the input types
   and of the commands; tests: `crates/gloria/tests/contenteditable.rs`, `crates/gloria-ref/pages/editable.html`).
@@ -440,12 +458,16 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   - The page has no picker. The date and time types are text fields with value sanitization at the commit
     (`input/picker.rs`). A click of the user gives the host `PageEvent::PickerRequested`, and the host answers
     with `Page::set_picked_value` (`docs/embedding.md`, section 4.5; tests: `tests/interaction_pickers.rs`).
-    A new kind of picker must need the user activation, as `request_picker` does.
+    A new kind of picker must need the user activation, as `request_picker` does, and one action of the user opens one
+    picker (`Page::picker_spent`: each place that sets `Core::activated` clears it).
   - `input type=file` takes the files that the host gives (`Page::set_picked_files`; `docs/browser-design.md`,
     section 12, "The files of a file control"; `docs/embedding.md`, section 4.6; tests: `tests/file_control.rs`). A script
     must never read a path: a new way for a file into the page goes through `picker::host_files`, which keeps only the
     name. The bytes are one time in the heap, in a buffer that no script gets (`dom::ControlFile`), and in the Blob
-    budget. `selected_bytes` of `forms.rs` reads the bytes of a file of an entry list.
+    budget. `selected_bytes` of `forms.rs` reads the bytes of a file of an entry list. `S.setFiles` of `js/dom.js` changes
+    the files of a control. `Page::file_requests` decides which control gets an answer (attack tests: `tests/file_review.rs`).
+  - The button of a file control is a box with the style of `::file-selector-button` (`Pseudo::FileButton`,
+    `Builder::file_control` in `layout/tree.rs`; tests: `tests/file_button.rs`).
   - A text control has undo and redo with limits (`input/history.rs`, `Page::undo`, `Page::redo`; tests:
     `tests/interaction_undo.rs`), and `text-align` moves its lines (`input/text.rs`).
   - `progress` and `meter` are replaced boxes that the page paints (`input/gauge.rs`; tests: `tests/gauges.rs`).
@@ -463,7 +485,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   it: change both only with `toplayer::add` and `toplayer::take_out`. The boxes of the top layer are not in the box of
   their parent (`tree::Boxes::top`), so code that walks the boxes or the fragments of a document reads the children of
   the viewport too. New code that gives an element the focus or an event of the pointer asks `toplayer::is_inert`.
-  A new thing that the Escape key closes is a watcher of `js/popover.js`.
+  A new thing that the Escape key closes is a watcher of `js/popover.js`. Code that asks `is_inert` for many nodes uses
+  `toplayer::InertNodes`. An event with a `source` uses `S.exposeSource` (attack tests: `tests/toplayer_review.rs`).
+- The events of a document that the page leaves go only through `Page::unload_events`. It keeps the older actions for
+  later, and it forgets the actions that the listeners leave (`docs/browser-design.md`, section 12; tests:
+  `tests/actions_review.rs`). A new kind of `page::Action` that holds a node must be in `held_nodes` and in
+  `Page::forget_removed_nodes`.
 - `details` and `summary` are done (`docs/browser-design.md`, section 12, "Interaction, forms, and navigation";
   tests: `crates/gloria/tests/dom_details.rs`). The box tree hides the content of a closed element
   (`Builder::details_children`); the cascade does not. `dom::details_after_open` records each change of `open`
@@ -508,6 +535,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   shorthand must be in `properties::SHORTHANDS` and in `serialize::shorthand_text`. A new longhand must have a text in
   `computed_text` or in `serialize::Computed`. A layout mode that gives space to `auto` margins writes the used
   margins into `BoxFrag::margin`, and it places a relative box with `LayoutCx::relative`, which writes `BoxFrag::inset`.
+- `var()` has limits (`crates/gloria/src/css/vars.rs`, `css/custom.rs`; `docs/browser-design.md`, section 5, "The limits
+  of `var()`"; tests: `crates/gloria/tests/css_var_limits.rs`). A sheet parses the references of a text one time
+  (`VarText`), and an element finds the value of each custom property one time. A value has at most 2 MiB. New code that
+  puts the values of `var()` into a text calls `vars::substitute_for_parser`, and new code that keeps such a text out
+  of a style owns a `Charge` (`Animator::charge_texts`) or adds its bytes to the meter.
 - Colors: `crates/gloria/src/css/color.rs` has the colors of CSS Color 4 and 5 (`docs/browser-design.md`, section 5,
   "Colors", has the table of the forms): the color spaces, `color-mix()`, and the relative color syntax. A color keeps
   its color space in the computed value (`CssColor::Abs`); an expression with `currentColor` stays as a tree
@@ -602,7 +634,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `crates/gloria/tests/css_scope.rs`). A selector in an `@scope` rule is parsed with `select::parse_scoped_selectors`
   and matches with a scope element (`Matcher::set_scope`). New code that matches the selector of a `Rule` goes through
   `Cx::add_matches`, which examines the scope. `selector()` in a condition of `@supports` reads `select::has_effect`:
-  a new pseudo-class or pseudo-element that parses and has no effect must be false there. CSS nesting is not done.
+  a new pseudo-class or pseudo-element that parses and has no effect must be false there.
+- CSS nesting is done (`css/nest.rs`; `docs/browser-design.md`, section 5, "Nested rules"; tests:
+  `crates/gloria/tests/css_nesting.rs`). A nested rule is a rule of the sheet in which each `&` is the list of its parent.
+  A large parent list is `PseudoClass::Nested`, whose answers the matcher keeps: new code that reads the lists of a
+  selector (`Component::Is`) reads this pseudo-class too. The specificity of a rule is `StyleRule::weights`, if it has
+  one, not `Selector::specificity`.
 - Registered custom properties are done: `@property`, `CSS.registerProperty`, and their transitions and animations
   (`crates/gloria/src/css/registered.rs`, `css/custom.rs`; `docs/browser-design.md`, section 5, "Registered custom
   properties", has the rules and the limits; tests: `crates/gloria/tests/css_property.rs`). `ComputedStyle::custom` has the
@@ -686,6 +723,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `url()` parses but draws no filter (`CSS.supports` is false). A box with a filter is the containing block of
   its `absolute` and `fixed` boxes (`LayoutCx::abs_container`). The tests are `crates/gloria/tests/filters.rs`
   and `crates/gloria-ref/pages/filters.html`.
+- The rule objects of the CSSOM are done (`css/rule_text.rs`, `js/globals.js`; `docs/browser-design.md`, section 5, "The
+  rule objects", has the rules and the limits; tests: `crates/gloria/tests/rule_objects.rs`). The state of a rule object
+  is the text of its rule. A new kind of rule needs a case in the `AtRuleParser` of `rule_text.rs` and a class in
+  `ruleClasses`; a member of it reads its parts with `asRule` and `rulePart`, and it changes them with `setRulePart`
+  or `spliceRules`. The parser of the sheets (`css/sheet.rs`) and `rule_text.rs` must accept the same rules. A new
+  pseudo-class of `select::PseudoClass` gets its text from its name in Rust (`select::kebab`).
 - The sheet objects: `sheet` of a `style` element and of a `link` element, and `document.styleSheets` with both
   (`docs/browser-design.md`, section 5, "The sheet objects"; tests: `crates/gloria/tests/link_sheets.rs`). Rust decides
   if a document reads the rules of a file (`page::SheetFile`): a file of another origin needs a CORS check. A new

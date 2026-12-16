@@ -942,6 +942,18 @@ impl Page {
             return;
         }
         let entries = entry_list(dom, form, submitter, point);
+        // Many controls can have the same files, so the body can be much larger than the files. It counts in the budget
+        // of the messages, as the bodies of the other requests do.
+        let foreign = crate::frames::foreign_document(dom);
+        let memory = self.c.workers.memory.clone();
+        let size: usize = entries.iter().map(|e| e.name.len() + match &e.value {
+            EntryValue::Text(text) => text.len(),
+            EntryValue::File(f) => f.name.len() + selected_bytes(dom, f).len(),
+        }).fold(0, usize::saturating_add);
+        let refuse = |c: &mut crate::page::Core| c.log(crate::page::LogLevel::Error, "The page has no memory for the body of the form (Page::set_message_limit).".to_string());
+        if size > memory.room(foreign) {
+            return refuse(&mut self.c);
+        }
         let attr = |own: &str, of_form: &str| submitter.and_then(|s| dom.attr(s, own)).or_else(|| dom.attr(form, of_form));
         let action = attr("formaction", "action").filter(|a| !a.is_empty());
         let action = match action {
@@ -971,6 +983,8 @@ impl Page {
                     request.method = "POST".to_string();
                     request.content_type = Some(body.content_type);
                     request.body = body.bytes;
+                    let Some(held) = crate::budget::Charge::take(&memory, request.body.len(), foreign) else { return refuse(&mut self.c) };
+                    request.held = Some(std::rc::Rc::new(held));
                 }
                 request
             }

@@ -38,7 +38,7 @@ fn a_modal_dialog_makes_the_document_inert() {
     assert_eq!((r.x, r.y, r.width, r.height), (127.0, 102.0, 146.0, 96.0));
     // The backdrop gets the hit test as the dialog.
     assert_eq!(h.page.hit_test(5.0, 5.0), Some(h.id("d")));
-    assert_eq!(eval(&mut h, "return [name(document.elementFromPoint(5, 5)), getComputedStyle($('d'), '::backdrop').backgroundColor]"), r#"["d","rgba(0, 0, 0, 0.102)"]"#);
+    assert_eq!(eval(&mut h, "return [name(document.elementFromPoint(5, 5)), getComputedStyle($('d'), '::backdrop').backgroundColor]"), r#"["d","rgba(0, 0, 0, 0.1)"]"#);
     // An element outside of the dialog gets no focus and no click.
     assert_eq!(eval(&mut h, "$('b').focus(); return active()"), "\"i\"");
     for id in ["c", "i"] {

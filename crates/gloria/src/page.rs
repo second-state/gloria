@@ -836,6 +836,7 @@ frame_core! {
     revalidate: bool = false,
     activated: f64 = f64::NEG_INFINITY,
     clipboard_writes: u32 = 0,
+    task_number: u64 = 0,
     fallback_base: Option<String> = None,
     sandbox: Sandbox = Sandbox::default(),
     frames_version: Option<u64> = None,
@@ -892,7 +893,8 @@ frame_core! {
     time_origin: f64 = 0.0,
     parser: Option<DocumentParser> = None,
     actions: VecDeque<Action> = VecDeque::new(),
-    acting: bool = false,
+    acting: u8 = 0,
+    older_actions: usize = 0,
     dynamic_scripts: Vec<NodeId> = Vec::new(),
     fetches: HashMap<RequestId, js::net::FetchLoad> = HashMap::new(),
     referrer: String = String::new(),
@@ -904,6 +906,7 @@ frame_core! {
     encoding: &'static str = "UTF-8",
     next_encoding: Option<&'static str> = None,
     nav_state: Option<Rc<crate::navigate::HistoryState>> = None,
+    navigation: crate::navigate::Navigation = Default::default(),
     history_old: Vec<std::rc::Weak<crate::navigate::HistoryState>> = Vec::new(),
     image_waiters: Vec<(NodeId, String)> = Vec::new(),
     resource_events: Vec<(NodeId, bool)> = Vec::new(),
@@ -1128,6 +1131,10 @@ pub(crate) struct Core {
     pub(crate) workers: crate::worker::Hub,
     /// The open `BroadcastChannel` objects of all global scopes of the page and their messages (`crate::broadcast`).
     pub(crate) channels: crate::broadcast::Channels,
+    /// The databases of IndexedDB, and the use of them by the page (`crate::idb`).
+    pub(crate) idb: crate::idb::Attachment,
+    /// The locks of `navigator.locks` (`crate::locks`).
+    pub(crate) locks: crate::locks::Locks,
     /// The `WebSocket` objects of all global scopes of the page, and the number of the open connections
     /// (`crate::sockets`).
     pub(crate) sockets: crate::sockets::Sockets,
@@ -1154,6 +1161,8 @@ pub(crate) struct Core {
     pub(crate) activated: f64,
     /// The calls of `navigator.clipboard.write` that wait for the values of their item (`js::editing`).
     pub(crate) clipboard_writes: u32,
+    /// The number of the tasks of this global scope until now. A task in slices is one task.
+    pub(crate) task_number: u64,
     /// The base URL of a document whose URL is `about:blank` or `about:srcdoc`: the base URL of its parent.
     pub(crate) fallback_base: Option<String>,
     pub(crate) sandbox: Sandbox,
@@ -1287,8 +1296,11 @@ pub(crate) struct Core {
     /// `document.write` gives its text to the parser while a script runs.
     pub(crate) parser: Option<DocumentParser>,
     pub(crate) actions: VecDeque<Action>,
-    /// `Page::frame_work` does the actions now.
-    pub(crate) acting: bool,
+    /// The loop of `Page::frame_work` that does the actions now: 0 for none, 1 for the loop of a task, and 2 for the
+    /// loop of an event of a document that the page leaves.
+    pub(crate) acting: u8,
+    /// The number of the first actions of `actions` that wait for the end of such an event (`Page::unload_events`).
+    pub(crate) older_actions: usize,
     /// The `script` elements that a script put into the document and that the page must load or run.
     pub(crate) dynamic_scripts: Vec<NodeId>,
     pub(crate) task: Option<Task>,
@@ -1343,6 +1355,8 @@ pub(crate) struct Core {
     pub(crate) next_encoding: Option<&'static str>,
     /// The state of the history entry of the document: `history.state` of a document that comes back.
     pub(crate) nav_state: Option<Rc<crate::navigate::HistoryState>>,
+    /// The navigation that made the document, for `PerformanceNavigationTiming`.
+    pub(crate) navigation: crate::navigate::Navigation,
     /// The states of the entries of the other documents of the frame, the oldest first (`NavState::old_states`).
     /// A `pushState` without room discards them. The page sets the list before each task of the frame.
     pub(crate) history_old: Vec<std::rc::Weak<crate::navigate::HistoryState>>,
@@ -1726,6 +1740,11 @@ impl Core {
         } else {
             self.request_with(target, Pending::Sheet { slot, media, depth, layers }, link);
         }
+    }
+
+    /// True if the document is in quirks mode: a length can have no unit.
+    pub(crate) fn has_quirks(&self) -> bool {
+        self.quirks
     }
 
     /// Parses a style sheet into a slot and starts the loads of its imports. `layers` are the cascade layers that
@@ -2425,7 +2444,7 @@ impl Core {
             }
         }
         let foreign = crate::frames::foreign_core(dom, self);
-        self.animator.begin_update();
+        self.animator.begin_update(&self.layout_held, foreign);
         if self.style_dirty {
             self.style_dirty = false;
             // The fragment tree keeps the old styles in memory. All styles are new after this pass, and layout
@@ -2960,7 +2979,9 @@ pub struct Page {
     /// The interaction state and the navigation state of the frames that are not the current frame.
     pub(crate) sides: HashMap<u32, (InputState, NavState)>,
     /// The file controls that asked the host for files, with `Core::doc_id` of their documents. The last one is first.
-    pub(crate) file_requests: Vec<(NodeId, u64)>,
+    pub(crate) file_requests: Vec<crate::input::picker::FileRequest>,
+    /// The last action of the user opened a picker already.
+    pub(crate) picker_spent: bool,
     /// The drag and drop operation that runs now (`crate::input::drag`).
     pub(crate) dnd: Option<crate::input::drag::Operation>,
     /// The frames whose document got its `load` event: their `iframe` elements get a `load` event.
@@ -3014,6 +3035,8 @@ impl Page {
             messages: Vec::new(),
             workers: Default::default(),
             channels: Default::default(),
+            idb: Default::default(),
+            locks: Default::default(),
             sockets: Default::default(),
             frame_id: 0,
             worker_id: 0,
@@ -3025,6 +3048,7 @@ impl Page {
             revalidate: false,
             activated: f64::NEG_INFINITY,
             clipboard_writes: 0,
+            task_number: 0,
             fallback_base: None,
             sandbox: Sandbox::default(),
             frames_version: None,
@@ -3102,7 +3126,8 @@ impl Page {
             time_origin,
             parser: None,
             actions: VecDeque::new(),
-            acting: false,
+            acting: 0,
+            older_actions: 0,
             dynamic_scripts: Vec::new(),
             task: None,
             history_length: 0,
@@ -3129,6 +3154,7 @@ impl Page {
             encoding: "UTF-8",
             next_encoding: None,
             nav_state: None,
+            navigation: Default::default(),
             history_old: Vec::new(),
             visible: true,
             storage: crate::storage::WebStorage::new(),
@@ -3174,6 +3200,7 @@ impl Page {
             frame: 0,
             frame_stack: Vec::new(),
             file_requests: Vec::new(),
+            picker_spent: false,
             dnd: None,
             sides: HashMap::new(),
             frame_loaded: Vec::new(),
@@ -3296,6 +3323,7 @@ impl Page {
         held.extend(self.input.nodes());
         held.extend(self.nav.target);
         held.extend(self.dnd.iter().flat_map(|d| d.nodes()));
+        held.extend(self.file_requests.iter().filter(|r| !r.old_heap).map(|r| r.node));
         held.extend(self.c.resource_dispatch.iter().map(|(n, _)| *n));
         held
     }
@@ -3351,6 +3379,7 @@ impl Page {
                 return None;
             }
         }
+        self.c.task_number += whole as u64;
         let out: Rc<RefCell<Option<T>>> = Rc::new(RefCell::new(None));
         let slot = out.clone();
         self.c.task = Some(Box::new(move |vm| {
@@ -3365,7 +3394,7 @@ impl Page {
             }
             // The parser can change the nodes of a slot.
             js::shadow::slot_signals(vm)?;
-            gloria_js::builtins::promise::run_jobs(vm)?;
+            js::run_jobs(vm)?;
             // A `details` element that opened or closed in this task gets its `toggle` event in a later task.
             js::shadow::details_signals(vm)?;
             js::toplayer::popover_signals(vm)?;
@@ -3395,7 +3424,7 @@ impl Page {
                         _ => {}
                     }
                 }
-                gloria_js::builtins::promise::run_jobs(vm)?;
+                js::run_jobs(vm)?;
             }
             Ok(Value::UNDEFINED)
         }));
@@ -3491,23 +3520,25 @@ impl Page {
         }
         // A navigation keeps the index of its entry while it dispatches `beforeunload`, `pagehide`, and `unload`.
         // Thus the session history does not change in these events: the page does the changes of the session
-        // history after the events, or never if the document goes away.
+        // history after the events, or never if the document goes away. The actions from before the events wait too.
         let unloading = self.nav.unloading;
         if !unloading {
             self.drop_discarded_entries();
         }
         // An event of an action runs a task, and the task can ask for an action. The outer loop does it, so a
         // listener that navigates again and again does not make the stack grow. While the document unloads, the
-        // actions of its listeners run here: a navigation has no effect then.
-        if self.c.acting && !unloading {
+        // actions of its listeners run in one loop of these events: a navigation has no effect then.
+        let level = if unloading { 2 } else { 1 };
+        if self.c.acting >= level {
             return;
         }
         let outer = self.c.acting;
         let mut kept = VecDeque::new();
         for _ in 0..MAX_ACTIONS {
-            let Some(action) = self.c.actions.pop_front() else { break };
+            let older = self.c.older_actions;
+            let Some(action) = self.c.actions.remove(older) else { break };
             // An action can give the frame another document, with another `Core`.
-            self.c.acting = true;
+            self.c.acting = level;
             match action {
                 action @ Action::PushState { .. } if unloading => kept.push_back(action),
                 Action::PushState { url, state, replace } => self.push_state(url, state, replace),
@@ -3537,13 +3568,37 @@ impl Page {
             }
         }
         self.c.acting = outer;
-        kept.append(&mut self.c.actions);
-        self.c.actions = kept;
+        for action in kept.into_iter().rev() {
+            let older = self.c.older_actions;
+            self.c.actions.insert(older, action);
+        }
+    }
+
+    /// Dispatches the events of a document that the page leaves (`beforeunload`, or `pagehide` and `unload`). The
+    /// result is true if a listener canceled an event. The actions of the listeners run in the events. The ones
+    /// that did not run go away: a listener must not navigate later, when the navigation of the user runs.
+    pub(crate) fn unload_events(&mut self, events: &[&str]) -> bool {
+        self.nav.unloading = true;
+        self.c.older_actions = self.c.actions.len();
+        let mut canceled = false;
+        for event in events {
+            canceled |= self.state_event(&[event]);
+        }
+        self.nav.unloading = false;
+        let mut older = std::mem::take(&mut self.c.older_actions);
+        self.c.actions.retain(|a| {
+            let keep = older > 0 || matches!(a, Action::PushState { .. });
+            older = older.saturating_sub(1);
+            keep
+        });
+        canceled
     }
 
     pub(crate) fn forget_removed_nodes(&mut self) {
         let dom: &Dom = &self.dom;
         let gone = |n: &NodeId| !dom.is_connected(*n);
+        // A script often makes a link or a file control only to click it: the element is not in the tree.
+        let loose = |n: &NodeId| dom.is_html(*n, "a") || (dom.is_html(*n, "input") && crate::forms::input_type(dom, *n) == "file");
         let (focus, hover, active) = {
             let d = dom.document_data();
             (d.focus.filter(gone), d.hover.filter(gone), d.active.filter(gone))
@@ -3553,11 +3608,20 @@ impl Page {
         if self.nav.target.as_ref().is_some_and(gone) {
             self.nav.target = None;
         }
-        self.c.actions.retain(|a| match a {
-            Action::Activate(n) | Action::ReportValidity(n, _) => !gone(n),
-            Action::Submit { form, .. } => !gone(form),
-            _ => true,
+        let waiting = self.c.older_actions;
+        let (mut at, mut older) = (0, waiting);
+        self.c.actions.retain(|a| {
+            let keep = match a {
+                Action::Activate(n) => !gone(n) || loose(n),
+                Action::ReportValidity(n, _) => !gone(n),
+                Action::Submit { form, .. } => !gone(form),
+                _ => true,
+            };
+            older -= usize::from(!keep && at < waiting);
+            at += 1;
+            keep
         });
+        self.c.older_actions = older;
         for a in self.c.actions.iter_mut() {
             if let Action::Submit { submitter, .. } = a {
                 *submitter = submitter.filter(|s| !gone(s));
@@ -3674,8 +3738,11 @@ impl Page {
 
     /// Dispatches the `input` event and the `change` event of a control that the user changed in one step.
     pub(crate) fn fire_input_change(&mut self, node: NodeId) {
+        // A listener of `input` can remove the control, and a file control can be out of the tree.
+        self.hold(&[node]);
+        let loose = !self.dom.is_connected(node);
         self.dispatch_event(node, DomEvent::new("input", true, false));
-        if self.dom.is_connected(node) {
+        if loose || self.dom.is_connected(node) {
             self.dispatch_event(node, DomEvent::new("change", true, false));
         }
     }
@@ -3783,6 +3850,10 @@ impl Page {
         self.repaint.clear();
         self.frame_lists.clear();
         self.later.clear();
+        if let Some(d) = &mut self.dnd {
+            d.forget_nodes();
+        }
+        self.file_requests.iter_mut().for_each(|r| r.old_heap = true);
         let core = &mut *self.c;
         // The documents with an opaque origin go away, and their storage areas with them.
         core.storage.drop_opaque();
@@ -3793,6 +3864,8 @@ impl Page {
         core.top_url = base_url.to_string();
         core.messages.clear();
         core.channels.clear();
+        core.clear_databases();
+        core.locks.clear();
         core.close_sockets(None);
         core.doc_id = core.new_doc_id();
         core.origin = DocOrigin::of_url(base_url, core.doc_id);
@@ -4293,6 +4366,9 @@ impl Page {
         self.run_workers();
         // The messages of `BroadcastChannel` objects of the documents and of the workers.
         self.give_broadcasts();
+        // The events of the databases of the documents and of the workers.
+        self.run_databases();
+        self.give_locks();
         // The events of `WebSocket` objects of the documents and of the workers.
         self.give_socket_events();
         self.give_violations();
@@ -4345,7 +4421,7 @@ impl Page {
         });
         // A message to a window of another origin or to a `BroadcastChannel`, and the event of a violation of a
         // policy, wait for the next call.
-        let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && self.c.violations.is_empty() { next_timer } else { Some(self.c.clock_now()) };
+        let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && !self.c.locks.has_work() && self.c.violations.is_empty() { next_timer } else { Some(self.c.clock_now()) };
         let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer(), self.dnd.as_ref().map(|d| d.next)].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
@@ -5569,10 +5645,11 @@ fn bare_engine(core: &mut Core, setup: &mut Option<EngineSetup>) -> Box<Engine> 
 /// Makes the engine of a worker: the bindings of the global scope of a worker, and no interface of a node.
 /// The engine shares the module files of the page: the global scope has its own identity (`Core::doc_id`), and
 /// thus its own module map.
-pub(crate) fn new_worker_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64, heap_limit: usize) -> Box<Engine> {
+pub(crate) fn new_worker_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64, heap_limit: usize, secure: bool) -> Box<Engine> {
     let mut engine = bare_engine(core, setup);
     let vm = engine.vm();
     dom::install(vm);
+    dom::state_mut(vm).secure = secure;
     if let Err(error) = js::install_worker(vm) {
         panic!("the bindings of a worker failed: {error}");
     }

@@ -196,8 +196,11 @@ const RULES: &[(&str, &str, &str)] = &[
 #[test]
 fn property_rules_register_custom_properties() {
     let mut h = harness(PAGE);
-    for (css, js, want) in RULES {
-        assert_eq!(eval(&mut h, &format!("st.textContent = {}; String({js})", quote(css))), *want, "{css}");
+    // The maps of the engine have another order in each run: the order must not change a value.
+    for _ in 0..8 {
+        for (css, js, want) in RULES {
+            assert_eq!(eval(&mut h, &format!("st.textContent = {}; String({js})", quote(css))), *want, "{css}");
+        }
     }
     assert_eq!(h.page.check_incremental(), Ok(()));
 }

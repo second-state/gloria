@@ -147,10 +147,17 @@ input[type=radio i] { border-radius: 50%; }
 input:is([type=checkbox i], [type=radio i]):checked { background-color: #0075ff; border-color: #0075ff; }
 input[type=range i], input[type=color i], input[type=file i], input[type=image i] { border: none; padding: 0; }
 input[type=range i] { background-color: transparent; }
+input[type=file i] { background-color: transparent; border-radius: 0; cursor: default; white-space: pre; overflow: clip;
+  text-overflow: ellipsis; }
+::file-selector-button { display: inline-block; padding: 1px 6px; margin-inline-end: 4px; background-color: light-dark(#efefef, #6b6b6b);
+  border: 1px solid light-dark(#767676, #858585); border-radius: 3px; text-align: center; white-space: nowrap; box-sizing: border-box;
+  cursor: default; overflow: clip; }
 input:disabled, select:disabled, textarea:disabled, button:disabled { color: light-dark(#808080, #aaaaaa); background-color: light-dark(#f4f4f4, #2b2b2b);
   border-color: light-dark(#c4c4c4, #4f4f4f); }
 input:is([type=checkbox i], [type=radio i]):disabled { background-color: light-dark(#e6e6e6, #4f4f4f); }
-input[type=file i] { background-color: transparent; }
+input[type=file i]:disabled { background-color: transparent; }
+input:disabled::file-selector-button { color: light-dark(#808080, #aaaaaa);
+  background-color: light-dark(#f4f4f4, #2b2b2b); border-color: light-dark(#c4c4c4, #4f4f4f); }
 input:is([type=range i], [type=color i]) { cursor: default; }
 input:is([type=range i], [type=color i]):disabled { background-color: transparent; }
 :focus-visible { outline: 2px solid #1a73e8; outline-offset: 0; }

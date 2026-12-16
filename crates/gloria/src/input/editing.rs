@@ -318,8 +318,15 @@ impl Page {
         };
         self.input.composition = None;
         let mut buffer = self.buffer(n);
+        let start = buffer.anchor.min(buffer.focus);
         let changed = buffer.insert(text, self.is_multiline(n), self.max_length(n));
-        self.store(n, &buffer, changed);
+        let input_type = self.input.input_type.unwrap_or("insertText");
+        self.store_with(n, &buffer, changed, false);
+        if changed {
+            // The text that came into the control: `maxlength` can cut the text of the user.
+            let event = crate::page::DomEvent::input("input", buffer.text.get(start..buffer.focus), input_type, false);
+            self.dispatch_event(n, event);
+        }
     }
 
     /// Replaces the selection of a text control with text that the user dropped on it. The dropped text is the new

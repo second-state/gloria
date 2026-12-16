@@ -79,9 +79,11 @@ fn set_timer(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let delay = vm.to_number(arg(args, 0))?;
     let repeat = vm.to_boolean(arg(args, 1));
     let mut delay = if delay.is_finite() { delay.max(0.0).trunc() } else { 0.0 };
+    let flat = vm.to_boolean(arg(args, 2));
     let Some(c) = core(vm) else { return Ok(Value::int(0)) };
     // A timer that a timer made is nested. After five levels, the delay is 4 ms or more (HTML Standard, "timers").
-    let nesting = c.timer_nesting + 1;
+    // A task of the scheduler (`flat`) is not a timer of a script: it has no nesting.
+    let nesting = if flat { 0 } else { c.timer_nesting + 1 };
     if nesting > 5 {
         delay = delay.max(4.0);
     }

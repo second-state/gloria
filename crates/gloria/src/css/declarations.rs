@@ -26,10 +26,35 @@ struct Item {
     important: bool,
 }
 
+/// What a declaration block can have.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BlockKind {
+    /// Properties: a `style` attribute, a style rule, and the other rules.
+    #[default]
+    Style,
+    /// The descriptors of an `@font-face` rule.
+    FontFace,
+    /// The properties of a keyframe: no `!important`, and no property of an animation but its timing function
+    /// (CSS Animations 1, section 4).
+    Keyframe,
+}
+
+impl BlockKind {
+    /// The kind of the block of a rule (`RuleText::kind`).
+    pub(crate) fn of_rule(kind: &str) -> BlockKind {
+        match kind {
+            "font-face" => BlockKind::FontFace,
+            "keyframe" => BlockKind::Keyframe,
+            _ => BlockKind::Style,
+        }
+    }
+}
+
 /// The longhands of a declaration block in the order of the block.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Block {
     items: Vec<Item>,
+    kind: BlockKind,
 }
 
 /// The shorthands with their longhands in the preferred order of the serialization (CSSOM, "preferred order"): a
@@ -106,6 +131,11 @@ fn priority(text: &str) -> (&str, bool) {
     (text, false)
 }
 
+/// True if the text is the name of a descriptor of `@font-face`.
+pub(crate) fn is_descriptor(name: &str) -> bool {
+    super::rule_text::FONT_DESCRIPTORS.contains(&name)
+}
+
 struct Texts;
 
 impl<'i> DeclarationParser<'i> for Texts {
@@ -144,6 +174,30 @@ impl<'i> RuleBodyItemParser<'i, (String, String), ()> for Texts {
 impl Block {
     /// Parses the text of a declaration block. A declaration that is not valid is not in the result.
     pub fn parse(text: &str) -> Block {
+        Block::parse_as(text, BlockKind::Style)
+    }
+
+    /// The longhands of a declaration. `None`: the declaration is not valid in this block.
+    fn expand(&self, name: &str, value: &str, important: bool) -> Option<Vec<(String, Value)>> {
+        if important && self.kind != BlockKind::Style {
+            return None;
+        }
+        if self.kind == BlockKind::FontFace {
+            return Some(vec![(name.to_string(), Value::Text(super::rule_text::descriptor_value(name, value)?))]);
+        }
+        let mut list = expand(name, value)?;
+        if self.kind == BlockKind::Keyframe {
+            list.retain(|(name, _)| !name.starts_with("animation-") || name == "animation-timing-function");
+        }
+        Some(list)
+    }
+
+    fn longhands(&self, name: &str) -> Option<Vec<&'static str>> {
+        if self.kind == BlockKind::FontFace { None } else { longhand_names(name) }
+    }
+
+    pub fn parse_as(text: &str, kind: BlockKind) -> Block {
+        let mut block = Block { items: Vec::new(), kind };
         let mut input = ParserInput::new(text);
         let mut parser = Parser::new(&mut input);
         // A later declaration of a longhand takes the place of the earlier one. A style can have thousands of
@@ -153,7 +207,8 @@ impl Block {
         for (name, text) in RuleBodyParser::new(&mut parser, &mut Texts).flatten() {
             let name = if name.starts_with("--") { name } else { name.to_ascii_lowercase() };
             let (value, important) = priority(&text);
-            let Some(list) = standard_name(&name).and_then(|name| expand(&name, value)) else { continue };
+            let name = if kind == BlockKind::FontFace { Some(name) } else { standard_name(&name) };
+            let Some(list) = name.and_then(|name| block.expand(&name, value, important)) else { continue };
             for (name, value) in list {
                 if let Some(old) = places.get(&name).copied() {
                     if !important && slots[old].as_ref().is_some_and(|i| i.important) {
@@ -165,7 +220,8 @@ impl Block {
                 slots.push(Some(Item { name, value, important }));
             }
         }
-        Block { items: slots.into_iter().flatten().collect() }
+        block.items = slots.into_iter().flatten().collect();
+        block
     }
 
     /// The number of the longhands.
@@ -188,7 +244,7 @@ impl Block {
 
     /// The value of a property, or an empty text. `name` is a standard name (`standard_name`).
     pub fn value(&self, name: &str) -> String {
-        let Some(names) = longhand_names(name) else {
+        let Some(names) = self.longhands(name) else {
             return match self.find(name) {
                 Some(Item { value: Value::Text(text), .. }) => text.clone(),
                 _ => String::new(),
@@ -211,7 +267,7 @@ impl Block {
 
     /// True if each longhand of the property is in the block with `!important`.
     pub fn important(&self, name: &str) -> bool {
-        match longhand_names(name) {
+        match self.longhands(name) {
             Some(names) => names.iter().all(|n| self.find(n).is_some_and(|i| i.important)),
             None => self.find(name).is_some_and(|i| i.important),
         }
@@ -222,7 +278,7 @@ impl Block {
         if value.trim_ascii().is_empty() {
             return self.remove(name);
         }
-        let Some(list) = expand(name, value) else { return false };
+        let Some(list) = self.expand(name, value, important) else { return false };
         let mut changed = false;
         for (name, value) in list {
             let item = Item { name, value, important };
@@ -253,7 +309,7 @@ impl Block {
 
     /// Removes a property. The result is true if the block had a part of it.
     pub fn remove(&mut self, name: &str) -> bool {
-        let names = longhand_names(name);
+        let names = self.longhands(name);
         let before = self.items.len();
         self.items.retain(|i| match &names {
             Some(names) => !names.contains(&i.name.as_str()),

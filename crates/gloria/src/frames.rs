@@ -114,6 +114,8 @@ impl Core {
         self.blobs.retain(|_, b| b.doc != old.doc_id);
         // The `BroadcastChannel` objects of the global scope close.
         self.channels.forget(old.doc_id);
+        self.forget_databases(old.doc_id);
+        self.locks.forget(old.doc_id);
         self.close_sockets(Some(old.doc_id));
         for id in old.loads.keys() {
             self.hosts.network.cancel(*id);
@@ -938,6 +940,7 @@ impl Page {
             has_focus: old.has_focus,
             fallback_base: old.fallback_base.clone(),
             nav_state: old.nav_state.take(),
+            navigation: std::mem::take(&mut old.navigation),
             referrer: std::mem::take(&mut old.referrer),
             referrer_policy: old.referrer_policy,
             encoding: old.encoding,
@@ -1306,6 +1309,7 @@ impl Page {
         // triggering input event"). A finger has its own rule (`Page::activate_frames`).
         if matches!(&event, InputEvent::PointerDown { .. }) || matches!(&event, InputEvent::KeyDown { key, .. } if *key != crate::page::Key::Escape) {
             self.c.activated = self.c.hosts.clock.now();
+            self.picker_spent = false;
         }
         match event {
             InputEvent::Touch { id, x, y, phase } => {

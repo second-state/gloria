@@ -68,6 +68,9 @@ pub enum PageEvent {
     CloseRequest,
     /// A script changed `localStorage` of this origin. The host saves `Page::storage()`.
     StorageChanged { origin: String },
+    /// A transaction changed the databases of IndexedDB of this origin. A host that keeps them saves
+    /// `Databases::snapshot` of the origin (`Page::databases`).
+    DatabasesChanged { origin: String },
     /// A form submission stopped because a control is not valid.
     ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },
     /// The user activated a date field or a color well. A host that has a picker shows it and gives the value
@@ -114,11 +117,13 @@ pub struct NavRequest {
     pub content_type: Option<String>,
     /// The document that asked, if its policies have a word about the navigation (`Page::nav_request`).
     pub(crate) client: Option<crate::policy::Client>,
+    /// The part of the message budget that the body of a form takes.
+    pub(crate) held: Option<std::rc::Rc<crate::budget::Charge>>,
 }
 
 impl NavRequest {
     pub fn get(url: &str) -> NavRequest {
-        NavRequest { url: url.to_string(), method: "GET".to_string(), body: Vec::new(), content_type: None, client: None }
+        NavRequest { url: url.to_string(), method: "GET".to_string(), body: Vec::new(), content_type: None, client: None, held: None }
     }
 }
 
@@ -133,6 +138,15 @@ pub(crate) enum NavKind {
     Replace,
     /// The entry with this index becomes the current one.
     Traverse(usize),
+}
+
+/// What a script can read about the navigation that made its document.
+#[derive(Default)]
+pub(crate) struct Navigation {
+    /// `navigate`, `reload`, or `back_forward`.
+    pub(crate) kind: &'static str,
+    pub(crate) status: u16,
+    pub(crate) url: String,
 }
 
 /// A navigation that waits for its response.
@@ -771,7 +785,7 @@ impl Page {
 
     /// Calls the function of `state.js` that dispatches an event of the session history or of the life of the
     /// document at the window. The result is true if a listener of `beforeunload` asked to keep the document.
-    fn state_event(&mut self, args: &[&str]) -> bool {
+    pub(crate) fn state_event(&mut self, args: &[&str]) -> bool {
         if !self.c.is_here() || self.nav.entries.is_empty() {
             return false;
         }
@@ -1010,9 +1024,7 @@ impl Page {
         // `beforeunload`: a listener can ask to keep the document. The host shows the question (`Dialogs::confirm`).
         // Without dialogs, or without the conditions of the question, the page leaves the document.
         if !self.nav.entries.is_empty() && !matches!(scheme.as_deref(), Some("javascript")) {
-            self.nav.unloading = true;
-            let canceled = self.state_event(&["beforeunload"]);
-            self.nav.unloading = false;
+            let canceled = self.unload_events(&["beforeunload"]);
             if canceled {
                 // The question needs a document that the user used (sticky activation: `activated` has a time) and
                 // a sandbox with `allow-modals` (HTML Standard, "checking if unloading is canceled").
@@ -1366,6 +1378,7 @@ impl Page {
                         if http::redirect_changes_method_to_get(status, &pending.request.method) {
                             pending.request.method = "GET".to_string();
                             pending.request.body.clear();
+                            pending.request.held = None;
                             pending.request.content_type = None;
                         }
                         self.events.push(PageEvent::Redirected { from: pending.request.url.clone(), to: to.clone() });
@@ -1521,10 +1534,7 @@ impl Page {
         let old_url = self.c.url.clone();
         if !self.nav.entries.is_empty() {
             // The old document goes away.
-            self.nav.unloading = true;
-            self.state_event(&["pagehide"]);
-            self.state_event(&["unload"]);
-            self.nav.unloading = false;
+            self.unload_events(&["pagehide", "unload"]);
         }
         // The history entry of the new document. A script of the document reads its state and its referrer.
         let next_referrer = std::mem::take(&mut self.nav.next_referrer);
@@ -1544,6 +1554,12 @@ impl Page {
             self.about_asker = Some(origin);
         }
         self.c.nav_state = state.clone();
+        let kind_name = match kind {
+            NavKind::Reload => "reload",
+            NavKind::Traverse(_) => "back_forward",
+            _ => "navigate",
+        };
+        self.c.navigation = Navigation { kind: kind_name, status, url: url.to_string() };
         self.c.referrer = referrer.clone();
         self.c.referrer_policy = self.c.next_policy.take().unwrap_or_default();
         self.c.encoding = self.c.next_encoding.take().unwrap_or("UTF-8");

@@ -200,7 +200,7 @@ fn a_transition_interpolates_the_filter_lists() {
     assert!(pump.needs_paint);
     assert_eq!(computed(&mut h, "a", "filter"), "blur(5px)");
     // `none` gets the functions of the other list with their initial values.
-    assert_eq!(computed(&mut h, "b", "filter"), "grayscale(0.5) drop-shadow(rgba(255, 0, 0, 0.502) 1px 2px 3px)");
+    assert_eq!(computed(&mut h, "b", "filter"), "grayscale(0.5) drop-shadow(rgba(255, 0, 0, 0.5) 1px 2px 3px)");
     assert_eq!(computed(&mut h, "d", "backdrop-filter"), "saturate(2)");
     // Two lists with other functions have no values between them: no transition.
     assert_eq!(computed(&mut h, "c", "filter"), "grayscale(1)");

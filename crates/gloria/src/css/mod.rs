@@ -13,14 +13,17 @@ pub mod font_face;
 pub mod grid;
 pub(crate) mod invalidate;
 pub mod math;
+pub(crate) mod nest;
 pub mod properties;
 pub mod registered;
+pub(crate) mod rule_text;
 pub mod select;
 pub mod serialize;
 mod shape;
 pub mod sheet;
 pub mod ua;
 pub mod values;
+pub mod vars;
 
 /// The largest nesting of functions, parentheses, brackets, and braces in one declaration value or in one list
 /// of selectors. A deeper item is not valid: the parser drops it.

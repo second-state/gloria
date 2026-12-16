@@ -400,7 +400,9 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
 - The `selectors` crate parses and matches selectors. `css::select` implements `selectors::Element` for `(&Dom, NodeId)`.
 - A declaration that does not parse is dropped. This is the rule of CSS for unknown properties and values.
 - A shorthand is expanded to longhands at parse time.
-- A declaration that contains `var()` is kept as text. It is substituted and parsed at cascade time.
+- A declaration that contains `var()` is kept as text with its references (`css::vars::VarText`). It is substituted and
+  parsed at cascade time. A reference with bad syntax (`var(a)`) drops the declaration. The section "The limits of
+  `var()`" has the rules.
 - A presentational attribute is read with the microsyntaxes of HTML (`crate::microsyntax`; HTML Standard, sections
   2.3.4 and 15): the rules for parsing integers, non-negative integers, dimension values, and legacy font sizes.
   Each other place of the browser that reads a number from an HTML attribute (`tabindex`, `colspan`, `maxlength`,
@@ -496,8 +498,37 @@ There is no user style sheet.
   element of the scope is the slot, and for `::part()` it is the host.
 - **Changes.** `Features::add_scope` records the names of the start and of the limits with the reach of a subtree.
 - **The CSSOM.** `CSSScopeRule` has `start`, `end`, and the members of `CSSGroupingRule`. The declarations directly in
-  the block are a `CSSRule` in `cssRules`: `CSSNestedDeclarations` is not defined.
-- **Limits.** `@scope` in a style rule is not valid, because the engine has no nested style rules.
+  the block are a `CSSNestedDeclarations` object in `cssRules`.
+- **In a style rule.** The start of an `@scope` rule in a style rule has nested selectors. `&` in its block is the scoping
+  root, not the style rule.
+
+### Nested rules
+
+CSS Nesting 1 is done (`css/nest.rs`, `css/sheet.rs`; tests: `crates/gloria/tests/css_nesting.rs`, with the values of
+Chrome).
+
+- **The parser.** The block of a style rule is read as the block of a group rule (`RuleParser::nested`). A style rule in
+  it, also in a nested `@media`, `@supports`, `@container`, `@layer`, `@scope`, or `@starting-style` rule, is a rule of the
+  sheet with its own selectors, in the order of the text. The other at-rules are not valid there. The declarations between
+  two nested rules, and the ones directly in a nested group rule, are a rule with the selectors of the style rule itself,
+  also with its pseudo-element and with the specificity of each of its selectors.
+- **`&`.** A nested selector can start with a combinator, and a selector without `&` starts with `&`. `Nest::resolve` puts
+  `:is(the list of the parent rule)` into the place of each `&`. Outside of a style rule `&` is `:scope` without a
+  specificity. `&` does not match a pseudo-element: the selectors of the parent with a pseudo-element, `::slotted()`, or
+  `::part()` are not in the list, and they do not count for the specificity.
+- **The specificity.** `nest::weight` calculates it with the largest one of the parent list, and the rule keeps it
+  (`StyleRule::weights`). The specificity in the selector of the crate `selectors` is wrong for a list with `&` in it.
+- **The cost.** The selectors do not multiply: each `&` shares the list of the parent. The matching must not multiply too:
+  with `& & {` at each level, one element would read the outer list 2^n times. A list goes into the selector only if it has
+  no combinator, at most 256 simple selectors with all its lists, and at most 8 lists in lists. Otherwise `&` is the pseudo-class `PseudoClass::Nested`, and the matcher keeps its answer for (the list, the
+  element, the element of `:scope`, the host) in `NestedAnswers` for the pass. Then the work for one nested rule is at most
+  the work for a rule `a b`: the number of the elements, times the ancestors of one.
+- **The index.** A selector with `&` as its subject is in the lists of the parent selectors (`index_keys`, at most 64
+  alternatives). A nested rule whose parent is `:host` is also a rule for the host (`lists_host`).
+- **Changes.** `Features::scan` reads the parent lists in a selector as the lists of `:is()`. It reads a list of
+  `PseudoClass::Nested` one time for each reach.
+- **Limits.** A style rule has at most 64 style rules around it (`MAX_STYLE_NESTING`); a deeper rule is dropped. `&` of a
+  rule that has more than 8 levels does not match the host of a shadow tree.
 
 In `querySelector`, `querySelectorAll`, `matches`, and `closest`, `:scope` is the element of the call
 (`Matcher::set_scope`).
@@ -612,6 +643,34 @@ A script reads and changes the rules of a sheet with a `CSSStyleSheet` (`js/glob
   URL of the element, not the target of a redirect.
 - `disabled` of a sheet takes its rules away and keeps the sheet in the list. The attribute of the element does not
   change. `disabled` of a `link` element is the attribute: it removes the sheet.
+
+### The rule objects
+
+Each rule of a sheet has an object of the class of CSSOM, also the rules in the block of another rule (`js/globals.js`,
+`css/rule_text.rs`; tests: `crates/gloria/tests/rule_objects.rs`, with the values of Chrome).
+
+- **The parser.** `css::rule_text` finds the rules in a text for a place: a sheet, a style rule, an `@scope` rule, or an
+  `@keyframes` rule. The place decides which items are valid and what a selector can have. For each rule it gives the
+  kind, the text, and the normal forms of the parts of the prelude. A rule that is not valid has no object. The
+  cascade does not use this parser: it reads the texts of the rules.
+- **The state is the text.** A rule object keeps the source text of its rule, its parts, and the objects of the rules in
+  its block. The rules in a block are made at the first read, so a deep nest makes no recursion. A change makes the
+  text of the rule and of each rule around it again, and it goes to the page through `#splice` or `ruleChanged`. Thus
+  a change of a rule in a block costs the length of the rule at the top level.
+- **`cssText`** has the normal form with the white space of Chrome: one line for a rule without rules in its block,
+  and else one line for each rule with two spaces.
+- **A style rule** keeps the declarations at the start of its block in `style`. The declarations after a rule are a
+  `CSSNestedDeclarations` object in `cssRules`. `selectorText` gives a relative selector with `&` (`> b` is `& > b`).
+  `&` in a child rule follows a change of the selector of its parent, because the page reads the new text.
+- **`insertRule`** takes one valid rule for the place, or declarations in a style rule and in an `@scope` rule.
+  `@import`, `@namespace`, and the rules that a style rule cannot have give a `HierarchyRequestError`.
+  In a sheet the order is `@import`, `@namespace`, and the other rules.
+- **A removed rule** stays usable. Its `parentRule` and its `parentStyleSheet` are `null`, and it changes nothing.
+- **`CSSFontFaceRule.style`** has the descriptors, and the `style` of a keyframe has no `!important` and no property of an
+  animation but `animation-timing-function` (`declarations::BlockKind`).
+- **Not implemented:** `CSSMarginRule` (the margin boxes of `@page` are dropped), `CSSFontFeatureValuesRule`,
+  `styleSheet` of a `CSSImportRule`, `media` and `ownerRule` of a sheet, and `CSSRuleList`: `cssRules` is an array, so it has no `item()`.
+  `@page` and `@namespace` have objects, and they change nothing on the page. `@document` is a plain `CSSRule`.
 
 ### The incremental update
 
@@ -841,8 +900,8 @@ A percentage in a translation and in `transform-origin` is a part of the border 
 has the rules for the third dimension.
 
 The pseudo-elements: `::before`, `::after`, `::marker` (the color and the font properties, and `content`),
-`::placeholder` (on `input` and `textarea`), `::selection` (the color and the background color), `::first-letter`, and `::-webkit-scrollbar` (only to
-hide the scroll bars of a box). The cascade computes the style of a
+`::placeholder` (on `input` and `textarea`), `::selection` (the color and the background color), `::first-letter`, `::file-selector-button`
+(section 12), and `::-webkit-scrollbar` (only to hide the scroll bars of a box). The cascade computes the style of a
 pseudo-element only on an element that can use it, and only if a selector of an active rule has that pseudo-element.
 
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
@@ -960,7 +1019,7 @@ not know is false, so `not foo(x)` is true; a text that is not a condition is fa
 
 - `selector(S)` is true if `S` is one complex selector and each part of it has an effect (`select::has_effect`). It is
   false for a pseudo-element without a style slot (`PseudoElement::Other`), for `:visited` and `:indeterminate`, which
-  match no element, for `&`, and for an alternative of `:is()` that is not valid.
+  match no element, and for an alternative of `:is()` that is not valid.
 - `font-format(name)` is true for a format that the page reads (`TextHost::font_formats`, and WOFF 2).
 - `font-tech()` is false: the `TextHost` does not say what its fonts can do. `at-rule()` is false.
 
@@ -1044,6 +1103,34 @@ are `crates/gloria/tests/css_property.rs`; the expected values come from Chrome.
 Not implemented: the absolute URL in the computed value of `<url>` and `<image>` (`var()` makes the URL absolute where the
 declaration uses it); the lengths in a computed `<image>` keep their units, as in Chrome; `iterationComposite:
 'accumulate'` for a custom property; `composite: 'accumulate'` for a transform list is `add`.
+
+### The limits of `var()`
+
+`css::vars` has the substitution, and `css::custom` has the values of the custom properties of one element. The input is
+not trusted: without limits, `--a1: var(--a0) var(--a0); --a2: var(--a1) var(--a1); ...` doubles at each step.
+
+- **The parse.** A sheet parses the text of a value one time into a flat list of operations: text, a reference with the
+  index after its fallback, and "no value". The cascade runs the list. It does not read the text again, and it has no
+  recursion, so the length of a chain of properties has no limit.
+- **One value per property.** An element finds the value of each custom property one time, with a list in the place
+  of calls (`Customs::resolve`). Thus the time does not grow with the number of the paths between the properties. Each
+  property of a cycle has no value. A fallback that does not run makes no cycle, as in Chrome.
+- **One value** has at most 2 MiB (`MAX_VALUE_BYTES`, the number of Chrome). A declaration with a longer text is not
+  valid. A longer result of a substitution is invalid at computed-value time, so the fallback of a reference to it runs.
+- **Two texts stay two tokens.** `--a: x` and `var(--a)px` give `x/**/px`, as in Chrome.
+- **Shared texts.** The map of a style has `Rc<str>` names and values. A property whose full value is one reference shares
+  the text. An element with its own custom property copies the map, not the texts.
+- **The memory.** `list_bytes` counts the map and the texts of each style for the layout limit (section 9). The new texts of
+  an element are in the meter from the time at which `Customs` makes them (`Customs::count`). The values that the
+  keyframes and the transitions of an element hold are a `Charge` of the layout budget when they have more than 4 KiB
+  (`Animator::charge_texts`). Without room the effects change no custom property.
+- **The work of one pass.** The meter counts the bytes that the substitution makes or gives to a parser
+  (`meter::text`): declarations, fallbacks of `env()`, keyframes, conditions with `style()`, and registered properties (one byte
+  for the parser of a syntax counts as 16). After 256 MiB in one pass, a result with more than 1 KiB has no value. A result up to 1 KiB
+  always works, so a page with usual values has no limit. A value of a registered list has at most 16384 items.
+
+`env()` knows no variable: its fallback is the value. The tests are `crates/gloria/tests/css_var_limits.rs`. They read the
+counters of the memory and of the work (`gloria::work::items_done`).
 
 ### Counter styles
 
@@ -1219,7 +1306,7 @@ to `restyle` as the style before the change. The parent of the starting style is
 the change. The rule set knows if it has such a rule (`RuleSet::has_starting`), so a page without one does no
 second cascade. An element with a box that a transition of `display` keeps has a style before the change: a
 change back does not read the starting style. The rules of the shadow trees apply as their other rules do.
-`CSSStartingStyleRule` has `cssRules`; the form in a style rule has no object.
+`CSSStartingStyleRule` has `cssRules`, also in a style rule.
 
 **Animations.** `animation-name` makes one animation for each name that has an `@keyframes` rule in a style sheet
 whose media query matches. The last rule with a name wins. An animation stays while the name stays, so a change of
@@ -3640,7 +3727,10 @@ Ctrl key or the Alt key (`Page::set_modifiers`) copies. A drop of a selection on
 
 **The end.** The release of the button gives `drop` (or `dragleave` if the place takes no drop) and then `dragend` with
 the operation that the drop did. The Escape key and `InputEvent::PointerCancel` end the operation without a drop. If the
-document of the source goes away, the operation ends without events at the source.
+document of the source goes away, the operation ends without events at the source. If the document of the page goes
+away, the heap goes away too: the operation forgets its nodes (`Operation::forget_nodes`). A listener can remove each
+node of the operation, so a step keeps the nodes that it uses after an event in `Operation::held`. The related target of
+`dragenter` and `dragleave` is an element of the same document, not only of the same frame.
 
 **The data.** `DataTransfer` has `items`, `files`, `types`, `getData`, `setData`, and `clearData`. A listener of
 `dragstart` writes the data, a listener of `drop` reads it, and the other events are in the protected mode: a script sees
@@ -3745,6 +3835,8 @@ Rules of the changes:
   the end of a block has a second `br` element for the same reason. The next text removes that element.
 - An element that the user cannot edit in a host (`contenteditable="false"`), a replaced element, and a form
   control are one piece: the caret goes around it, and one key removes it.
+- A link in a host is text: it does not get the focus, and a click does not follow it. A link in a part that the user
+  cannot edit is a usual link.
 - A selection whose two ends are not in one editing host is not edited.
 - A `plaintext-only` host takes text and line breaks only: a format does nothing, and HTML goes in as its text.
 
@@ -4863,6 +4955,8 @@ Each path between two documents uses them:
 | `blob:` URLs | only a document of the origin that made the URL reads it |
 | `BroadcastChannel` | nothing: a message goes only to the channels of the origin of the sender (section 9, "BroadcastChannel") |
 | `WebSocket`, `EventSource` | the `Origin` header and the cookies of the document of the frame; the connection closes with the document (section 9, "WebSocket and EventSource") |
+| `indexedDB` | the key is the origin of the document; an opaque origin gets a `SecurityError` (section 9, "IndexedDB") |
+| `navigator.locks`, `navigator.storage` | the same key: a document of another origin does not see the locks and the sizes of this one (section 9, "Web Locks, the storage manager, and the permissions") |
 | `localStorage`, `sessionStorage` | the key is the origin of the document; a document with an opaque origin has a store of its own that the page does not save. This is also true for the document of the page (a `data:` URL, for example): its store goes away at the next navigation. The documents of local files share one store |
 | Cookies | the URL of the document; a frame of another site is a cross-site context for `SameSite` |
 | `fetch`, `XMLHttpRequest`, the `Referer` and `Origin` headers | the origin and the URL of the document of the frame |
@@ -5593,6 +5687,140 @@ by the GC ("The end of a worker" above).
 **Not implemented.** A partition of the channels by the site of the top document (a storage key with the top
 site): a frame of the origin A in a frame of the origin B shares the channels of A with a document of A.
 
+### IndexedDB
+
+IndexedDB (Indexed Database API 3.0) is done for documents and for dedicated workers. The databases are in Rust:
+`crates/gloria/src/idb/` (`mod.rs`: connections, transactions, and events; `store.rs`: object stores, indexes, and
+the undo list; `key.rs`: keys; `record.rs`: key paths; `snapshot.rs`: the bytes for a host). The native functions are
+in `js/idb.rs`, and the interfaces are in `js/indexeddb.js`. The tests are `tests/indexed_db.rs` and
+`tests/indexed_db_security.rs`. `tests/idb/cases.js` has cases for the order of the events, the exceptions, and the
+results. `tests/idb/chrome.py` runs the same cases in headless Chrome and writes `tests/idb/cases.txt`: Gloria must
+give the same lines, in a document and in a worker.
+
+**The origin.** The key of the databases is the origin of the document in `page::Core`, as for `localStorage`. There
+is no partition by the site of the top document: a frame of the origin A in a page of the origin B has the databases
+of A. (The HTTP cache has such a partition, because the time of a load tells one site about another site. A
+database gives its data only to its own origin.) A document with an opaque origin gets a `SecurityError`. The local
+files of the top frame share one key (`file://`), as they share one `localStorage`.
+
+**The numbers are not facts.** An object of a script has private numbers: a connection, a transaction, an object
+store. `State::tx_of` and `State::check` compare each number with the page and the document of the caller. A number
+of another global scope does nothing.
+
+**Keys.** A key is a string of bytes, and the order of the bytes is the order of the standard (`key::Key`). The
+conversion of a value of a script to a key has its own stack in the heap: a deep key needs no stack of the thread.
+A key has at most 4 MiB and at most 2000 levels of arrays; a larger one is a `DataError`. The bindings hold a key as a string
+with one character for each byte, so a comparison of two keys in the bindings needs no call of Rust.
+
+**Values.** A value is the text and the buffers of the structured clone for another heap (`packData` in
+`common.js`), as a message of a `BroadcastChannel` is. Rust reads the key paths from the text (`record::Clone`), so no script of
+the page runs between the clone and the key. A key generator writes its number into the text. The object of the
+value is made when the event of its request comes.
+
+**Transactions.** A transaction starts when no earlier transaction with a common object store writes, or when both
+only read (`store::Live`). Each request has one event in the queue of the page. `Page::run_databases` (a stage of
+`pump`) runs one task for each event: the task does the operation, makes the result, and dispatches the event. Thus
+only one result is in memory, and the work counts as steps of the task. An upgrade transaction does its operations in the call
+of the script, because `createIndex` and `deleteObjectStore` come after the operations before them; the lists of its
+results that wait have a limit of 64 MiB. A transaction changes the records at once and keeps an undo list
+(`store::Log`); an abort reads the list backwards.
+
+**The end of a transaction.** A new transaction is active until the microtasks of the task are complete
+(`js::run_jobs` calls `idb::checkpoint`). A transaction without a request commits by itself. An event goes to the request, the transaction, and the connection
+(`dom::Target::parent`). An exception in a listener aborts the transaction (`EventData::threw`), and an
+error event that no listener cancels does so too. If the step budget stops a task of a transaction, the transaction
+aborts. When a document goes away, its transactions abort and its connections close. The GC does not close a
+connection: only `close` and the end of the document or of the worker do it.
+
+**The limits.**
+
+| Limit | Value | What happens above it |
+|---|---|---|
+| The bytes of the databases of an origin: the keys, the values, and the index entries, with a part for each | 64 MiB (`Databases::set_quota`) | The request fails with `QuotaExceededError` |
+| The bytes of all databases. The documents that are foreign in their page write at most one half | 256 MiB (`Databases::set_limit`) | The same |
+| The databases of an origin, the object stores of a database, and the indexes of an object store | 256, 1024, 256 | `open` fails, or the method throws `QuotaExceededError` |
+| The connections of a page, with the requests for a connection | 1024; the foreign documents get 512 | `open` throws `QuotaExceededError` |
+| The transactions and the requests of a page that are not at their end | 65536 and 1048576; the foreign documents get one half | The method throws `QuotaExceededError` |
+| The length of a name | 4096 code units | The method throws `QuotaExceededError` |
+| The tasks of databases in one `pump` | 1024 | The other events wait for the next `pump` |
+
+A worker in a task that runs in slices gets its events after the task.
+
+**The host.** The databases are in memory (`gloria::idb::Databases`, a handle). Each page has its own handle until the host gives
+it one (`Page::set_databases`). Two pages with one handle share the databases, the `versionchange` events, and the order of the
+transactions. `PageEvent::DatabasesChanged` names an origin after a transaction that changed something.
+`Databases::snapshot` gives the complete transactions of an origin as bytes with a version number of the format, and
+`load` reads them. `load` checks each byte and changes nothing if the bytes are damaged. The engine does not write a
+file.
+
+**Two decisions about Chrome.** A key path that finds the value `undefined` is a `DataError`, also with a key
+generator: Chrome and Firefox do this, and the standard puts a number there. `getAllRecords` and the dictionary argument of
+`getAll` and `getAllKeys` are done, as in the standard.
+
+**Not implemented.**
+
+- The `relaxed` and `strict` durability are the same: the host decides when it saves.
+- A snapshot has all databases of an origin. There is no snapshot of one change.
+
+### Web Locks, the storage manager, and the permissions
+
+**`navigator.locks`** (Web Locks) is there in a secure context, for documents and for dedicated workers. The state is in
+Rust (`crates/gloria/src/locks.rs`, `page::Core::locks`); `js/platform.js` has the promise and the callback of each
+request.
+
+- A lock belongs to an origin and a name. Rust reads the origin and the global scope of the caller from `page::Core`.
+  The key of the databases is the key of the locks too: there is no partition for the top frame, as for
+  `localStorage`. A document with an opaque origin gets a `SecurityError`.
+- The requests of one name get their locks in their order: an exclusive lock alone, or shared locks together. The modes,
+  `ifAvailable`, `steal`, `signal`, and `query` are done. The order of the callbacks is the order of Chrome for the
+  cases of `tests/platform.rs`.
+- Each answer is a task of the global scope of the request (`Page::give_locks`). The result of `query` is in the same
+  order as the other answers. A worker in a task that runs in slices gets its answers after that task.
+- The locks and the requests of a global scope end with it. A worker with a lock or a request stays alive.
+- The number of a request that a script could give to Rust is not a fact: `lockRelease` ends only a request of the
+  global scope of the caller. The `clientId` is 16 random bytes for each global scope.
+- The locks belong to one page. Two pages of one host do not see the locks of each other, also when they share a
+  `Databases` handle.
+- The limit is 8192 locks, requests, and answers for a page. The foreign documents and their workers get one half. Above the limit a
+  request gets a `QuotaExceededError`. The names count in the budget of the messages. Each call counts the list of
+  the requests as steps.
+
+**`navigator.storage`** is there in a secure context. `estimate` gives the bytes of the IndexedDB databases of the origin
+and their quota. It does not count `localStorage`, as Chrome does not count it. `persist` (documents only) and `persisted` give
+false: the host decides how long it keeps the data, and the page cannot promise it. A document with an opaque origin gets a
+`TypeError`. `getDirectory` is not defined.
+
+**`navigator.permissions.query`** knows the permissions of the features that Gloria has. Each other name is a `TypeError`,
+as the standard says for a permission that the browser does not support. The answers do not change, so a
+`PermissionStatus` gets no `change` event.
+
+| Name | Answer |
+|---|---|
+| `clipboard-read` | `prompt` in a document that can use the clipboard (section 7, "The clipboard for scripts"): the host decides about each read. `denied` in each other global scope |
+| `clipboard-write` | `granted` in such a document: a write needs an action of the user, and no question. `denied` in each other global scope |
+| `persistent-storage` | `denied` |
+
+The tests are `crates/gloria/tests/platform.rs`.
+
+### The scheduler and the navigation entry
+
+**`scheduler`** (Prioritized Task Scheduling) has `postTask` and `yield`, for documents and for workers, with
+`TaskController`, `TaskSignal` (with `any`), and `TaskPriorityChangeEvent`. The queues are in `js/platform.js`. Each priority
+has two queues: the continuations of `yield` run before the tasks of `postTask`. One task of the page runs one task of the
+scheduler: `S.soon` makes a timer with no delay and no nesting, so the limit of 4 ms does not apply. The priorities give
+the order among the tasks of the scheduler only; they do not move a task before a timer or an event.
+`yield` takes the priority and the signal of the task of the scheduler that runs, also after an `await` in the same
+task of the page (`$.taskNumber`). After an `await` that ends in a later task, `yield` has the priority `user-visible`:
+the engine does not carry the scheduling state through a promise.
+
+**`PerformanceNavigationTiming`**: `performance.getEntriesByType('navigation')` of a document has one entry. The
+type and the status come from `Core::navigation`, which `Page::commit` writes. The times of the events of the document are the times that
+`performance.timing` shows, and they come from `Core::now`. The page does not record the times of the request, the sizes, the protocol, and the
+number of redirects: these attributes are 0 or empty. A `PerformanceObserver` gets the entry after the `load`
+event. `PerformanceResourceTiming` is not defined.
+
+The tests are `crates/gloria/tests/platform.rs`.
+
 ### WebSocket and EventSource
 
 `WebSocket` (WebSockets Standard, RFC 6455) and `EventSource` (HTML Standard, "Server-sent events") are done for
@@ -5979,7 +6207,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   is painted above the scroll bar of the container.
 - The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
   viewport scrolls in each case. Only the scroll bars of the viewport read it.
-- `::first-line`. `::marker` uses only the color, the font properties, and `content`.
+- `::first-line` and `::highlight()` (`CSS.supports` is false for them). `::marker` uses only the color, the font properties, and `content`.
   `::first-letter` does not apply across two text boxes, and `position` does not apply to it.
 - `content` on an element (not a pseudo-element).
   `attr()` gives a string only. The marker of `list-style-image` has the natural size of the image.
@@ -6213,7 +6441,10 @@ Implemented:
   fragment gives `popstate` (the state is `null`) and then `hashchange`; `location.hash = text` does nothing if the
   document has the fragment already (tests: `crates/gloria/tests/event_trusted.rs`). A navigation that a listener
   of these events asks for runs after both events, not in them (`Core::acting`). The page does at most 100 actions
-  (`MAX_ACTIONS`) after one task, and the others wait for the next `pump`. A method that dispatches a
+  (`MAX_ACTIONS`) after one task, and the others wait for the next `pump`. The actions of a listener of `beforeunload`,
+  `pagehide`, or `unload` run in the event, in one loop, and a navigation has no effect then (`Page::unload_events`).
+  The actions from before the event wait, so the last navigation of a script wins (tests:
+  `crates/gloria/tests/actions_review.rs`). A method that dispatches a
   trusted event checks the interface of `this`, and `initEvent` makes an event not trusted (tests:
   `crates/gloria/tests/input_review.rs`).
 
@@ -6365,12 +6596,12 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` (the one interface of each SVG element), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `layerName`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText` (only as the class of `CSSContainerRule`), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, the other subclasses of `CSSRule` (`CSSMediaRule`, and the others: such a rule is a `CSSRule`), `CSSNestedDeclarations`, `href`, `media`, and `styleSheet` of a `CSSImportRule` |
+| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSRuleList`, `CSSMarginRule`, `CSSFontFeatureValuesRule`, `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
-| State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie` | `indexedDB`, `caches`, `openDatabase` |
-| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark` and `measure` only), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `screen.orientation`, `navigator.geolocation`, `mediaDevices`, `credentials`, `share` |
+| State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie`, `indexedDB` with the `IDB` interfaces and `DOMStringList` (section 9, "IndexedDB"), `navigator.storage` and `navigator.locks` with `StorageManager`, `LockManager`, and `Lock` (only in a secure context), `navigator.permissions` with `Permissions` and `PermissionStatus` (section 9, "Web Locks, the storage manager, and the permissions") | `caches`, `openDatabase` |
+| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark`, `measure`, and `navigation` only), `PerformanceNavigationTiming`, `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `screen.orientation`, `navigator.geolocation`, `mediaDevices`, `credentials`, `share` |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `requestFullscreen` |
 | Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix`, `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `OffscreenCanvas` (`getContext`, `convertToBlob`, `transferToImageBitmap`), `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `canvas.transferControlToOffscreen`; in a document and in a worker (section 6, "Canvas") | `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `drawFocusIfNeeded`, the events `contextlost` and `contextrestored` |
 | Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
@@ -6392,7 +6623,6 @@ Notes on the table:
   not go to this object. The tests are `crates/gloria/tests/visual_viewport.rs`.
 - `new CSSStyleSheet()` makes a sheet for `adoptedStyleSheets` of a document or of a shadow root (section 5,
   "The style sheets of shadow trees"). The options `media` and `disabled` of the constructor work; `baseURL` does not.
-  `insertRule` checks only that the text is one rule; it does not check the selector and the declarations.
 - The element interfaces are in `js/mod.rs` (`INTERFACES`, `ELEMENTS`, and `PLAIN`), and their members are in
   `js/dom.js`. The `audio` and `video` elements are `HTMLElement`. An `object` or an `embed` element loads no content:
   `contentDocument`, `contentWindow`, and `getSVGDocument()` give `null`. A `track` element does not load
@@ -6424,7 +6654,12 @@ logs of Chrome 159. The tests are `crates/gloria/tests/popover.rs` and `tests/di
 
 **The list.** Each document has a list of the elements of its top layer: the modal dialogs and the popovers that show
 (`auto`, `hint`, `manual`). A hint popover whose parent is an auto popover is in the list of the auto popovers. An
-element that goes out of the tree leaves the list without events, and the popovers over it leave it too.
+element that goes out of the tree leaves the list without events, and the popovers over it leave it too. A popover that
+a listener shows while another popover hides goes away too, as in Chrome. A script controls the length of the list, so
+an operation for one element does not read the full list (`toplayer::Ordered`); a list for the bindings counts as steps.
+
+**The source.** `source` of a `ToggleEvent` and of a `CommandEvent` is the element that the listener can see: a button in
+a closed shadow tree gives the host of the tree.
 
 **The style.** An element of the top layer has the state `MODAL` or `POPOVER_OPEN` (`ElementState`). The cascade gives
 it `position: absolute` in place of `static` and `relative`, `display: block` in place of `contents`, and the style of
@@ -6438,12 +6673,14 @@ over each `z-index` of the document. A press on a backdrop has the element of th
 **Inert content.** `toplayer::is_inert` is the one check: the `inert` attribute of an element or of an ancestor in the
 flat tree, and all elements outside of the topmost modal dialog. An inert element is not in the hit test, it cannot
 have the focus, and it loses the focus at the next update of the layout. An element that loses its box loses the focus
-too. A script can still call `click()`.
+too. A script can still call `click()`. `toplayer::InertNodes` has the answers for many nodes: the hit test reads each
+ancestor one time.
 
 **The focus.** A popover moves the focus only to an element with `autofocus`. A dialog gives the focus to such an element,
 or to its first element that can have it, or to itself. The focus goes back to the element that had it. The Tab key
 goes from the button of a popover into the popover, and then to the element after the button
-(`input::focus::sequential_focus_order`).
+(`input::focus::sequential_focus_order`). The focus of a document is an element of that document: `set_focus` does nothing
+for an element that moved to another document.
 
 **The close requests.** The Escape key goes to the page as `keydown`, then to a drop-down list, and then to the last group
 of the close watchers (`Page::close_request`). A popover, a dialog that permits it (`closedby`), and an object
@@ -6682,6 +6919,10 @@ Not implemented:
 
 - The suggestions of a `datalist`. The labels of `optgroup` in a list box (`size` or `multiple`).
 - A drag does not scroll the drop-down list, and a focus in a scroll container scrolls only the viewport.
+- A file control has a button and the names of its files, or the text "No file chosen" (`Builder::file_control`; tests:
+  `crates/gloria/tests/file_button.rs`). `::file-selector-button` (also `::-webkit-file-upload-button`) gives the style of
+  the button, and `getComputedStyle` reads it. The width is 34 characters, as in Chrome. Limits: a state after the
+  pseudo-element (`::file-selector-button:hover`) does not parse, and the button has no transitions and no animations.
 - The grapheme clusters are an approximation: combining marks, variation selectors, zero-width joiners, regional indicator
   pairs, and Hangul are handled; the full table of UAX 29 is not there.
 - `target` and `download`: each link and each form opens in this page. A `javascript:` URL runs its script in the document.
@@ -6692,11 +6933,15 @@ Not implemented:
 ### The files of a file control
 
 `crates/gloria/src/input/picker.rs`, `dom::ControlFile`, and `S.files` of `js/net.js`; tests:
-`crates/gloria/tests/file_control.rs`. The page has no picker and reads no file: the host does both.
+`crates/gloria/tests/file_control.rs` and `tests/file_review.rs` (attacks). The page has no picker and reads no file: the host does both.
 
 - The request: `PageEvent::PickerRequested` with `PickerKind::Files { multiple, accept }`. It needs a user activation
-  of the document, so `input.click()` opens a picker only in or after an event of the user. The control can be hidden:
+  of the document, so `input.click()` opens a picker only in or after an event of the user. One action of the user gives
+  one request, for each kind of picker (`Page::picker_spent`). The control can be hidden, or it can be out of the tree:
   then `rect` is empty.
+- **A late answer.** `Page::file_requests` has the last 16 requests. The collector keeps their nodes, so no other node
+  gets the id of a control that asked. An answer goes only to the document that asked: a control that moved to another
+  document gets nothing, and an id of the heap of an earlier document gets nothing.
 - The answer: `Page::set_picked_files(node, files)`, or `Page::cancel_picker(node)` for the `cancel` event. The files
   replace the old ones. The `accept` attribute is a hint for the picker: the page does not compare the files with it, as
   in other browsers.
@@ -6705,15 +6950,15 @@ Not implemented:
 - **One copy.** The host gives the bytes as a `Vec`. The vector becomes the block of an ArrayBuffer of the heap, and the
   `File` object, the file control, and each `FormData` use that buffer. No script gets the buffer. The submission of a form
   makes the only copy: the body of the request. The entry list names the control and the index of the file
-  (`FormFile::selected`).
+  (`FormFile::selected`). Many controls can have the same files, so the body has a limit: it counts in the budget of the
+  messages (`NavRequest::held`) until the response comes.
 - **The limit.** The bytes count in the budget of the Blob objects of the document (`Page::set_blob_limit`): a foreign
   document has at most one half. They also count for the heap limit. A selection above a limit changes nothing.
 - A script can set `input.files` to a `FileList` (of another control, or of a `DataTransfer`), and `input.value` to the
   empty text. These changes give no event.
 - The control shows a button and the name of the file, or the number of the files.
 
-Not implemented: `capture`, `webkitdirectory`, `webkitEntries`, `showPicker()`, `::file-selector-button`, and the event
-`formdata`.
+Not implemented: `capture`, `webkitdirectory`, `webkitEntries`, `showPicker()`, and the event `formdata`.
 
 ## 13. Open choices
 

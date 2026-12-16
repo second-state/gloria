@@ -32,6 +32,8 @@ pub(crate) struct EventData {
     /// The listener that runs now is passive: `preventDefault` does nothing.
     passive: bool,
     dispatching: bool,
+    /// A listener threw an exception in the last dispatch (DOM Standard, "legacyOutputDidListenersThrowFlag").
+    threw: bool,
     time: f64,
 }
 
@@ -94,6 +96,7 @@ pub(crate) fn event_constructor(vm: &mut Vm, _this: Value, args: &[Value]) -> R 
         canceled: false,
         passive: false,
         dispatching: false,
+        threw: false,
         time: now(vm),
     };
     let proto = js(vm).proto("Event");
@@ -606,12 +609,13 @@ fn invoke(vm: &mut Vm, current: Value, event: Value, kind: &str, capture: Option
             Err(e) => Err(e),
         };
         if let Err(e) = result {
+            with_event(vm, event, |e| e.threw = true);
             report(vm, e)?;
         }
         with_event(vm, event, |e| e.passive = false);
         if checkpoint {
             // No script is on the stack: the microtasks run after each callback.
-            gloria_js::builtins::promise::run_jobs(vm)?;
+            super::run_jobs(vm)?;
         }
         if with_event(vm, event, |e| e.stop_now) {
             break;
@@ -913,12 +917,20 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
             flags.push(0);
             seen.push(*seen.last().expect("the path has the target"));
         }
+    } else {
+        // A request of a database, its transaction, and its connection (`$.setParent`).
+        while let Some(parent) = vm.host_data::<dom::Target>(*path.last().expect("the path has the target")).map(|t| t.parent).filter(|p| p.is_object()) {
+            path.push(parent);
+            flags.push(0);
+            seen.push((target, related));
+        }
     }
     let bubbles = with_event(vm, event, |e| {
         e.target = target;
         e.path = path.clone();
         e.path_flags = flags;
         e.dispatching = true;
+        e.threw = false;
         e.stop = false;
         e.stop_now = false;
         e.bubbles
@@ -1073,6 +1085,14 @@ pub(crate) fn fire_made(vm: &mut Vm, target: Value, event: Value, checkpoint: bo
     dispatch(vm, target, event, checkpoint)
 }
 
+/// Dispatches an event that the bindings made, with the microtasks after each listener. The event is trusted. The
+/// result is: no listener canceled the event, and a listener threw an exception.
+pub(crate) fn dispatch_watched(vm: &mut Vm, target: Value, event: Value) -> JsResult<(bool, bool)> {
+    with_event(vm, event, |e| e.trusted = true);
+    let kept = dispatch(vm, target, event, true)?;
+    Ok((kept, with_event(vm, event, |e| e.threw)))
+}
+
 fn dispatch_event(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     dispatch_as(vm, this, args, false)
 }
@@ -1093,7 +1113,9 @@ fn dispatch_as(vm: &mut Vm, this: Value, args: &[Value], trusted: bool) -> R {
 /// Moves the focus to an element, or away from all elements. The function dispatches the focus events.
 pub(crate) fn set_focus(vm: &mut Vm, to: Option<NodeId>, checkpoint: bool) -> JsResult<()> {
     let old = vm.document_data().focus;
-    if old == to {
+    // A script can call `focus` of its document for an element of another document, or the element moved to it.
+    let other = to.is_some_and(|n| vm.document_of(n) != vm.document());
+    if old == to || other {
         return Ok(());
     }
     // A shadow host matches `:focus` while an element of its shadow tree has the focus.
@@ -1138,7 +1160,7 @@ pub(crate) fn focusable(vm: &Vm, n: NodeId) -> bool {
         || vm.has_attr(n, "contenteditable")
         || ["button", "select", "textarea"].iter().any(|t| vm.is_html(n, t))
         || (vm.is_html(n, "input") && vm.attr(n, "type") != Some("hidden"))
-        || ((vm.is_html(n, "a") || vm.is_html(n, "area")) && vm.has_attr(n, "href"))
+        || ((vm.is_html(n, "a") || vm.is_html(n, "area")) && vm.has_attr(n, "href") && !crate::editing::is_editable(vm, n))
 }
 
 /// `$.focus(el)` and `$.blur(el)`.

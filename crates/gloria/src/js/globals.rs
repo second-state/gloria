@@ -90,32 +90,98 @@ fn css_supports(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(Value::bool(ok))
 }
 
-/// `$.selectorValid(text, scoped)`: true if the text is a list of selectors for a style rule. `scoped`: the rule is in
-/// an `@scope` rule.
-fn selector_valid(vm: &mut Vm, _: Value, args: &[Value]) -> R {
-    let text = string(vm, arg(args, 0))?;
-    let mut input = cssparser::ParserInput::new(&text);
-    let parse = if arg(args, 1) == Value::TRUE { crate::css::select::parse_scoped_selectors } else { crate::css::select::parse_selectors };
-    let ok = parse(&mut cssparser::Parser::new(&mut input)).is_ok();
-    Ok(Value::bool(ok))
+/// The place of the number that the bindings give (`rulePlaces` in `globals.js`).
+fn place(v: Value) -> crate::css::rule_text::Place {
+    use crate::css::rule_text::Place;
+    match v.as_int() {
+        Some(1) => Place::Style,
+        Some(2) => Place::Scope,
+        Some(3) => Place::Keyframes,
+        _ => Place::Sheet,
+    }
 }
 
-/// `$.scopeRule(text)`: the two selector lists in the prelude of an `@scope` rule, each a text or `null`. The result is
-/// `null` if the text is not such a rule.
-fn scope_rule(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+/// The text of the first argument. Its bytes are steps: a parser reads them.
+fn css_arg(vm: &mut Vm, args: &[Value]) -> Result<String, Value> {
     let text = string(vm, arg(args, 0))?;
-    let Some(bounds) = crate::css::sheet::scope_rule_bounds(&text) else { return Ok(Value::NULL) };
-    let values = bounds.iter().map(|b| b.as_ref().map_or(Value::NULL, |text| vm.str(text))).collect();
+    vm.tick(text.len() as u64 / super::BYTES_PER_STEP + 1)?;
+    Ok(text)
+}
+
+fn text_or_null(vm: &mut Vm, text: Option<&str>) -> Value {
+    text.map_or(Value::NULL, |t| vm.str(t))
+}
+
+/// The entry of a rule for `makeRule`: `[kind, text, open, parts]`.
+fn rule_entry(vm: &mut Vm, rule: &crate::css::rule_text::RuleText) -> Value {
+    let parts = rule.parts.iter().map(|p| text_or_null(vm, p.as_deref())).collect();
+    let parts = Value::obj(vm.new_array(parts));
+    let values = vec![vm.str(rule.kind), vm.str(&rule.text), Value::num(rule.open as f64), parts];
+    Value::obj(vm.new_array(values))
+}
+
+fn quirk(vm: &mut Vm) -> bool {
+    core(vm).is_some_and(|c| c.has_quirks())
+}
+
+/// `$.ruleList(text, place)`: the entries of the rules of a text that are valid at a place.
+fn rule_list(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = css_arg(vm, args)?;
+    let quirk = quirk(vm);
+    let rules = crate::css::rule_text::rules(&text, place(arg(args, 1)), quirk);
+    drop(text);
+    vm.tick(rules.len() as u64)?;
+    let entries = rules.iter().map(|rule| rule_entry(vm, rule)).collect();
+    Ok(Value::obj(vm.new_array(entries)))
+}
+
+/// `$.ruleOne(text, place)`: the entry of the one rule of a text, or the name of the exception.
+fn rule_one(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    use crate::css::rule_text::{one_rule, Refused};
+    let text = css_arg(vm, args)?;
+    let quirk = quirk(vm);
+    Ok(match one_rule(&text, place(arg(args, 1)), quirk) {
+        Ok(rule) => rule_entry(vm, &rule),
+        Err(Refused::Syntax) => vm.str("SyntaxError"),
+        Err(Refused::Hierarchy) => vm.str("HierarchyRequestError"),
+    })
+}
+
+/// `$.ruleSelector(text, place)`: the normal form of the selectors of a style rule at a place, or `null`.
+fn rule_selector(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = css_arg(vm, args)?;
+    let text = crate::css::rule_text::selectors(&text, place(arg(args, 1)));
+    Ok(text_or_null(vm, text.as_deref()))
+}
+
+/// `$.keyText(text)`: the normal form of the selector of a keyframe, or `null`.
+fn key_text(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = css_arg(vm, args)?;
+    let text = crate::css::rule_text::key_text(&text);
+    Ok(text_or_null(vm, text.as_deref()))
+}
+
+/// `$.pageText(text)`: the normal form of the selector of an `@page` rule, or `null`.
+fn page_text(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = css_arg(vm, args)?;
+    let text = crate::css::rule_text::page_text(&text);
+    Ok(text_or_null(vm, text.as_deref()))
+}
+
+/// `$.mediaList(text)`: the normal forms of the queries of a media list.
+fn media_list(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let text = css_arg(vm, args)?;
+    let list = crate::css::rule_text::media_queries(&text);
+    let values = list.iter().map(|t| vm.str(t)).collect();
     Ok(Value::obj(vm.new_array(values)))
 }
 
-/// `$.containerRule(text)`: the condition, the name, and the query of an `@container` rule. The result is `null` if the
-/// text is not such a rule.
-fn container_rule(vm: &mut Vm, _: Value, args: &[Value]) -> R {
-    let text = string(vm, arg(args, 0))?;
-    let Some(texts) = crate::css::container::rule_texts(&text) else { return Ok(Value::NULL) };
-    let values = texts.iter().map(|t| vm.str(t)).collect();
-    Ok(Value::obj(vm.new_array(values)))
+/// `$.blockText(text, kind)`: the normal form of the declaration block of a rule.
+fn block_text(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    use crate::css::declarations::{Block, BlockKind};
+    let text = css_arg(vm, args)?;
+    let block = Block::parse_as(&text, BlockKind::of_rule(&string(vm, arg(args, 1))?));
+    Ok(vm.str(&block.text()))
 }
 
 /// `$.propertyRule(text)`: `[cssText, name, syntax, inherits, initialValue]` of an `@property` rule, or `null` if the
@@ -290,7 +356,7 @@ fn image(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 }
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
-    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("functionBody", 3, function_body), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("selectorValid", 2, selector_valid), ("scopeRule", 1, scope_rule), ("containerRule", 1, container_rule), ("propertyRule", 1, property_rule), ("registerProperty", 4, register_property), ("counterRule", 1, counter_rule), ("counterRuleGet", 2, counter_rule_get), ("counterRuleSet", 3, counter_rule_set), ("randomBytes", 1, random_bytes), ("digest", 2, digest), ("btoa", 1, btoa), ("atob", 1, atob), ("observing", 1, observing)];
+    let list: &[(&str, u32, gloria_js::NativeFn)] = &[("image", 2, image), ("scriptError", 5, script_error), ("errorSite", 1, error_site), ("stackNow", 0, stack_now), ("compileAt", 2, compile_at), ("functionBody", 3, function_body), ("sourceLine", 1, source_line), ("cssSupports", 2, css_supports), ("ruleList", 2, rule_list), ("ruleOne", 2, rule_one), ("ruleSelector", 2, rule_selector), ("keyText", 1, key_text), ("pageText", 1, page_text), ("mediaList", 1, media_list), ("blockText", 2, block_text), ("propertyRule", 1, property_rule), ("registerProperty", 4, register_property), ("counterRule", 1, counter_rule), ("counterRuleGet", 2, counter_rule_get), ("counterRuleSet", 3, counter_rule_set), ("randomBytes", 1, random_bytes), ("digest", 2, digest), ("btoa", 1, btoa), ("atob", 1, atob), ("observing", 1, observing)];
     for (name, length, f) in list {
         vm.method(internal, name, *length, *f);
     }

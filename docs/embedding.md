@@ -910,7 +910,7 @@ The page has no picker of its own. A date or time control is a text field: the u
 How to show a picker:
 
 1. Read `PageEvent::PickerRequested { node, kind, value, rect }` from `take_events`. The event comes after a
-   click of the user on the control. A script alone cannot cause it.
+   click of the user on the control. A script alone cannot cause it. One action of the user gives at most one event.
 2. Show the picker of the host for `kind` near `rect`, with `value` as the start value. `page.dom().attr(node, "min")`,
    `"max"`, and `"step"` give the limits of the page, in the format of the value.
 3. When the user accepts, call `page.set_picked_value(node, value)`. The formats: `2024-02-29` (date), `2024-02`
@@ -946,6 +946,13 @@ ignores the event: the control then stays empty.
    if the page has no memory: the bytes count in `Page::set_blob_limit` (default 256 MiB; a frame of another origin has at
    most one half). Compare the size of the files with that limit before you read them.
 5. When the user closes the picker without a selection, call `page.cancel_picker(node)`: the page fires `cancel`.
+6. When the page shows a new document (`PageEvent::NavigationCommitted`), close the picker and give no files. The page
+   refuses a late answer. But a control of the new document can have the same `node`: if it asked too, the page
+   cannot see that the answer is for the old control.
+
+A MIME type with a character outside of the printable ASCII characters becomes empty. The body of a form with files
+counts in `Page::set_message_limit` (default 128 MiB) until the server answers. The page does not send a larger
+form, and the log gets an `Error` line.
 
 The scripts of the page can read the bytes after this call. Thus give only files that the user selected.
 
@@ -1041,6 +1048,7 @@ impl Page {
 | `OutOfMemory { url }` | A task of a script needed more memory than the heap limit of the page, and the page stopped the task. `url` is the document of the task. The script cannot catch this end. Or the styles and the layout of the document `url` needed more memory than the layout limit, and the page does not show that document ("The layout limit", below). | The page runs its next task, but the documents keep their memory, and the next task can end in the same way. Navigate away, or close the view, if the page must not stay in this state. |
 | `CloseRequest` | A script called `window.close()`. | Close the view, or ignore it. |
 | `StorageChanged { origin }` | A script changed `localStorage` of this origin. | Save `Page::storage()` (section 8). |
+| `DatabasesChanged { origin }` | A transaction of a script changed the IndexedDB databases of this origin. One `pump` gives at most one event for each origin. | Save `page.databases().snapshot(&origin)` (section 8), or ignore it. |
 | `UnsupportedEncoding { url, encoding }` | The document has an encoding without a decoder (`replacement`, `x-user-defined`). The page read it as windows-1252. GBK, Big5, Shift_JIS, and the other encodings of the Encoding Standard have a decoder. | Nothing. |
 | `TextInputChanged` | `text_input_state` changed. | Section 4.4. |
 | `ValidationFailed { node, problem, message }` | A form submission stopped: a control is not valid. The page shows `message` near the control. | Nothing. |
@@ -1157,6 +1165,39 @@ impl WebStorage {
 - One origin can hold 5 MiB (`STORAGE_QUOTA`, in UTF-16 code units). A larger item gives the script a
   `QuotaExceededError`.
 
+**IndexedDB.** The databases of `indexedDB` are in memory. A host that does nothing gives each page its own
+databases, and they end with the page. `gloria::idb::Databases` is a handle: a clone is the same set of databases.
+
+```rust
+impl Page {
+    pub fn databases(&self) -> &Databases;                 // gloria::idb::Databases
+    pub fn set_databases(&mut self, databases: Databases); // before the first navigation
+    pub fn has_database_events(&self) -> bool;
+}
+impl Databases {
+    pub fn new() -> Databases;
+    pub fn snapshot(&self, origin: &str) -> Vec<u8>;
+    pub fn load(&self, origin: &str, bytes: &[u8]) -> Result<(), LoadError>;
+    pub fn remove(&self, origin: &str);
+    pub fn origins(&self) -> Vec<String>;
+    pub fn usage(&self, origin: &str) -> usize;            // bytes
+    pub fn set_quota(&self, bytes: usize);                 // one origin, default 64 MiB
+    pub fn set_limit(&self, bytes: usize);                 // all origins, default 256 MiB
+}
+```
+
+- To keep the databases across runs: after `PageEvent::DatabasesChanged { origin }`, write `snapshot(&origin)` to a
+  file. At the start, make a `Databases`, call `load` for each origin, and call `set_databases`. A snapshot has all
+  databases of the origin, so a host can wait some seconds before it writes.
+- `load` gives an error and changes nothing if the bytes are damaged, if another version of the format made them, if
+  they are larger than the limits, or if a page uses a database of the origin.
+- The bytes are data of the user. They can have secrets, for example a `CryptoKey` that a script cannot export.
+- To share the databases between pages: give each page a clone of one handle. An operation of one page can make an
+  event for another page. After a `pump` of one page, call `pump` of each other page whose `has_database_events()`
+  is true.
+- `remove` is for a "delete the data of this site" function. The open connections get a `close` event.
+- A limit above the memory of the device is not useful: the numbers are bytes in memory.
+
 **Visibility and the end of a document.** `Page::set_visible(false)` tells the scripts that the host does not show
 the page (`visibilitychange`). Before a navigation the page dispatches `beforeunload`. If a listener cancels it,
 the page asks `Dialogs::confirm` whether to leave; without `Dialogs` the page leaves. The page asks only if the
@@ -1213,6 +1254,7 @@ limit for each of them, as it has for the canvases:
 | The states of the session history (`history.pushState`, `history.replaceState`) of the page and of its frames. The history stays when the page navigates, so this budget is apart from the messages: the states of an earlier site do not take the memory of the next site | 32 MiB | `Page::set_history_limit(bytes)` | `Page::history_memory()` | The page removes the oldest entries of other documents of the frame that have a state; if the states of the current document do not fit, `pushState` throws `DataCloneError` |
 | The Blob objects, the File objects, and the `blob:` URLs | 256 MiB | `Page::set_blob_limit(bytes)` | `Page::blob_memory()` | The script gets a `RangeError` |
 | The styles, the fragment trees, and the display lists of the documents | 256 MiB | `Page::set_layout_limit(bytes)` | `Page::layout_memory()` | The document shows nothing, and the host gets `PageEvent::OutOfMemory` ("The layout limit", below) |
+| The databases of IndexedDB. The budget belongs to the `Databases` handle: pages that share the handle share the budget, and the databases stay when a page navigates | 64 MiB for one origin, 256 MiB for all | `Databases::set_quota(bytes)`, `Databases::set_limit(bytes)` | `Databases::usage(origin)` | The request of the script fails with `QuotaExceededError` |
 | The states of the compression streams (`CompressionStream`, `DecompressionStream`) | 64 MiB | No setter | `Page::stream_memory()` | The constructor throws a `RangeError` |
 | The heap of the documents | 512 MiB | `Page::set_heap_limit(bytes)` | `Page::heap_memory()` | A `RangeError`, or the task ends and the host gets `PageEvent::OutOfMemory` ("The heap limit", below) |
 
@@ -1415,6 +1457,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `TextInputState`, `TextInputKind`, `EnterKeyHint` | Expected to stay. Fields can come. |
 | `PageEvent` | The variants stay. New variants will come. `#[non_exhaustive]`. |
 | `CookieJar::serialize` format | Expected to stay. A new version of the format will have a new header line. |
+| `gloria::idb::Databases`, `LoadError`, `Page::databases`, `set_databases`, `has_database_events` | New. A later version reads the bytes of `snapshot` of this version. |
 | `NavSettings` | Fields will come. |
 | `take_log`, `LogEntry`, `set_step_budget`, `set_frame_limit`, `set_worker_limit`, `set_canvas_limit`, `set_message_limit`, `set_blob_limit`, `set_history_limit`, `history_memory`, `set_layout_limit`, `layout_memory`, `memory_peaks`, `eval`, `gc` | Expected to change. |
 | `Page::dom()`, `DomTree`, `NodeId`, `hit_test`, `dump_layout` | For tools and tests. A host does not need them. Expected to change. `DomTree::descendants` does not go into a shadow tree (`composed_descendants` does), and `hit_test` can give a node of a shadow tree. |

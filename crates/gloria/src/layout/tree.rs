@@ -81,6 +81,8 @@ pub enum Control {
         rows: u32,
     },
     Button,
+    /// `input type=file`: a button and a text.
+    File,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -431,8 +433,6 @@ enum DerivedPart {
     Anonymous,
     /// The box of the content of a `fieldset`.
     Fieldset,
-    /// The button of a file control.
-    FileButton,
 }
 
 impl Derived {
@@ -441,9 +441,6 @@ impl Derived {
             return ComputedStyle::fieldset_content(from, display);
         }
         let mut s = ComputedStyle::anonymous(from, display);
-        if part == DerivedPart::FileButton {
-            s.file_button();
-        }
         // The marker box has no box properties of its own in this implementation: only the text properties count.
         if let Some(Some(ms)) = marker {
             s.color = ms.color;
@@ -1252,6 +1249,28 @@ impl Builder<'_> {
         out
     }
 
+    /// The box of a file control: the button (`::file-selector-button`), and the name of the file or the number of files.
+    fn file_control(&self, node: NodeId, style: &Rc<ComputedStyle>) -> LayoutBox {
+        let mut b = LayoutBox::new(style.clone(), Some(node), BoxKind::Block);
+        b.control = Some(Control::File);
+        let mut parts = Vec::new();
+        if let Some(ps) = self.dom.pseudo_style(node, Pseudo::FileButton) {
+            let mut button = LayoutBox::new(ps.clone(), None, kind_for(ps.display));
+            button.control = Some(Control::Button);
+            let label = if self.dom.attr(node, "multiple").is_some() { "Choose Files" } else { "Choose File" };
+            button.children = self.fix_children(&button, vec![self.text_box(ps, None, label)]);
+            parts.push(button);
+        }
+        let label = match crate::dom::files(self.dom, node) {
+            [] => "No file chosen".to_string(),
+            [one] => one.name.clone(),
+            files => format!("{} files", files.len()),
+        };
+        parts.push(self.text_box(style, None, &label));
+        b.children = self.fix_children(&b, parts);
+        b
+    }
+
     /// The elements of HTML that do not make boxes from their children: replaced elements and form controls.
     fn special(&self, node: NodeId, name: &str, style: &Rc<ComputedStyle>) -> Option<LayoutBox> {
         let dom = self.dom;
@@ -1354,21 +1373,7 @@ impl Builder<'_> {
                         let info = dom.attr(node, "src").and_then(|src| self.resources.image(src));
                         replaced(Replaced::Image { info, density: 1.0 })
                     }
-                    "file" => {
-                        let files = crate::dom::files(dom, node);
-                        let label = match files {
-                            [] => "No file chosen".to_string(),
-                            [one] => one.name.clone(),
-                            _ => format!("{} files", files.len()),
-                        };
-                        let button_style = self.derive(style, Display::InlineBlock, None, DerivedPart::FileButton);
-                        let mut button = LayoutBox::new(button_style.clone(), None, BoxKind::Block);
-                        let text = if dom.has_attr(node, "multiple") { "Choose Files" } else { "Choose File" };
-                        button.children.push(self.text_box(&button_style, None, text));
-                        let mut b = LayoutBox::new(style.clone(), Some(node), BoxKind::Block);
-                        b.children = vec![button, self.text_box(style, None, &format!(" {label}"))];
-                        Some(b)
-                    }
+                    "file" => Some(self.file_control(node, style)),
                     "range" => replaced(Replaced::Control(129.0, 16.0)),
                     "color" => replaced(Replaced::Control(44.0, 23.0)),
                     _ => {

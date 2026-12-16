@@ -5,7 +5,7 @@
 
 use super::node::{remove_attribute, remove_attribute_ns, set_attribute, set_attribute_ns};
 use super::{arg, define, js, js_mut, nv, opt_str, string, this_el, with_core, R};
-use crate::css::declarations::Block;
+use crate::css::declarations::{Block, BlockKind};
 use crate::css::properties::{canonical_name, longhand_names, standard_name, Prop as CssProp, LOGICAL_LONGHANDS};
 use crate::dom::{self, DomTree, NodeId, NodeKind, Table};
 use crate::style::{ComputedStyle, LineHeight, Size};
@@ -51,7 +51,7 @@ pub(crate) enum Kind {
     /// `element.style`.
     Style,
     /// `style` of a style rule. The root is the rule: the bindings keep its text (`hooks.ruleBlock`).
-    RuleStyle,
+    RuleStyle(BlockKind),
     /// The result of `getComputedStyle`, for the element or for one of its pseudo-elements.
     Computed(Option<crate::dom::Pseudo>),
 }
@@ -182,7 +182,7 @@ pub(crate) fn new(vm: &mut Vm, root: Value, kind: Kind) -> Value {
         Kind::Tokens(_) => "DOMTokenList",
         Kind::Attrs => "NamedNodeMap",
         Kind::Dataset => "DOMStringMap",
-        Kind::Style | Kind::RuleStyle | Kind::Computed(_) => "CSSStyleDeclaration",
+        Kind::Style | Kind::RuleStyle(_) | Kind::Computed(_) => "CSSStyleDeclaration",
     };
     let proto = js(vm).proto(name);
     Value::obj(vm.new_host_object(proto, Box::new(Collection { root, kind, cache: Cache::new() })))
@@ -566,6 +566,11 @@ fn css_name(name: &str) -> Option<String> {
     if name.starts_with("--") {
         return Some(name.to_string());
     }
+    standard_name(&dashed(name))
+}
+
+/// The name of a member of a style object as a CSS name.
+fn dashed(name: &str) -> String {
     let mut out = String::new();
     if name == "cssFloat" {
         out.push_str("float");
@@ -583,7 +588,15 @@ fn css_name(name: &str) -> Option<String> {
             }
         }
     }
-    standard_name(&out)
+    out
+}
+
+/// The name of the property or of the descriptor of a member of a declaration block.
+fn member_name(kind: &Kind, name: &str) -> Option<String> {
+    match kind {
+        Kind::RuleStyle(BlockKind::FontFace) => Some(dashed(name)).filter(|n| crate::css::declarations::is_descriptor(n)),
+        _ => css_name(name),
+    }
 }
 
 /// The standard name of a property for `getPropertyValue` and the other methods, which take the CSS name only.
@@ -594,15 +607,24 @@ fn property_name(name: &str) -> Option<String> {
     standard_name(&name.to_ascii_lowercase())
 }
 
+/// The same for the style object `o`, which can have descriptors.
+fn style_name(vm: &Vm, o: ObjId, name: &str) -> Option<String> {
+    match data(vm, o).map(|c| &c.kind) {
+        Some(Kind::RuleStyle(BlockKind::FontFace)) => Some(name.to_ascii_lowercase()).filter(|n| crate::css::declarations::is_descriptor(n)),
+        _ => property_name(name),
+    }
+}
+
 /// The declaration block of a style object. `None` for a computed style.
 fn block(vm: &mut Vm, o: ObjId) -> JsResult<Option<Block>> {
     let Some(c) = data(vm, o) else { return Ok(None) };
     let text = match &c.kind {
         Kind::Style => root_node(vm, c).map(|el| style_of(vm, el)).unwrap_or_default(),
-        Kind::RuleStyle => {
-            let rule = c.root;
+        Kind::RuleStyle(kind) => {
+            let (rule, kind) = (c.root, *kind);
             let text = super::hook(vm, "ruleBlock", &[rule])?;
-            string(vm, text)?
+            let text = string(vm, text)?;
+            return Ok(Some(Block::parse_as(&text, kind)));
         }
         _ => return Ok(None),
     };
@@ -629,7 +651,7 @@ fn store_block(vm: &mut Vm, o: ObjId, block: &Block) -> JsResult<()> {
     let (root, text) = (c.root, block.text());
     match (&c.kind, root_node(vm, c)) {
         (Kind::Style, Some(el)) => set_style(vm, el, &text),
-        (Kind::RuleStyle, _) => {
+        (Kind::RuleStyle(_), _) => {
             let text = vm.str(&text);
             super::hook(vm, "setRuleBlock", &[root, text]).map(|_| ())
         }
@@ -1143,7 +1165,7 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         }),
         "object-position" => format!("{} {}", lp_text(s.object_position[0]), lp_text(s.object_position[1])),
         "border-spacing" => format!("{} {}", px(s.border_spacing[0]), px(s.border_spacing[1])),
-        _ if name.starts_with("--") => s.custom.get(name)?.clone(),
+        _ if name.starts_with("--") => s.custom.get(name)?.to_string(),
         _ => return other_text(vm, s, CssProp::from_name(name)?),
     })
 }
@@ -1249,12 +1271,12 @@ fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
             let v = vm.attr(root, &attr)?.to_string();
             writable(vm.str(&v))
         }
-        (Kind::Style | Kind::RuleStyle, PropKey::Atom(_)) => {
-            let name = css_name(&key_name(vm, key)?)?;
+        (Kind::Style | Kind::RuleStyle(_), PropKey::Atom(_)) => {
+            let name = member_name(&c.kind, &key_name(vm, key)?)?;
             let v = block(vm, o).ok()??.value(&name);
             writable(vm.str(&v))
         }
-        (Kind::Style | Kind::RuleStyle, PropKey::Index(i)) => {
+        (Kind::Style | Kind::RuleStyle(_), PropKey::Index(i)) => {
             let name = block(vm, o).ok()??.name(i as usize)?.to_string();
             read_only(vm.str(&name))
         }
@@ -1266,7 +1288,7 @@ fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
             let v = computed_value(vm, el, pseudo, &name);
             read_only(vm.str(&v))
         }
-        (Kind::Style | Kind::RuleStyle | Kind::Computed(_), _) => None,
+        (Kind::Style | Kind::RuleStyle(_) | Kind::Computed(_), _) => None,
         (_, PropKey::Index(i)) => read_only(node_at(vm, o, i as usize)?),
         (Kind::Children | Kind::Tag(_) | Kind::Class(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::FormElements | Kind::Listed | Kind::Options | Kind::ChildTags(_) | Kind::TableRows, PropKey::Atom(_)) => {
             let name = key_name(vm, key)?;
@@ -1317,14 +1339,14 @@ fn set(vm: &mut Vm, o: ObjId, key: PropKey, value: Value) -> JsResult<Option<boo
             set_attribute(vm, el, &attr, &v)?;
             Ok(Some(true))
         }
-        (Kind::Style | Kind::RuleStyle, PropKey::Atom(_)) => {
-            let Some(name) = key_name(vm, key).and_then(|n| css_name(&n)) else { return Ok(None) };
+        (Kind::Style | Kind::RuleStyle(_), PropKey::Atom(_)) => {
+            let Some(name) = key_name(vm, key).and_then(|n| member_name(&c.kind, &n)) else { return Ok(None) };
             let v = if value.is_null() { String::new() } else { string(vm, value)? };
             change_block(vm, o, |block| block.set(&name, &v, false))?;
             Ok(Some(true))
         }
         (Kind::Computed(_), PropKey::Atom(_)) => Ok(key_name(vm, key).and_then(|n| css_name(&n)).map(|_| false)),
-        (Kind::Style | Kind::RuleStyle | Kind::Computed(_), _) => Ok(None),
+        (Kind::Style | Kind::RuleStyle(_) | Kind::Computed(_), _) => Ok(None),
         (_, PropKey::Index(_)) => Ok(Some(false)),
         _ => Ok(None),
     }
@@ -1351,7 +1373,7 @@ fn own_keys(vm: &mut Vm, o: ObjId) -> Vec<PropKey> {
             let names: Vec<String> = attrs.iter().filter(|a| a.name.ns.is_empty()).filter_map(|a| dataset_name(&a.name.local)).collect();
             return names.iter().map(|n| vm.key(n)).collect();
         }
-        Kind::Style | Kind::RuleStyle => block(vm, o).ok().flatten().map_or(0, |b| b.len()),
+        Kind::Style | Kind::RuleStyle(_) => block(vm, o).ok().flatten().map_or(0, |b| b.len()),
         Kind::Computed(_) => computed_names().len(),
         _ => count(vm, o),
     };
@@ -1436,7 +1458,7 @@ fn length(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     let n = match &c.kind {
         Kind::Tokens(_) => tokens(vm, c).len(),
         Kind::Attrs => attr_count(vm, c),
-        Kind::Style | Kind::RuleStyle => block(vm, o)?.map_or(0, |b| b.len()),
+        Kind::Style | Kind::RuleStyle(_) => block(vm, o)?.map_or(0, |b| b.len()),
         Kind::Computed(_) => computed_names().len(),
         Kind::Dataset => 0,
         _ => count(vm, o),
@@ -1450,7 +1472,7 @@ fn item(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     if !(0.0..4294967295.0).contains(&i) {
         return Ok(Value::NULL);
     }
-    let is_style = matches!(data(vm, o).expect("a collection").kind, Kind::Style | Kind::RuleStyle | Kind::Computed(_));
+    let is_style = matches!(data(vm, o).expect("a collection").kind, Kind::Style | Kind::RuleStyle(_) | Kind::Computed(_));
     Ok(match get_own(vm, o, PropKey::Index(i as u32)) {
         Some(Prop::Data { value, .. }) => value,
         _ if is_style => vm.str(""),
@@ -1498,7 +1520,8 @@ fn internal_owner(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     // The root of the style of a rule is the rule. The bindings give it after a brand check.
     if string(vm, arg(args, 1))? == "ruleStyle" {
-        return Ok(new(vm, arg(args, 0), Kind::RuleStyle));
+        let kind = BlockKind::of_rule(&string(vm, arg(args, 2))?);
+        return Ok(new(vm, arg(args, 0), Kind::RuleStyle(kind)));
     }
     this_el(vm, arg(args, 0))?;
     let kind = match string(vm, arg(args, 1))?.as_str() {
@@ -1516,6 +1539,7 @@ fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         "computed::marker" => Kind::Computed(Some(crate::dom::Pseudo::Marker)),
         "computed::backdrop" => Kind::Computed(Some(crate::dom::Pseudo::Backdrop)),
         "computed::before" => Kind::Computed(Some(crate::dom::Pseudo::Before)),
+        "computed::file" => Kind::Computed(Some(crate::dom::Pseudo::FileButton)),
         "computed::after" => Kind::Computed(Some(crate::dom::Pseudo::After)),
         "rel" => Kind::Tokens("rel"),
         "sandbox" => Kind::Tokens("sandbox"),
@@ -1531,7 +1555,7 @@ fn this_style(vm: &mut Vm, this: Value) -> JsResult<ThisStyle> {
     let o = this_collection(vm, this)?;
     let c = data(vm, o).expect("a collection");
     match (&c.kind, root_node(vm, c)) {
-        (Kind::Style, Some(_)) | (Kind::RuleStyle, _) => Ok((o, None)),
+        (Kind::Style, Some(_)) | (Kind::RuleStyle(_), _) => Ok((o, None)),
         (Kind::Computed(pseudo), Some(el)) => Ok((o, Some((el, *pseudo)))),
         _ => vm.type_err("Illegal invocation"),
     }
@@ -1579,7 +1603,7 @@ fn set_style_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 fn get_property_value(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let (o, computed) = this_style(vm, this)?;
     let name = string(vm, arg(args, 0))?;
-    let Some(name) = property_name(&name) else { return Ok(vm.str("")) };
+    let Some(name) = style_name(vm, o, &name) else { return Ok(vm.str("")) };
     let v = match computed {
         Some((el, pseudo)) => computed_value(vm, el, pseudo, &name),
         None => block(vm, o)?.map(|b| b.value(&name)).unwrap_or_default(),
@@ -1590,7 +1614,7 @@ fn get_property_value(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 fn get_property_priority(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let (o, _) = this_style(vm, this)?;
     let name = string(vm, arg(args, 0))?;
-    let important = match (property_name(&name), block(vm, o)?) {
+    let important = match (style_name(vm, o, &name), block(vm, o)?) {
         (Some(name), Some(block)) => block.important(&name),
         _ => false,
     };
@@ -1603,7 +1627,7 @@ fn set_property(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let value = if arg(args, 1).is_null() { String::new() } else { string(vm, arg(args, 1))? };
     let priority = if arg(args, 2).is_nullish() { String::new() } else { string(vm, arg(args, 2))? };
     let important = priority.eq_ignore_ascii_case("important");
-    if let Some(name) = property_name(&name).filter(|_| important || priority.is_empty()) {
+    if let Some(name) = style_name(vm, o, &name).filter(|_| important || priority.is_empty()) {
         change_block(vm, o, |block| block.set(&name, &value, important))?;
     }
     Ok(Value::UNDEFINED)
@@ -1613,7 +1637,7 @@ fn remove_property(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let o = this_writable(vm, this)?;
     let name = string(vm, arg(args, 0))?;
     let mut old = String::new();
-    if let Some(name) = property_name(&name) {
+    if let Some(name) = style_name(vm, o, &name) {
         change_block(vm, o, |block| {
             old = block.value(&name);
             block.remove(&name)
@@ -1626,7 +1650,7 @@ fn remove_property(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 fn parent_rule(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     let (o, _) = this_style(vm, this)?;
     let c = data(vm, o).expect("a collection");
-    Ok(if matches!(c.kind, Kind::RuleStyle) { c.root } else { Value::NULL })
+    Ok(if matches!(c.kind, Kind::RuleStyle(_)) { c.root } else { Value::NULL })
 }
 
 fn this_attr(vm: &mut Vm, this: Value) -> JsResult<()> {
@@ -1826,7 +1850,7 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     vm.method(internal, "owner", 2, internal_owner);
-    vm.method(internal, "collection", 2, internal_collection);
+    vm.method(internal, "collection", 3, internal_collection);
     vm.method(internal, "styleText", 1, style_text);
     vm.method(internal, "setStyleText", 2, set_style_text);
 }
