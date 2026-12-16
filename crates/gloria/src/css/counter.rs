@@ -111,7 +111,7 @@ pub struct CounterStyleRule {
 }
 
 /// The names of the descriptors, in the order of the attributes of `CSSCounterStyleRule`.
-pub const DESCRIPTORS: [&str; 10] = ["system", "symbols", "additive-symbols", "negative", "prefix", "suffix", "range", "pad", "speak-as", "fallback"];
+pub const DESCRIPTORS: [&str; 10] = ["system", "symbols", "additive-symbols", "negative", "prefix", "suffix", "pad", "range", "fallback", "speak-as"];
 
 /// The names that an `@counter-style` rule of a page cannot define.
 const RESERVED: [&str; 6] = ["decimal", "disc", "square", "circle", "disclosure-open", "disclosure-closed"];

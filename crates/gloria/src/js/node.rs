@@ -35,6 +35,17 @@ pub(crate) fn set_slot(vm: &mut Vm, target: Value, index: usize, v: Value) {
     }
 }
 
+/// The slot of the `indeterminate` property of an `input` element (`dom.js`).
+const INDETERMINATE: usize = 9;
+
+/// Sets the `indeterminate` property and the state for `:indeterminate`.
+pub(crate) fn set_indeterminate(vm: &mut Vm, n: NodeId, on: bool) {
+    if vm.state(n).contains(dom::ElementState::INDETERMINATE) != on {
+        set_slot(vm, n.value(), INDETERMINATE, Value::bool(on));
+        vm.set_state(n, dom::ElementState::INDETERMINATE, on);
+    }
+}
+
 // ---- The changes of the tree, with the checks of the DOM Standard ----
 
 /// Tells the observers about a change, if a `MutationObserver` exists.
@@ -1861,7 +1872,13 @@ fn internal_slot(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 
 fn internal_set_slot(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let index = vm.to_number(arg(args, 1))? as usize;
-    set_slot(vm, arg(args, 0), index, arg(args, 2));
+    match NodeId::from_value(vm, arg(args, 0)) {
+        Some(n) if index == INDETERMINATE && vm.is_html(n, "input") => {
+            let on = vm.to_boolean(arg(args, 2));
+            set_indeterminate(vm, n, on);
+        }
+        _ => set_slot(vm, arg(args, 0), index, arg(args, 2)),
+    }
     Ok(Value::UNDEFINED)
 }
 

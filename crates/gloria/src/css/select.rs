@@ -140,6 +140,9 @@ pub enum PseudoClass {
     /// a `form` or a `fieldset` with such controls.
     Valid,
     Invalid,
+    /// The same, after the user changed the control or tried to submit the form.
+    UserValid,
+    UserInvalid,
     /// `:in-range` and `:out-of-range`: a candidate for constraint validation with a minimum or a maximum.
     InRange,
     OutOfRange,
@@ -156,10 +159,14 @@ pub enum PseudoClass {
     Open,
     /// `:fullscreen`: an element on the full screen.
     Fullscreen,
+    /// A pseudo-class of a feature that the engine does not have: a selector with it is valid, and it matches no
+    /// element.
+    Never(&'static str),
     /// `:autofill` matches no element, because the page has no such element.
     Autofill,
     /// `:lang(range, ...)`: the content language of the element matches a language range (RFC 4647, section 3.3.2).
-    Lang(std::rc::Rc<[String]>),
+    /// A range with the value true is an identifier in the source, not a string.
+    Lang(std::rc::Rc<[(String, bool)]>),
     /// `:host-context(S)`: the element or an ancestor of it matches `S`. The ancestors include the hosts of the
     /// shadow trees around the element. The parser has this pseudo-class only in `:host()` (`parse_selectors`).
     HostContext(HostContext),
@@ -194,11 +201,15 @@ impl ToCss for PseudoClass {
             }),
             PseudoClass::Lang(ranges) => {
                 dest.write_str(":lang(")?;
-                for (i, range) in ranges.iter().enumerate() {
+                for (i, (range, ident)) in ranges.iter().enumerate() {
                     if i > 0 {
                         dest.write_str(", ")?;
                     }
-                    cssparser::serialize_string(range, dest)?;
+                    if *ident {
+                        cssparser::serialize_identifier(range, dest)?;
+                    } else {
+                        cssparser::serialize_string(range, dest)?;
+                    }
                 }
                 dest.write_str(")")
             }
@@ -207,6 +218,7 @@ impl ToCss for PseudoClass {
                 list.0.to_css(dest)?;
                 dest.write_str(")")
             }
+            PseudoClass::Never(name) => write!(dest, ":{name}"),
             _ => write!(dest, ":{}", kebab(self)),
         }
     }
@@ -283,6 +295,13 @@ impl SelectorImpl for Impl {
     type PseudoElement = PseudoElement;
 }
 
+/// The names of `PseudoClass::Never`.
+const NEVER: [&str; 21] = [
+    "target-current", "target-before", "target-after", "picture-in-picture", "playing", "paused", "seeking", "buffering", "stalled", "muted",
+    "volume-locked", "current", "past", "future", "active-view-transition", "interest-source", "interest-target", "window-inactive", "horizontal",
+    "vertical", "xr-overlay",
+];
+
 /// The parser of the selectors. `&` parses in each selector: outside of a style rule it is `:scope`.
 pub struct SelectorParser {
     /// The list that `nested_list` puts into a selector.
@@ -301,6 +320,9 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
     }
     fn parse_nth_child_of(&self) -> bool {
         true
+    }
+    fn is_is_alias(&self, name: &str) -> bool {
+        name.eq_ignore_ascii_case("-webkit-any")
     }
     fn parse_host(&self) -> bool {
         true
@@ -346,18 +368,19 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
             "defined" => PseudoClass::Defined,
             "valid" => PseudoClass::Valid,
             "invalid" => PseudoClass::Invalid,
+            "user-valid" => PseudoClass::UserValid,
+            "user-invalid" => PseudoClass::UserInvalid,
             "in-range" => PseudoClass::InRange,
             "out-of-range" => PseudoClass::OutOfRange,
             "modal" => PseudoClass::Modal,
             "popover-open" => PseudoClass::PopoverOpen,
             "open" => PseudoClass::Open,
-            "fullscreen" => PseudoClass::Fullscreen,
+            "fullscreen" | "-webkit-full-screen" => PseudoClass::Fullscreen,
             "autofill" | "-webkit-autofill" => PseudoClass::Autofill,
-            _ => {
-                return Err(location.new_custom_error(
-                    SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name),
-                ))
-            }
+            lower => match NEVER.iter().find(|n| **n == lower) {
+                Some(n) => PseudoClass::Never(n),
+                None => return Err(location.new_custom_error(SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name))),
+            },
         })
     }
 
@@ -377,7 +400,13 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
             return Ok(PseudoClass::Dir(crate::style::Direction::from_kw(&ident.to_ascii_lowercase())));
         }
         if name.eq_ignore_ascii_case("lang") {
-            let ranges = parser.parse_comma_separated(|p| Ok::<_, ParseError<'i, Self::Error>>(p.expect_ident_or_string()?.to_string()))?;
+            let ranges = parser.parse_comma_separated(|p| {
+                let ident = p.try_parse(|p| p.expect_ident().map(|s| s.to_string()));
+                Ok::<_, ParseError<'i, Self::Error>>(match ident {
+                    Ok(range) => (range, true),
+                    Err(_) => (p.expect_string()?.to_string(), false),
+                })
+            })?;
             return Ok(PseudoClass::Lang(ranges.into()));
         }
         if !name.eq_ignore_ascii_case("host-context") {
@@ -396,8 +425,8 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
             "before" => PseudoElement::Before,
             "after" => PseudoElement::After,
             "marker" => PseudoElement::Marker,
-            "placeholder" | "-webkit-input-placeholder" | "-moz-placeholder" => PseudoElement::Placeholder,
-            "selection" | "-moz-selection" => PseudoElement::Selection,
+            "placeholder" | "-webkit-input-placeholder" => PseudoElement::Placeholder,
+            "selection" => PseudoElement::Selection,
             "first-letter" => PseudoElement::FirstLetter,
             "-webkit-scrollbar" => PseudoElement::Scrollbar,
             "backdrop" => PseudoElement::Backdrop,
@@ -407,9 +436,7 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
             "grammar-error" => PseudoElement::GrammarError,
             "search-text" => PseudoElement::SearchText,
             "first-line" => PseudoElement::FirstLine,
-            n if n.starts_with("-webkit-") || n.starts_with("-moz-") || n.starts_with("-ms-") => {
-                PseudoElement::Other
-            }
+            n if n.starts_with("-webkit-") => PseudoElement::Other,
             _ => {
                 return Err(location.new_custom_error(
                     SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name),
@@ -514,7 +541,7 @@ fn has_effect(selector: &Selector<Impl>) -> bool {
     selector.iter_raw_match_order().all(|component| match component {
         Component::PseudoElement(p) => pseudo_slot(p).is_some(),
         Component::NonTSPseudoClass(pc) => match pc {
-            PseudoClass::Visited | PseudoClass::Indeterminate | PseudoClass::Dir(None) => false,
+            PseudoClass::Visited | PseudoClass::Never(_) | PseudoClass::Dir(None) => false,
             PseudoClass::HostContext(list) => all(&list.0),
             _ => true,
         },
@@ -759,7 +786,7 @@ impl<'a> selectors::Element for El<'a> {
             PseudoClass::Enabled => self.is_form_control() && !self.disabled(),
             PseudoClass::Link | PseudoClass::AnyLink => self.is_link(),
             PseudoClass::Target => state.contains(ElementState::TARGET),
-            PseudoClass::Visited | PseudoClass::Indeterminate => false,
+            PseudoClass::Visited | PseudoClass::Never(_) => false,
             PseudoClass::Required => {
                 self.name_is(&["input", "select", "textarea"]) && attr("required")
             }
@@ -787,6 +814,10 @@ impl<'a> selectors::Element for El<'a> {
                 };
                 valid == Some(*pc == PseudoClass::Valid)
             }
+            PseudoClass::UserValid | PseudoClass::UserInvalid => {
+                state.contains(ElementState::USER_VALIDITY) && crate::forms::is_valid(self.dom, self.id) == Some(*pc == PseudoClass::UserValid)
+            }
+            PseudoClass::Indeterminate => (self.name_is(&["input"]) && state.contains(ElementState::INDETERMINATE)) || (self.name_is(&["progress"]) && !attr("value")),
             PseudoClass::InRange | PseudoClass::OutOfRange => crate::forms::in_range(self.dom, self.id) == Some(*pc == PseudoClass::InRange),
             PseudoClass::Default => {
                 (self.name_is(&["input"]) && attr("checked"))
@@ -843,7 +874,7 @@ impl<'a> selectors::Element for El<'a> {
             PseudoClass::Autofill => false,
             PseudoClass::Lang(ranges) => {
                 let lang = crate::dom::content_language(self.dom, self.id);
-                ranges.iter().any(|r| language_matches(r, lang))
+                ranges.iter().any(|(r, _)| language_matches(r, lang))
             }
             PseudoClass::State(name) => self.has_custom_state(name),
             PseudoClass::Dir(dir) => dir.is_some_and(|d| crate::direction::directionality(self.dom, self.id) == d),

@@ -4375,6 +4375,7 @@ impl Page {
         let loose = !self.dom.is_connected(node);
         self.dispatch_event(node, DomEvent::new("input", true, false));
         if loose || self.dom.is_connected(node) {
+            self.dom.set_state(node, ElementState::USER_VALIDITY, true);
             self.dispatch_event(node, DomEvent::new("change", true, false));
         }
     }

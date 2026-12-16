@@ -1700,8 +1700,8 @@
     constructor(key, media) {
       if (key !== secret) throw new TypeError('Illegal constructor');
       super();
-      this.#media = media;
-      this.#first = $.matchMedia(media);
+      this.#media = $.mediaList(media).join(', ');
+      this.#first = $.matchMedia(this.#media);
     }
     static {
       hooks.mediaListened = (target) => {

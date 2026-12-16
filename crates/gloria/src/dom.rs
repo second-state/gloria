@@ -92,7 +92,12 @@ impl ElementState {
     /// Each state of an element that `crate::toplayer` has.
     pub const IN_TOP: ElementState = ElementState(256 | 512 | 2048 | 4096);
     /// The number of the states.
-    pub const COUNT: usize = 13;
+    pub const COUNT: usize = 15;
+    /// The `indeterminate` property of a check box is true (`:indeterminate`).
+    pub const INDETERMINATE: ElementState = ElementState(8192);
+    /// The user changed the control, or tried to submit its form (`:user-valid` and `:user-invalid`; HTML Standard,
+    /// section 4.10.21.1, "user validity").
+    pub const USER_VALIDITY: ElementState = ElementState(16384);
     pub fn contains(self, other: ElementState) -> bool {
         self.0 & other.0 == other.0
     }

@@ -206,6 +206,7 @@ impl Page {
         let value = self.dom.control_value(n);
         if self.input.focus_value.as_deref().is_some_and(|v| v != value) {
             self.input.focus_value = Some(value);
+            self.dom.set_state(n, ElementState::USER_VALIDITY, true);
             self.dispatch_event(n, crate::page::DomEvent::new("change", true, false));
         }
     }

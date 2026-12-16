@@ -74,6 +74,8 @@ enum Feature {
     Touch(bool),
     /// A feature with a fixed answer.
     Const(bool),
+    /// A feature or a value that the engine does not know.
+    Unknown,
     /// All of the features: a list with `and`, or a range with two limits (`400px < width <= 700px`).
     All(Vec<Feature>),
     /// One or more of the features: a list with `or`.
@@ -165,15 +167,29 @@ impl MediaList {
     pub fn matches(&self, device: &Device) -> bool {
         self.queries.is_empty()
             || self.queries.iter().any(|q| {
-                let m = q.type_matches && q.features.iter().all(|f| f.eval(device));
-                m != q.negated
+                let features = if q.type_matches { q.features.first().map_or(Some(true), |f| f.eval(device)) } else { Some(false) };
+                features.is_some_and(|m| m != q.negated)
             })
     }
 }
 
 impl Feature {
-    fn eval(&self, d: &Device) -> bool {
-        match self {
+    /// `None`: the engine does not know the feature or its value, so `not` gives no answer too (Media Queries 4,
+    /// section 3.1).
+    fn eval(&self, d: &Device) -> Option<bool> {
+        // `stop` ends the list, and an unknown item makes the other answer unknown.
+        let list = |list: &[Feature], stop: bool| {
+            let mut answer = Some(!stop);
+            for f in list {
+                match f.eval(d) {
+                    Some(b) if b == stop => return Some(stop),
+                    Some(_) => {}
+                    None => answer = None,
+                }
+            }
+            answer
+        };
+        Some(match self {
             Feature::Width(c, v) => c.eval(d.width, *v),
             Feature::Height(c, v) => c.eval(d.height, *v),
             Feature::AspectRatio(c, v) => c.eval(d.width / d.height.max(1.0), *v),
@@ -184,40 +200,44 @@ impl Feature {
             Feature::Contrast(contrast) => d.contrast == *contrast,
             Feature::Touch(touch) => d.touch == *touch,
             Feature::Const(b) => *b,
-            Feature::All(list) => list.iter().all(|f| f.eval(d)),
-            Feature::Any(list) => list.iter().any(|f| f.eval(d)),
-            Feature::Not(f) => !f.eval(d),
-        }
+            Feature::Unknown => return None,
+            Feature::All(features) => return list(features, false),
+            Feature::Any(features) => return list(features, true),
+            Feature::Not(f) => return f.eval(d).map(|b| !b),
+        })
     }
 }
 
 fn parse_query(input: &mut Parser) -> Result<MediaQuery, ()> {
-    let mut q = MediaQuery {
-        negated: false,
-        type_matches: true,
-        features: Vec::new(),
-    };
-    let mut need_and = false;
-    let mut has_type = false;
+    let mut q = MediaQuery { negated: false, type_matches: true, features: Vec::new() };
     if let Ok(word) = input.try_parse(parse_ident) {
-        let mut word = word;
-        if word == "not" || word == "only" {
-            q.negated = word == "not";
+        let prefix = matches!(word.as_str(), "not" | "only");
+        q.negated = word == "not";
+        let medium = if prefix { input.try_parse(parse_ident).ok() } else { Some(word) };
+        let Some(medium) = medium else {
             // Without a media type, the form is `not (feature)`.
-            word = input.try_parse(parse_ident).unwrap_or_default();
+            if !q.negated {
+                return Err(());
+            }
+            q.negated = false;
+            q.features.push(Feature::Not(Box::new(parse_in_parens(input, 0)?)));
+            return if input.is_exhausted() { Ok(q) } else { Err(()) };
+        };
+        if matches!(medium.as_str(), "and" | "or" | "not" | "only" | "layer") {
+            return Err(());
         }
-        if !word.is_empty() {
-            q.type_matches = matches!(word.as_str(), "all" | "screen");
-            need_and = true;
-            has_type = true;
+        q.type_matches = matches!(medium.as_str(), "all" | "screen");
+        if !input.is_exhausted() {
+            input.expect_ident_matching("and").map_err(|_| ())?;
+            if input.try_parse(|i| i.expect_ident_matching("not")).is_ok() {
+                q.features.push(Feature::Not(Box::new(parse_in_parens(input, 0)?)));
+                return if input.is_exhausted() { Ok(q) } else { Err(()) };
+            }
+            // A query with a media type has only `and` between its features.
+            q.features.push(parse_condition(input, false, 0)?);
         }
-    }
-    if need_and && !input.is_exhausted() {
-        input.expect_ident_matching("and").map_err(|_| ())?;
-    }
-    if !input.is_exhausted() {
-        // A query with a media type or with `not` has only `and` between its features.
-        q.features.push(parse_condition(input, !has_type && !q.negated, 0)?);
+    } else if !input.is_exhausted() {
+        q.features.push(parse_condition(input, true, 0)?);
     }
     Ok(q)
 }
@@ -317,7 +337,7 @@ fn parse_feature(input: &mut Parser) -> Result<Feature, ()> {
             "resolution" | "-webkit-device-pixel-ratio" | "device-pixel-ratio" => {
                 Feature::Resolution(cmp, v)
             }
-            _ => return Err(()),
+            _ => Feature::Unknown,
         })
     };
     // The range form with the value first: `600px <= width`.
@@ -345,19 +365,13 @@ fn parse_feature(input: &mut Parser) -> Result<Feature, ()> {
             return Ok(Feature::Touch(false));
         }
         // A feature without a value is true if its value is not zero or `none`.
-        return Ok(Feature::Const(
-            matches!(
-                name.as_str(),
-                "width"
-                    | "height"
-                    | "color"
-                    | "pointer"
-                    | "any-pointer"
-                    | "grid"
-                    | "resolution"
-                    | "prefers-color-scheme"
-            ) && name != "grid",
-        ));
+        return Ok(match name.as_str() {
+            "width" | "height" | "device-width" | "device-height" | "aspect-ratio" | "device-aspect-ratio" | "orientation" | "color" | "pointer"
+            | "any-pointer" | "resolution" | "-webkit-device-pixel-ratio" | "prefers-color-scheme" | "color-gamut" | "dynamic-range" | "display-mode" | "update" | "scripting"
+            | "overflow-block" | "overflow-inline" | "device-posture" | "horizontal-viewport-segments" | "vertical-viewport-segments" | "-webkit-transform-3d" => Feature::Const(true),
+            "grid" | "monochrome" | "color-index" | "forced-colors" | "prefers-reduced-transparency" => Feature::Const(false),
+            _ => Feature::Unknown,
+        });
     }
     if input.try_parse(|i| i.expect_colon()).is_ok() {
         let (cmp, base) = if let Some(rest) = name.strip_prefix("min-") {
@@ -386,10 +400,28 @@ fn parse_feature(input: &mut Parser) -> Result<Feature, ()> {
                 // A touch screen is the only pointer of a device that has one (`Page::set_touch_points`).
                 ("hover" | "any-hover", "hover") | ("pointer" | "any-pointer", "fine") => Feature::Touch(false),
                 ("hover" | "any-hover", "none") | ("pointer" | "any-pointer", "coarse") => Feature::Touch(true),
-                ("hover" | "any-hover" | "pointer" | "any-pointer", _) => Feature::Const(false),
-                ("display-mode", w) => Feature::Const(w == "browser"),
-                ("scripting", w) => Feature::Const(w == "none"),
-                _ => Feature::Const(false),
+                ("pointer" | "any-pointer", "none") => Feature::Const(false),
+                // The features with one answer in this engine: the first word of the list.
+                (name, word) => {
+                    const FIXED: [(&str, &[&str]); 12] = [
+                        ("display-mode", &["browser", "standalone", "minimal-ui", "fullscreen", "window-controls-overlay", "picture-in-picture", "tabbed", "borderless"]),
+                        ("scripting", &["enabled", "initial-only", "none"]),
+                        ("color-gamut", &["srgb", "p3", "rec2020"]),
+                        ("dynamic-range", &["standard", "high"]),
+                        ("update", &["fast", "slow", "none"]),
+                        ("overflow-block", &["scroll", "none", "paged"]),
+                        ("overflow-inline", &["scroll", "none"]),
+                        ("prefers-reduced-transparency", &["no-preference", "reduce"]),
+                        ("forced-colors", &["none", "active"]),
+                        ("device-posture", &["continuous", "folded"]),
+                        ("scan", &["", "interlace", "progressive"]),
+                        ("inverted-colors", &["", "none", "inverted"]),
+                    ];
+                    match FIXED.iter().find(|(n, _)| *n == name).and_then(|(_, words)| words.iter().position(|w| *w == word)) {
+                        Some(at) => Feature::Const(at == 0),
+                        None => Feature::Unknown,
+                    }
+                }
             });
         }
         let v = feature_value(input)?;
@@ -399,9 +431,9 @@ fn parse_feature(input: &mut Parser) -> Result<Feature, ()> {
             base
         };
         return match base {
-            "color" | "monochrome" | "color-index" => Ok(Feature::Const(
-                cmp.eval(if base == "color" { 8.0 } else { 0.0 }, v),
-            )),
+            "color" => Ok(Feature::Const(cmp.eval(8.0, v))),
+            "monochrome" | "color-index" | "grid" => Ok(Feature::Const(cmp.eval(0.0, v))),
+            "horizontal-viewport-segments" | "vertical-viewport-segments" | "-webkit-transform-3d" => Ok(Feature::Const(cmp.eval(1.0, v))),
             _ => make(base, cmp, v),
         };
     }
@@ -409,6 +441,11 @@ fn parse_feature(input: &mut Parser) -> Result<Feature, ()> {
     let cmp = parse_cmp(input)?;
     let v = feature_value(input)?;
     make(&name, cmp, v)
+}
+
+/// True if the identifier is a `<keyframes-name>`: `none` and the CSS-wide keywords are not.
+pub(super) fn keyframes_name(name: &str) -> bool {
+    !["none", "initial", "inherit", "unset", "revert", "revert-layer", "default"].iter().any(|w| name.eq_ignore_ascii_case(w))
 }
 
 pub(super) fn parse_cmp(input: &mut Parser) -> Result<Cmp, ()> {
@@ -769,7 +806,6 @@ enum AtPrelude {
     /// `@layer` with its names. The block form has one name or none (an anonymous layer).
     Layer(Vec<Vec<Rc<str>>>),
     /// A rule with a block of rules that always applies (`@document`).
-    Group,
     /// A rule that is read and dropped.
     Skip,
 }
@@ -1047,9 +1083,10 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 input.expect_exhausted()?;
                 AtPrelude::PositionTry(name)
             }
-            "keyframes" | "-webkit-keyframes" | "-moz-keyframes" => {
+            "keyframes" | "-webkit-keyframes" => {
                 let name = match input.next()?.clone() {
-                    Token::Ident(name) | Token::QuotedString(name) => name.to_string(),
+                    Token::Ident(name) if keyframes_name(&name) => name.to_string(),
+                    Token::QuotedString(name) => name.to_string(),
                     _ => return Err(input.new_custom_error(())),
                 };
                 input.expect_exhausted()?;
@@ -1095,10 +1132,6 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 } else {
                     AtPrelude::Layer(input.parse_comma_separated(parse_layer_name)?)
                 }
-            }
-            "document" | "-moz-document" => {
-                while input.next().is_ok() {}
-                AtPrelude::Group
             }
             _ => {
                 while input.next().is_ok() {}
@@ -1150,7 +1183,7 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 self.nested(input);
                 self.media.pop();
             }
-            AtPrelude::Supports(true) | AtPrelude::Group => self.nested(input),
+            AtPrelude::Supports(true) => self.nested(input),
             AtPrelude::Scope(start, end) => {
                 self.sheet.implicit_scope |= start.is_none();
                 let outer = self.scope.take();

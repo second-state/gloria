@@ -247,8 +247,16 @@ impl Features {
             }
             // `Invalidation::validity` finds the elements for a change of a control.
             P::Valid | P::Invalid | P::InRange | P::OutOfRange => raise(&mut self.validity, reach),
+            P::UserValid | P::UserInvalid => {
+                self.state(ElementState::USER_VALIDITY, reach);
+                raise(&mut self.validity, reach);
+            }
+            P::Indeterminate => {
+                self.state(ElementState::INDETERMINATE, reach);
+                self.attr("value", reach);
+            }
             // These pseudo-classes match no element. `scan` reads the selectors of `:host-context()`.
-            P::Visited | P::Indeterminate | P::Autofill | P::HostContext(_) | P::Nested(_) => {}
+            P::Visited | P::Never(_) | P::Autofill | P::HostContext(_) | P::Nested(_) => {}
         }
     }
 
