@@ -207,7 +207,9 @@ fn the_page_frees_the_images_of_old_draws() {
         assert_eq!(list.len(), 1);
         ids.insert(list[0].1);
     }
-    // The page uses the ids of freed images again: 50 draws do not make 50 images.
-    assert!(ids.len() <= 3, "{} ids", ids.len());
+    // Each draw has its own id, and the page has only the pixels of the last one.
+    assert_eq!(ids.len(), 50);
+    assert_eq!(ids.iter().filter(|id| h.page.image(**id).is_some()).count(), 1);
+    assert_eq!(h.page.image_memory().0, 10 * 10 * 4);
     check(&mut h);
 }

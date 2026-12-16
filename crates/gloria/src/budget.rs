@@ -29,6 +29,9 @@ pub const DEFAULT_HISTORY_BYTES: usize = 32 << 20;
 /// other number (`Page::set_layout_limit`).
 pub const DEFAULT_LAYOUT_BYTES: usize = 256 << 20;
 
+/// The largest number of bytes of the images of a page, if the host sets no other number (`Page::set_image_limit`).
+pub const DEFAULT_IMAGE_BYTES: usize = 256 << 20;
+
 /// The memory of one kind of one page: the bytes that the page holds now, and the limit.
 ///
 /// A document whose origin is not the origin of the document of the page is a foreign document. All foreign
@@ -141,6 +144,11 @@ impl Charge {
     /// The number of bytes of the part.
     pub fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    /// True if the part belongs to a foreign document.
+    pub fn foreign(&self) -> bool {
+        self.foreign
     }
 }
 

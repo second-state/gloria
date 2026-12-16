@@ -16,7 +16,7 @@ use crate::css::properties::Prop;
 use crate::css::sheet::{ColorScheme, Device};
 use crate::shape::Form;
 use crate::css::values::{CssColor, LP};
-use crate::geom::{Rect, Size};
+use crate::geom::Size;
 use crate::style::{BgImage, ColorSchemes, FilterFn, TransformOp};
 use crate::zoom::Scale;
 use super::SvgFilter;
@@ -25,7 +25,8 @@ use crate::font::{LoadedFace, PageText};
 use crate::layout::meter;
 use crate::layout::tree::{transform_text, ImageInfo};
 use crate::canvas::paint::Op;
-use crate::paint::{BlendMode, DisplayItem, DisplayList, Image, ImageId};
+use crate::paint::{BlendMode, DisplayItem, DisplayList, ImageId};
+use crate::pictures::{tint, Owner, Pictures, Shown, Uses};
 use crate::style::{ComputedStyle, Display, Isolation, Visibility};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -922,9 +923,6 @@ pub struct Store {
     painted: HashMap<u32, Painted>,
     /// The drawings that `request` gave an id and that have no pixels yet: the id, the document, and the sizes.
     waiting: Vec<Waiting>,
-    /// The masks from images that are not SVG files, without pixels yet: the id of the mask, the id of the image,
-    /// and the color.
-    copies: Vec<(u32, u32, [u8; 4])>,
     /// The version of the bitmap that the image of each `canvas` element shows.
     canvases: HashMap<NodeId, u64>,
     /// The images of `canvas` elements that have no pixels yet.
@@ -951,9 +949,6 @@ pub struct Store {
     /// The time of the page in this paint, and the work that is left for the timelines.
     now: f64,
     timeline_work: u64,
-    /// The ids of images that a new drawing can use, and the next id after them.
-    free: Vec<u32>,
-    next: u32,
 }
 
 /// The picture of the URL of an `image` element.
@@ -1022,27 +1017,28 @@ impl Store {
         self.files.insert(id, File { document: Rc::new(document), looks: Vec::new(), start: None });
     }
 
-    /// The document of an SVG file.
-    /// Parses a file. The files that a script makes in a loop share the work for their styles.
-    pub(crate) fn parse(&mut self, data: &[u8], now: f64, foreign: bool) -> Option<Document> {
+    /// Parses a file. The files that a script makes in a loop share the work for their styles. `bytes` is the memory that
+    /// the pictures in the file can take, and it gets the memory of the document.
+    pub(crate) fn parse(&mut self, data: &[u8], now: f64, foreign: bool, bytes: &mut usize) -> Option<Document> {
         let time = (now - std::mem::replace(&mut self.read_at, now)).max(0.0);
         self.read = self.read.map(|r| (r - time * LOAD_PER_MS).max(0.0));
         let left = FILE_STYLE_LIMIT / if foreign { 2.0 } else { 1.0 } - self.read[usize::from(foreign)];
         let room = (left.max(0.0) as u64).clamp(FILE_STYLE_WORK, MAX_STYLE_WORK);
         let mut steps = room;
-        let document = Document::parse_with(data, &mut steps);
+        let document = Document::parse_with(data, &mut steps, bytes);
         crate::work::items(room - steps);
         self.read[usize::from(foreign)] += (room - steps) as f64;
         document
     }
 
+    /// The document of an SVG file.
     pub fn file(&self, id: ImageId) -> Option<Rc<Document>> {
         self.files.get(&id.0).map(|f| f.document.clone())
     }
 
     /// The image of the bitmap of a `canvas` element. `version` changes when the bitmap changes: the image gets
     /// another id then, so a host that keeps its own form of an image by its id makes a new one.
-    pub fn request_canvas(&mut self, node: NodeId, version: u64, width: u32, height: u32) -> (ImageId, u32, u32) {
+    pub(crate) fn request_canvas(&mut self, node: NodeId, version: u64, width: u32, height: u32, pictures: &mut Pictures) -> (ImageId, u32, u32) {
         let key = (Source::Canvas(node), 0, width, height);
         if self.canvases.get(&node) == Some(&version) {
             if let Some(&id) = self.drawings.get(&key) {
@@ -1051,9 +1047,9 @@ impl Store {
         }
         // The old image stays until the sweep, so the new image has another id.
         self.drawings.retain(|k, _| k.0 != Source::Canvas(node));
-        let id = self.new_id();
+        let id = pictures.new_id();
         self.drawings.insert(key, id);
-        // The pixels are a copy of the bitmap: the limit of the canvases counts them, not the limit of this store.
+        // The pixels are a copy of the bitmap. The limit of the images counts them, not the limit of this store.
         self.pixels.insert(id, (0, false));
         self.canvases.insert(node, version);
         self.canvas_waiting.push((id, node));
@@ -1065,10 +1061,14 @@ impl Store {
         std::mem::take(&mut self.canvas_waiting)
     }
 
+    /// The image of a `canvas` element got no pixels: the next paint makes another one.
+    pub fn forget_canvas(&mut self, node: NodeId) {
+        self.canvases.remove(&node);
+    }
+
     pub fn remove_file(&mut self, id: u32) {
         self.files.remove(&id);
         self.moving.retain(|key, _| !matches!(key, Clocked::File(i, _) if *i == id));
-        // Another file can get this id.
         self.drawings.retain(|key, _| key.0.file() != Some(id));
         self.old.retain(|key, _| key.0.file() != Some(id));
     }
@@ -1083,17 +1083,15 @@ impl Store {
         Some((n.width.ceil() as u32, n.height.ceil() as u32))
     }
 
-    /// Starts a paint. `free` has the ids of images that are free, and `next` is the first id after all images.
-    /// `fonts` has the web fonts of the document: text gets new shapes when they change. `now` is the time of the
+    /// Starts a paint. `fonts` has the web fonts of the document: text gets new shapes when they change. `now` is the time of the
     /// page in milliseconds. `foreign` is true for a foreign document. `frame` is the frame of the document, and
     /// `frames` is true for a frame that is there.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn begin(&mut self, dom: &Dom, now: f64, free: Vec<u32>, next: u32, fonts: &Rc<Vec<LoadedFace>>, foreign: bool, frame: u32, frames: impl Fn(u32) -> bool) {
+    pub(crate) fn begin(&mut self, dom: &Dom, now: f64, fonts: &Rc<Vec<LoadedFace>>, foreign: bool, frame: u32, frames: impl Fn(u32) -> bool) {
         (self.frame, self.foreign) = (frame, foreign);
         self.painted.retain(|id, _| frames(*id));
         self.painted.insert(frame, Painted { foreign, ..Painted::default() });
         self.forget(now);
-        (self.free, self.next) = (free, next);
         (self.now, self.timeline_work) = (now, MAX_TIMELINE_WORK);
         self.moving.retain(|key, _| if let Clocked::Element(node) = key { dom.is_connected(*node) } else { true });
         if !Rc::ptr_eq(&self.fonts, fonts) {
@@ -1394,7 +1392,8 @@ impl Store {
 
     /// The drawing of a source for a box of `width` by `height` CSS pixels: the image and its size in pixels.
     /// The outer `None`: the source is not an SVG document. The inner `None`: the drawing does not show.
-    pub(crate) fn request(&mut self, dom: &Dom, mut source: Source, width: f32, height: f32, device_pixel_ratio: f32, around: &Surroundings) -> Drawing {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn request(&mut self, dom: &Dom, mut source: Source, width: f32, height: f32, device_pixel_ratio: f32, around: &Surroundings, pictures: &mut Pictures) -> Drawing {
         let mut schemes = ColorSchemes::default();
         if let Source::File(_, s) | Source::Mask(.., s) = &mut source {
             // The look has the color scheme, so the key of the drawing does not need it.
@@ -1402,19 +1401,16 @@ impl Store {
         }
         if let Source::Mask(from, color, _) = source {
             if !self.files.contains_key(&from.0) {
-                // A decoded image as a mask: the mask has the pixels of the image. The size 0 by 0 tells the
-                // caller that the item keeps its source rectangle.
+                // A decoded image as a mask: the mask has the size of the image, and it gets its pixels when it shows. The
+                // size 0 by 0 tells the caller that the item keeps its source rectangle.
                 let id = match self.drawings.get(&(source, 0, 0, 0)) {
-                    Some(&id) => id,
-                    None => {
-                        let id = self.new_id();
-                        self.drawings.insert((source, 0, 0, 0), id);
-                        self.pixels.insert(id, (0, self.foreign));
-                        self.copies.push((id, from.0, color));
-                        id
-                    }
+                    Some(&id) => Some(id),
+                    None => pictures.add_tint(from.0, color).inspect(|id| {
+                        self.drawings.insert((source, 0, 0, 0), *id);
+                        self.pixels.insert(*id, (0, self.foreign));
+                    }),
                 };
-                return Some(Some((ImageId(id), 0, 0)));
+                return Some(id.map(|id| (ImageId(id), 0, 0)));
             }
         }
         let mut number = 0;
@@ -1460,7 +1456,7 @@ impl Store {
         } else if !self.turn(Turn::Draw(key)) {
             return Some(old.map(|id| (ImageId(id), w, h)));
         }
-        let id = self.new_id();
+        let id = pictures.new_id();
         self.drawings.insert(key, id);
         self.hold(id, count);
         self.painted.entry(self.frame).or_default().moves.extend(next.map(|at| (id, at)));
@@ -1475,55 +1471,37 @@ impl Store {
         Some(Some((ImageId(id), w, h)))
     }
 
-    fn new_id(&mut self) -> u32 {
-        self.free.pop().unwrap_or_else(|| {
-            self.next += 1;
-            self.next - 1
-        })
-    }
-
-    /// Ends a paint: draws the new drawings into the images of the page. Returns the ids that are still free.
+    /// Ends a paint: draws the new drawings into the images of the page. A drawing without room in the limit of the
+    /// images does not show: `owner` is the document.
     /// An SVG file has the fonts of the host only: the web fonts belong to the document that shows the file.
     /// `languages` is the list of `Accept-Language`.
-    pub(crate) fn draw(&mut self, images: &mut Vec<Image>, text: &mut PageText, languages: &str) -> Vec<u32> {
-        if images.len() < self.next as usize {
-            images.resize(self.next as usize, Image { width: 0, height: 0, rgba: Vec::new() });
-        }
-        let tint = |image: &mut Image, [r, g, b, a]: [u8; 4]| {
-            for pixel in image.rgba.as_chunks_mut::<4>().0 {
-                let alpha = (pixel[3] as u32 * a as u32 + 127) / 255;
-                *pixel = [r, g, b, alpha as u8];
-            }
-        };
-        for (id, from, color) in std::mem::take(&mut self.copies) {
-            let Some(source) = images.get(from as usize) else { continue };
-            let count = source.width as usize * source.height as usize;
-            // Over the limit of the page, the mask stays empty.
-            if !self.has_room(count) {
-                continue;
-            }
-            let mut image = Image { width: source.width, height: source.height, rgba: source.rgba.clone() };
-            tint(&mut image, color);
-            self.hold(id, count);
-            images[id as usize] = image;
-        }
+    pub(crate) fn draw(&mut self, pictures: &mut Pictures, owner: &Owner, text: &mut PageText, languages: &str) {
         for Waiting { id, key, document, size: [width, height], purpose, since } in std::mem::take(&mut self.waiting) {
-            let old = self.old.remove(&key).map(|old| old as usize);
+            let old = self.old.remove(&key);
             if let Some(since) = since.filter(|_| self.must_wait()) {
                 // The image has the old picture or it stays empty, and the next paint asks for the drawing again.
                 self.drawings.remove(&key);
                 self.wait(Turn::Draw(key), since);
                 if let Some(old) = old {
-                    images.swap(id as usize, old);
+                    pictures.move_to(old, id);
                     self.old.insert(key, id);
                 }
                 continue;
             }
             if let Some(old) = old {
-                images[old].rgba = Vec::new();
+                pictures.remove(old);
             }
             let (_, _, w, h) = key;
-            let env = Env { fonts: Fonts::Page(text), images, languages };
+            let Some(charge) = pictures.reserve(w as usize * h as usize * 4, owner.foreign) else {
+                // The next paint asks for the drawing again.
+                self.drawings.remove(&key);
+                pictures.refuse(owner);
+                continue;
+            };
+            let before = pictures.set_refused(false);
+            let pixels = std::cell::RefCell::new(&mut *pictures);
+            let images = |id: ImageId| pixels.borrow_mut().full(id.0);
+            let env = Env { fonts: Fonts::Page(text), images: &images, languages };
             let (image, steps) = match purpose {
                 Use::Image => document.draw(env, width, height, w, h),
                 Use::Mask(color) => {
@@ -1533,17 +1511,25 @@ impl Store {
                 }
                 Use::Cover(cover) => document.cover(env, cover.size.map(f32::from_bits), cover.part.map(f32::from_bits), cover.alpha, w, h),
             };
-            images[id as usize] = image;
-            self.count(steps as f64);
+            // A drawing without one of its pictures: the next paint asks for it again.
+            if pictures.refused() {
+                self.drawings.remove(&key);
+            }
+            if before {
+                pictures.set_refused(true);
+            }
+            pictures.put(id, image, charge);
+            self.count(steps as f64 + pictures.take_work() as f64);
         }
-        std::mem::take(&mut self.free)
     }
 
-    /// Frees the drawings that the display list does not show. `free` gets the ids of their images.
-    pub fn sweep(&mut self, list: &DisplayList, viewport: Size, images: &mut [Image], free: &mut Vec<u32>) {
+    /// Frees the drawings that the display list does not show.
+    pub(crate) fn sweep(&mut self, list: &DisplayList, viewport: Size, pictures: &mut Pictures) {
         self.visible.clear();
         if self.painted.values().any(|p| !p.moves.is_empty()) {
-            Shown::at(viewport).walk(&list.items, &mut self.visible);
+            let mut uses = Uses::default();
+            Shown::at(viewport).walk(&list.items, &mut uses);
+            self.visible = uses.ids();
         }
         // What no frame asks for does not wait.
         let painted = &self.painted;
@@ -1563,10 +1549,7 @@ impl Store {
             let keep = used.contains(id);
             if !keep {
                 held[usize::from(*foreign)] -= *count;
-                if let Some(image) = images.get_mut(*id as usize) {
-                    *image = Image { width: 0, height: 0, rgba: Vec::new() };
-                }
-                free.push(*id);
+                pictures.remove(*id);
             }
             keep
         });
@@ -1584,66 +1567,5 @@ impl Store {
         }
         self.moving.retain(|key, _| if let Clocked::File(id, number) = key { *number == 0 || looks.contains(&(*id, *number)) } else { true });
         self.canvases.retain(|node, _| shown.contains(&Source::Canvas(*node)));
-    }
-}
-
-/// The part of the viewport that an item of a display list can change: the clip in the coordinates of the viewport, and
-/// the transform to them.
-#[derive(Clone, Copy)]
-struct Shown {
-    clip: Rect,
-    tf: Tf,
-    /// A filter or a projection moves the pixels: each item can show.
-    all: bool,
-}
-
-impl Shown {
-    fn at(viewport: Size) -> Shown {
-        Shown { clip: Rect::new(0.0, 0.0, viewport.width, viewport.height), tf: Tf::IDENTITY, all: false }
-    }
-
-    /// The part of the clip that contains the points.
-    fn cut(&self, points: impl Iterator<Item = (f32, f32)>) -> Rect {
-        let around = super::box_of(points.map(|(x, y)| self.tf.apply(x, y)));
-        around.map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |[x, y, w, h]| self.clip.intersect(&Rect::new(x, y, w, h)))
-    }
-
-    fn cut_rect(&self, r: &Rect) -> Rect {
-        self.cut([(r.x, r.y), (r.right(), r.y), (r.x, r.bottom()), (r.right(), r.bottom())].into_iter())
-    }
-
-    /// Puts the ids of the images that show into `out`.
-    fn walk(self, items: &[DisplayItem], out: &mut HashSet<u32>) {
-        let mut around = Vec::new();
-        let mut now = self;
-        for item in items {
-            let mut inner = now;
-            match item {
-                DisplayItem::Image { rect, image, .. } => {
-                    if now.all || !now.cut_rect(rect).is_empty() {
-                        out.insert(image.0);
-                    }
-                    continue;
-                }
-                DisplayItem::PushClip { rect, .. } => inner.clip = now.cut_rect(rect),
-                DisplayItem::PushClipPolygon { points, .. } => inner.clip = now.cut(points.iter().map(|p| (p.x, p.y))),
-                DisplayItem::PushTransform { matrix: [a, b, c, d, e, f] } => inner.tf = now.tf.then(&Tf { a: *a, b: *b, c: *c, d: *d, e: *e, f: *f }),
-                DisplayItem::PushProjection { .. } | DisplayItem::PushBlur { .. } => inner.all = true,
-                DisplayItem::PushOpacity { .. } => {}
-                DisplayItem::PushEffect { filters, mask, .. } => {
-                    for layer in mask.iter().flat_map(|m| &m.layers) {
-                        // A layer has no group.
-                        now.walk(&layer.items, out);
-                    }
-                    inner.all |= !filters.is_empty();
-                }
-                DisplayItem::PopClip | DisplayItem::PopTransform | DisplayItem::PopProjection | DisplayItem::PopOpacity | DisplayItem::PopBlur | DisplayItem::PopEffect => {
-                    now = around.pop().unwrap_or(self);
-                    continue;
-                }
-                _ => continue,
-            }
-            around.push(std::mem::replace(&mut now, inner));
-        }
     }
 }

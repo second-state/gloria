@@ -185,15 +185,15 @@ impl Picture {
         }
     }
 
-    /// The pixels (RGBA), the width, and the height. `None`: it is a drawing, or the page does not have the image.
-    fn pixels<'a>(&'a self, images: &'a [Image]) -> Option<(&'a [u8], usize, usize)> {
+    /// The decoded image. `None`: it is a drawing, or the page does not have the pixels.
+    fn pixels(&self, images: &dyn Fn(ImageId) -> Option<Rc<Image>>) -> Option<Rc<Image>> {
         let image = match self {
-            Picture::Own(i) => &**i,
-            Picture::Page(id, ..) => images.get(id.0 as usize)?,
+            Picture::Own(i) => i.clone(),
+            Picture::Page(id, ..) => images(*id)?,
             Picture::Drawing(_) => return None,
         };
         let (w, h) = (image.width as usize, image.height as usize);
-        (w > 0 && h > 0 && image.rgba.len() == w * h * 4).then_some((&image.rgba[..], w, h))
+        (w > 0 && h > 0 && image.rgba.len() == w * h * 4).then_some(image)
     }
 }
 
@@ -207,8 +207,8 @@ pub(crate) enum Fonts<'a> {
 /// What a drawing reads from its surroundings.
 pub(crate) struct Env<'a> {
     pub fonts: Fonts<'a>,
-    /// The images of the page (`Picture::Page`).
-    pub images: &'a [Image],
+    /// The pixels of an image of the page (`Picture::Page`).
+    pub images: &'a dyn Fn(ImageId) -> Option<Rc<Image>>,
     /// The languages of the user, as in `Accept-Language`.
     pub languages: &'a str,
 }
@@ -293,8 +293,12 @@ fn reading_cost(n: &Node) -> u32 {
 
 /// What the files in an SVG file can still use.
 struct Room {
-    /// The pixels of the pictures.
-    pixels: usize,
+    /// The bytes of the pictures.
+    bytes: usize,
+    /// The bytes of the documents without their pictures, and of the pictures that found no room in the page.
+    own: usize,
+    /// The page has fewer bytes for the pictures than a file can have.
+    tight: bool,
     /// The steps of the match of the style rules.
     style: u64,
 }
@@ -315,15 +319,23 @@ pub fn sniff(data: &[u8]) -> bool {
 impl Document {
     /// Parses an SVG file. Returns `None` if the bytes are not a well-formed XML document with the root `svg`.
     pub fn parse(data: &[u8]) -> Option<Document> {
-        Document::parse_with(data, &mut style::MAX_STYLE_WORK.clone())
+        Document::parse_with(data, &mut style::MAX_STYLE_WORK.clone(), &mut usize::MAX.clone())
     }
 
-    /// `parse` with at most `steps` steps for the styles. The steps that stay are in `steps` after it.
-    pub(crate) fn parse_with(data: &[u8], steps: &mut u64) -> Option<Document> {
-        let mut room = Room { pixels: MAX_PICTURE_PIXELS, style: *steps };
+    /// `parse` with at most `steps` steps for the styles, and with at most `bytes` bytes for the pictures in the file. The
+    /// steps that stay are in `steps` after it, and the memory that the document needs is in `bytes`: it is above the first
+    /// value if a picture found no room.
+    pub(crate) fn parse_with(data: &[u8], steps: &mut u64, bytes: &mut usize) -> Option<Document> {
+        let all = (*bytes).min(MAX_PICTURE_PIXELS * 4);
+        let mut room = Room { bytes: all, own: 0, tight: all < MAX_PICTURE_PIXELS * 4, style: *steps };
         let document = Document::parse_within(data, &mut room);
-        *steps = room.style;
+        (*steps, *bytes) = (room.style, (all - room.bytes).saturating_add(room.own));
         document
+    }
+
+    /// Gives the document the memory that it holds in a budget.
+    pub(crate) fn set_memory(&mut self, charge: Charge) {
+        self.memory = Memory { _charge: Some(Rc::new(charge)) };
     }
 
     /// `parse` with the limits that are left.
@@ -338,6 +350,7 @@ impl Document {
         }
         let mut document = Document::new(tree, true, Color::BLACK, 16.0);
         sheet::apply(&mut document, &mut room.style);
+        room.own += sheet::document_bytes(&document);
         document.read_pictures(room);
         Some(document)
     }
@@ -354,8 +367,14 @@ impl Document {
             }
             let Some(bytes) = crate::page::data_url(url) else { continue };
             let picture = if crate::image::sniff(&bytes).is_some() {
-                crate::image::decode(&bytes).filter(|i| i.rgba.len() / 4 <= room.pixels).map(|i| {
-                    room.pixels -= i.rgba.len() / 4;
+                // The decoder gets its memory only if the page has it.
+                let header = crate::image::header(&bytes);
+                let need = header.map_or(0, |h| h.work(0));
+                if need > room.bytes && room.tight {
+                    room.own = room.own.saturating_add(need);
+                }
+                header.filter(|_| need <= room.bytes).and_then(|_| crate::image::decode(&bytes)).map(|i| {
+                    room.bytes = room.bytes.saturating_sub(i.rgba.len());
                     Picture::Own(Rc::new(i))
                 })
             } else {
@@ -424,7 +443,7 @@ impl Document {
     /// pixels. The caller gets the size in pixels from `raster_size`. `text` gives the shapes of the glyphs.
     /// The document does not read images of a page: see `draw`.
     pub fn render(&self, text: &mut dyn TextHost, width: f32, height: f32, px_width: u32, px_height: u32) -> Image {
-        self.draw(Env { fonts: Fonts::Host(text), images: &[], languages: "en" }, width, height, px_width, px_height).0
+        self.draw(Env { fonts: Fonts::Host(text), images: &|_| None, languages: "en" }, width, height, px_width, px_height).0
     }
 
     /// `render` with the fonts, the images, and the languages of a page. The second value is the work in the steps of

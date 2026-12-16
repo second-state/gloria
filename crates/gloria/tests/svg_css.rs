@@ -158,13 +158,14 @@ fn a_spinner_turns_in_each_place_for_an_image() {
         assert!(lime_at(&h, 19 - x, 19 - y).iter().all(|l| !l));
         assert_eq!(wait(&mut h, 250.0), Some(16.0));
     }
-    // A long run keeps a small number of images.
+    // A long run keeps the pixels of a small number of images.
     let mut ids = std::collections::HashSet::new();
     for _ in 0..100 {
         wait(&mut h, 16.0);
         ids.extend(h.page.display_list().items.iter().filter_map(|i| if let DisplayItem::Image { image, .. } = i { Some(*image) } else { None }));
     }
-    assert!(ids.len() <= 10, "{} images", ids.len());
+    let alive = ids.iter().filter(|id| h.page.image(**id).is_some()).count();
+    assert!(alive <= 10, "{alive} images");
     // The page sleeps when no image shows, and the animation is at the time of its clock after that.
     let shown = |h: &mut Harness, display: &str| _ = h.page.eval(&format!("document.body.style.display = '{display}'; 0")).unwrap();
     shown(&mut h, "none");

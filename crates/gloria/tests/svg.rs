@@ -97,7 +97,7 @@ fn a_drawing_has_the_size_of_its_box_in_device_pixels() {
     let mut h = load_at("<img id=i src='/a.svg' width=80 height=40 alt=a>", 2.0, &[("/a.svg", "image/svg+xml", HALVES)]);
     let image = drawing(&h, "i");
     assert_eq!((image.width, image.height, px(image, 79, 40), px(image, 81, 40)), (160, 80, RED, BLUE));
-    // A new size makes a new drawing. The engine frees the old one: the number of images does not grow.
+    // A new size makes a new drawing. The engine frees the old one: the number of images with pixels does not grow.
     let mut ids = std::collections::HashSet::new();
     for width in [40, 60, 100, 120, 30, 50, 70] {
         eval(&mut h, &format!("document.getElementById('i').width = {width}; return 0;"));
@@ -109,7 +109,8 @@ fn a_drawing_has_the_size_of_its_box_in_device_pixels() {
             }
         }
     }
-    assert!(ids.len() <= 2, "{ids:?}");
+    let alive = ids.iter().filter(|id| h.page.image(**id).is_some()).count();
+    assert!(alive <= 2, "{alive} of {ids:?}");
 }
 
 #[test]

@@ -1426,7 +1426,7 @@ pub(crate) fn picture(vm: &mut Vm, v: Value, density: &dyn Fn(f64, f64) -> f64) 
                 let density = density(width as f64, height as f64);
                 let density = if density.is_finite() { density.clamp(1.0, 8.0) as f32 } else { 1.0 };
                 let Some((pw, ph)) = crate::svg::raster_size(width as f32, height as f32, density) else { return Ok(None) };
-                let env = crate::svg::Env { fonts: crate::svg::Fonts::Host(core.hosts.text.get_mut().plain()), images: &[], languages: "en" };
+                let env = crate::svg::Env { fonts: crate::svg::Fonts::Host(core.hosts.text.get_mut().plain()), images: &|_| None, languages: "en" };
                 let (image, steps) = document.draw(env, width as f32, height as f32, pw, ph);
                 work = pw as u64 * ph as u64 * PIXEL_WORK + steps;
                 Ok(Some(Picture { pixels: Pixels::Own(image.rgba), width: pw, height: ph, natural: (width as f64, height as f64), clean }))
@@ -1441,19 +1441,21 @@ pub(crate) fn picture(vm: &mut Vm, v: Value, density: &dyn Fn(f64, f64) -> f64) 
     }
 }
 
-/// Runs a function with the pixels of a picture.
-pub(crate) fn with_pixels(vm: &mut Vm, picture: &Picture, f: impl FnOnce(&mut Vm, &[u8])) {
+/// Runs a function with the pixels of a picture. The function does not run if the page has no memory for the pixels of an
+/// image, or if the data of its file is not valid. The work of the decoder counts as steps.
+pub(crate) fn with_pixels(vm: &mut Vm, picture: &Picture, f: impl FnOnce(&mut Vm, &[u8])) -> JsResult<()> {
     match &picture.pixels {
         Pixels::Shared(px) => f(vm, px),
         Pixels::Own(px) => f(vm, px),
         Pixels::Page(id) => {
-            with_core(vm, |vm, core| {
-                if let Some(image) = core.images.get(id.0 as usize).filter(|i| i.rgba.len() == picture.width as usize * picture.height as usize * 4) {
-                    f(vm, &image.rgba);
-                }
-            });
+            let Some((image, work)) = with_core(vm, |_, core| (core.pictures.full(id.0), core.pictures.take_work())) else { return Ok(()) };
+            spend(vm, work * PIXEL_WORK)?;
+            if let Some(image) = image.filter(|i| (i.width, i.height) == (picture.width, picture.height)) {
+                f(vm, &image.rgba);
+            }
         }
     }
+    Ok(())
 }
 
 fn draw_image(vm: &mut Vm, this: Value, args: &[Value]) -> R {
@@ -1513,7 +1515,7 @@ fn draw_image(vm: &mut Vm, this: Value, args: &[Value]) -> R {
             c.clean &= picture.clean;
             c.draw_image(px, (picture.width, picture.height), source, dest);
         }
-    });
+    })?;
     done(vm, this)?;
     Ok(Value::UNDEFINED)
 }
@@ -1537,7 +1539,7 @@ fn create_pattern(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     // The pixels of a canvas need no copy now: the canvas makes the copy at its next change.
     if !matches!(picture.pixels, Pixels::Shared(_)) {
         spend(vm, picture.width as u64 * picture.height as u64 * 4 / COPY_BYTES)?;
-        with_pixels(vm, &picture, |_, pixels| px = Some(pixels.to_vec()));
+        with_pixels(vm, &picture, |_, pixels| px = Some(pixels.to_vec()))?;
     }
     let px = match picture.pixels {
         Pixels::Shared(shared) => Some(shared),

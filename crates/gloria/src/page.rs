@@ -26,6 +26,7 @@ use crate::net::url::{Url, MAX_URL_LEN};
 use crate::paint::build::parts::Parts;
 use crate::paint::build::{build_within, PaintInput};
 use crate::paint::{DisplayItem, DisplayList, Image, ImageId};
+use crate::pictures::{Owner, Pictures};
 use crate::script_time::{whole_steps, EngineClock, ScriptTime};
 use crate::style::Cursor;
 use gloria_js::heap::WEC;
@@ -601,6 +602,46 @@ pub(crate) enum ImageState {
     Ready(ImageInfo),
 }
 
+/// The states of the images of a document by their URLs.
+#[derive(Default)]
+pub(crate) struct ImageUrls {
+    /// The images that load and the ones that are ready.
+    states: HashMap<String, ImageState>,
+    /// The hashes of the URLs of the images that failed. A `data:` URL can have many bytes, and no limit counts the URL of
+    /// an image without a file.
+    failed: HashSet<u64>,
+    /// The hashes of the URLs that a script gave to an `img` element. Such an element can be outside of the tree.
+    scripted: HashSet<u64>,
+}
+
+impl ImageUrls {
+    fn hash(&self, url: &str) -> u64 {
+        std::hash::BuildHasher::hash_one(self.states.hasher(), url)
+    }
+
+    pub fn get(&self, url: &str) -> Option<&ImageState> {
+        let state = self.states.get(url);
+        if state.is_none() && !self.failed.is_empty() && self.failed.contains(&self.hash(url)) {
+            return Some(&ImageState::Failed);
+        }
+        state
+    }
+
+    fn insert(&mut self, url: &str, state: ImageState) {
+        if matches!(state, ImageState::Failed) {
+            self.states.remove(url);
+            self.failed.insert(self.hash(url));
+        } else {
+            self.states.insert(url.to_string(), state);
+        }
+    }
+
+    /// The images of the document that are ready.
+    pub fn ready(&self) -> impl Iterator<Item = (&str, ImageInfo)> {
+        self.states.iter().filter_map(|(url, state)| if let ImageState::Ready(info) = state { Some((&**url, *info)) } else { None })
+    }
+}
+
 /// A box on the path from the viewport to a point.
 struct Hit {
     node: Option<NodeId>,
@@ -927,7 +968,8 @@ frame_core! {
     doc_sheets: Vec<DocSheet> = Vec::new(),
     loads: HashMap<RequestId, Load> = HashMap::new(),
     outbox: Vec<(RequestId, String, ResourceKind)> = Vec::new(),
-    image_urls: HashMap<String, ImageState> = HashMap::new(),
+    image_urls: ImageUrls = ImageUrls::default(),
+    image_owner: Option<Rc<Owner>> = None,
     tainted_images: HashSet<String> = HashSet::new(),
     canvas_seen: u64 = 0,
     fragment: Option<Fragment> = None,
@@ -1206,8 +1248,6 @@ pub(crate) struct Core {
     /// The frames of the `iframe` elements of all documents of the page.
     pub(crate) frames: Vec<FrameRec>,
     pub(crate) next_frame_id: u32,
-    /// The ids of the images that no document uses any more.
-    free_images: Vec<u32>,
     /// The ids of the images of a document that went away. A display list can have them until the next update.
     pub(crate) stale_images: Vec<u32>,
     /// The URL of the document of the top frame when the page committed it.
@@ -1314,7 +1354,8 @@ pub(crate) struct Core {
     /// The requests that the page did not give to the network yet. The page adds the headers (`Page::flush_requests`).
     outbox: Vec<(RequestId, String, ResourceKind)>,
     next_request: Rc<Cell<u32>>,
-    pub(crate) images: Vec<Image>,
+    /// The decoded images of the page and the files that give them.
+    pub(crate) pictures: Pictures,
     /// The SVG documents of the page and their drawings. The paint asks for drawings through a shared reference.
     pub(crate) svgs: RefCell<crate::svg::inline::Store>,
     /// A number that grows when a pass of the cascade can change a style.
@@ -1325,7 +1366,9 @@ pub(crate) struct Core {
     pub(crate) copied_link: std::cell::Cell<Option<(NodeId, NodeId)>>,
     /// The gaps of the underlines of the page.
     pub(crate) ink: RefCell<crate::paint::decoration::InkCache>,
-    image_urls: HashMap<String, ImageState>,
+    image_urls: ImageUrls,
+    /// The document of this frame as the owner of its images (`Core::image_owner`).
+    image_owner: Option<Rc<Owner>>,
     /// The URLs of the images whose bytes came from another origin (`Load::foreign`).
     tainted_images: HashSet<String>,
     /// The value of `canvas_epoch` at the last paint of this frame.
@@ -1554,7 +1597,7 @@ pub(crate) struct Core {
 
 struct PageResources<'a> {
     base: &'a str,
-    urls: &'a HashMap<String, ImageState>,
+    urls: &'a ImageUrls,
     device: Device,
     /// The rule set of the document and the rule sets of its shadow trees: they have the `@counter-style` rules.
     rules: &'a RuleSet,
@@ -1969,66 +2012,54 @@ impl Core {
     /// Loads an image for an element with the referrer policy of its `referrerpolicy` attribute.
     /// `set`: the URL comes from `srcset` or from a `picture` element (`LoadOptions::image_set`).
     fn load_image_with(&mut self, target: &str, policy: Option<crate::navigate::ReferrerPolicy>, set: bool, initiator: &'static str) {
-        if self.image_urls.contains_key(target) {
+        if self.image_urls.get(target).is_some() {
             return;
         }
         if let Some(bytes) = data_url(target) {
             if self.admit_data(crate::csp::Kind::Image, target, &LoadOptions::default()) {
-                self.install_image(target, &bytes);
+                self.install_image(target, bytes);
             } else {
-                self.image_urls.insert(target.to_string(), ImageState::Failed);
+                self.image_urls.insert(target, ImageState::Failed);
                 self.image_done.push((target.to_string(), false));
             }
         } else {
-            self.image_urls.insert(target.to_string(), ImageState::Loading);
+            self.image_urls.insert(target, ImageState::Loading);
             self.request_with(target, Pending::Image, LoadOptions { policy, image_set: set, initiator, hidden: initiator == "css" && self.hidden_files.has(target), ..Default::default() });
         }
     }
 
-    pub(crate) fn install_image(&mut self, target: &str, bytes: &[u8]) {
-        // An SVG file has no pixels of its own: its image is a place holder, and the paint asks for a drawing at
-        // the size that the page shows. The bytes say that the file is SVG; the `Content-Type` header does not.
-        let svg = if crate::image::sniff(bytes).is_none() {
-            let (now, foreign) = (self.script_clock(), self.frame_id != 0 && self.other_origin(&self.top_url));
-            self.svgs.get_mut().parse(bytes, now, foreign)
+    /// Keeps the file of an image. The pixels come when the image shows (`Pictures::show`).
+    pub(crate) fn install_image(&mut self, target: &str, bytes: Vec<u8>) {
+        let owner = self.image_owner();
+        let info = if crate::image::sniff(&bytes).is_some() {
+            self.pictures.add(bytes, target.len(), &owner).map(|(id, width, height)| ImageInfo { id: ImageId(id), width, height, ratio_only: false })
         } else {
-            None
+            self.install_svg(&bytes, target.len(), &owner)
         };
-        let natural = svg.as_ref().map(crate::svg::Document::natural);
-        let decoded = match natural {
-            Some(_) => Some(Image { width: 0, height: 0, rgba: Vec::new() }),
-            None => crate::image::decode(bytes),
-        };
-        let state = match decoded {
-            Some(image) => {
-                // The size of an SVG image is its natural size in CSS pixels.
-                let (width, height) = match natural {
-                    Some(n) => (n.width.ceil() as u32, n.height.ceil() as u32),
-                    None => (image.width, image.height),
-                };
-                let id = match self.free_images.pop() {
-                    Some(id) => {
-                        self.images[id as usize] = image;
-                        id
-                    }
-                    None => {
-                        self.images.push(image);
-                        self.images.len() as u32 - 1
-                    }
-                };
-                if let Some(document) = svg {
-                    self.svgs.get_mut().add_file(id, document);
-                }
-                ImageState::Ready(ImageInfo { id: ImageId(id), width, height, ratio_only: natural.is_some_and(|n| n.ratio_only) })
-            }
-            None => ImageState::Failed,
-        };
-        self.image_urls.insert(target.to_string(), state);
+        self.image_urls.insert(target, info.map_or(ImageState::Failed, ImageState::Ready));
         self.layout_dirty = true;
     }
 
+    /// Keeps the document of an SVG file. The bytes say that the file is SVG; the `Content-Type` header does not. The
+    /// paint asks for a drawing at the size that the page shows. `more` is the memory of the URL.
+    fn install_svg(&mut self, bytes: &[u8], more: usize, owner: &Owner) -> Option<ImageInfo> {
+        let now = self.script_clock();
+        let mut memory = self.pictures.available(owner.foreign);
+        let mut document = self.svgs.get_mut().parse(bytes, now, owner.foreign, &mut memory)?;
+        let Some(charge) = self.pictures.reserve(memory.saturating_add(more), owner.foreign) else {
+            self.pictures.refuse(owner);
+            return None;
+        };
+        document.set_memory(charge);
+        // The size of an SVG image is its natural size in CSS pixels.
+        let n = document.natural();
+        let id = self.pictures.new_file();
+        self.svgs.get_mut().add_file(id, document);
+        Some(ImageInfo { id: ImageId(id), width: n.width.ceil() as u32, height: n.height.ceil() as u32, ratio_only: n.ratio_only })
+    }
+
     /// Finishes the load of a style sheet or of an image.
-    fn finish(&mut self, load: Load, ok: bool) {
+    fn finish(&mut self, mut load: Load, ok: bool) {
         match load.what {
             Pending::Sheet { slot, media, depth, layers } => {
                 // A response with an error status has no style sheet.
@@ -2054,9 +2085,9 @@ impl Core {
                     self.tainted_images.insert(load.url.clone());
                 }
                 if ok {
-                    self.install_image(&load.url, &load.data);
+                    self.install_image(&load.url, std::mem::take(&mut load.data));
                 } else {
-                    self.image_urls.insert(load.url.clone(), ImageState::Failed);
+                    self.image_urls.insert(&load.url, ImageState::Failed);
                     // The box of the element shows that the image is broken.
                     self.layout_dirty = true;
                 }
@@ -2192,6 +2223,7 @@ impl Core {
         self.image_waiters.retain(|(n, _)| *n != node);
         let Some((target, _)) = self.element_source(dom, node) else { return };
         self.load_image_with(&target, element_policy(dom, node), image_set(dom, node), "img");
+        self.image_urls.scripted.insert(self.image_urls.hash(&target));
         match self.image_urls.get(&target) {
             Some(ImageState::Ready(_)) => self.resource_events.push((node, true)),
             Some(ImageState::Failed) => self.resource_events.push((node, false)),
@@ -2235,9 +2267,12 @@ impl Core {
     }
 
     /// The image of an `img` element for a canvas.
-    pub(crate) fn canvas_image(&self, dom: &Dom, node: NodeId) -> CanvasImage {
+    pub(crate) fn canvas_image(&mut self, dom: &Dom, node: NodeId) -> CanvasImage {
         let Some((target, density)) = self.element_source(dom, node) else { return CanvasImage::None };
+        // The page can forget the image of an element outside of the tree (`Page::forget_images`).
+        self.load_image_with(&target, element_policy(dom, node), image_set(dom, node), "img");
         match self.image_urls.get(&target) {
+            Some(ImageState::Ready(info)) if self.pictures.is_broken(info.id.0) => CanvasImage::Broken,
             Some(ImageState::Ready(info)) => CanvasImage::Ready { id: info.id, width: info.width, height: info.height, density, clean: !self.tainted_images.contains(&target) },
             Some(ImageState::Failed) => CanvasImage::Broken,
             _ => CanvasImage::None,
@@ -2416,27 +2451,9 @@ impl Core {
                 }
                 let owner = dom.parent_element(n).or_else(|| scope.and_then(|root| dom.shadow_host(root)));
                 self.doc_sheets.push(DocSheet { node: n, key, slot, file, edited, scope, owner });
-            } else if dom.is_html(n, "img") {
-                // Only the source that the element shows on this device loads.
-                if let Some((target, _)) = self.element_source(dom, n) {
-                    self.load_image_with(&target, element_policy(dom, n), image_set(dom, n), "img");
-                }
-            } else if crate::svg::inline::is_svg(dom, n, "image") || crate::svg::inline::is_svg(dom, n, "feImage") {
-                // A filter reads only a `data:` URL.
-                let href = crate::svg::inline::href(dom, n).filter(|h| crate::svg::inline::is_svg(dom, n, "image") || h.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")));
-                if let Some(target) = href.map(|h| resolve(&self.base_url, h)) {
-                    self.load_image_with(&target, element_policy(dom, n), false, "image");
-                }
-            } else if dom.is_html(n, "video") {
-                if let Some(poster) = dom.attr(n, "poster").filter(|s| !s.is_empty()) {
-                    let target = resolve(&self.base_url, poster);
-                    self.load_image(&target, "video");
-                }
-            } else if dom.is_html(n, "input") && dom.attr(n, "type") == Some("image") {
-                if let Some(src) = dom.attr(n, "src").filter(|s| !s.is_empty()) {
-                    let target = resolve(&self.base_url, src);
-                    self.load_image(&target, "input");
-                }
+            } else if let Some((target, kind)) = self.picture_source(dom, n) {
+                let policy = if matches!(kind, "img" | "image") { element_policy(dom, n) } else { None };
+                self.load_image_with(&target, policy, kind == "img" && image_set(dom, n), kind);
             }
         }
         // The sheets that a script gave to the document or to a shadow root (`adoptedStyleSheets`) come after the
@@ -2469,6 +2486,54 @@ impl Core {
             self.style_dirty = true;
         }
         self.free_unused_slots(&old, reparsed);
+    }
+
+    /// The URL of the image that an element of the tree shows, and the type of the element for the performance timeline.
+    fn picture_source(&self, dom: &Dom, n: NodeId) -> Option<(String, &'static str)> {
+        if dom.is_html(n, "img") {
+            // Only the source that the element shows on this device loads.
+            self.element_source(dom, n).map(|(target, _)| (target, "img"))
+        } else if crate::svg::inline::is_svg(dom, n, "image") || crate::svg::inline::is_svg(dom, n, "feImage") {
+            // A filter reads only a `data:` URL.
+            let href = crate::svg::inline::href(dom, n).filter(|h| crate::svg::inline::is_svg(dom, n, "image") || h.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")));
+            href.map(|h| (resolve(&self.base_url, h), "image"))
+        } else if dom.is_html(n, "video") {
+            dom.attr(n, "poster").filter(|s| !s.is_empty()).map(|s| (resolve(&self.base_url, s), "video"))
+        } else if dom.is_html(n, "input") && dom.attr(n, "type") == Some("image") {
+            dom.attr(n, "src").filter(|s| !s.is_empty()).map(|s| (resolve(&self.base_url, s), "input"))
+        } else {
+            None
+        }
+    }
+
+    /// The ready images that no element of the tree and no style of the document uses: true if a script asked for the
+    /// image (it can have an element outside of the tree), the last use, and the id.
+    fn idle_images(&self, dom: &Dom) -> Vec<(bool, u64, u32)> {
+        // A `load` event that waits needs its image.
+        let waiting = self.image_waiters.iter().map(|(n, _)| *n).chain(self.resource_events.iter().map(|(n, _)| *n));
+        let mut used: HashSet<String> = waiting.filter_map(|n| self.element_source(dom, n)).map(|s| s.0).collect();
+        for n in dom.composed_descendants(dom.document()) {
+            used.extend(self.picture_source(dom, n).map(|s| s.0));
+            self.style_images(dom, n, &mut |url| {
+                used.insert(url);
+            });
+        }
+        self.image_urls.ready().filter(|(url, _)| !used.contains(*url)).map(|(url, info)| (self.image_urls.scripted.contains(&self.image_urls.hash(url)), self.pictures.used(info.id.0), info.id.0)).collect()
+    }
+
+    /// The URLs of the images of the computed styles of an element: the background images, and the images of list
+    /// markers and of generated content.
+    fn style_images(&self, dom: &Dom, n: NodeId, f: &mut dyn FnMut(String)) {
+        let pseudos = [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Backdrop].into_iter().filter_map(|p| dom.pseudo_style(n, p));
+        for style in dom.style(n).into_iter().chain(pseudos) {
+            style.image_urls(&mut |u| f(resolve(&self.base_url, u)));
+        }
+    }
+
+    /// The document of this frame as the owner of its images.
+    fn image_owner(&mut self) -> Rc<Owner> {
+        let foreign = self.frame_id != 0 && self.other_origin(&self.top_url);
+        self.image_owner.get_or_insert_with(|| Owner::new(self.url.clone(), foreign)).clone()
     }
 
     /// Makes the rule sets of the shadow trees current. Returns the hosts of the shadow trees whose rules changed.
@@ -2864,16 +2929,11 @@ impl Core {
         laid_out
     }
 
-    /// Loads the images of the new computed styles of the elements: the background images, and the images of list markers
-    /// and of generated content.
+    /// Loads the images of the new computed styles of the elements.
     fn load_style_images(&mut self, dom: &Dom, styled: &[NodeId]) {
         let mut wanted = Vec::new();
         for &n in styled {
-            // Also the images of list markers and of generated content.
-            let pseudos = [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Backdrop].into_iter().filter_map(|p| dom.pseudo_style(n, p));
-            for style in dom.style(n).into_iter().chain(pseudos) {
-                style.image_urls(&mut |u| wanted.push(resolve(&self.base_url, u)));
-            }
+            self.style_images(dom, n, &mut |url| wanted.push(url));
         }
         for target in wanted {
             self.load_image(&target, "css");
@@ -3158,7 +3218,7 @@ impl Core {
             let Some((document, nodes)) = self.svgs.borrow_mut().hit_document(dom, node, (dom.tree_version(), self.style_version), &around) else { return Vec::new() };
             let zoom = dom.style(node).map_or(1.0, |s| s.used_zoom());
             let mut text = self.hosts.text.borrow_mut();
-            let env = crate::svg::Env { fonts: crate::svg::Fonts::Page(&mut text), images: &self.images, languages: &self.settings.accept_language };
+            let env = crate::svg::Env { fonts: crate::svg::Fonts::Page(&mut text), images: &|_| None, languages: &self.settings.accept_language };
             let (found, link, steps) = document.hit(env, [size.width / zoom, size.height / zoom], (at.x / zoom, at.y / zoom), all);
             self.hit_steps.set(self.hit_steps.get() + steps);
             let found: Vec<NodeId> = found.into_iter().filter_map(|index| nodes.get(index as usize).copied()).collect();
@@ -3220,7 +3280,7 @@ impl Core {
             }
         };
         let mut text = self.hosts.text.borrow_mut();
-        let env = crate::svg::Env { fonts: crate::svg::Fonts::Page(&mut text), images: &self.images, languages: &self.settings.accept_language };
+        let env = crate::svg::Env { fonts: crate::svg::Fonts::Page(&mut text), images: &|_| None, languages: &self.settings.accept_language };
         let mut geometry = crate::svg::geometry::Geometry::new(&branch.document, env, size, branch.leaf);
         let value = f(&mut geometry, branch.root, content, zoom);
         Some((value, geometry.steps()))
@@ -3578,7 +3638,7 @@ impl Page {
             realm: 0,
             frames: Vec::new(),
             next_frame_id: 1,
-            free_images: Vec::new(),
+            pictures: Pictures::new(),
             stale_images: Vec::new(),
             top_url: String::new(),
             next_doc: 2,
@@ -3629,13 +3689,13 @@ impl Page {
             loads: HashMap::new(),
             outbox: Vec::new(),
             next_request,
-            images: Vec::new(),
             svgs: RefCell::default(),
             style_version: 0,
             hit_steps: Default::default(),
             copied_link: Default::default(),
             ink: RefCell::default(),
-            image_urls: HashMap::new(),
+            image_urls: ImageUrls::default(),
+            image_owner: None,
             tainted_images: HashSet::new(),
             canvas_seen: 0,
             canvas_epoch: 0,
@@ -4523,7 +4583,6 @@ impl Page {
         core.clipboard_writes = 0;
         core.print_asked = false;
         core.realm = 0;
-        core.free_images.clear();
         core.cancel_loads();
         core.cancel_fetches();
         core.url = base_url.to_string();
@@ -4532,9 +4591,10 @@ impl Page {
         core.slots.clear();
         core.free_slots.clear();
         core.doc_sheets.clear();
-        core.images.clear();
+        core.pictures.clear();
         core.svgs.borrow_mut().clear();
-        core.image_urls.clear();
+        core.image_urls = ImageUrls::default();
+        core.image_owner = None;
         core.tainted_images.clear();
         // The fonts of the old document leave the host.
         core.fonts = Default::default();
@@ -5059,10 +5119,17 @@ impl Page {
         }
         // No display list has the images of the documents that went away.
         let core = &mut *self.c;
-        for id in &core.stale_images {
-            core.svgs.get_mut().remove_file(*id);
+        for id in std::mem::take(&mut core.stale_images) {
+            core.svgs.get_mut().remove_file(id);
+            core.pictures.remove(id);
         }
-        core.free_images.append(&mut core.stale_images);
+        if self.forget_images() {
+            needs_paint |= self.update();
+        }
+        for url in std::mem::take(&mut self.c.pictures.ends) {
+            self.c.log(LogLevel::Error, format!("The images of the document {url} needed more memory than the image limit of the page. The page does not show each image."));
+            self.events.push(PageEvent::OutOfMemory { url });
+        }
         let text_input_changed = self.update_text_input();
         // The messages that the tasks of this call sent go to the host now.
         self.c.drive_sockets();
@@ -5490,6 +5557,44 @@ impl Page {
         }
     }
 
+    /// Forgets the images that no element and no style uses, if the files need much memory. The oldest use is the first
+    /// one. A document that uses the URL again loads the image again. Returns true if an image that had no room can have
+    /// room now.
+    fn forget_images(&mut self) -> bool {
+        let refused = self.c.pictures.refused();
+        if !self.c.pictures.wants_search() {
+            return false;
+        }
+        let mut idle = Vec::new();
+        for frame in self.frame_ids() {
+            idle.extend(self.in_frame(frame, |page| page.c.idle_images(&page.dom)).unwrap_or_default());
+        }
+        idle.sort_unstable();
+        let mut gone: HashSet<u32> = HashSet::new();
+        for (_, _, id) in idle {
+            if !self.c.pictures.holds_much() {
+                break;
+            }
+            self.c.svgs.get_mut().remove_file(id);
+            self.c.pictures.remove(id);
+            gone.insert(id);
+        }
+        for frame in self.frame_ids() {
+            self.in_frame(frame, |page| {
+                let core = &mut *page.c;
+                core.image_urls.states.retain(|url, state| {
+                    let keep = !matches!(state, ImageState::Ready(info) if gone.contains(&info.id.0));
+                    if !keep {
+                        core.tainted_images.remove(url);
+                    }
+                    keep
+                });
+                core.paint_dirty |= refused && !gone.is_empty();
+            });
+        }
+        refused && !gone.is_empty()
+    }
+
     /// Runs the stages that are not current. Returns true if the display list changed.
     pub(crate) fn update(&mut self) -> bool {
         let old_title = self.c.title.clone();
@@ -5535,31 +5640,33 @@ impl Page {
         let core = &mut *self.c;
         let now = core.script_clock();
         let find_key = core.find_key(&self.dom);
-        core.svgs.get_mut().begin(&self.dom, now, std::mem::take(&mut core.free_images), core.images.len() as u32, core.fonts.loaded(), foreign, self.frame, |id| id == 0 || core.frames.iter().any(|f| f.id == id));
+        let owner = core.image_owner();
+        let (view, device) = (core.view(), core.device());
+        core.svgs.get_mut().begin(&self.dom, now, core.fonts.loaded(), foreign, self.frame, |id| id == 0 || core.frames.iter().any(|f| f.id == id));
         core.list = match &core.fragment {
             Some(f) => {
                 let base = &core.base_url;
                 let urls = &core.image_urls;
-                let images = &core.images;
+                let pictures = RefCell::new(&mut core.pictures);
                 let background = |u: &str| match urls.get(&resolve(base, u)) {
                     Some(ImageState::Ready(info)) => Some(*info),
                     _ => None,
                 };
-                let view = core.view();
                 let (svgs, ratio) = (&core.svgs, core.viewport.device_pixel_ratio * view.detail());
-                let image_size = |id: ImageId| svgs.borrow().natural(id).or_else(|| images.get(id.0 as usize).map(|i| (i.width, i.height)));
-                let around = crate::svg::inline::Surroundings { picture: &background, rules: core.rules.as_ref(), scopes: &core.scope_rules, held: &core.layout_held, foreign, device: core.device() };
-                let svg = |source, width: f32, height: f32| svgs.borrow_mut().request(&self.dom, source, width, height, ratio, &around);
+                let image_size = |id: ImageId| svgs.borrow().natural(id).or_else(|| pictures.borrow().size(id.0));
+                let around = crate::svg::inline::Surroundings { picture: &background, rules: core.rules.as_ref(), scopes: &core.scope_rules, held: &core.layout_held, foreign, device };
+                let svg = |source, width: f32, height: f32| svgs.borrow_mut().request(&self.dom, source, width, height, ratio, &around, &mut pictures.borrow_mut());
                 let canvas = |node: NodeId| {
                     let (_, width, height, version) = crate::canvas::shown(&self.dom, node)?;
-                    Some(svgs.borrow_mut().request_canvas(node, version, width, height))
+                    Some(svgs.borrow_mut().request_canvas(node, version, width, height, &mut pictures.borrow_mut()))
                 };
                 let host = RefCell::new(core.hosts.text.get_mut().as_mut());
                 let outline = |item: &DisplayItem, budget: &mut usize| crate::paint::text_clip::contours(&mut **host.borrow_mut(), item, budget);
                 let ink = |item: &DisplayItem, band: (f32, f32)| crate::paint::decoration::gaps(&core.ink, &outline, item, band);
                 let filter = |id: &str, owner: Option<NodeId>, size: [f32; 2], zoom: f32| {
                     let mut host = host.borrow_mut();
-                    let env = crate::svg::Env { fonts: crate::svg::Fonts::Host(&mut **host), images, languages: &core.settings.accept_language };
+                    let images = |id: ImageId| pictures.borrow_mut().full(id.0);
+                    let env = crate::svg::Env { fonts: crate::svg::Fonts::Host(&mut **host), images: &images, languages: &core.settings.accept_language };
                     svgs.borrow_mut().filter(&self.dom, id, owner, size, zoom, ratio, &around, env)
                 };
                 let cover = |id: &str, name: &str, owner: Option<NodeId>| svgs.borrow_mut().cover(&self.dom, id, name, owner);
@@ -5616,11 +5723,18 @@ impl Page {
         }
         // The paint asked for drawings of SVG documents: the store draws the new ones now.
         let core = &mut *self.c;
-        core.free_images = core.svgs.get_mut().draw(&mut core.images, core.hosts.text.get_mut(), &core.settings.accept_language);
+        core.svgs.get_mut().draw(&mut core.pictures, &owner, core.hosts.text.get_mut(), &core.settings.accept_language);
         // The images of the canvases that changed get a copy of the bitmaps.
         for (id, node) in core.svgs.get_mut().take_canvases() {
             if let Some((px, width, height, _)) = crate::canvas::shown(&self.dom, node) {
-                core.images[id as usize] = Image { width, height, rgba: px.to_vec() };
+                match core.pictures.reserve(px.len(), foreign) {
+                    Some(charge) => core.pictures.put(id, Image { width, height, rgba: px.to_vec() }, charge),
+                    None => {
+                        // The next paint asks for the image again.
+                        core.svgs.get_mut().forget_canvas(node);
+                        core.pictures.refuse(&owner);
+                    }
+                }
             }
         }
         // The list of a `select` and the validation message are above the document.
@@ -5633,7 +5747,9 @@ impl Page {
             // The list of the top frame has the items of all frames: a drawing that is not in it shows nowhere.
             let core = &mut *self.c;
             let viewport = Size::new(core.viewport.width, core.viewport.height);
-            core.svgs.get_mut().sweep(&core.list, viewport, &mut core.images, &mut core.free_images);
+            core.svgs.get_mut().sweep(&core.list, viewport, &mut core.pictures);
+            let ratio = core.viewport.device_pixel_ratio * core.view().detail();
+            core.pictures.show(&mut core.list, viewport, ratio);
             // The scale of the page is one transform around all items: the host draws sharp glyphs with its scale.
             if let Some(matrix) = core.view().matrix() {
                 core.list.items.insert(0, DisplayItem::PushTransform { matrix });
@@ -5760,8 +5876,29 @@ impl Page {
         self.c.blob_held.set_limit(bytes);
     }
 
+    /// The pixels of an image of the display list. `None`: no part of the viewport shows the image and the page freed
+    /// its pixels, the data of the file is not valid, or the page has no memory for the pixels (`set_image_limit`). The
+    /// host draws nothing for such an item. An id never names other pixels.
     pub fn image(&self, id: ImageId) -> Option<&Image> {
-        self.c.images.get(id.0 as usize)
+        self.c.pictures.get(id.0)
+    }
+
+    /// The number of bytes that the images of the page hold now, and the largest value of this number since the host
+    /// made the page: the files of the images, the decoded pixels, the memory of a decoder while it works, the
+    /// documents and the drawings of SVG, and the copies of the canvases that show. A host reads the numbers on its
+    /// device to select its limit.
+    pub fn image_memory(&self) -> (usize, usize) {
+        (self.c.pictures.held.get(), self.c.pictures.held.peak())
+    }
+
+    /// Sets the largest number of bytes that the images of the page hold (`image_memory`). The default is
+    /// `crate::budget::DEFAULT_IMAGE_BYTES`. Above one half of the number, the page frees the pixels of the images that
+    /// do not show, and it decodes them again when they show. An image that has no room does not show, and the host gets
+    /// `PageEvent::OutOfMemory` one time for each document. Memory that the images hold already stays. The documents
+    /// whose origin is not the origin of the document of the page hold at most one half of the number
+    /// (`crate::budget::Budget`).
+    pub fn set_image_limit(&mut self, bytes: usize) {
+        self.c.pictures.held.set_limit(bytes);
     }
 
     /// Sets the size of the viewport: the part of the screen that shows the page. The layout viewport has this size, if

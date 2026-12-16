@@ -133,7 +133,8 @@ impl<'a> Renderer<'a> {
             (self.doc, self.base, self.open, self.outer) = (around, base, open, outer);
             return;
         }
-        let Some((px, pw, ph)) = picture.pixels(self.images) else { return };
+        let Some(pixels) = picture.pixels(self.images) else { return };
+        let (px, pw, ph) = (&pixels.rgba[..], pixels.width as usize, pixels.height as usize);
         // The buffer that the paint reads: the work of the copy counts.
         self.work = self.work.saturating_sub((pw * ph) as u64 / 2);
         if self.work == 0 {

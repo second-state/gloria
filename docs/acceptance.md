@@ -27,7 +27,8 @@ numbers are not the numbers of this tree.
    script errors, the console errors, the requests that are not in the manifest, and one PNG file. The line
    `heap` of the record has the bytes of the heap of the documents at the end and their largest value, then the
    same for the workers; the summary has the largest value in MiB. The line `layout` has the bytes of the styles
-   and of the layout of the documents (`Page::layout_memory`) and their largest value.
+   and of the layout of the documents (`Page::layout_memory`) and their largest value. The line `images` has the
+   same two numbers for the images (`Page::image_memory`).
 5. The result class of a page comes from the two PNG files only. No one compared them with a screen picture of
    another browser. The class is thus a judgment, not a measurement. A page with one visible fault (a logo that
    is not there, for example) is "usable with defects".

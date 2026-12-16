@@ -109,8 +109,8 @@ def run(arguments):
                 for fields in lines:
                     out.write("\t".join([name, str(width), key] + [f.replace("\t", " ") for f in fields]) + "\n")
     with open(os.path.join(results, "summary%s.md" % suffix), "w", encoding="utf-8") as out:
-        out.write("| Page | Kind | Width | Loaded | Load ms | Heap peak MiB | Layout peak MiB | Script errors | Console errors | Not implemented | Missing requests | First error |\n")
-        out.write("|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+        out.write("| Page | Kind | Width | Loaded | Load ms | Heap peak MiB | Layout peak MiB | Images peak MiB | Script errors | Console errors | Not implemented | Missing requests | First error |\n")
+        out.write("|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
         for name, kind, width, facts in rows:
             first = (facts["crash"] or facts["script-error"] or [[f[1]] for f in facts["console"] if f[0] == "Error"] or [[""]])[0][0]
             errors = sum(1 for f in facts["console"] if f[0] == "Error")
@@ -118,8 +118,10 @@ def run(arguments):
             heap = "%.1f" % (int(facts["heap"][0][1]) / 2**20) if facts["heap"] else ""
             # The largest number of bytes of the results of the layout (the line "layout" of the record).
             layout = "%.1f" % (int(facts["layout"][0][1]) / 2**20) if facts["layout"] else ""
-            out.write("| %s | %s | %d | %s | %s | %s | %s | %d | %d | %d | %d | %s |\n" % (
-                name, kind, width, state_of(facts), facts["loaded"][0][0] if facts["loaded"] else "", heap, layout,
+            # The same for the images (the line "images" of the record).
+            images = "%.1f" % (int(facts["images"][0][1]) / 2**20) if facts["images"] else ""
+            out.write("| %s | %s | %d | %s | %s | %s | %s | %s | %d | %d | %d | %d | %s |\n" % (
+                name, kind, width, state_of(facts), facts["loaded"][0][0] if facts["loaded"] else "", heap, layout, images,
                 len(facts["script-error"]), errors, len(unsupported(facts)), len(facts["missing"]), short(first)))
     print("the results are in %s" % results)
 

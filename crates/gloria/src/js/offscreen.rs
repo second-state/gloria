@@ -147,9 +147,8 @@ fn bitmap_create(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         return dom_err(vm, "InvalidStateError", "The image of createImageBitmap has no pixels now");
     };
     let plan = plan(vm, source.natural, &cut)?;
-    // The state of the page is not in the VM while the function has the pixels of an image of the page.
     let mut out = None;
-    with_pixels(vm, &source, |_, px| out = Some(plan.pixels(px, source.width, source.height, source.natural)));
+    with_pixels(vm, &source, |_, px| out = Some(plan.pixels(px, source.width, source.height, source.natural)))?;
     match out {
         Some(px) => new_bitmap(vm, px, plan.width, plan.height, source.clean),
         None => dom_err(vm, "InvalidStateError", "The image of createImageBitmap has no pixels now"),
@@ -175,7 +174,13 @@ fn bitmap_decode(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let cut = cut(vm, &args[1.min(args.len())..])?;
     let bytes = super::net::buffer_bytes(vm, arg(args, 0));
     vm.tick(bytes.len() as u64 / super::BYTES_PER_STEP + 1)?;
-    let Some(image) = crate::image::decode(&bytes) else {
+    // The decoder gets its memory from the limit of the images. The bitmap then is in the limit of the canvases.
+    let foreign = super::worker::foreign(vm);
+    let working = crate::image::header(&bytes).map(|h| super::with_core(vm, |_, core| core.pictures.reserve(h.work(0), foreign)).flatten());
+    if matches!(working, Some(None)) {
+        return dom_err(vm, "InvalidStateError", "The page has no memory for the image of the Blob");
+    }
+    let Some(image) = working.and_then(|_| crate::image::decode(&bytes)) else {
         return dom_err(vm, "InvalidStateError", "The data of the Blob is not an image that the page decodes");
     };
     spend(vm, image.rgba.len() as u64 / COPY_BYTES)?;

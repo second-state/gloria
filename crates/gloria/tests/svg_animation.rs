@@ -107,13 +107,14 @@ fn a_file_moves_in_each_place_for_an_image() {
     let pump = wait(&mut h, 300.0);
     assert_eq!(widths(&h), [30, 30, 30]);
     assert!(pump.next_timer.is_some());
-    // A long run keeps a small number of images.
+    // A long run keeps the pixels of a small number of images.
     let mut ids = std::collections::HashSet::new();
     for _ in 0..200 {
         wait(&mut h, 16.0);
         ids.extend(h.page.display_list().items.iter().filter_map(|i| if let DisplayItem::Image { image, .. } = i { Some(*image) } else { None }));
     }
-    assert!(ids.len() <= 8, "{} images", ids.len());
+    let alive = ids.iter().filter(|id| h.page.image(**id).is_some()).count();
+    assert!(alive <= 8, "{alive} images");
     eval(&mut h, "document.body.textContent = ''");
     assert_eq!(h.page.pump().next_timer, None);
 }

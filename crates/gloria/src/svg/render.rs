@@ -14,7 +14,7 @@ use crate::canvas::paint::Op;
 use crate::geom::{Color, Point};
 use crate::host::TextHost;
 use crate::matrix::Matrix4;
-use crate::paint::{Filter, Image};
+use crate::paint::{Filter, Image, ImageId};
 use crate::style::{FilterFn, PointerEvents};
 use std::rc::Rc;
 
@@ -156,7 +156,7 @@ pub(super) type UseSize = (Option<Len>, Option<Len>);
 pub(super) struct Renderer<'a> {
     pub(super) doc: &'a Document,
     fonts: Fonts<'a>,
-    pub(super) images: &'a [Image],
+    pub(super) images: &'a dyn Fn(ImageId) -> Option<Rc<Image>>,
     pub(super) languages: &'a str,
     /// The layers of the buffer of now. A pattern has a buffer of its own.
     pub(super) layers: Vec<Layer>,

@@ -138,7 +138,7 @@ pub fn decode(data: &[u8]) -> Option<Image> {
 /// picture with a side of `1 << shift` pixels. The square at (0, 0) starts at the top left corner of the picture.
 pub(crate) fn decode_reduced(data: &[u8], shift: u8) -> Option<Image> {
     let shift = shift.min(MAX_SHIFT);
-    let small = |image: Image| if shift == 0 { Some(image) } else { finish(image.rgba, ColorSpace::RGBA, (image.width as usize, image.height as usize), 1, shift) };
+    let small = |image: Image| Some(if shift == 0 { image } else { reduce_image(&image, shift) });
     match sniff(data)? {
         Format::Png => decode_png_reduced(data, shift),
         Format::Jpeg => decode_jpeg(data, shift),
@@ -153,6 +153,14 @@ pub(crate) fn decode_reduced(data: &[u8], shift: u8) -> Option<Image> {
 pub(crate) fn pixel_count(width: usize, height: usize) -> Option<usize> {
     let count = width.checked_mul(height)?;
     (width > 0 && height > 0 && width <= u32::MAX as usize && height <= u32::MAX as usize && count <= MAX_PIXELS).then_some(count)
+}
+
+/// The picture with fewer pixels, as `decode_reduced` gives it.
+pub(crate) fn reduce_image(image: &Image, shift: u8) -> Image {
+    if shift == 0 {
+        return image.clone();
+    }
+    reduce::<4>(&image.rgba, image.width as usize, image.height as usize, 1, shift, |p| *p)
 }
 
 fn png_decoder(data: &[u8]) -> Option<zune_png::PngDecoder<ZCursor<&[u8]>>> {

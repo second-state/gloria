@@ -1646,7 +1646,7 @@ impl Page {
                 self.c.hosts.network.cancel(id);
                 self.c.loads.remove(&id);
             }
-            self.c.install_image(&url, &pending.data);
+            self.c.install_image(&url, pending.data);
         } else if is_html {
             let decoded = decode_bytes(data, charset.as_deref(), true);
             if let Some(name) = decoded.unsupported {
