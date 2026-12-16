@@ -7,7 +7,7 @@
 
 use super::outline::Outline;
 use super::sheet::{document_bytes, styler_bytes, Css, Styler};
-use super::style::{mixed_color, parse_len, parse_transform, Len, PaintSpec, Spec, TransformSpec, Weight, MAX_STYLE_WORK, PRESENTATION};
+use super::style::{mixed_color, parse_len, parse_transform, Len, MotionSpec, PaintSpec, Spec, TransformSpec, Weight, MAX_STYLE_WORK, PRESENTATION};
 use super::smil::{Timeline, MAX_WORK};
 use super::{parse_view_box, xml, Tf, Document, Env, Fonts, Memory, Node, Picture, Tree};
 use crate::budget::{Budget, Charge};
@@ -313,7 +313,7 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
         if !matches!(&*el.name.local, "svg" | "g" | "use" | "tspan") {
             spec.hidden = Some(true);
         }
-        spec.transform = Some(Box::new(TransformSpec { list: Some(Rc::new([])), origin: None, fill_box: None }));
+        spec.transform = Some(Box::new(TransformSpec { list: Some(Rc::new([])), motion: None, origin: None, fill_box: None }));
         return spec;
     }
     // The box of the outermost `svg` element has the opacity of that element: the paint of the page applies it.
@@ -341,15 +341,27 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
         });
         let others = [&s.translate, &s.rotate, &s.scale];
         // Without other properties, the drawing reads the attribute: an animation of SVG can change it.
-        let plain = by_attribute && origin == [LP::ZERO; 2] && others.iter().all(|l| l.is_empty());
+        let offset = s.offset_place();
+        let plain = by_attribute && offset.is_none() && origin == [LP::ZERO; 2] && others.iter().all(|l| l.is_empty());
         if !plain && (s.has_transform() || attribute.is_some()) {
-            let mut list: Vec<TransformOp<LP>> = others.into_iter().chain([&s.transform]).flat_map(|l| l.iter().cloned()).collect();
-            list.iter_mut().for_each(|f| f.scale(k));
+            let mut list: Vec<TransformOp<LP>> = others.into_iter().flat_map(|l| l.iter().cloned()).collect();
+            let mut after = s.transform.to_vec();
+            after.iter_mut().chain(&mut list).for_each(|f| f.scale(k));
+            let motion = match offset {
+                Some((x, y, angle)) => {
+                    let anchor = s.motion.anchor.as_ref().map(|a| a.each_ref().map(|l| l.scaled(k)));
+                    Some(MotionSpec { place: (x * k, y * k, angle), anchor, after: after.into() })
+                }
+                None => {
+                    list.append(&mut after);
+                    None
+                }
+            };
             let origin = origin.map(|mut l| {
                 l.scale(k);
                 l
             });
-            spec.transform = Some(Box::new(TransformSpec { list: Some(list.into()), origin: Some(origin), fill_box: None }));
+            spec.transform = Some(Box::new(TransformSpec { list: Some(list.into()), motion, origin: Some(origin), fill_box: None }));
             if let Some(value) = &s.rarer.svg.transform_box.0 {
                 spec.set("transform-box", value);
             }

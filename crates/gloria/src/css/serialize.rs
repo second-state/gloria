@@ -6,7 +6,7 @@ use super::grid::{Breadth, GridAreas, GridAutoFlow, GridLine, TrackEntry, TrackS
 use super::properties::{longhand_names, ItemSyn, LayerSyn, Prop, Sv, Syn};
 use super::values::{parse_color, CssColor, Ctx, Len, LP};
 use crate::geom::Color;
-use crate::shape::{Form, PathCommand, Shape, ShapeBox, ShapePath, ShapeRadius, ShapeValue};
+use crate::shape::{Form, PathCommand, ShapeBox, ShapePath, ShapeRadius, ShapeValue};
 use crate::style::*;
 use cssparser::{Parser, ParserInput, Token};
 
@@ -80,6 +80,7 @@ fn syntax_rules(syn: Syn) -> Rules {
         | Syn::Spacing
         | Syn::Layers(LayerSyn::Position | LayerSyn::Axis(_) | LayerSyn::Size)
         | Syn::Position2
+        | Syn::OffsetAnchor
         | Syn::BgSize
         | Syn::Radius
         | Syn::BorderSpacing
@@ -515,7 +516,8 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
             }
         }
         Syn::BgSize | Syn::Layers(LayerSyn::Size) => items(&text).into_iter().map(size_words).collect::<Vec<_>>().join(", "),
-        Syn::Position2 | Syn::Layers(LayerSyn::Position) => items(&text).into_iter().map(position_words).collect::<Vec<_>>().join(", "),
+        Syn::OffsetAnchor if text == "auto" => text,
+        Syn::Position2 | Syn::OffsetAnchor | Syn::Layers(LayerSyn::Position) => items(&text).into_iter().map(position_words).collect::<Vec<_>>().join(", "),
         Syn::Radius | Syn::BorderSpacing | Syn::SnapAlign => match components(&text)[..] {
             [a, b] if a == b => a.to_string(),
             _ => text,
@@ -538,6 +540,18 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
             Sv::Str(path) => path.clone(),
             _ => text,
         },
+        Syn::OffsetPath => match value {
+            Sv::Motion(Some(path)) => path.text.to_string(),
+            _ => "none".to_string(),
+        },
+        Syn::OffsetRotate => {
+            let words = components(&text);
+            let (names, angles): (Vec<&str>, Vec<&str>) = words.iter().partition(|w| matches!(**w, "auto" | "reverse"));
+            match (&names[..], &angles[..]) {
+                (["auto"], [angle]) if super::values::angle_of_text(angle) == Some(0.0) => "auto".to_string(),
+                _ => [names, angles].concat().join(" "),
+            }
+        }
         // A name that is one identifier has no quotation marks.
         Syn::Items(ItemSyn::AnimationName) => match value {
             Sv::Str(name) => animation_name_text(name),
@@ -662,6 +676,9 @@ fn plain_text(value: &Sv) -> Option<String> {
 
 /// The text of a component that the source does not have: a longhand that a shorthand sets to its initial value.
 fn initial_text(prop: Prop, value: &Sv) -> String {
+    if matches!(prop.syntax(), Syn::OffsetRotate) {
+        return "auto".to_string();
+    }
     if let Some(text) = plain_text(value) {
         return text;
     }
@@ -674,6 +691,7 @@ fn initial_text(prop: Prop, value: &Sv) -> String {
         Sv::Color(CssColor::Rgba(Color::TRANSPARENT)) => "transparent".to_string(),
         Sv::Color(c) => c.used_text(Color::TRANSPARENT.into(), "currentcolor"),
         Sv::Easing(e) => e.text(),
+        Sv::Motion(None) => "none".to_string(),
         Sv::SizePair(a, _) => initial_text(prop, a),
         Sv::AutoTracks(list) => list.iter().map(|t| track_text(t, &len_text)).collect::<Vec<_>>().join(" "),
         _ => String::new(),
@@ -944,6 +962,16 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
             "auto" | "avoid" | "left" | "right" => v[0].to_string(),
             _ => return None,
         },
+        "offset" => {
+            let rest = match (v[1], v[2], current.is_some()) {
+                (distance, rotate, true) => format!(" {distance} {rotate}"),
+                _ if v[0] == "none" => String::new(),
+                (distance, rotate, _) => [(distance, "0px"), (rotate, "auto")].iter().filter(|(v, initial)| v != initial).map(|(v, _)| format!(" {v}")).collect(),
+            };
+            let anchor = if v[3] == "auto" { String::new() } else { format!(" / {}", v[3]) };
+            let path = if v[0] == "none" && current.is_none() { "normal" } else { v[0] };
+            format!("{path}{rest}{anchor}")
+        }
         "columns" => join(&[(v[0], "auto"), (v[1], "auto")], "auto"),
         "text-decoration" => join(&[(v[0], "none"), (v[1], "auto"), (v[2], "solid"), (v[3], current.unwrap_or("currentcolor"))], "none"),
         "text-box" => match (v[0], v[1]) {
@@ -1032,8 +1060,8 @@ fn grid_template(rows: &str, columns: &str, areas: &str) -> Option<String> {
 }
 
 /// The value of the property `d` for a `path()`. `None`: another shape.
-pub(super) fn path_data(shape: &Shape<Len>) -> Option<String> {
-    match &shape.form {
+pub(super) fn path_data(form: &Form<Len>) -> Option<String> {
+    match form {
         Form::Path(path) if !path.shape && !path.even_odd => Some(path_text(path, false, &|l: &Len| if let Len::Px(v) = l { number(*v) } else { "0".to_string() })),
         _ => None,
     }
@@ -1788,6 +1816,10 @@ impl Computed<'_> {
             P::ClipPath => self.shape(&s.clip_path, ShapeBox::Border),
             P::ShapeOutside => self.shape(&s.shape_outside, ShapeBox::Margin),
             P::ShapeMargin => lp(&s.shape_margin),
+            P::OffsetPath => s.motion.path.0.as_ref().map_or("none".to_string(), |p| p.text.to_string()),
+            P::OffsetDistance => lp(&s.motion.distance),
+            P::OffsetRotate => format!("{}{}deg", if s.motion.rotate.auto { "auto " } else { "" }, number(s.motion.rotate.angle)),
+            P::OffsetAnchor => s.motion.anchor.as_ref().map_or("auto".to_string(), |[x, y]| format!("{} {}", lp(x), lp(y))),
             P::Content => match &s.content {
                 Content::Normal => "normal".to_string(),
                 Content::None => "none".to_string(),

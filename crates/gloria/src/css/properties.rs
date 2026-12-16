@@ -67,6 +67,10 @@ pub enum Sv {
     /// The values of a background property for the layers, or the items of a transition or animation property.
     List(Vec<Sv>),
     Easing(Easing),
+    /// `offset-path`.
+    Motion(Option<Rc<MotionPath>>),
+    /// `offset-rotate`: true for `auto`, and the angle in degrees.
+    OffsetRotate(bool, f32),
 }
 
 /// The syntax of one item of a transition or animation property. The value of the property is a list with commas.
@@ -305,6 +309,11 @@ pub enum Syn {
     Shape(bool),
     /// `d`: `none`, or `path()` with one string.
     PathData,
+    /// `offset-path`: the syntax of `d`.
+    OffsetPath,
+    OffsetRotate,
+    /// `offset-anchor`: `auto`, or a position.
+    OffsetAnchor,
     ClipRect,
     /// `filter` and `backdrop-filter`: `none` or a list of filter functions.
     Filter,
@@ -651,6 +660,10 @@ properties! {
     Scale, "scale", scale, false, Syn::Scale;
     Perspective, "perspective", perspective, false, Syn::Perspective;
     PerspectiveOrigin, "perspective-origin", perspective_origin, false, Syn::Position2;
+    OffsetPath, "offset-path", motion.path, false, Syn::OffsetPath;
+    OffsetDistance, "offset-distance", motion.distance, false, Syn::Lp;
+    OffsetRotate, "offset-rotate", motion.rotate, false, Syn::OffsetRotate;
+    OffsetAnchor, "offset-anchor", motion.anchor, false, Syn::OffsetAnchor;
     TransformStyle, "transform-style", transform_style, false, kw!(TransformStyle);
     BackfaceVisibility, "backface-visibility", backface_visibility, false, kw!(BackfaceVisibility);
     Content, "content", content, false, Syn::Content;
@@ -980,6 +993,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "list-style" => vec![P::ListStyleType, P::ListStylePosition, P::ListStyleImage],
         "outline" => vec![P::OutlineWidth, P::OutlineStyle, P::OutlineColor],
         "container" => vec![P::ContainerName, P::ContainerType],
+        "offset" => vec![P::OffsetPath, P::OffsetDistance, P::OffsetRotate, P::OffsetAnchor],
         "columns" => vec![P::ColumnWidth, P::ColumnCount],
         // The old names are shorthands (CSS Fragmentation 3, section 3.4). They are not in `SHORTHANDS`: a
         // declaration block shows the longhands.
@@ -1011,13 +1025,13 @@ const NUMERIC: &[&[&str]] =
     &[&["lining-nums", "oldstyle-nums"], &["proportional-nums", "tabular-nums"], &["diagonal-fractions", "stacked-fractions"], &["ordinal"], &["slashed-zero"]];
 const EAST_ASIAN: &[&[&str]] = &[&["jis78", "jis83", "jis90", "jis04", "simplified", "traditional"], &["full-width", "proportional-width"], &["ruby"]];
 
-pub const SHORTHANDS: [&str; 73] = [
+pub const SHORTHANDS: [&str; 74] = [
     "-webkit-text-stroke", "animation", "background", "background-position", "border", "border-block", "border-block-color", "border-block-end", "border-block-start",
     "border-block-style", "border-block-width", "border-bottom", "border-color", "border-image", "border-inline",
     "border-inline-color", "border-inline-end", "border-inline-start", "border-inline-style", "border-inline-width", "border-left", "border-radius",
     "border-right", "border-style", "border-top", "border-width", "column-rule", "columns", "contain-intrinsic-size", "container", "flex", "flex-flow", "font", "font-synthesis", "font-variant", "gap",
     "grid", "grid-area", "grid-column", "grid-row", "grid-template", "inset", "inset-block", "inset-inline", "list-style",
-    "margin", "margin-block", "margin-inline", "marker", "mask", "mask-position", "outline", "overflow", "overscroll-behavior", "padding",
+    "margin", "margin-block", "margin-inline", "marker", "mask", "mask-position", "offset", "outline", "overflow", "overscroll-behavior", "padding",
     "padding-block", "padding-inline", "place-content", "place-items", "place-self", "position-try", "scroll-margin", "scroll-margin-block",
     "scroll-margin-inline", "scroll-padding", "scroll-padding-block", "scroll-padding-inline", "text-box", "text-decoration", "text-emphasis", "text-wrap", "transition", "white-space",
 ];
@@ -1598,12 +1612,30 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         Syn::Shape(outside) => super::shape::parse(input, outside).map(Sv::Shape),
         // The text has absolute commands. Each element has a copy of its value.
         Syn::PathData => {
-            let text = match super::shape::parse(input, false)? {
-                None => "none".to_string(),
-                Some(shape) => super::serialize::path_data(&shape).ok_or(())?,
-            };
+            if ident_in(input, |s| s == "none").is_ok() {
+                return Ok(Sv::Str("none".to_string()));
+            }
+            let text = super::serialize::path_data(&super::shape::form(input)?).ok_or(())?;
             if text.len() > 16 * 1024 { Err(()) } else { Ok(Sv::Str(text)) }
         }
+        Syn::OffsetPath => match parse_longhand(Syn::PathData, input, quirk)? {
+            Sv::Str(text) => Ok(Sv::Motion((text != "none").then(|| MotionPath::new(text.into())))),
+            _ => Err(()),
+        },
+        Syn::OffsetRotate => {
+            let direction = |i: &mut Parser| ident_in(i, |s| matches!(s, "auto" | "reverse"));
+            let mut word = direction(input).ok();
+            let angle = input.try_parse(parse_angle).ok();
+            if word.is_none() {
+                word = direction(input).ok();
+            }
+            if word.is_none() && angle.is_none() {
+                return Err(());
+            }
+            let turn = if word.as_deref() == Some("reverse") { 180.0 } else { 0.0 };
+            Ok(Sv::OffsetRotate(word.is_some(), angle.unwrap_or(0.0) + turn))
+        }
+        Syn::OffsetAnchor => kw(input, &["auto"]).or_else(|_| parse_longhand(Syn::Position2, input, quirk)),
         Syn::ClipRect => parse_clip_rect(input, quirk).map(Sv::ClipRect),
         Syn::BorderSlice => {
             let fill = |i: &mut Parser| i.try_parse(|i| kw(i, &["fill"])).ok();
@@ -3350,6 +3382,28 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             let word = ident_in(input, |s| matches!(s, "auto" | "always" | "avoid" | "left" | "right"))?;
             let prop = if name == "page-break-before" { P::BreakBefore } else { P::BreakAfter };
             out.push((prop, Sv::Kw(if word == "always" { "page".into() } else { word })));
+            Ok(())
+        }
+        // The position of `offset-position` has no effect on a `path()`, and it does not parse.
+        "offset" => {
+            let path = input.try_parse(|i| parse_longhand(Syn::OffsetPath, i, quirk)).or_else(|_| {
+                // The initial value of `offset-position` and no path.
+                ident_in(input, |s| s == "normal").map(|_| Sv::Motion(None))
+            })?;
+            let (mut distance, mut rotate) = (None, None);
+            for _ in 0..2 {
+                if distance.is_none() {
+                    distance = input.try_parse(|i| parse_longhand(Syn::Lp, i, quirk)).ok();
+                }
+                if rotate.is_none() {
+                    rotate = input.try_parse(|i| parse_longhand(Syn::OffsetRotate, i, quirk)).ok();
+                }
+            }
+            let anchor = if input.try_parse(|i| i.expect_delim('/')).is_ok() { parse_longhand(Syn::OffsetAnchor, input, quirk)? } else { Sv::Kw("auto".to_string()) };
+            out.push((P::OffsetPath, path));
+            out.push((P::OffsetDistance, distance.unwrap_or(Sv::Len(Len::ZERO))));
+            out.push((P::OffsetRotate, rotate.unwrap_or(Sv::OffsetRotate(true, 0.0))));
+            out.push((P::OffsetAnchor, anchor));
             Ok(())
         }
         "columns" => {

@@ -161,6 +161,7 @@ struct Collector {
 type Stretch = ((f32, f32), (f32, f32), f32);
 
 /// The lines of a path with the length at each point.
+#[derive(Debug)]
 pub(crate) struct Measured {
     lines: Vec<Stretch>,
     pub length: f32,
@@ -180,6 +181,10 @@ impl Measured {
             }
         }
         out
+    }
+
+    pub fn bytes(&self) -> usize {
+        std::mem::size_of_val(self.lines.as_slice())
     }
 
     /// The number of lines.

@@ -306,9 +306,22 @@ pub const GEOMETRY: [&str; 7] = ["cx", "cy", "x", "y", "r", "rx", "ry"];
 pub struct TransformSpec {
     /// The functions. `None`: the attribute `transform` gives the transform.
     pub list: Option<Shared<TransformOp<LP>>>,
+    /// The motion path, which comes after `list`.
+    pub motion: Option<MotionSpec>,
     pub origin: Option<[LP; 2]>,
     /// The box of the percentages: the bounding box of the element (`fill-box`), or the viewport (`view-box`).
     pub fill_box: Option<bool>,
+}
+
+/// The motion path of an element at its distance.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MotionSpec {
+    /// The point and the angle in degrees.
+    pub place: (f32, f32, f32),
+    /// `None`: the origin of the transform.
+    pub anchor: Option<[LP; 2]>,
+    /// The functions of `transform`, which come after the motion path.
+    pub after: Shared<TransformOp<LP>>,
 }
 
 /// The names of the presentation attributes that the engine reads.

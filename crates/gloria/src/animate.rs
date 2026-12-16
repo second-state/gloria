@@ -136,8 +136,9 @@ pub(crate) enum Value {
     /// values between them.
     Discrete(Whole),
     Custom(CustomValue),
-    /// The text of a property of SVG without a color (`svg_value`).
+    /// The text of a property of SVG without a color (`svg_value`), or of `offset-path`.
     Svg(Rc<str>),
+    OffsetRotate(OffsetRotate),
 }
 
 /// The computed value of a custom property.
@@ -410,6 +411,44 @@ impl Animate for SvgValue {
     }
 }
 
+impl Animate for OffsetPath {
+    fn value(&self, _style: &ComputedStyle) -> Value {
+        Value::Svg(self.0.as_ref().map_or_else(|| "none".into(), |p| p.text.clone()))
+    }
+    fn from_value(v: &Value) -> Option<Self> {
+        match v {
+            Value::Svg(text) => Some(OffsetPath((&**text != "none").then(|| MotionPath::new(text.clone())))),
+            _ => None,
+        }
+    }
+}
+
+/// `offset-anchor`: a point, or `auto`, which has no values between it and a point.
+impl Animate for Option<[LP; 2]> {
+    fn value(&self, _style: &ComputedStyle) -> Value {
+        self.clone().map_or(Value::Size(Size::Auto), Value::Lp2)
+    }
+    fn from_value(v: &Value) -> Option<Self> {
+        match v {
+            Value::Lp2(p) => Some(Some(p.clone())),
+            Value::Size(Size::Auto) => Some(None),
+            _ => None,
+        }
+    }
+}
+
+impl Animate for OffsetRotate {
+    fn value(&self, _style: &ComputedStyle) -> Value {
+        Value::OffsetRotate(*self)
+    }
+    fn from_value(v: &Value) -> Option<Self> {
+        match v {
+            Value::OffsetRotate(r) => Some(*r),
+            _ => None,
+        }
+    }
+}
+
 /// A property of SVG without a declaration gets its initial value, and a color is a `Value::Color`.
 fn svg_value(p: Prop, s: &ComputedStyle, v: Value) -> Value {
     let Value::Svg(text) = v else { return v };
@@ -539,6 +578,10 @@ animatable! {
     Scale => scale,
     Perspective => perspective,
     PerspectiveOrigin => perspective_origin,
+    OffsetPath => motion.path,
+    OffsetDistance => motion.distance,
+    OffsetRotate => motion.rotate,
+    OffsetAnchor => motion.anchor,
     ObjectPosition => object_position,
     ScrollPaddingTop => scroll_padding_top,
     ScrollPaddingRight => scroll_padding_right,
@@ -643,6 +686,7 @@ pub(crate) fn color_mix(a: Color, b: Color, t: f32) -> Color {
 fn interpolate(a: &Value, b: &Value, t: f32) -> Option<Value> {
     Some(match (a, b) {
         (Value::Num(x), Value::Num(y)) => Value::Num(lerp(*x, *y, t)),
+        (Value::OffsetRotate(x), Value::OffsetRotate(y)) if x.auto == y.auto => Value::OffsetRotate(OffsetRotate { angle: lerp(x.angle, y.angle, t), ..*x }),
         (Value::Lp(x), Value::Lp(y)) => Value::Lp(lp_mix(x, y, t)?),
         (Value::Size(Size::Lp(x)), Value::Size(Size::Lp(y))) => Value::Size(Size::Lp(lp_mix(x, y, t)?)),
         (Value::Size(x), Value::Size(y)) => Value::Size(calc_size_mix(x, y, t)?),
@@ -1127,6 +1171,7 @@ fn combine(prop: Prop, u: &Value, v: &Value, accumulate: bool) -> Value {
             single_add(a, b).map(Value::Transform)
         }
         (Value::Num(a), Value::Num(b)) => Some(Value::Num(a + b)),
+        (Value::OffsetRotate(a), Value::OffsetRotate(b)) if a.auto == b.auto => Some(Value::OffsetRotate(OffsetRotate { angle: a.angle + b.angle, ..*a })),
         (Value::LineHeight(LineHeight::Number(a)), Value::LineHeight(LineHeight::Number(b))) => Some(Value::LineHeight(LineHeight::Number(a + b))),
         (Value::LineHeight(LineHeight::Px(a)), Value::LineHeight(LineHeight::Px(b))) => Some(Value::LineHeight(LineHeight::Px(a + b))),
         (Value::Lp(a), Value::Lp(b)) => lp_add(a, b).map(Value::Lp),
@@ -1282,7 +1327,8 @@ fn damage_of(p: Prop) -> Damage {
         P::Opacity | P::BackgroundColor | P::BorderTopColor | P::BorderRightColor | P::BorderBottomColor | P::BorderLeftColor
         | P::BorderTopLeftRadius | P::BorderTopRightRadius | P::BorderBottomRightRadius | P::BorderBottomLeftRadius
         | P::OutlineColor | P::OutlineWidth | P::OutlineOffset | P::ColumnRuleColor | P::ColumnRuleWidth | P::BoxShadow | P::Transform | P::TransformOrigin
-        | P::StopColor | P::StopOpacity | P::Translate | P::Rotate | P::Scale | P::PerspectiveOrigin | P::BackfaceVisibility | P::Filter | P::BackdropFilter => Damage::Paint,
+        | P::StopColor | P::StopOpacity | P::Translate | P::Rotate | P::Scale
+        | P::OffsetPath | P::OffsetDistance | P::OffsetRotate | P::OffsetAnchor | P::PerspectiveOrigin | P::BackfaceVisibility | P::Filter | P::BackdropFilter => Damage::Paint,
         _ => Damage::Layout,
     }
 }

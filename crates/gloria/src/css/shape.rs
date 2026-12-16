@@ -38,7 +38,7 @@ pub(super) fn parse(input: &mut Parser, outside: bool) -> PR<ShapeValue<Len>> {
     Ok(Some(Rc::new(Shape { form, area: given.unwrap_or(default) })))
 }
 
-fn form(input: &mut Parser) -> PR<Form<Len>> {
+pub(super) fn form(input: &mut Parser) -> PR<Form<Len>> {
     let name = input.expect_function().map_err(|_| ())?.to_ascii_lowercase();
     input
         .parse_nested_block(|i| {

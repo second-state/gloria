@@ -804,8 +804,12 @@ fn border_radii(style: &ComputedStyle, rect: &Rect) -> Radii {
 pub(crate) fn transform_matrix_3d(style: &ComputedStyle, rect: &Rect) -> Matrix4 {
     let [x, y, z] = &style.transform_origin;
     let size = (rect.width, rect.height);
-    let lists = [&style.translate, &style.rotate, &style.scale, &style.transform];
-    let m = lists.iter().fold(Matrix4::IDENTITY, |m, list| if list.is_empty() { m } else { m.mul(&Matrix4::of_list(list, size)) });
+    let with = |m: Matrix4, list: &Rc<[TransformOp<LP>]>| if list.is_empty() { m } else { m.mul(&Matrix4::of_list(list, size)) };
+    let mut m = [&style.translate, &style.rotate, &style.scale].into_iter().fold(Matrix4::IDENTITY, with);
+    if let Some(offset) = offset_matrix(style, rect) {
+        m = m.mul(&Matrix4::from_2d(offset));
+    }
+    let m = with(m, &style.transform);
     m.around((rect.x + x.resolve(rect.width)).into(), (rect.y + y.resolve(rect.height)).into(), z.px.into())
 }
 
@@ -888,8 +892,21 @@ pub(crate) fn transform_matrix(style: &ComputedStyle, rect: &Rect) -> [f32; 6] {
     let ox = rect.x + style.transform_origin[0].resolve(rect.width);
     let oy = rect.y + style.transform_origin[1].resolve(rect.height);
     // The properties `translate`, `rotate`, and `scale` come before the list of `transform`, in this order.
-    let mut m = [1.0, 0.0, 0.0, 1.0, ox, oy];
-    for op in [&style.translate, &style.rotate, &style.scale, &style.transform].into_iter().flat_map(|list| list.iter()) {
+    let m = [&style.translate, &style.rotate, &style.scale].into_iter().fold([1.0, 0.0, 0.0, 1.0, ox, oy], |m, list| with_list(m, list, rect));
+    let m = offset_matrix(style, rect).map_or(m, |offset| mul(m, offset));
+    mul(with_list(m, &style.transform, rect), [1.0, 0.0, 0.0, 1.0, -ox, -oy])
+}
+
+/// The matrix of the motion path. The origin is the point of `transform-origin`.
+fn offset_matrix(style: &ComputedStyle, rect: &Rect) -> Option<[f32; 6]> {
+    let ([x, y], angle, [dx, dy]) = style.offset_transform(rect)?;
+    let (s, c) = angle.to_radians().sin_cos();
+    Some(mul([c, s, -s, c, x, y], [1.0, 0.0, 0.0, 1.0, dx, dy]))
+}
+
+/// `m` with the functions of a list of two dimensions.
+fn with_list(mut m: [f32; 6], list: &[TransformOp<LP>], rect: &Rect) -> [f32; 6] {
+    for op in list {
         let t = match op {
             TransformOp::Translate(x, y) => [1.0, 0.0, 0.0, 1.0, x.resolve(rect.width), y.resolve(rect.height)],
             TransformOp::Scale(x, y) => [*x, 0.0, 0.0, *y, 0.0, 0.0],
@@ -903,7 +920,7 @@ pub(crate) fn transform_matrix(style: &ComputedStyle, rect: &Rect) -> [f32; 6] {
         };
         m = mul(m, t);
     }
-    mul(m, [1.0, 0.0, 0.0, 1.0, -ox, -oy])
+    m
 }
 
 /// Adds an entry for the scroll bars of `f` after the entries from `from` on, which are the boxes in `f`.

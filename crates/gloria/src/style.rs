@@ -12,12 +12,14 @@ use std::rc::Rc;
 mod align;
 mod anchor;
 mod font;
+mod motion;
 mod text;
 mod ui;
 
 pub use align::*;
 pub use anchor::*;
 pub use font::*;
+pub use motion::*;
 pub use text::*;
 pub use ui::*;
 
@@ -2239,6 +2241,7 @@ pub struct RarerStyle {
     pub stop_color: SvgValue,
     pub stop_opacity: SvgValue,
     pub svg: Shared<SvgRare>,
+    pub motion: Shared<Motion>,
     /// `perspective` in pixels. `None` is `none`.
     pub perspective: Option<f32>,
     pub perspective_origin: [LP; 2],
@@ -2456,6 +2459,7 @@ impl RarerStyle {
             + INITIAL.with(|initial| self.anchor.bytes(&initial.anchor, AnchorStyle::list_bytes))
             + part(&self.will_change.names, self.will_change.names.iter().map(|n| std::mem::size_of::<Rc<str>>() + n.len()).sum())
             + INITIAL.with(|initial| self.svg.bytes(&initial.rarer.svg, |svg| svg.d.0.as_ref().map_or(0, |d| d.len())))
+            + INITIAL.with(|initial| self.motion.bytes(&initial.rarer.motion, |m| m.path.0.as_ref().map_or(0, |p| part(p, p.bytes()))))
     }
 }
 
@@ -2590,6 +2594,7 @@ impl ComputedStyle {
             stop_color: SvgValue::default(),
             stop_opacity: SvgValue::default(),
             svg: Shared::new(SvgRare::default()),
+            motion: Shared::new(Motion::default()),
             perspective: None,
             perspective_origin: [const { LP::percent(0.5) }; 2],
             transform_style: TransformStyle::Flat,
@@ -2957,7 +2962,7 @@ impl ComputedStyle {
                 column_rule_width column_rule_style column_rule_color
                 transition_property transition_duration transition_delay transition_timing_function transition_behavior
                 animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
-                animation_direction animation_fill_mode animation_play_state stop_color stop_opacity svg
+                animation_direction animation_fill_mode animation_play_state stop_color stop_opacity svg motion
                 perspective_origin backface_visibility in_space scroll_behavior overscroll_behavior_x overscroll_behavior_y
                 overflow_clip_margin
                 container_name
@@ -3188,12 +3193,13 @@ impl ComputedStyle {
             && self.translate == other.translate
             && self.rotate == other.rotate
             && self.scale == other.scale
+            && self.motion == other.motion
             && self.transform_origin == other.transform_origin
     }
 
-    /// True if `transform`, `translate`, `rotate`, or `scale` changes the box.
+    /// True if `transform`, `translate`, `rotate`, `scale`, or `offset-path` changes the box.
     pub fn has_transform(&self) -> bool {
-        !self.transform.is_empty() || !self.translate.is_empty() || !self.rotate.is_empty() || !self.scale.is_empty()
+        !self.transform.is_empty() || !self.translate.is_empty() || !self.rotate.is_empty() || !self.scale.is_empty() || self.motion.path.0.is_some()
     }
 
     /// True if one of the transform functions does not stay in the plane of the page.

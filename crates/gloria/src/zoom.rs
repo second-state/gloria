@@ -388,6 +388,7 @@ impl RarerStyle {
         // A percentage is no length for `scale_lengths`, but it can have a formula.
         let mut sum = self.border_image_slice.edges.bytes();
         rarer_lengths!(bytes, self, sum);
+        sum += self.motion.distance.bytes() + self.motion.anchor.iter().flatten().map(LP::bytes).sum::<usize>();
         sum
     }
 }
@@ -451,5 +452,10 @@ impl ComputedStyle {
         }
         let rarer = &mut *rare.rarer;
         rarer_lengths!(scale, rarer, f);
+        if rarer.motion.path.0.is_some() {
+            let motion = &mut *rarer.motion;
+            motion.distance.scale(f);
+            motion.anchor.iter_mut().flatten().for_each(|l| l.scale(f));
+        }
     }
 }
