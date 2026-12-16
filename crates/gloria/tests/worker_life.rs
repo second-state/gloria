@@ -236,6 +236,34 @@ fn the_gc_frees_a_worker_that_no_script_can_reach_and_that_has_no_work() {
     assert_eq!(json(&mut h, "n"), "2");
 }
 
+/// A worker without a timer, a request, or a message can have work in a list of the page: no collection between the calls
+/// of `pump` frees it.
+#[test]
+fn the_gc_keeps_a_worker_with_work_of_the_page() {
+    for (name, code) in [
+        ("violation", "addEventListener('securitypolicyviolation', (e) => postMessage(e.blockedURI)); fetch('/r').catch(() => {});"),
+        ("task", "scheduler.postTask(() => scheduler.postTask(() => postMessage('done')));"),
+        ("digest", "crypto.subtle.digest('SHA-256', new Uint8Array(4)).then((b) => postMessage(b.byteLength));"),
+        ("storage", "navigator.storage.estimate().then((e) => postMessage(typeof e.usage));"),
+        ("lock", "navigator.locks.request('a', () => postMessage('granted'));"),
+        ("database", "indexedDB.open('a').onsuccess = () => postMessage('open');"),
+        ("channel", "const c = new MessageChannel(); c.port1.onmessage = () => postMessage('port'); c.port2.postMessage(1);"),
+        ("bitmap", "createImageBitmap(new ImageData(2, 2)).then((b) => postMessage(b.width));"),
+        ("stream", "new Response(new Blob(['ab']).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer().then((b) => postMessage(b.byteLength > 2));"),
+    ] {
+        let mut h = empty();
+        h.net.respond("GET", "https://portal.test/w.js", script(code).header("Content-Security-Policy", "connect-src 'none'"));
+        h.page.load_html("<!doctype html>", "https://portal.test/");
+        h.page.eval("globalThis.got = []; (() => { new Worker('/w.js').onmessage = (e) => got.push(e.data); })(); 0").unwrap();
+        for _ in 0..20 {
+            h.page.gc();
+            h.page.pump();
+            h.clock.advance(1.0);
+        }
+        assert_eq!(h.page.eval("got.length").as_deref(), Ok("1"), "{name}: {:?}", h.page.eval("JSON.stringify(got)"));
+    }
+}
+
 #[test]
 fn the_gc_keeps_a_worker_that_can_send_a_message() {
     let mut h = page(&[("/tick.js", TICK), ("/fetch.js", "fetch('/held').then((r) => r.text()).then((t) => postMessage(t));"), ("/outer.js", "const w = new Worker('/tick.js'); w.onmessage = (e) => postMessage(e.data);")]);
