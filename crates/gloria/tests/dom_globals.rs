@@ -99,7 +99,7 @@ const FUNCTIONS: &str = "
     document.getElementsByName document.createElement document.createElementNS document.createTextNode document.createComment
     document.createDocumentFragment document.createEvent document.createTreeWalker document.createNodeIterator
     document.addEventListener document.write document.writeln document.open document.close document.hasFocus
-    document.importNode document.adoptNode document.elementFromPoint document.execCommand
+    document.importNode document.adoptNode document.elementFromPoint document.elementsFromPoint document.execCommand
     document.createAttribute document.createAttributeNS document.body.setAttributeNode document.body.setAttributeNodeNS
     document.body.attributes.getNamedItem document.body.attributes.setNamedItem document.body.attributes.setNamedItemNS
     document.body.attributes.getNamedItemNS document.body.attributes.removeNamedItem document.body.attributes.removeNamedItemNS
@@ -110,7 +110,7 @@ const FUNCTIONS: &str = "
     document.body.getAttribute document.body.setAttribute document.body.hasAttribute document.body.removeAttribute document.body.toggleAttribute
     document.body.addEventListener document.body.compareDocumentPosition document.body.getRootNode
     ShadowRoot HTMLSlotElement document.body.attachShadow document.body.getHTML document.body.setHTMLUnsafe Document.parseHTMLUnsafe
-    ShadowRoot.prototype.getHTML ShadowRoot.prototype.elementFromPoint HTMLSlotElement.prototype.assign
+    ShadowRoot.prototype.getHTML ShadowRoot.prototype.elementFromPoint ShadowRoot.prototype.elementsFromPoint HTMLSlotElement.prototype.assign
     document.body.showPopover document.body.hidePopover document.body.togglePopover HTMLDialogElement.prototype.showModal HTMLDialogElement.prototype.requestClose
     document.body.classList.add document.body.classList.toggle document.body.style.setProperty document.body.style.getPropertyValue
    

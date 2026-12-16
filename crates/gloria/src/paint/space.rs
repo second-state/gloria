@@ -19,8 +19,8 @@ pub(super) struct Plane {
     /// The border box, and the rectangle that contains the items.
     pub rect: Rect,
     pub bounds: Rect,
-    /// The result of the hit test in this plane.
-    pub found: Option<super::build::Found>,
+    /// The results of the hit test in this plane.
+    pub found: Vec<super::build::Found>,
     /// The scroll bar or the resize handle that `find_parts` found in this plane.
     pub parts: Option<super::build::parts::Parts>,
 }

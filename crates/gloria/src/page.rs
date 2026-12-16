@@ -3003,14 +3003,14 @@ impl Core {
         let root = self.current_fragment(dom)?;
         let picture = |u: &str| self.image_info(u);
         let around = self.svg_surroundings(dom, &picture);
-        let shape = |node: NodeId, at: Point, size: Size| {
-            let (document, nodes) = self.svgs.borrow_mut().hit_document(dom, node, (dom.tree_version(), self.style_version), &around)?;
+        let shape = |node: NodeId, at: Point, size: Size, all: bool| {
+            let Some((document, nodes)) = self.svgs.borrow_mut().hit_document(dom, node, (dom.tree_version(), self.style_version), &around) else { return Vec::new() };
             let zoom = dom.style(node).map_or(1.0, |s| s.used_zoom());
             let mut text = self.hosts.text.borrow_mut();
             let env = crate::svg::Env { fonts: crate::svg::Fonts::Page(&mut text), images: &self.images, languages: &self.settings.accept_language };
-            let (index, steps) = document.hit(env, [size.width / zoom, size.height / zoom], (at.x / zoom, at.y / zoom));
+            let (found, steps) = document.hit(env, [size.width / zoom, size.height / zoom], (at.x / zoom, at.y / zoom), all);
             self.hit_steps.set(self.hit_steps.get() + steps);
-            nodes.get(index? as usize).copied()
+            found.into_iter().filter_map(|index| nodes.get(index as usize).copied()).collect()
         };
         let input = PaintInput {
             dom,
@@ -3108,7 +3108,8 @@ impl Core {
     /// The search follows the paint order (`paint::build::hit_test`).
     fn hit_path(&self, dom: &Dom, x: f32, y: f32) -> Vec<Hit> {
         self.with_hit_input(dom, false, |root, input| {
-            let (path, shape) = crate::paint::build::hit_test(root, input, x, y);
+            let (path, shape, visited) = crate::paint::build::hit_path(root, input, x, y);
+            self.hit_steps.set(self.hit_steps.get() + visited);
             // A point on a backdrop belongs to its element: the next child of the viewport.
             let backdrop = path.last().filter(|f| f.as_box().is_some_and(|b| b.role == "backdrop"));
             let element = backdrop.and_then(|f| root.children.iter().skip_while(|c| !std::ptr::eq(*c, *f)).nth(1)?.as_box()?.node);
@@ -3117,6 +3118,9 @@ impl Core {
             if let Some(h) = hits.last_mut().filter(|_| element.is_some()) {
                 h.node = element;
             }
+            // The element of a pseudo-element whose box is not in the box of the element.
+            let owner = crate::paint::build::pseudo_owner(dom, &path).filter(|_| element.is_none());
+            hits.extend(owner.map(|n| Hit { node: Some(n), range: None }));
             // The elements of a drawing have no boxes.
             hits.extend(shape.map(|n| Hit { node: Some(n), range: None }));
             hits
@@ -3133,6 +3137,13 @@ impl Core {
         let path = self.hit_path(dom, x, y);
         // A point that only the viewport has belongs to the root element.
         path.iter().rev().find_map(|h| h.node).or_else(|| path.first().and_then(|_| dom.root_element()))
+    }
+
+    /// The elements at a point of the viewport, from the top (`paint::build::hit_list`). The work is in `hit_steps`.
+    pub(crate) fn hit_list(&self, dom: &Dom, x: f32, y: f32) -> Vec<NodeId> {
+        let (list, visited) = self.with_hit_input(dom, false, |root, input| crate::paint::build::hit_list(root, input, x, y)).unwrap_or_default();
+        self.hit_steps.set(self.hit_steps.get() + visited);
+        list
     }
 
     pub(crate) fn log(&mut self, level: LogLevel, text: String) {
@@ -5262,7 +5273,7 @@ impl Page {
                     svg: &svg,
                     filter: &filter,
                     cover: &cover,
-                    shape: &|_, _, _| None,
+                    shape: &|_, _, _, _| Vec::new(),
                     canvas: &canvas,
                     outline: &outline,
                     ink: &ink,

@@ -614,7 +614,7 @@
   // The largest value of a reflected `long` and `unsigned long` (HTML, 2.6.1).
   const MAX = 2147483647;
   // A `double` of Web IDL: an infinity or NaN is a TypeError.
-  const finite = (v) => {
+  const finite = S.finite = (v) => {
     v = num(v);
     if (!Number.isFinite(v)) throw new TypeError('The value is not a finite number');
     return v;
@@ -1505,7 +1505,6 @@
       if (!C) fail('NotSupportedError', 'The event interface is not supported');
       return new C('');
     },
-    elementFromPoint(x, y) { x = num(x); return $.hitTest(x, num(y)); },
     open() { return this; },
     close() {},
   });

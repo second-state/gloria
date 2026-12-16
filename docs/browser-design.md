@@ -3894,6 +3894,20 @@ test follows stacking contexts, `z-index`, positioned boxes, and floats exactly 
 - A box with an opacity of zero takes the point.
 - If only the viewport has the point, the result is the root element.
 
+- The root element is below each other box, also below a box with a negative `z-index`.
+- A box without a node belongs to the element around it. The box of an absolutely positioned pseudo-element is in the
+  fragment of its containing block: `build::pseudo_owner` finds its element, so a click on a card that the `::after` of a
+  link covers goes to the link.
+
+`elementsFromPoint` of a document and of a shadow root gives each element at the point, from the top
+(`build::hit_list`). The builder keeps each fragment at the point in place of the last one only, and an `svg` element
+gives each shape. The rules are the ones of Chrome: the text of an element does not put the element into the list, a
+pseudo-element is its element, two equal entries after each other are one entry, and the last entry is the root
+element. A shadow root also gives the elements around its host. Chrome gives the planes of a 3D rendering context in
+the order of the document; Gloria gives them in the order of their depth, as CSSOM View says. A shadow root that is not
+connected gives no element. The fragments that a search visits count as steps of the task. The tests are
+`crates/gloria/tests/elements_from_point.rs`.
+
 `Page::hit_test`, `document.elementFromPoint`, the hover state, and the pointer events use it. The wheel scrolls the
 scroll containers that are ancestors of the result in the fragment tree. A box with `overflow: hidden` or
 `overflow: clip` on an axis does not scroll on that axis for the user; a script can scroll only a box with
@@ -6731,7 +6745,7 @@ Implemented:
   blocks, so a box out of flow moves only with the scroll containers that contain it. `offsetLeft`, `offsetWidth`,
   and `ResizeObserver` have the values of the layout. The place of a text control for the input is the transformed
   top left corner with the size of the layout: the caret is not correct in a box with a rotation or a scale.
-- Layout values: `getBoundingClientRect`, `offset*`, `client*`, `scroll*`, `elementFromPoint`, `scrollTo`,
+- Layout values: `getBoundingClientRect`, `offset*`, `client*`, `scroll*`, `elementFromPoint`, `elementsFromPoint`, `scrollTo`,
   `scrollIntoView`, `checkVisibility`, `matchMedia`, `innerWidth`, `innerHeight`. A read makes the style and the layout current.
   An element that is not connected, or that is in a document that the page does not show, has no box: its
   rectangle is zero, and it has no offset parent (`DomTree::layout_rect`; a layout empties the layout slots of

@@ -738,6 +738,7 @@ try {
   sheet.replaceSync('b { color: green }');
   root.adoptedStyleSheets = L(sheet);
   say('shadow ' + root.firstChild.assignedNodes().length + ' ' + host.firstChild.assignedSlot.name + ' ' + host.shadowRoot.host.localName + ' ' + root.adoptedStyleSheets.length);
+  say('points ' + (document.elementsFromPoint(1, 1).length > 0) + ' ' + (root.elementsFromPoint(1, 1).length > 0) + ' ' + (root.elementFromPoint(1, 1) === document.elementFromPoint(1, 1)));
   // A policy and its violation. The policy forbids only the `base` element.
   document.onsecuritypolicyviolation = P((e) => { own(e); say('violation ' + [e.effectiveDirective, e.blockedURI, e.documentURI, e.disposition, e.statusCode, e.originalPolicy]); });
   const violation = own(new SecurityPolicyViolationEvent('v', D({ blockedURI: 'u', lineNumber: 3, disposition: 'report' })));

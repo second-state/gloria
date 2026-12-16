@@ -431,10 +431,10 @@ impl Document {
         render::cover(self, env, size, part, alpha, w, h)
     }
 
-    /// The index of the element that shows at a point of the box of the root, and the work in steps of a task. The size
-    /// is the one of the box.
-    pub(crate) fn hit<'a>(&'a self, env: Env<'a>, size: [f32; 2], at: (f32, f32)) -> (Option<u32>, u64) {
-        geometry::hit(self, env, size, at)
+    /// The indexes of the elements that show at a point of the box of the root, from the top, and the work in steps of a
+    /// task. The size is the one of the box. Without `all`, the list has only the first element.
+    pub(crate) fn hit<'a>(&'a self, env: Env<'a>, size: [f32; 2], at: (f32, f32), all: bool) -> (Vec<u32>, u64) {
+        geometry::hit(self, env, size, at, all)
     }
 
     /// The steps of a copy or of a comparison of the document.

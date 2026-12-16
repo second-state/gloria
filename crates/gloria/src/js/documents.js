@@ -75,7 +75,7 @@
   // A document that the page does not show has no window and no location.
   const D = P('Document');
   const own = (name) => Object.getOwnPropertyDescriptor(D, name);
-  const defaultView = own('defaultView').get, location = own('location'), url = own('URL').get, elementFromPoint = D.elementFromPoint;
+  const defaultView = own('defaultView').get, location = own('location'), url = own('URL').get;
   mix(D, {
     get defaultView() { return document(this) === doc ? defaultView.call(this) : null; },
     get location() { return document(this) === doc ? location.get.call(this) : null; },
@@ -84,8 +84,13 @@
     get documentURI() { return Reflect.get(D, 'URL', this); },
     elementFromPoint(x, y) {
       const d = document(this);
-      [x, y] = [num(x), num(y)];
-      return d === doc ? elementFromPoint.call(this, x, y) : null;
+      [x, y] = [S.finite(x), S.finite(y)];
+      return d === doc ? $.hitTest(x, y) : null;
+    },
+    elementsFromPoint(x, y) {
+      const d = document(this);
+      [x, y] = [S.finite(x), S.finite(y)];
+      return d === doc ? $.hitList(doc, x, y) : [];
     },
     get implementation() {
       const d = document(this);
