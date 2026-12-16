@@ -179,6 +179,13 @@ fn an_insertion_into_a_deep_tree_does_not_walk_the_ancestors() {
 /// DOM Standard. The walk counts as steps, so the step budget ends the task before the walks read many nodes.
 /// If the walk does not count, the task reads more than 1000 nodes for each step of the budget.
 #[test]
+fn the_geometry_of_a_shape_does_not_walk_the_drawing() {
+    let fill = "b.innerHTML = '<svg><g>' + '<rect width=3 height=4 />'.repeat(N) + '</g><path id=p /></svg>'; var all = [...document.querySelectorAll('rect')], p = document.getElementById('p'); all[0].getBBox()";
+    linear(100, fill, "for (const r of all) { r.getBBox(); r.getCTM(); r.width.baseVal.value; r.getTotalLength() }");
+    linear(100, &format!("{fill}; p.setAttribute('d', 'M0 0' + 'L1 1L2 0'.repeat(N))"), "for (var i = 0; i < N; i++) p.getPointAtLength(i)");
+}
+
+#[test]
 fn the_step_budget_ends_a_script_that_moves_a_tree_into_a_deep_tree() {
     const BUDGET: u64 = 2_000_000;
     let mut h = page();

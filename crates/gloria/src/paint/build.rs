@@ -33,6 +33,8 @@ pub struct PaintInput<'a> {
     pub filter: &'a FindFilter<'a>,
     /// The SVG element with this id and this name (`mask` or `clipPath`).
     pub cover: &'a dyn Fn(&str, &str) -> Option<NodeId>,
+    /// For a hit test: the element that an `svg` element shows at a point of its content box, and the size of that box.
+    pub shape: &'a dyn Fn(NodeId, Point, GSize) -> Option<NodeId>,
     /// The image of the bitmap of a `canvas` element and its size in pixels. `None`: the canvas has no bitmap.
     pub canvas: &'a dyn Fn(NodeId) -> Option<(super::ImageId, u32, u32)>,
     /// The contours of a text item or of a line item, with at most this number of points (`text_clip::contours`).
@@ -167,6 +169,10 @@ enum TextShape {
     Items(Vec<DisplayItem>),
 }
 
+/// The result of a hit test: the identity of the fragment (the builder does not read through the pointer), and the
+/// element of its drawing for an `svg` element.
+pub(super) type Found = (*const Fragment, Option<NodeId>);
+
 /// The state of a hit test. The builder walks the fragments in paint order, so the last fragment that
 /// contains the point is the fragment that the user sees there.
 struct HitState<'a> {
@@ -176,8 +182,7 @@ struct HitState<'a> {
     clips: Vec<bool>,
     /// The number of open clips that do not contain the point.
     outside: usize,
-    /// The identity of the fragment. The builder does not read through the pointer.
-    found: Option<*const Fragment>,
+    found: Option<Found>,
     /// The viewport fragment, if the document can have inert elements: the search does not find them.
     root: Option<&'a Fragment>,
     inert: crate::toplayer::InertNodes,
@@ -196,7 +201,7 @@ impl HitState<'_> {
     }
 
     /// Takes the results of the hit test: the next boxes are in another plane.
-    fn take_found(&mut self) -> (Option<*const Fragment>, Option<parts::Parts>) {
+    fn take_found(&mut self) -> (Option<Found>, Option<parts::Parts>) {
         (self.found.take(), self.parts.as_mut().and_then(|s| s.found.take()))
     }
 }
@@ -205,16 +210,17 @@ impl HitState<'_> {
 /// from the viewport fragment to that fragment. It is empty if no fragment is at the point.
 ///
 /// A box takes the point in its border box (with the border radii) if it has `visibility: visible` and
-/// `pointer-events: auto`. A clip of `overflow` or of `clip-path` and a transform apply as in paint.
-pub fn hit_test<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, x: f32, y: f32) -> Vec<&'f Fragment> {
+/// `pointer-events` is not `none`. A clip of `overflow` or of `clip-path` and a transform apply as in paint.
+///
+/// The node is the element of the drawing at the point, if the last fragment is an `svg` element.
+pub fn hit_test<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, x: f32, y: f32) -> (Vec<&'f Fragment>, Option<NodeId>) {
     let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None, root: crate::toplayer::can_have_inert(input.dom).then_some(root), inert: Default::default(), owners: None, parts: None };
     let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None };
     b.context(root, Point::default(), true);
     let mut path = Vec::new();
-    if let Some(target) = b.hit.and_then(|h| h.found) {
-        find_path(root, target, &mut path);
-    }
-    path
+    let Some((target, shape)) = b.hit.and_then(|h| h.found) else { return (path, None) };
+    find_path(root, target, &mut path);
+    (path, shape)
 }
 
 fn node_of(f: &Fragment) -> Option<NodeId> {
@@ -702,6 +708,15 @@ impl Map {
         }
     }
 
+    /// The map as a matrix of two dimensions. A perspective does not count.
+    pub fn affine(&self) -> [f32; 6] {
+        match self {
+            Map::None => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            Map::Flat(m) => *m,
+            Map::Space(_) => self.plane().homography().near(0.0, 0.0),
+        }
+    }
+
     /// The bounds of a rectangle of the box in the plane of the page.
     pub fn bounds(&self, r: Rect) -> Rect {
         match self {
@@ -800,14 +815,21 @@ impl<'a> Builder<'a> {
     /// Records a fragment for the hit test if the point is in the rectangle.
     fn region(&mut self, f: &Fragment, rect: Rect, radii: Radii, style: &ComputedStyle) {
         let Some(h) = &mut self.hit else { return };
-        if style.visibility != Visibility::Visible || style.pointer_events != PointerEvents::Auto {
-            return;
-        }
-        if h.point().is_some_and(|p| rounded_contains(&rect, &radii, p)) {
-            if h.is_inert(self.input.dom, f) {
+        if let Some(p) = h.point().filter(|p| rounded_contains(&rect, &radii, *p)) {
+            let takes = style.visibility == Visibility::Visible && style.pointer_events != PointerEvents::None;
+            let svg = f.as_box().and_then(|b| b.node).filter(|n| crate::svg::inline::is_svg(self.input.dom, *n, "svg"));
+            if (!takes && svg.is_none()) || h.is_inert(self.input.dom, f) {
                 return;
             }
-            h.found = Some(f as *const Fragment);
+            // An element of the drawing can take the point also if the `svg` element does not.
+            let shape = svg.zip(f.as_box()).and_then(|(n, b)| {
+                let content = rect.inset(&b.border).inset(&b.padding);
+                (self.input.shape)(n, Point::new(p.x - content.x, p.y - content.y), GSize::new(content.width, content.height))
+            });
+            if !takes && shape.is_none() {
+                return;
+            }
+            h.found = Some((f as *const Fragment, shape));
             if let Some(search) = &mut h.parts {
                 search.cover();
             }

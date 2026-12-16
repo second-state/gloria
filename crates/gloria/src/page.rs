@@ -819,7 +819,7 @@ macro_rules! frame_core {
             pub(crate) fn swap_frame(&mut self, f: &mut FrameCore) {
                 $(std::mem::swap(&mut self.$name, &mut f.$name);)*
                 // The Text interface gives its queries the web fonts of the document of the current frame.
-                self.hosts.text.set_faces(self.fonts.loaded());
+                self.hosts.text.get_mut().set_faces(self.fonts.loaded());
             }
         }
     };
@@ -1067,7 +1067,7 @@ impl SharedNetwork {
 
 pub(crate) struct CoreHosts {
     /// The Text interface of the host, with the web fonts of the documents (`crate::font::PageText`).
-    pub(crate) text: crate::font::PageText,
+    pub(crate) text: RefCell<crate::font::PageText>,
     pub(crate) network: SharedNetwork,
     pub(crate) clock: Rc<dyn Clock>,
     pub(crate) entropy: Box<dyn Entropy>,
@@ -1206,6 +1206,10 @@ pub(crate) struct Core {
     pub(crate) images: Vec<Image>,
     /// The SVG documents of the page and their drawings. The paint asks for drawings through a shared reference.
     pub(crate) svgs: RefCell<crate::svg::inline::Store>,
+    /// A number that grows when a pass of the cascade can change a style.
+    pub(crate) style_version: u64,
+    /// The work of the hit tests in drawings since the last hit test of a script, in steps of a task.
+    pub(crate) hit_steps: std::cell::Cell<u64>,
     /// The gaps of the underlines of the page.
     pub(crate) ink: RefCell<crate::paint::decoration::InkCache>,
     image_urls: HashMap<String, ImageState>,
@@ -1750,7 +1754,7 @@ impl Core {
     /// Parses a style sheet into a slot and starts the loads of its imports. `layers` are the cascade layers that
     /// the `@import` rule of the sheet gives to it.
     fn install_sheet(&mut self, slot: usize, css: &str, base: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: &ImportLayers) {
-        let mut sheet = parse_page_stylesheet(css, self.quirks, crate::font::page_formats(self.hosts.text.font_formats()));
+        let mut sheet = parse_page_stylesheet(css, self.quirks, crate::font::page_formats(self.hosts.text.get_mut().font_formats()));
         sheet.resolve_urls(base);
         sheet.enter_layers(layers);
         for rule in &mut sheet.rules {
@@ -1892,7 +1896,7 @@ impl Core {
                 all.extend(set.font_faces.iter().cloned());
             }
         }
-        if self.fonts.set_rules(&all, &mut self.hosts.text) {
+        if self.fonts.set_rules(&all, self.hosts.text.get_mut()) {
             self.layout_dirty = true;
         }
     }
@@ -1911,7 +1915,7 @@ impl Core {
     /// Asks for the font file of a face that waits: the first entry of its `src` that the host reads. A face
     /// that has no such entry fails.
     pub(crate) fn start_font(&mut self, id: crate::font::FaceId) {
-        let formats = crate::font::page_formats(self.hosts.text.font_formats());
+        let formats = crate::font::page_formats(self.hosts.text.get_mut().font_formats());
         let now = self.hosts.clock.now();
         let was = self.fonts.status(id);
         let started = self.fonts.begin(id, formats, now);
@@ -1932,7 +1936,7 @@ impl Core {
     fn install_font(&mut self, id: crate::font::FaceId, bytes: Option<&[u8]>, url: &str) {
         let now = self.hosts.clock.now();
         self.fonts_changed = true;
-        match self.fonts.finish(id, bytes, now, &mut self.hosts.text) {
+        match self.fonts.finish(id, bytes, now, self.hosts.text.get_mut()) {
             // The text has another font now.
             Ok(true) => self.layout_dirty = true,
             Ok(false) => {}
@@ -2455,6 +2459,7 @@ impl Core {
         self.animator.begin_update(&self.layout_held, foreign);
         if self.style_dirty {
             self.style_dirty = false;
+            self.style_version += 1;
             // The fragment tree keeps the old styles in memory. All styles are new after this pass, and layout
             // runs after it, so the old results go away first.
             self.drop_layout();
@@ -2521,7 +2526,7 @@ impl Core {
             let size = Size::new(self.viewport.width, self.viewport.height);
             let boxes = tree::build_all(dom, &resources);
             let direction = crate::direction::principal(dom);
-            let fragment = boxes.as_ref().map(|b| crate::layout::layout_document(&b.root, &b.top, self.hosts.text.as_mut(), size, direction));
+            let fragment = boxes.as_ref().map(|b| crate::layout::layout_document(&b.root, &b.top, self.hosts.text.get_mut().as_mut(), size, direction));
             // The box tree goes away before the count ends: the count is then the bytes of the results.
             let derived = boxes.map(|b| b.derived);
             let (bytes, over) = crate::layout::meter::end();
@@ -2564,6 +2569,7 @@ impl Core {
     /// Computes the styles of a part of the document (`RuleSet::restyle`), and puts the elements whose style changed on
     /// `styled`. Layout runs after it only if it can give another result. Returns false if the page refused the styles.
     fn restyle_roots(&mut self, dom: &mut Dom, rules: &RuleSet, roots: &[(NodeId, bool)], foreign: bool, styled: &mut Vec<NodeId>) -> bool {
+        self.style_version += 1;
         crate::layout::meter::begin(self.style_room(dom, foreign));
         let changed = rules.restyle(dom, &self.scope_rules, roots, Some(&mut self.animator), &mut self.containers);
         crate::policy::report_styles(dom, self);
@@ -2737,6 +2743,17 @@ impl Core {
     fn with_hit_input<T>(&self, dom: &Dom, scrollbars: bool, f: impl FnOnce(&Fragment, &PaintInput) -> T) -> Option<T> {
         self.update_sticky(dom);
         let root = self.current_fragment(dom)?;
+        let picture = |u: &str| self.image_info(u);
+        let around = crate::svg::inline::Surroundings { picture: &picture, rules: self.rules.as_ref(), scopes: &self.scope_rules };
+        let shape = |node: NodeId, at: Point, size: Size| {
+            let (document, nodes) = self.svgs.borrow_mut().hit_document(dom, node, (dom.tree_version(), self.style_version), &around)?;
+            let zoom = dom.style(node).map_or(1.0, |s| s.used_zoom());
+            let mut text = self.hosts.text.borrow_mut();
+            let env = crate::svg::Env { fonts: crate::svg::Fonts::Page(&mut text), images: &self.images, languages: &self.settings.accept_language };
+            let (index, steps) = document.hit(env, [size.width / zoom, size.height / zoom], (at.x / zoom, at.y / zoom));
+            self.hit_steps.set(self.hit_steps.get() + steps);
+            nodes.get(index? as usize).copied()
+        };
         let input = PaintInput {
             dom,
             background: &|_| None,
@@ -2744,6 +2761,7 @@ impl Core {
             svg: &|_, _, _| None,
             filter: &|_, _, _| None,
             cover: &|_, _| None,
+            shape: &shape,
             canvas: &|_| None,
             outline: &|_, _| None,
             ink: &|_, _| Rc::from([]),
@@ -2757,11 +2775,43 @@ impl Core {
         Some(f(root, &input))
     }
 
+    /// The decoded image of a URL of the document.
+    fn image_info(&self, url: &str) -> Option<ImageInfo> {
+        match self.image_urls.get(&resolve(&self.base_url, url)) {
+            Some(ImageState::Ready(info)) => Some(*info),
+            _ => None,
+        }
+    }
+
+    /// Calls `f` with the geometry of an SVG element, the outermost SVG element around it, the content box of that
+    /// element in the coordinates of the page (`None`: it has no box), and its zoom. `whole`: `f` reads the content of
+    /// the element too. The second value of the result is the work in steps of the task. `None`: the
+    /// node is not an SVG element. The layout must be current.
+    pub(crate) fn svg_geometry<T>(&self, dom: &Dom, el: NodeId, whole: bool, f: impl FnOnce(&mut crate::svg::geometry::Geometry, NodeId, Option<Rect>, f32) -> T) -> Option<(T, u64)> {
+        let picture = |u: &str| self.image_info(u);
+        let around = crate::svg::inline::Surroundings { picture: &picture, rules: self.rules.as_ref(), scopes: &self.scope_rules };
+        let branch = self.svgs.borrow().branch(dom, el, whole, &around)?;
+        let content = self.boxes(dom).and_then(|b| b.of(branch.root).first()).map(|b| b.rect.inset(&b.border).inset(&b.padding));
+        let zoom = dom.style(branch.root).map_or(1.0, |s| s.used_zoom());
+        let size = match content {
+            Some(c) => [c.width / zoom, c.height / zoom],
+            None => {
+                let natural = branch.document.natural();
+                [natural.width, natural.height]
+            }
+        };
+        let mut text = self.hosts.text.borrow_mut();
+        let env = crate::svg::Env { fonts: crate::svg::Fonts::Page(&mut text), images: &self.images, languages: &self.settings.accept_language };
+        let mut geometry = crate::svg::geometry::Geometry::new(&branch.document, env, size, branch.leaf);
+        let value = f(&mut geometry, branch.root, content, zoom);
+        Some((value, geometry.steps()))
+    }
+
     /// The boxes at a point of the viewport, from the viewport box to the box that is painted last at the point.
     /// The search follows the paint order (`paint::build::hit_test`).
     fn hit_path(&self, dom: &Dom, x: f32, y: f32) -> Vec<Hit> {
         self.with_hit_input(dom, false, |root, input| {
-            let path = crate::paint::build::hit_test(root, input, x, y);
+            let (path, shape) = crate::paint::build::hit_test(root, input, x, y);
             // A point on a backdrop belongs to its element: the next child of the viewport.
             let backdrop = path.last().filter(|f| f.as_box().is_some_and(|b| b.role == "backdrop"));
             let element = backdrop.and_then(|f| root.children.iter().skip_while(|c| !std::ptr::eq(*c, *f)).nth(1)?.as_box()?.node);
@@ -2770,6 +2820,8 @@ impl Core {
             if let Some(h) = hits.last_mut().filter(|_| element.is_some()) {
                 h.node = element;
             }
+            // The elements of a drawing have no boxes.
+            hits.extend(shape.map(|n| Hit { node: Some(n), range: None }));
             hits
         })
         .unwrap_or_default()
@@ -3035,7 +3087,7 @@ impl Page {
         let next_request = Rc::new(Cell::new(1));
         let network = SharedNetwork { network: Rc::new(RefCell::new(hosts.network)), backlog: Default::default(), ready: Default::default(), layer: Default::default(), clock: clock.clone(), next_request: next_request.clone() };
         let mut core = Core {
-            hosts: CoreHosts { text: crate::font::PageText::new(hosts.text), network, clock, entropy },
+            hosts: CoreHosts { text: RefCell::new(crate::font::PageText::new(hosts.text)), network, clock, entropy },
             time,
             dialogs: None,
             viewport,
@@ -3090,6 +3142,8 @@ impl Page {
             next_request,
             images: Vec::new(),
             svgs: RefCell::default(),
+            style_version: 0,
+            hit_steps: Default::default(),
             ink: RefCell::default(),
             image_urls: HashMap::new(),
             tainted_images: HashSet::new(),
@@ -3916,7 +3970,7 @@ impl Page {
         core.tainted_images.clear();
         // The fonts of the old document leave the host.
         core.fonts = Default::default();
-        core.hosts.text.set_faces(core.fonts.loaded());
+        core.hosts.text.get_mut().set_faces(core.fonts.loaded());
         core.scroll = Point::default();
         core.drop_layout();
         core.layout_refused = false;
@@ -4864,7 +4918,7 @@ impl Page {
                     let (_, width, height, version) = crate::canvas::shown(&self.dom, node)?;
                     Some(svgs.borrow_mut().request_canvas(node, version, width, height))
                 };
-                let host = RefCell::new(core.hosts.text.as_mut());
+                let host = RefCell::new(core.hosts.text.get_mut().as_mut());
                 let outline = |item: &DisplayItem, budget: &mut usize| crate::paint::text_clip::contours(&mut **host.borrow_mut(), item, budget);
                 let ink = |item: &DisplayItem, band: (f32, f32)| crate::paint::decoration::gaps(&core.ink, &outline, item, band);
                 let filter = |id: &str, size: [f32; 2], zoom: f32| {
@@ -4880,6 +4934,7 @@ impl Page {
                     svg: &svg,
                     filter: &filter,
                     cover: &cover,
+                    shape: &|_, _, _| None,
                     canvas: &canvas,
                     outline: &outline,
                     ink: &ink,
@@ -4921,7 +4976,7 @@ impl Page {
         }
         // The paint asked for drawings of SVG documents: the store draws the new ones now.
         let core = &mut *self.c;
-        core.free_images = core.svgs.get_mut().draw(&mut core.images, &mut core.hosts.text, &core.settings.accept_language);
+        core.free_images = core.svgs.get_mut().draw(&mut core.images, core.hosts.text.get_mut(), &core.settings.accept_language);
         // The images of the canvases that changed get a copy of the bitmaps.
         for (id, node) in core.svgs.get_mut().take_canvases() {
             if let Some((px, width, height, _)) = crate::canvas::shown(&self.dom, node) {
@@ -4933,7 +4988,7 @@ impl Page {
         self.paint_overlay(&mut overlay);
         self.c.list.items.extend(overlay);
         let core = &mut *self.c;
-        core.hosts.text.finish(&mut core.list.items);
+        core.hosts.text.get_mut().finish(&mut core.list.items);
         if top {
             // The list of the top frame has the items of all frames: a drawing that is not in it shows nowhere.
             let core = &mut *self.c;

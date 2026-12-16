@@ -64,6 +64,27 @@ const FUNCTIONS: &str = "
     performance.now performance.mark performance.measure performance.getEntriesByType performance.getEntriesByName
     performance.getEntries performance.clearMarks performance.clearMeasures
     PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserverEntryList SVGElement
+    SVGGraphicsElement SVGGeometryElement SVGTextContentElement SVGTextPositioningElement SVGGradientElement
+    SVGComponentTransferFunctionElement SVGAnimationElement SVGSVGElement SVGGElement SVGDefsElement SVGSymbolElement
+    SVGUseElement SVGSwitchElement SVGAElement SVGImageElement SVGForeignObjectElement SVGPathElement SVGRectElement
+    SVGCircleElement SVGEllipseElement SVGLineElement SVGPolylineElement SVGPolygonElement SVGTextElement
+    SVGTSpanElement SVGTextPathElement SVGLinearGradientElement SVGRadialGradientElement SVGStopElement
+    SVGPatternElement SVGMarkerElement SVGClipPathElement SVGMaskElement SVGFilterElement SVGTitleElement
+    SVGDescElement SVGMetadataElement SVGStyleElement SVGScriptElement SVGViewElement SVGAnimateElement
+    SVGAnimateMotionElement SVGAnimateTransformElement SVGSetElement SVGMPathElement SVGFEBlendElement
+    SVGFEColorMatrixElement SVGFEComponentTransferElement SVGFECompositeElement SVGFEConvolveMatrixElement
+    SVGFEDiffuseLightingElement SVGFEDisplacementMapElement SVGFEDistantLightElement SVGFEDropShadowElement
+    SVGFEFloodElement SVGFEFuncAElement SVGFEFuncBElement SVGFEFuncGElement SVGFEFuncRElement SVGFEGaussianBlurElement
+    SVGFEImageElement SVGFEMergeElement SVGFEMergeNodeElement SVGFEMorphologyElement SVGFEOffsetElement
+    SVGFEPointLightElement SVGFESpecularLightingElement SVGFESpotLightElement SVGFETileElement SVGFETurbulenceElement
+    SVGNumber SVGLength SVGAngle SVGTransform SVGNumberList SVGLengthList SVGPointList SVGTransformList
+    SVGPreserveAspectRatio SVGUnitTypes SVGPoint SVGMatrix SVGRect SVGAnimatedLength SVGAnimatedAngle
+    SVGAnimatedLengthList SVGAnimatedNumberList SVGAnimatedTransformList SVGAnimatedRect SVGAnimatedPreserveAspectRatio
+    SVGAnimatedNumber SVGAnimatedString SVGAnimatedEnumeration
+    SVGGraphicsElement.prototype.getBBox SVGGraphicsElement.prototype.getCTM SVGGraphicsElement.prototype.getScreenCTM
+    SVGGeometryElement.prototype.getTotalLength SVGGeometryElement.prototype.getPointAtLength SVGGeometryElement.prototype.isPointInFill
+    SVGSVGElement.prototype.createSVGPoint SVGSVGElement.prototype.createSVGRect SVGSVGElement.prototype.createSVGTransform
+    SVGTextContentElement.prototype.getComputedTextLength
     MediaQueryList MediaQueryListEvent CSSStyleSheet MediaList CSSRule CSSStyleRule CSSNestedDeclarations CSSMediaRule CSSSupportsRule CSSKeyframesRule CSSKeyframeRule CSSFontFaceRule CSSPageRule CSSNamespaceRule CSSImportRule CSSGroupingRule CSSScopeRule CSSConditionRule CSSContainerRule CSSLayerBlockRule CSSLayerStatementRule CSSStartingStyleRule CSSCounterStyleRule CSSPropertyRule Navigator HTMLDialogElement HTMLDetailsElement ToggleEvent CommandEvent CloseWatcher HTMLTableElement HTMLTableRowElement HTMLTableCellElement HTMLTableSectionElement
     HTMLOutputElement HTMLMeterElement HTMLProgressElement HTMLLegendElement HTMLObjectElement HTMLEmbedElement HTMLDataListElement
     HTMLTableCaptionElement HTMLTableColElement HTMLDListElement HTMLQuoteElement HTMLModElement HTMLTimeElement HTMLDataElement HTMLMapElement
@@ -136,6 +157,7 @@ const ABSENT: &str = "
     TouchEvent Touch TouchList ontouchstart document.ontouchstart document.body.ontouchstart
     Audio screen.orientation
     document.createElement('video').canPlayType document.all
+    SVGStringList SVGAnimatedInteger SVGAnimatedBoolean SVGSVGElement.prototype.getIntersectionList SVGSVGElement.prototype.checkIntersection
     HTMLMediaElement HTMLMarqueeElement HTMLFrameElement document.createElement('track').track
 ";
 

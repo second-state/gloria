@@ -8,6 +8,7 @@
 //! `xml`. A document never loads a file, and a script in it never runs.
 
 mod filter;
+pub(crate) mod geometry;
 pub mod inline;
 mod marker;
 pub mod path;
@@ -26,6 +27,7 @@ use crate::paint::{Image, ImageId};
 use std::collections::HashMap;
 use std::rc::Rc;
 pub use filter::SvgFilter;
+pub(crate) use render::box_of;
 pub use style::{Len, PaintSpec, Spec};
 
 /// The largest size of an SVG file in bytes.
@@ -388,6 +390,12 @@ impl Document {
     /// `w` by `h` pixels. `size` is the size of the box at the origin, and `part` is the rectangle of the image.
     pub(crate) fn cover<'a>(&'a self, env: Env<'a>, size: [f32; 2], part: [f32; 4], alpha: Option<bool>, w: u32, h: u32) -> Image {
         render::cover(self, env, size, part, alpha, w, h)
+    }
+
+    /// The index of the element that shows at a point of the box of the root, and the work in steps of a task. The size
+    /// is the one of the box.
+    pub(crate) fn hit<'a>(&'a self, env: Env<'a>, size: [f32; 2], at: (f32, f32)) -> (Option<u32>, u64) {
+        geometry::hit(self, env, size, at)
     }
 
     /// True if the document has text. The fonts of the page are then a part of its drawing.

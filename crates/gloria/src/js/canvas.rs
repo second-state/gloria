@@ -842,7 +842,7 @@ fn shape(vm: &mut Vm, this: Value, text: &str, outline: bool) -> Option<Shaped> 
     let state = &vm.host_data::<Context>(this)?.state;
     let (font, letter, word) = (state.font.clone(), state.letter_spacing, state.word_spacing);
     with_core(vm, |_, core| {
-        let host = &mut core.hosts.text;
+        let host = core.hosts.text.get_mut();
         let id = host.font(&FontQuery { families: &font.families, weight: font.weight, italic: font.italic, web_fonts: &[] });
         let metrics = host.metrics(id, font.size);
         let spaces = text.chars().filter(|c| matches!(c, ' ' | '\u{a0}')).count();
@@ -1427,7 +1427,7 @@ pub(crate) fn picture(vm: &mut Vm, v: Value, density: &dyn Fn(f64, f64) -> f64) 
                 let density = if density.is_finite() { density.clamp(1.0, 8.0) as f32 } else { 1.0 };
                 let Some((pw, ph)) = crate::svg::raster_size(width as f32, height as f32, density) else { return Ok(None) };
                 work = pw as u64 * ph as u64 * PIXEL_WORK;
-                let image = document.render(core.hosts.text.plain(), width as f32, height as f32, pw, ph);
+                let image = document.render(core.hosts.text.get_mut().plain(), width as f32, height as f32, pw, ph);
                 Ok(Some(Picture { pixels: Pixels::Own(image.rgba), width: pw, height: ph, natural: (width as f64, height as f64), clean }))
             }
         }

@@ -258,7 +258,7 @@ impl Page {
         }
         self.update_layout();
         let map = self.selection_map()?;
-        let host = self.c.hosts.text.as_mut();
+        let host = self.c.hosts.text.get_mut().as_mut();
         for part in map.range_parts(&self.dom, host, start, end) {
             let hit = match part.text {
                 Some((a, b)) => map.text_parts(&self.dom, host, part.node, (part.src.0 + a, part.src.0 + b)).iter().any(|r| r.contains(at.x, at.y)),
@@ -279,7 +279,7 @@ impl Page {
         let Some(here) = self.text_offset_at(n, at.x, at.y).filter(|_| a < b) else { return false };
         let Some((layout, content)) = self.box_of(n).and_then(|g| Some((self.text_layout(n, &g)?.0, g.content()))) else { return false };
         let x = at.x - content.x + self.input.scrolls.get(&n).map_or(0.0, |s| s.x);
-        let host = self.c.hosts.text.as_mut();
+        let host = self.c.hosts.text.get_mut().as_mut();
         let mut place = |offset: usize| layout.place(host, layout.to_display(offset)).1;
         // The nearest boundary can be an end of the selection: then the side of the end decides.
         (a < here && here < b) || (here == a && place(a) <= x) || (here == b && x <= place(b))
@@ -306,7 +306,7 @@ impl Page {
 
     fn document_position(&mut self, at: Point, within: Option<NodeId>) -> Option<Pos> {
         let map = self.selection_map()?;
-        map.position_at(&self.dom, self.c.hosts.text.as_mut(), at.x, at.y, within, false)
+        map.position_at(&self.dom, self.c.hosts.text.get_mut().as_mut(), at.x, at.y, within, false)
     }
 
     // ---- The start ----

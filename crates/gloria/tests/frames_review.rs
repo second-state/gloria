@@ -1279,7 +1279,7 @@ fn attack(h: &mut Harness, frame: usize, script: &str) -> Vec<String> {
 }
 
 /// The foreign documents stayed in their part, and the document of the page has its memory: a small script,
-/// a buffer of 8 MiB, and 20 000 objects.
+/// a buffer of 8 MiB, and 10 000 objects. The bindings of the two documents hold 16 MiB of `HEAP`.
 fn assert_page_has_its_heap(h: &mut Harness, what: &str) {
     let heap = h.page.heap_memory();
     assert_eq!(heap.foreign_limit, HEAP / 2);
@@ -1287,7 +1287,7 @@ fn assert_page_has_its_heap(h: &mut Harness, what: &str) {
     assert!(heap.peak <= HEAP, "{what}: {heap:?}");
     assert_eq!(h.page.eval("[1, 2, 3].map((x) => x * 2).join()").as_deref(), Ok("2,4,6"), "{what}");
     assert_eq!(h.page.eval("var mine = new Uint8Array(8 << 20); mine.length").as_deref(), Ok("8388608"), "{what}");
-    assert_eq!(h.page.eval("var list = []; for (let i = 0; i < 20000; i++) list.push({ i }); list.length").as_deref(), Ok("20000"), "{what}");
+    assert_eq!(h.page.eval("var list = []; for (let i = 0; i < 10000; i++) list.push({ i }); list.length").as_deref(), Ok("10000"), "{what}");
     assert_eq!(h.page.eval("mine = list = undefined; document.body.appendChild(document.createElement('p')).tagName").as_deref(), Ok("P"), "{what}");
     assert!(!h.page.take_events().iter().any(|e| matches!(e, PageEvent::OutOfMemory { .. })), "{what}: a task of the page ended");
 }

@@ -359,6 +359,9 @@
   tag(DOMMatrix, 'DOMMatrix');
   expose('DOMMatrixReadOnly', DOMMatrixReadOnly);
   expose('DOMMatrix', DOMMatrix);
+  // For `svg.js`: the six numbers of a `DOMMatrix2DInit` of a script, and a matrix of six numbers.
+  S.matrix2d = init2d;
+  S.matrixFrom = (v) => make(DOMMatrix, from2d(v), true);
 
   // ---- ImageData ----
 

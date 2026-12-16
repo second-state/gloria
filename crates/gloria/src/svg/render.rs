@@ -13,7 +13,7 @@ use super::{parse_view_box, Document, Env, Fonts, Node, Shared, Tf};
 use crate::geom::{Color, Point};
 use crate::host::TextHost;
 use crate::paint::{Filter, Image};
-use crate::style::FilterFn;
+use crate::style::{FilterFn, PointerEvents};
 use std::rc::Rc;
 
 /// The largest number of elements that one drawing visits. An element that `use` shows counts each time.
@@ -40,8 +40,8 @@ pub(super) const MAX_HREF: usize = 8;
 /// The inherited properties of an element.
 #[derive(Clone)]
 pub(super) struct State {
-    fill: PaintSpec,
-    stroke: PaintSpec,
+    pub(super) fill: PaintSpec,
+    pub(super) stroke: PaintSpec,
     pub(super) color: Color,
     fill_opacity: f32,
     stroke_opacity: f32,
@@ -51,7 +51,7 @@ pub(super) struct State {
     miter_limit: f32,
     dashes: Shared<Len>,
     dash_offset: Len,
-    fill_rule: bool,
+    pub(super) fill_rule: bool,
     clip_rule: bool,
     pub(super) visible: bool,
     pub(super) font_size: f32,
@@ -59,6 +59,7 @@ pub(super) struct State {
     /// The ids of the markers. An empty id: no marker.
     pub(super) markers: [Rc<str>; 3],
     order: [Part; 3],
+    pub(super) pointer: PointerEvents,
 }
 
 impl State {
@@ -83,11 +84,24 @@ impl State {
             text: Rc::new(TextState::initial()),
             markers: [Rc::from(""), Rc::from(""), Rc::from("")],
             order: [Part::Fill, Part::Stroke, Part::Markers],
+            pointer: PointerEvents::Auto,
         }
     }
 
     pub(super) fn stroke_width(&self, vp: Viewport) -> f32 {
         self.stroke_width.resolve(vp.diagonal(), self.font_size)
+    }
+
+    /// The style of the strokes of an element in user units.
+    pub(super) fn stroke_style(&self, vp: Viewport) -> StrokeStyle {
+        StrokeStyle {
+            width: self.stroke_width(vp),
+            cap: self.cap,
+            join: self.join,
+            miter_limit: self.miter_limit,
+            dashes: self.dashes.iter().map(|d| d.resolve(vp.diagonal(), self.font_size)).collect(),
+            dash_offset: self.dash_offset.resolve(vp.diagonal(), self.font_size),
+        }
     }
 
     pub(super) fn with(&self, spec: &Spec) -> State {
@@ -111,6 +125,7 @@ impl State {
             text: spec.text.as_ref().map_or_else(|| self.text.clone(), |t| Rc::new(self.text.with(t, font_size))),
             markers: std::array::from_fn(|i| spec.markers[i].clone().unwrap_or_else(|| self.markers[i].clone())),
             order: spec.paint_order.unwrap_or(self.order),
+            pointer: spec.pointer.unwrap_or(self.pointer),
         }
     }
 }
@@ -130,7 +145,7 @@ impl Viewport {
 }
 
 /// The size that a `use` element gives to the `svg` or `symbol` element that it shows.
-type UseSize = (Option<Len>, Option<Len>);
+pub(super) type UseSize = (Option<Len>, Option<Len>);
 
 pub(super) struct Renderer<'a> {
     pub(super) doc: &'a Document,
@@ -175,7 +190,7 @@ struct Lines {
 }
 
 /// A renderer for an image of `w` by `h` pixels. `tf` moves CSS pixels to the pixels of the image.
-fn renderer<'a>(doc: &'a Document, env: Env<'a>, (w, h): (usize, usize), outer: Viewport, tf: Tf) -> Renderer<'a> {
+pub(super) fn renderer<'a>(doc: &'a Document, env: Env<'a>, (w, h): (usize, usize), outer: Viewport, tf: Tf) -> Renderer<'a> {
     Renderer {
         doc,
         fonts: env.fonts,
@@ -194,6 +209,14 @@ fn renderer<'a>(doc: &'a Document, env: Env<'a>, (w, h): (usize, usize), outer: 
         files: 0,
         base: State::initial(doc),
         user: None,
+    }
+}
+
+impl Renderer<'_> {
+    /// The work of the geometry code in steps of a task: the elements, the characters, and the points that it read.
+    pub(super) fn steps(&self) -> u64 {
+        let used = |n: usize, max: usize| (max - n) as u64;
+        u64::from(MAX_VISITS - self.visits) * 16 + used(self.chars, super::text::MAX_CHARS) * 8 + used(self.points, MAX_POINTS)
     }
 }
 
@@ -370,6 +393,22 @@ impl<'a> Renderer<'a> {
         (&*self.nodes()[node as usize].name == name).then_some(node)
     }
 
+    /// True if the renderer draws an element at all. `size`: a `use` element shows it.
+    pub(super) fn shows(&self, n: &Node, size: Option<UseSize>) -> bool {
+        let shown = match &*n.name {
+            "svg" | "g" | "a" | "switch" | "use" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text" | "image" => true,
+            // A `symbol` shows only as the target of a `use` element.
+            "symbol" => size.is_some(),
+            _ => false,
+        };
+        shown && n.spec.hidden != Some(true) && self.permitted(n)
+    }
+
+    /// The transform of an element.
+    pub(super) fn transform_of(&self, n: &Node) -> Tf {
+        n.attr("transform").map_or(Tf::IDENTITY, parse_transform)
+    }
+
     /// Draws one element and its descendants. `tf` moves the coordinates of the parent to pixels.
     pub(super) fn node(&mut self, id: u32, tf: Tf, parent: &State, vp: Viewport, size: Option<UseSize>, root: bool) {
         if crate::guard::stack_low() || self.visits == 0 || self.work == 0 {
@@ -378,21 +417,12 @@ impl<'a> Renderer<'a> {
         self.visits -= 1;
         let doc = self.doc;
         let n = &doc.tree.nodes[id as usize];
-        let shown = match &*n.name {
-            "svg" | "g" | "a" | "switch" | "use" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text" | "image" => true,
-            // A `symbol` shows only as the target of a `use` element.
-            "symbol" => size.is_some(),
-            _ => false,
-        };
-        if !shown || n.spec.hidden == Some(true) || !self.permitted(n) {
+        if !self.shows(n, size) {
             return;
         }
         let st = parent.with(&n.spec);
         // The outermost `svg` element has no transform of its own: the box of the image places it.
-        let tf = match n.attr("transform") {
-            Some(t) if !root => tf.then(&parse_transform(t)),
-            _ => tf,
-        };
+        let tf = if root { tf } else { tf.then(&self.transform_of(n)) };
         let opacity = n.spec.opacity.unwrap_or(1.0);
         if opacity <= 0.0 {
             return;
@@ -546,7 +576,7 @@ impl<'a> Renderer<'a> {
     }
 
     /// The child that a `switch` element shows: the first one that the engine can draw and whose conditions permit it.
-    fn switched(&self, n: &Node) -> Option<u32> {
+    pub(super) fn switched(&self, n: &Node) -> Option<u32> {
         let shows = |c: &&u32| {
             let child = &self.nodes()[**c as usize];
             !child.name.contains(':') && !matches!(&*child.name, "foreignObject" | "title" | "desc" | "metadata") && self.permitted(child)
@@ -556,7 +586,7 @@ impl<'a> Renderer<'a> {
 
     /// The viewport that an `svg` element, or a `symbol` element of a `use` element, makes: the transform of its
     /// content, its rectangle, and the size for the percentages in it. `None`: it has no area.
-    fn viewport_of(&self, n: &Node, st: &State, vp: Viewport, size: Option<UseSize>, root: bool) -> Option<(Tf, [f32; 4], Viewport)> {
+    pub(super) fn viewport_of(&self, n: &Node, st: &State, vp: Viewport, size: Option<UseSize>, root: bool) -> Option<(Tf, [f32; 4], Viewport)> {
         let doc = self.doc;
         let symbol = &*n.name == "symbol";
         let own = |name: &str, base: f32| self.len(n, name, base, st).filter(|_| !symbol);
@@ -606,25 +636,28 @@ impl<'a> Renderer<'a> {
     }
 
     fn use_element(&mut self, id: u32, tf: Tf, st: &State, vp: Viewport) {
+        let Some((target, size, shift)) = self.used(id, st, vp) else { return };
+        self.node(target, tf.then(&shift), st, vp, Some(size), false);
+        self.open.pop();
+    }
+
+    /// Opens the element that a `use` element shows: the element, the size for it, and its place. The caller closes it
+    /// (`open`). `None`: there is none, or it is around the `use` element.
+    pub(super) fn used(&mut self, id: u32, st: &State, vp: Viewport) -> Option<(u32, UseSize, Tf)> {
         let doc = self.doc;
         let n = &doc.tree.nodes[id as usize];
-        let Some(&target) = n.href().and_then(|h| doc.ids.get(h)) else { return };
-        // A `use` element that names an element around itself shows nothing.
+        let &target = n.href().and_then(|h| doc.ids.get(h))?;
         let mut around = id;
         while let Some(&parent) = doc.parents.get(around as usize).filter(|p| **p != u32::MAX) {
             if parent == target {
-                return;
+                return None;
             }
             around = parent;
         }
         let x = self.len(n, "x", vp.w, st).unwrap_or(0.0);
         let y = self.len(n, "y", vp.h, st).unwrap_or(0.0);
         let size = (n.attr("width").and_then(parse_len), n.attr("height").and_then(parse_len));
-        if !self.enter(target) {
-            return;
-        }
-        self.node(target, tf.then(&Tf::translate(x, y)), st, vp, Some(size), false);
-        self.open.pop();
+        self.enter(target).then_some((target, size, Tf::translate(x, y)))
     }
 
     /// The path of a shape element in the coordinates of the element.
@@ -719,19 +752,11 @@ impl<'a> Renderer<'a> {
     }
 
     fn stroke(&mut self, lines: &Lines, tf: Tf, st: &State, vp: Viewport) {
-        let width = st.stroke_width(vp);
-        if width.is_nan() || width <= 0.0 {
+        let style = st.stroke_style(vp);
+        if style.width.is_nan() || style.width <= 0.0 {
             return;
         }
         let Some(paint) = self.paint(&st.stroke, st, lines.bounds, &tf, vp) else { return };
-        let style = StrokeStyle {
-            width,
-            cap: st.cap,
-            join: st.join,
-            miter_limit: st.miter_limit,
-            dashes: st.dashes.iter().map(|d| d.resolve(vp.diagonal(), st.font_size)).collect(),
-            dash_offset: st.dash_offset.resolve(vp.diagonal(), st.font_size),
-        };
         // A stroke that does not scale: the lines go to CSS pixels first, and the stroke has its width there.
         let polygons;
         let mut to_pixels = tf;
@@ -867,12 +892,12 @@ impl<'a> Renderer<'a> {
 
     /// The mask of a `clipPath` element for the element `user`: the union of its shapes. `None`: the element
     /// `user` does not show.
-    fn clip_mask(&mut self, clip: u32, user: u32, tf: Tf, st: &State, vp: Viewport) -> Option<Mask> {
+    pub(super) fn clip_mask(&mut self, clip: u32, user: u32, tf: Tf, st: &State, vp: Viewport) -> Option<Mask> {
         let doc = self.doc;
         let n = &doc.tree.nodes[clip as usize];
         let st = State { color: st.color, ..self.inherited(clip) };
         let tf = self.units(n, "clipPathUnits", user, tf, &st, vp)?;
-        let tf = n.attr("transform").map_or(tf, |t| tf.then(&parse_transform(t)));
+        let tf = tf.then(&self.transform_of(n));
         if !self.enter(clip) {
             return None;
         }
@@ -884,7 +909,7 @@ impl<'a> Renderer<'a> {
                 continue;
             }
             self.visits -= 1;
-            let mut shape_tf = c.attr("transform").map_or(tf, |t| tf.then(&parse_transform(t)));
+            let mut shape_tf = tf.then(&self.transform_of(c));
             let mut shape_st = st.with(&c.spec);
             // A `use` element in a clip path can name only a shape.
             if &*c.name == "use" {
@@ -894,7 +919,7 @@ impl<'a> Renderer<'a> {
                 index = target;
                 c = &doc.tree.nodes[target as usize];
                 shape_tf = shape_tf.then(&Tf::translate(x, y));
-                shape_tf = c.attr("transform").map_or(shape_tf, |t| shape_tf.then(&parse_transform(t)));
+                shape_tf = shape_tf.then(&self.transform_of(c));
                 shape_st = shape_st.with(&c.spec);
             }
             let mut edges = Vec::new();
@@ -1006,13 +1031,8 @@ impl<'a> Renderer<'a> {
                 self.child_bounds(child, tf, st, vp, None)
             }
             "use" => {
-                let target = *doc.ids.get(n.href()?)?;
-                let (x, y) = (self.len(n, "x", vp.w, st).unwrap_or(0.0), self.len(n, "y", vp.h, st).unwrap_or(0.0));
-                let size = (n.attr("width").and_then(parse_len), n.attr("height").and_then(parse_len));
-                if !self.enter(target) {
-                    return None;
-                }
-                let found = self.child_bounds(target, tf.then(&Tf::translate(x, y)), st, vp, Some(size));
+                let (target, size, shift) = self.used(id, st, vp)?;
+                let found = self.child_bounds(target, tf.then(&shift), st, vp, Some(size));
                 self.open.pop();
                 found
             }
@@ -1038,17 +1058,18 @@ impl<'a> Renderer<'a> {
         if n.spec.hidden == Some(true) || n.is_text() || (&*n.name == "symbol" && size.is_none()) {
             return None;
         }
-        let tf = n.attr("transform").map_or(tf, |t| tf.then(&parse_transform(t)));
+        let tf = tf.then(&self.transform_of(n));
         self.bounds_within(id, tf, &parent.with(&n.spec), vp, size)
     }
 }
+
 /// The bounding box of the points of the lines: x, y, width, height.
 fn bounds_of(subs: &[Sub]) -> [f32; 4] {
     box_of(subs.iter().flat_map(|s| s.pts.iter().copied())).unwrap_or_default()
 }
 
 /// The bounding box of points. `None`: there is no point.
-fn box_of(points: impl Iterator<Item = (f32, f32)>) -> Option<[f32; 4]> {
+pub(crate) fn box_of(points: impl Iterator<Item = (f32, f32)>) -> Option<[f32; 4]> {
     let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
     for p in points {
         (x0, y0, x1, y1) = (x0.min(p.0), y0.min(p.1), x1.max(p.0), y1.max(p.1));

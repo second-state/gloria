@@ -962,7 +962,8 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "line-break" => return kw(&s.line_break),
         "hyphens" => return kw(&s.hyphens),
         "cursor" => return kw(&s.cursor),
-        "pointer-events" => return kw(&s.pointer_events),
+        // `visiblePainted` is one word.
+        "pointer-events" => format!("{:?}", s.pointer_events).to_ascii_lowercase(),
         "user-select" => return kw(&s.user_select),
         "touch-action" => s.touch_action.text(),
         "appearance" => return kw(&s.appearance),

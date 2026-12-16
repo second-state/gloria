@@ -8,7 +8,8 @@
 
 use super::path::{self, Seg, Sub};
 use super::render::{Renderer, State, Viewport};
-use super::style::{parse_len, parse_transform, Anchor, Baseline, Len, Shift, TextSpec, Weight};
+use super::style::{parse_len, Anchor, Baseline, Len, Shift, TextSpec, Weight};
+use super::geometry::Cell;
 use super::{Node, Tf};
 use crate::bidi::{self, Bracket, Class};
 use crate::host::{FontId, TextHost};
@@ -77,6 +78,8 @@ impl TextState {
 
 /// A piece of text that the host shapes as one.
 pub(super) struct Run {
+    /// The element that has the text.
+    pub node: u32,
     /// The properties of the element that has the text.
     pub state: Rc<State>,
     pub text: String,
@@ -115,6 +118,7 @@ struct Ch {
 
 /// The properties of the characters of one text node.
 struct Leaf {
+    node: u32,
     state: Rc<State>,
     /// The index of the `textPath` element in `Collector::paths`.
     path: Option<usize>,
@@ -157,7 +161,7 @@ struct Collector {
 type Stretch = ((f32, f32), (f32, f32), f32);
 
 /// The lines of a path with the length at each point.
-pub(super) struct Measured {
+pub(crate) struct Measured {
     lines: Vec<Stretch>,
     pub length: f32,
 }
@@ -176,6 +180,11 @@ impl Measured {
             }
         }
         out
+    }
+
+    /// The number of lines.
+    pub fn points(&self) -> usize {
+        self.lines.len()
     }
 
     /// The point at a length, and the direction of the path there as an angle. A length outside of the path gives
@@ -246,7 +255,7 @@ impl Renderer<'_> {
                         Baseline::Top => ascent,
                         Baseline::Bottom => -descent,
                     };
-                    out.leaves.push(Leaf { state: st.clone(), path, shift: shift - base });
+                    out.leaves.push(Leaf { node: id, state: st.clone(), path, shift: shift - base });
                     out.leaves.len() as u32 - 1
                 });
                 self.read(&c.text, leaf, out);
@@ -360,6 +369,7 @@ impl Renderer<'_> {
                 let metrics = self.metrics(&leaf.state);
                 out.push(Piece {
                     run: Run {
+                        node: leaf.node,
                         state: leaf.state.clone(),
                         text: String::new(),
                         font,
@@ -469,7 +479,7 @@ impl Renderer<'_> {
         let n = &doc.tree.nodes[id as usize];
         let &target = n.href().and_then(|h| doc.ids.get(h))?;
         let target = &doc.tree.nodes[target as usize];
-        let tf = target.attr("transform").map_or(Tf::IDENTITY, parse_transform);
+        let tf = self.transform_of(target);
         let (subs, _) = self.lines(target, &tf, st, vp);
         let subs: Vec<Sub> = subs.into_iter().map(|s| Sub { pts: s.pts.into_iter().map(|(x, y)| tf.apply(x, y)).collect(), closed: s.closed }).collect();
         let measured = Measured::new(&subs);
@@ -481,6 +491,36 @@ impl Renderer<'_> {
             None => 0.0,
         };
         Some((measured, offset))
+    }
+
+    /// The places of the characters of a run for a script, at most `room`. A host gives the width of a text only, so the
+    /// place of a character is the width of the characters before it.
+    pub(super) fn cells(&mut self, run: &Run, room: usize, out: &mut Vec<Cell>) {
+        let (size, k) = host_size(run.state.font_size);
+        let mut before = 0.0;
+        let mut chars = run.text.char_indices().peekable();
+        while let Some((i, c)) = chars.next().filter(|_| out.len() < room) {
+            let end = i + c.len_utf8();
+            let after = if chars.peek().is_none() {
+                run.width
+            } else {
+                let text = &run.text[..end];
+                self.points = self.points.saturating_sub(end / 4);
+                let spaces = text.chars().filter(|c| matches!(c, ' ' | '\u{a0}')).count();
+                self.host().measure(run.font, size, text) * k + run.letter_spacing * text.chars().count() as f32 + run.word_spacing * spaces as f32
+            };
+            let (from, to) = if run.rtl { (run.width - before, run.width - after) } else { (before, after) };
+            let (a, d) = (-run.ascent, run.descent);
+            out.push(Cell {
+                units: c.len_utf16(),
+                start: run.tf.apply(from, 0.0),
+                end: run.tf.apply(to, 0.0),
+                corners: [(from, a), (to, a), (to, d), (from, d)].map(|(x, y)| run.tf.apply(x, y)),
+                angle: run.tf.b.atan2(run.tf.a).to_degrees(),
+                advance: (after - before) * run.stretch,
+            });
+            before = after;
+        }
     }
 
     /// The outlines of the glyphs of a run in the coordinates of the `text` element.

@@ -145,6 +145,9 @@ fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData, root: boo
     if parent.is_none_or(|p| p.visibility != s.visibility) {
         spec.visible = Some(s.visibility == Visibility::Visible);
     }
+    if parent.is_none_or(|p| p.pointer_events != s.pointer_events) {
+        spec.pointer = Some(s.pointer_events);
+    }
     if parent.is_none_or(|p| p.font_size != s.font_size) {
         // The zoom of the page applies to the drawing as one (`Store::request`).
         spec.font_size = Some(Len::Px(s.rem()));
@@ -237,8 +240,27 @@ fn text_of(s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
     }
 }
 
-/// Copies an element and its descendants into the tree. Returns the index of the copy of the element.
-fn copy(dom: &Dom, hidden: &Hidden, from: NodeId, root: bool, tree: &mut Tree) -> Option<u32> {
+/// The copy of one element, without its children.
+fn node_of(dom: &Dom, hidden: &Hidden, n: NodeId, el: &ElementData, root: bool) -> Node {
+    if &*el.name.ns != SVG_NS {
+        // An element of another namespace has a name with a prefix: the renderer does not draw it.
+        return Node::new(&format!("x:{}", el.name.local));
+    }
+    let mut node = Node::new(&el.name.local);
+    for a in &el.attrs {
+        if a.name.ns.is_empty() {
+            node.attrs.push(((&*a.name.local).into(), a.value.as_str().into()));
+        } else if &*a.name.ns == XLINK_NS {
+            node.attrs.push((format!("xlink:{}", a.name.local).into(), a.value.as_str().into()));
+        }
+    }
+    node.spec = spec_of(dom, hidden, n, el, root);
+    node
+}
+
+/// Copies an element and its descendants into the tree. Returns the index of the copy of the element. `nodes` gets the
+/// nodes of the page for the copies.
+fn copy(dom: &Dom, hidden: &Hidden, from: NodeId, root: bool, tree: &mut Tree, nodes: &mut Vec<NodeId>) -> Option<u32> {
     let first = tree.nodes.len() as u32;
     // The work list: the node, the index of its parent in the tree, its depth, and true in a `text` element.
     let mut work: Vec<(NodeId, Option<u32>, usize, bool)> = vec![(from, None, 0, false)];
@@ -250,31 +272,20 @@ fn copy(dom: &Dom, hidden: &Hidden, from: NodeId, root: bool, tree: &mut Tree) -
                 let index = tree.nodes.len() as u32;
                 tree.nodes[p as usize].children.push(index);
                 tree.nodes.push(Node::of_text(&text));
+                nodes.push(n);
             }
             continue;
         };
         if tree.nodes.len() >= xml::MAX_NODES || depth >= xml::MAX_DEPTH {
             break;
         }
-        let svg = &*el.name.ns == SVG_NS;
-        // An element of another namespace has a name with a prefix: the renderer does not draw it.
-        let mut node = Node::new(&if svg { el.name.local.to_string() } else { format!("x:{}", el.name.local) });
-        if svg {
-            for a in &el.attrs {
-                if a.name.ns.is_empty() {
-                    node.attrs.push(((&*a.name.local).into(), a.value.as_str().into()));
-                } else if &*a.name.ns == XLINK_NS {
-                    node.attrs.push((format!("xlink:{}", a.name.local).into(), a.value.as_str().into()));
-                }
-            }
-            node.spec = spec_of(dom, hidden, n, el, root && parent.is_none());
-        }
         let index = tree.nodes.len() as u32;
         if let Some(p) = parent {
             tree.nodes[p as usize].children.push(index);
         }
-        tree.nodes.push(node);
-        if svg {
+        tree.nodes.push(node_of(dom, hidden, n, el, root && parent.is_none()));
+        nodes.push(n);
+        if &*el.name.ns == SVG_NS {
             // The list gives its last item first, so the children go in from the last child to the first child.
             let in_text = in_text || &*el.name.local == "text";
             let children: Vec<NodeId> = dom.children(n).collect();
@@ -305,33 +316,59 @@ fn references(tree: &Tree, from: usize, out: &mut Vec<Rc<str>>) {
     }
 }
 
-/// Makes the SVG document of an `svg` element. The tree has the element, its descendants, and the elements of
-/// other places of the HTML document that they refer to by id (a `symbol` of another `svg` element, for example).
-/// `picture` finds the picture of a URL.
-fn document(dom: &Dom, root: NodeId, ids: &mut Ids, hidden: &mut Hidden, around: &Surroundings, picture: &dyn Fn(&str) -> Option<Picture>) -> Option<Document> {
-    let mut tree = Tree::default();
-    hidden.add(dom, root, around.rules, around.scopes);
-    copy(dom, hidden, root, is_svg(dom, root, "svg"), &mut tree)?;
+/// The ids that the shape of the nodes from `from` needs: the ones of `use` and `textPath` elements.
+fn shape_references(tree: &Tree, from: usize, out: &mut Vec<Rc<str>>) {
+    let nodes = tree.nodes[from..].iter().filter(|n| matches!(&*n.name, "use" | "textPath"));
+    out.extend(nodes.filter_map(Node::href).map(Rc::from));
+}
+
+/// Adds the elements of other places of the HTML document that the tree refers to by id. `references` gives the ids,
+/// and `find` finds an element.
+#[allow(clippy::too_many_arguments)]
+fn import(
+    dom: &Dom,
+    tree: &mut Tree,
+    nodes: &mut Vec<NodeId>,
+    hidden: &mut Hidden,
+    around: &Surroundings,
+    references: fn(&Tree, usize, &mut Vec<Rc<str>>),
+    find: &mut dyn FnMut(&str) -> Option<NodeId>,
+) {
     let mut known: HashSet<Rc<str>> = HashSet::new();
     let mut wanted = Vec::new();
     let (mut from, mut imports) = (0, 0);
     while from < tree.nodes.len() {
         known.extend(tree.nodes[from..].iter().filter_map(|n| n.attr("id")).map(Rc::from));
-        references(&tree, from, &mut wanted);
+        references(tree, from, &mut wanted);
         from = tree.nodes.len();
         for id in wanted.drain(..) {
             if id.is_empty() || known.contains(&id) || imports >= MAX_IMPORTS {
                 continue;
             }
             known.insert(id.clone());
-            if let Some(target) = ids.get(dom, &id) {
+            if let Some(target) = find(&id) {
                 imports += 1;
                 hidden.add(dom, target, around.rules, around.scopes);
-                copy(dom, hidden, target, false, &mut tree);
+                copy(dom, hidden, target, false, tree, nodes);
             }
         }
     }
+}
+
+/// Makes the SVG document of an `svg` element. The tree has the element, its descendants, and the elements of
+/// other places of the HTML document that they refer to by id (a `symbol` of another `svg` element, for example).
+/// `picture` finds the picture of a URL, and `nodes` gets the node of the page for each node of the tree.
+fn document(dom: &Dom, root: NodeId, ids: &mut Ids, hidden: &mut Hidden, around: &Surroundings, picture: &dyn Fn(&str) -> Option<Picture>, nodes: &mut Vec<NodeId>) -> Option<Document> {
+    let mut tree = Tree::default();
+    hidden.add(dom, root, around.rules, around.scopes);
+    copy(dom, hidden, root, is_svg(dom, root, "svg"), &mut tree, nodes)?;
+    import(dom, &mut tree, nodes, hidden, around, references, &mut |id| ids.get(dom, id));
     let style = hidden.style(dom, root)?.clone();
+    Some(finish(tree, &style, picture))
+}
+
+/// A document from a tree, with the pictures of its `image` elements. `style` is the style of the root.
+fn finish(tree: Tree, style: &ComputedStyle, picture: &dyn Fn(&str) -> Option<Picture>) -> Document {
     let mut document = Document::new(tree, false, style.color, style.rem());
     for node in document.tree.nodes.iter().filter(|n| matches!(&*n.name, "image" | "feImage")) {
         if let Some(url) = node.source().filter(|u| !u.is_empty() && !u.starts_with('#')) {
@@ -340,7 +377,29 @@ fn document(dom: &Dom, root: NodeId, ids: &mut Ids, hidden: &mut Hidden, around:
             }
         }
     }
-    Some(document)
+    document
+}
+
+/// The document of an `svg` element for a hit test, and the node of the page for each node of its tree.
+type HitDocument = (Rc<Document>, Rc<[NodeId]>);
+
+/// The document of one element for its geometry (`super::geometry`).
+pub(crate) struct Branch {
+    pub document: Document,
+    /// The outermost SVG element around the element.
+    pub root: NodeId,
+    /// The index of the element in the document.
+    pub leaf: u32,
+}
+
+/// The SVG element around a node.
+fn svg_parent(dom: &Dom, node: NodeId) -> Option<NodeId> {
+    dom.parent(node).filter(|p| dom.element(*p).is_some_and(|e| &*e.name.ns == SVG_NS))
+}
+
+/// The nearest `svg` or `symbol` element around an element.
+pub fn viewport_around(dom: &Dom, node: NodeId) -> Option<NodeId> {
+    std::iter::successors(svg_parent(dom, node), |n| svg_parent(dom, *n)).find(|n| is_svg(dom, *n, "svg") || is_svg(dom, *n, "symbol"))
 }
 
 /// What a drawing shows: an SVG file by the id of its image, or an `svg` element.
@@ -436,6 +495,10 @@ pub struct Store {
     canvas_waiting: Vec<(u32, NodeId)>,
     /// The `svg` elements whose documents this paint made.
     current: HashSet<NodeId>,
+    /// The lines of the last path that a script measured: its element and the version of the tree.
+    pub(crate) measured: Option<(NodeId, u64, Rc<super::geometry::Measured>)>,
+    /// The document of the last hit test: its element, the versions of the page, and the document.
+    hit: Option<(NodeId, (u64, u64), HitDocument)>,
     ids: Ids,
     hidden: Hidden,
     /// The filters that this paint made for HTML boxes, and their work.
@@ -448,7 +511,61 @@ pub struct Store {
     next: u32,
 }
 
+/// The picture of the URL of an `image` element.
+fn picture(files: &HashMap<u32, Rc<Document>>, around: &Surroundings, url: &str) -> Option<Picture> {
+    let info = (around.picture)(url)?;
+    Some(files.get(&info.id.0).map_or(Picture::Page(info.id, info.width, info.height), |d| Picture::Drawing(d.clone())))
+}
+
 impl Store {
+    /// The document of an SVG element with the elements around it, without their other children. `whole`: the document
+    /// has the content of the element too. An element of a text gets the full text. `None`: the node is not an SVG
+    /// element.
+    pub(crate) fn branch(&self, dom: &Dom, el: NodeId, whole: bool, around: &Surroundings) -> Option<Branch> {
+        dom.element(el).filter(|e| &*e.name.ns == SVG_NS)?;
+        let up = |n: NodeId| std::iter::successors(Some(n), |n| svg_parent(dom, *n));
+        let from = up(el).take_while(|n| ["tspan", "textPath", "a", "text"].iter().any(|name| is_svg(dom, *n, name))).find(|n| is_svg(dom, *n, "text")).unwrap_or(el);
+        let mut chain: Vec<NodeId> = up(from).collect();
+        let root = *chain.last()?;
+        if !whole && from == el {
+            chain.insert(0, el);
+        }
+        let (mut tree, mut nodes, mut hidden) = (Tree::default(), Vec::new(), Hidden::default());
+        for (i, &n) in chain[1..].iter().rev().enumerate() {
+            let node = node_of(dom, &hidden, n, dom.element(n)?, i == 0 && is_svg(dom, n, "svg"));
+            if let Some(last) = tree.nodes.last_mut() {
+                last.children.push(i as u32);
+            }
+            tree.nodes.push(node);
+            nodes.push(n);
+        }
+        if whole || from != el {
+            let last = tree.nodes.len();
+            let copied = copy(dom, &hidden, from, last == 0 && is_svg(dom, from, "svg"), &mut tree, &mut nodes)?;
+            if let Some(parent) = last.checked_sub(1) {
+                tree.nodes[parent].children.push(copied);
+            }
+            import(dom, &mut tree, &mut nodes, &mut hidden, around, shape_references, &mut |id| dom.element_by_id(dom.document(), id));
+        }
+        let leaf = nodes.iter().position(|n| *n == el)? as u32;
+        let initial = ComputedStyle::initial();
+        let style = dom.style(root).map_or(&initial, |s| &**s);
+        Some(Branch { document: finish(tree, style, &|url| picture(&self.files, around, url)), root, leaf })
+    }
+
+    /// The document of an `svg` element for a hit test, with the node of the page for each node of its tree. `version`
+    /// changes when the tree of the page or a style changes.
+    pub(crate) fn hit_document(&mut self, dom: &Dom, node: NodeId, version: (u64, u64), around: &Surroundings) -> Option<HitDocument> {
+        if let Some((_, _, kept)) = self.hit.as_ref().filter(|h| (h.0, h.1) == (node, version)) {
+            return Some(kept.clone());
+        }
+        let mut nodes = Vec::new();
+        let document = document(dom, node, &mut Ids::default(), &mut Hidden::default(), around, &|url| picture(&self.files, around, url), &mut nodes)?;
+        let made: HitDocument = (Rc::new(document), Rc::from(nodes));
+        self.hit = Some((node, version, made.clone()));
+        Some(made)
+    }
+
     /// Keeps the document of an SVG file. `id` is the id of the image of the file.
     pub fn add_file(&mut self, id: u32, document: Document) {
         self.files.insert(id, Rc::new(document));
@@ -510,6 +627,7 @@ impl Store {
         self.filters.clear();
         self.filter_work = 0;
         self.current.clear();
+        self.hit = None;
     }
 
     /// The document of an element of the page. The first request of a paint reads the element again.
@@ -520,12 +638,8 @@ impl Store {
             if !self.hidden.key.as_ref().is_some_and(|(v, rules)| *v == version && around.rules.is_some_and(|r| Rc::ptr_eq(r, rules))) {
                 self.hidden = Hidden { key: around.rules.map(|r| (version, r.clone())), ..Hidden::default() };
             }
-            let files = &self.files;
-            let find = |url: &str| {
-                let info = (around.picture)(url)?;
-                Some(files.get(&info.id.0).map_or(Picture::Page(info.id, info.width, info.height), |d| Picture::Drawing(d.clone())))
-            };
-            let new = document(dom, node, &mut self.ids, &mut self.hidden, around, &find)?;
+            let find = |url: &str| picture(&self.files, around, url);
+            let new = document(dom, node, &mut self.ids, &mut self.hidden, around, &find, &mut Vec::new())?;
             if self.elements.get(&node).is_none_or(|old| **old != new) {
                 self.elements.insert(node, Rc::new(new));
                 self.drawings.retain(|key, _| key.0.element() != Some(node));

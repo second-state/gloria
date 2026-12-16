@@ -8,7 +8,7 @@
 use super::path::numbers;
 use super::stroke::{Cap, Join};
 use super::{Shared, Tf, Tree};
-use crate::style::FilterFn;
+use crate::style::{FilterFn, PointerEvents};
 use crate::css::properties::{Decl, PValue, Prop, Sv};
 use crate::css::values::{CssColor, Ctx};
 use crate::geom::Color;
@@ -253,6 +253,7 @@ pub struct Spec {
     /// empty id means: no marker.
     pub markers: [Option<Rc<str>>; 3],
     pub paint_order: Option<[Part; 3]>,
+    pub pointer: Option<PointerEvents>,
     /// True for `color-interpolation-filters: linearRGB`.
     pub linear_filters: Option<bool>,
     // Properties that are not inherited.
@@ -325,6 +326,7 @@ pub const PRESENTATION: &[&str] = &[
     "flood-color",
     "flood-opacity",
     "lighting-color",
+    "pointer-events",
 ];
 
 /// The largest number of values of `stroke-dasharray`.
@@ -545,6 +547,7 @@ impl Spec {
                     self.markers = [Some(id.clone()), Some(id.clone()), Some(id)];
                 }
             }
+            "pointer-events" => self.pointer = PointerEvents::from_kw(&lower).or(self.pointer),
             "paint-order" => self.paint_order = parse_paint_order(&lower).or(self.paint_order),
             "vector-effect" => {
                 self.fixed_stroke = match lower.as_str() {

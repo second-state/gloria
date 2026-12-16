@@ -724,6 +724,10 @@ it makes 40 workers from a `data:` URL, one after the other. Measured on 2026-12
 | The heap of the engine of a worker after its script | 5501 items (the engine of the page: 22000) |
 | The resident set for one worker that lives (32 workers) | 2.4 MB |
 
+The interfaces of the SVG elements (`js/svg.js`, 2026-12-16) cost each document 0.5 MB of its heap (7.5 to 8.0 MB) and
+5 % of the start time (79 and 83 ms on a machine with other work; the same program without `svg.js` is the first
+number).
+
 The page creation took 31.4 ms before the workers, so it did not change. Most of the start time of a worker is
 the compilation of the bindings (`prelude.js`, `net.js`, `common.js`): each engine compiles them again.
 The next cost to remove is that compilation: an engine that shares the compiled functions of another engine

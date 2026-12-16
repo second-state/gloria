@@ -3,7 +3,6 @@
 
 use super::DisplayItem;
 use crate::geom::{Point, Rect};
-use crate::layout::fragment::Fragment;
 use crate::matrix::Matrix4;
 
 /// With more planes than this, the order is the depth of the centers: the time to compare each pair grows with
@@ -21,7 +20,7 @@ pub(super) struct Plane {
     pub rect: Rect,
     pub bounds: Rect,
     /// The result of the hit test in this plane.
-    pub found: Option<*const Fragment>,
+    pub found: Option<super::build::Found>,
     /// The scroll bar or the resize handle that `find_parts` found in this plane.
     pub parts: Option<super::build::parts::Parts>,
 }
