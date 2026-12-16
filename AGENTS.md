@@ -832,6 +832,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   transform properties of CSS go through `Renderer::transform_of`. An SVG image
   starts no request and runs no script. The limits for input that is not trusted are in the design, and
   `stack_probe.rs` has the cases `svg-*`. The tests are `crates/gloria/tests/svg.rs` and `crates/gloria-ref/pages/svg.html`.
+  New code of the renderer that reads an element calls `Renderer::visit` or `Renderer::read`, and a new kind of drawing
+  adds its work to `Store::load` (the design, "The work of a page"): above the limit a drawing waits. A document that the
+  store keeps owns a `Charge` of the layout limit. An `a` element of SVG is a link: `navigate::link_href` is the one
+  function that decides if an element is a link (tests: `tests/svg_links.rs`). An element of a drawing has no box: code
+  that asks if an element shows or where it is uses `svg::inline::rendered` and `Core::svg_rect`. `tests/svg_review.rs`
+  has the attack tests of an independent review: add a new element or attribute to the lists of its random test.
 - Canvas: `HTMLCanvasElement` and `CanvasRenderingContext2D` are done (`crates/gloria/src/canvas/`, `js/canvas.rs`,
   `js/canvas.js`; `docs/browser-design.md`, section 6, "Canvas"). The context draws into an RGBA bitmap with the
   rasterizer of SVG. The bitmap is an `Image` item of the display list whose id changes with each draw; a draw asks

@@ -2673,8 +2673,8 @@ interfaces did not change: the host draws an `Image` item.
    An SVG file has these properties in its style sheet too.
    A reference (`use`, a paint, a clip path, a mask, a marker, a filter) can name an element of another `svg` element of the same
    document, also one with `display: none`. The elements in an element with `display: none` have no style in the
-   tree. The store computes the styles of the ones that a drawing shows (`RuleSet::hidden_styles`), and it keeps
-   them for one version of the tree and of the rules, for at most 20 000 elements.
+   tree. The store computes the styles of the ones that a drawing shows (`RuleSet::hidden_styles`) one time for
+   each version of the tree and of the rules, for at most 20 000 elements.
 
 **Drawings.** The paint asks the store of the page (`svg::inline::Store`) for a drawing of a source at the size of
 its box in device pixels. The store keeps a drawing by its source and its size, so a new size or a new device pixel
@@ -2687,7 +2687,7 @@ list name the drawings.
 **What the renderer draws.** `svg` (also inside another), `g`, `a`, `switch`, `image`, `path`, `rect` with
 round corners, `circle`, `ellipse`, `line`, `polyline`, `polygon`, `use` with `defs` and `symbol`, `viewBox` with
 `preserveAspectRatio`, the `transform` attribute with all functions, `fill`, `fill-rule`, `fill-opacity`, `stroke`
-and its properties, `opacity` of a group, `display`, `visibility`, `linearGradient` and `radialGradient`
+and its properties, `opacity` of a group, `mix-blend-mode`, `isolation`, `display`, `visibility`, `linearGradient` and `radialGradient`
 (`gradientUnits`, `gradientTransform`, `spreadMethod`, and `href` to another gradient), `clipPath`
 (`clipPathUnits`, `clip-rule`, and a clip path on a clip path), `mask` (the luminance or the alpha of its content in
 its region), `pattern`, `marker`, `filter`, `paint-order`, `vector-effect: non-scaling-stroke`, the CSS colors, and lengths
@@ -2737,6 +2737,8 @@ another origin, and a file loads nothing. Not done: `writing-mode`, `unicode-bid
 
 - `foreignObject`.
 - `transform: none` of CSS on an element with the attribute `transform`: the attribute applies.
+- `shape-rendering`: each edge is soft.
+- In an SVG file: the selectors that the table above does not name (`:not()`, `:nth-child()`, `[name]`), and `@keyframes`.
 - A script in an SVG file, and each event handler attribute of a file: they never run.
 - A reference to another file (`use href="icons.svg#a"`, `fill="url(other.svg#g)"`, `@import`, an external entity).
   An SVG image starts no request.
@@ -2793,8 +2795,25 @@ properties of CSS (`cx`, `r`, `d`, and the others) are not done.
   (`Geometry::steps`). A script can read the places of at most 4096 characters of one text.
 - Not done: the attributes of the filter primitives (`SVGFEBlendElement` and the others have no members; a script uses
   `setAttribute`: the members would cost each realm 200 KB), `SVGStringList` (`requiredExtensions`, `systemLanguage`), `getIntersectionList`, `getEnclosureList`,
-  `checkIntersection`, `checkEnclosure`, and the zoom of a drawing (`currentScale` is 1). An `a` element of SVG is not
-  a link.
+  `checkIntersection`, `checkEnclosure`, the assignment `list[i] = item`, and the zoom of a drawing
+  (`currentScale` is 1).
+- A list reads its attribute again only when the version of the tree changed (`$.svgVersion`), and it keeps the text of
+  each item. `getAttribute` and `setAttribute` count a value of 64 bytes or more as steps. Thus a loop over a list costs
+  what it reads. A member of an SVG interface needs an element of SVG as `this` (`svg_el` in `js/svg.rs`).
+
+**Links.** An `a` element of SVG with `href` or `xlink:href` is a link, also with an empty value.
+`navigate::link_href` is the one function that decides if an element is a link, in HTML and in SVG. The click, the Enter
+key, the focus, the drag, `:link`, and the cursor ask it, and `Page::follow_link` does the rest: the checks of the sandbox, the target,
+`download`, the referrer, and the `javascript:` URLs are the ones of HTML. The user agent style sheet gives such a link
+the cursor and no color, as Chrome does. An animation of `href` changes the drawing and not the link.
+
+- An element of a drawing has no box. It takes the focus if the drawing shows it (`svg::inline::rendered`), so not in
+  `defs`, and not with `display: none` or `visibility: hidden`. `Core::svg_rect` gives its place: the scroll to the
+  focus and to a fragment use it.
+- Not done: a focus ring in a drawing, and a link in the copy of a `use` element. `document.links` has no element of
+  SVG, and the element has no `click()`, as in Chrome.
+
+The tests are `crates/gloria/tests/svg_links.rs`.
 
 **The hit test.** The target of a pointer event and of `elementFromPoint` is the shape that shows last at the point
 (`Renderer::hit`). The hit test of the page asks for the shape when the point is in the content box of an outermost `svg`
@@ -2810,12 +2829,16 @@ last hit test until the tree or a style changes. The tests of the two parts are 
 |---|---|---|
 | The bytes of a file | 16 MiB | The image fails. |
 | The nodes and the depth of a file | 100 000 and 512 | The image fails. |
-| Entities of the internal subset | 64, each 1024 bytes; the text of an entity is not parsed again | More are ignored. |
+| The attributes of one element of a file | 256 | The image fails. |
+| Entities of the internal subset | 64, each 1024 bytes, and 1 MiB for all references; the text of an entity is not parsed again | More are ignored. The image fails above 1 MiB. |
 | The pixels of one drawing | 8 388 608, and 8192 on a side | A larger box gets a drawing with fewer pixels, and the host scales it. |
-| The pixels of all drawings of a page | 48 MiB of pixels (192 MiB of memory) | A drawing over the limit does not show. |
+| The pixels of all drawings of a page | 48 MiB of pixels (192 MiB of memory), and one half for the foreign documents | A drawing over the limit does not show. |
 | The elements that one drawing visits (a `use` counts each time) | 200 000 | The rest does not show. |
 | The segments of one path, and the points of one drawing | 500 000 and 4 000 000 | The rest does not show. |
-| The steps of the rasterizer for one drawing: the sides on each line, and a part of each pixel that a fill, a layer, or a picture changes | 400 000 000 | The rest does not show. |
+| The steps of one drawing: the sides on each line, a part of each pixel that a fill, a layer, or a picture changes, and each read of an element | 400 000 000 (1 to 2 seconds) | The rest does not show. |
+| The steps of all drawings of a page, with the documents of the `svg` elements | 400 000 000, and 100 000 more for each millisecond | The new drawings wait ("The work of a page"). |
+| The steps of the filters of the HTML boxes in one paint of a frame | 1 600 000 000, and one half for a foreign document | The other boxes show without their filters. |
+| The bytes of the documents of the `svg` elements | The layout limit of the page (section 9) | The element does not show. |
 | The characters of the text, and the values of the position lists | 200 000 (a `use` counts each time) | The rest does not show. |
 | The markers and the `image` elements | They count as elements that the drawing visits. | The rest does not show. |
 | The pictures of a file, and their pixels with the ones of the files in it | 64 and 64 MiB of pixels | The other pictures do not show. |
@@ -2827,11 +2850,27 @@ last hit test until the tree or a style changes. The tests of the two parts are 
 | The steps of a filter | They count as steps of the rasterizer, with a cost for each primitive (`SvgFilter::cost`). | The element does not show. |
 | The animations of a document, and the numbers in their values | 4000 and 1 000 000 | The rest does not run. A value with more numbers changes without values between. |
 | The times in a list of an animation, its values, and the segments of a motion path | 256, 1000, and 20 000 | More times are ignored; an animation with more values has no effect. |
+| The bytes and the numbers that the animations of a document read and write in one frame | 16 000 000 | The other animations have no effect in the frame. |
 | The work of the timelines: each interval that ends looks at all animations of the document | 1 000 000 for a timeline and 8 000 000 for a paint | The timeline runs behind its clock. It stops if it makes no progress. |
 | Open references (`use`, clip path, mask, pattern, marker, filter) | 24 | The reference does not show. A reference to an element around itself shows nothing. |
 | Layers at one time (groups with opacity, a clip path, or a mask, and the tiles of patterns) | 64, with 64 MiB of pixels | A deeper group does not show. |
 | The stops of a gradient, the length of a chain of `href` of gradients | 256 and 8 | |
 | The rules of the style sheets of a file, the numbers of a dash list, the functions of a transform | 1024, 64, 256 | |
+| The steps of the match of the rules of a file | 200 000 000 | The other rules do not apply. |
+
+**The work of a page.** The limit of one drawing is not enough: a page can have many drawings, and an animation makes a
+new one for each frame.
+
+- Each element has a cost (`Document.costs`: its attributes, its text, and its children). New code of the renderer that
+  reads an element calls `Renderer::visit` or `Renderer::read`, also when the element shows nothing.
+- The store adds the steps of each drawing to `Store::load`, one number for the origin of the page and one for the
+  foreign documents. The number goes down with the clock. Above the limit a new drawing waits: its place shows
+  the last picture or nothing, and the store asks for a paint at the time when there is room. Thus a heavy animation
+  has fewer frames, and the other tasks of the page run. The foreign documents have one half of the limit.
+- The wake time and the work of the filters are per frame (`Store::painted`): the paint of one frame does not take the
+  ones of another frame away.
+- The work that a script starts (`getBBox`, `drawImage` of an SVG file, `getCurrentTime`) is steps of its task.
+- The document of an `svg` element holds a `Charge` of the layout limit, with the copies of the elements that it uses.
 
 The recursive functions (`render::node`, the clip path, and the bounds) call
 `guard::stack_low()`. The XML reader and the copy of an `svg` element have no recursion. `scripts/stack-probe.sh` has the cases `svg-*`.
@@ -2840,6 +2879,8 @@ The recursive functions (`render::node`, the clip path, and the bounds) call
 the document. The user space is the border box of the box: its corner is the origin, the percentages are parts of its
 size, and `zoom` scales it. "Masks and shapes" and "Filters and blend modes" have the rules.
 
+The attack tests of an independent review are in `crates/gloria/tests/svg_review.rs`. Its random test makes hostile drawings
+(`GLORIA_SVG_ROUNDS` and `GLORIA_SVG_SEED` select the number and the start): a new element or attribute goes into its lists.
 The tests are `crates/gloria/src/svg/` (unit tests in each file and `tests.rs`), `crates/gloria/tests/svg.rs`, and
 the page `crates/gloria-ref/pages/svg.html` with its test in `crates/gloria-ref/tests/pages.rs`.
 
@@ -4763,7 +4804,7 @@ that it makes. The tests are `crates/gloria/tests/heap_limit.rs`.
 
 | Memory | Its limit |
 |---|---|
-| The computed styles, the box tree, the fragment tree, and the display list | `Page::set_layout_limit` ("The layout limit" below) |
+| The computed styles, the box tree, the fragment tree, the display list, and the documents of the `svg` elements | `Page::set_layout_limit` ("The layout limit" below) |
 | The text that the host shaped, and the glyphs that it keeps | None in the page: the host owns this memory |
 | The bitmaps of the canvases | `Page::set_canvas_limit` |
 | Decoded images | 64 * 1024 * 1024 pixels for one image; no limit for the sum |
