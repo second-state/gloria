@@ -318,6 +318,13 @@ const CASES: &[(&str, &str)] = &[
          <script>document.querySelector('section').scrollTop = 15</script>",
     ),
     (
+        "columns",
+        "<style>section { columns: 3; column-gap: 4px; width: 300px } .a { break-inside: avoid } .b { break-after: avoid; orphans: 3 } .on { widows: 4; break-before: avoid-column } .hl { break-before: column }
+         div:hover { orphans: 1; widows: 1 } .on > p { break-inside: avoid-column; margin-bottom: 7px }</style>
+         <section><p>one<br>two<br>three<br>four</p><div class=a><p>five<br>six</p><p>seven</p></div><p class=b>eight<br>nine<br>ten</p><div><p class=on>eleven<br>twelve<br>a<br>b</p><p>c</p></div></section>
+         <section style='column-fill:auto;height:50px' class=b><div>d<br>e<br>f<br>g</div><p class=hl>h</p><div class='a on'><span>i</span><br>j<p>k</p></div></section>",
+    ),
+    (
         "display none",
         "<style>.a { display: none } .on > * { display: none } .b { display: contents } [hidden] + p { color: red } .hl { display: inline-block; transition: opacity 1s } div div { animation: k 1s infinite }
          @keyframes k { from { margin-left: 0 } to { margin-left: 30px } }</style>

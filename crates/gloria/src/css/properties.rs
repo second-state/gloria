@@ -294,6 +294,8 @@ pub enum Syn {
     Gap,
     /// `column-count`: `auto` or an integer that is 1 or more.
     ColumnCount,
+    /// An integer that is 1 or more.
+    Lines,
     /// `column-width`: `auto` or a length that is not negative.
     ColumnWidth,
     Tracks,
@@ -502,6 +504,8 @@ properties! {
     BreakBefore, "break-before", break_before, false, kw!(BreakBetween);
     BreakAfter, "break-after", break_after, false, kw!(BreakBetween);
     BreakInside, "break-inside", break_inside, false, kw!(BreakInside);
+    Orphans, "orphans", inherited.text.orphans, true, Syn::Lines;
+    Widows, "widows", inherited.text.widows, true, Syn::Lines;
     Order, "order", order, false, Syn::Int;
     JustifyItems, "justify-items", justify_items, false, kw!(JustifyItems);
     JustifySelf, "justify-self", justify_self, false, kw!(JustifySelf);
@@ -830,6 +834,10 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "outline" => vec![P::OutlineWidth, P::OutlineStyle, P::OutlineColor],
         "container" => vec![P::ContainerName, P::ContainerType],
         "columns" => vec![P::ColumnWidth, P::ColumnCount],
+        // The old names are shorthands (CSS Fragmentation 3, section 3.4). They are not in `SHORTHANDS`: a
+        // declaration block shows the longhands.
+        "page-break-before" => vec![P::BreakBefore],
+        "page-break-after" => vec![P::BreakAfter],
         "column-rule" => vec![P::ColumnRuleWidth, P::ColumnRuleStyle, P::ColumnRuleColor],
         "text-decoration" => vec![P::TextDecorationLine, P::TextDecorationThickness, P::TextDecorationStyle, P::TextDecorationColor],
         "text-emphasis" => vec![P::TextEmphasisStyle, P::TextEmphasisColor],
@@ -1714,6 +1722,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             }
         }
         Syn::Gap => kw(input, &["normal"]).or_else(|_| parse_len_nonneg(input, true).map(Sv::Len)),
+        Syn::Lines => parse_integer(input, 1).map(|i| Sv::Num(i as f32)),
         Syn::ColumnCount => kw(input, &["auto"]).or_else(|_| parse_integer(input, 1).map(|i| Sv::Num(i as f32))),
         Syn::ColumnWidth => kw(input, &["auto"]).or_else(|_| parse_len_nonneg(input, false).map(Sv::Len)),
         Syn::Tracks => grid::parse_track_list(input).map(|l| Sv::Tracks(Rc::new(l))),
@@ -2919,6 +2928,12 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             out.push((P::ContainerType, ty));
             Ok(())
         }
+        "page-break-before" | "page-break-after" => {
+            let word = ident_in(input, |s| matches!(s, "auto" | "always" | "avoid" | "left" | "right"))?;
+            let prop = if name == "page-break-before" { P::BreakBefore } else { P::BreakAfter };
+            out.push((prop, Sv::Kw(if word == "always" { "page".into() } else { word })));
+            Ok(())
+        }
         "columns" => {
             // `<'column-width'> || <'column-count'>`. `auto` is a value of each of the two.
             let (mut width, mut count, mut autos) = (None, None, 0);
@@ -3619,10 +3634,10 @@ pub fn has_effect(decls: &[Declaration]) -> bool {
                 (P::TextWrapStyle, "stable" | "pretty")
                 // There is no dictionary for hyphenation.
                 | (P::Hyphens, "auto")
-                // Only a forced break between columns has an effect, and `break-inside` only for columns.
+                // The breaks have an effect only for columns.
                 | (
                     P::BreakBefore | P::BreakAfter,
-                    "avoid" | "avoid-page" | "avoid-column" | "avoid-region" | "page" | "left" | "right" | "recto" | "verso" | "region"
+                    "avoid-page" | "avoid-region" | "page" | "left" | "right" | "recto" | "verso" | "region"
                 )
                 | (P::BreakInside, "avoid-page" | "avoid-region")
                 | (

@@ -869,7 +869,7 @@ Round 1 (this round):
 `list-style-image`, `flex-direction`,
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
 `row-gap`, `column-gap`, `column-count`, `column-width`, `column-fill`, `column-span`, `column-rule-width`,
-`column-rule-style`, `column-rule-color`, `break-before`, `break-after`, `break-inside`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
+`column-rule-style`, `column-rule-color`, `break-before`, `break-after`, `break-inside`, `orphans`, `widows`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
 `outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path`, `shape-outside`, `shape-margin`, the `mask` properties, `image-orientation` (section 6, "Masks and shapes"), `clip`, `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `perspective`, `perspective-origin`, `transform-style`, `backface-visibility` (section 7, "3D transforms"),
@@ -923,7 +923,8 @@ The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `bo
 `border-style`, `border-color`, `border-radius`, `border-image`, `background`, `font`, `font-variant`, `font-synthesis`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
 `outline`, `text-decoration`, `text-emphasis`, `inset`, `transition`, `animation`, `columns`, `column-rule`.
 `page-break-inside` and `-webkit-column-break-inside` are names of `break-inside`, and `-webkit-column-break-before`
-and `-webkit-column-break-after` are names of `break-before` and `break-after`.
+and `-webkit-column-break-after` are names of `break-before` and `break-after`. `page-break-before` and
+`page-break-after` are old shorthands of them, with `always` as the name of `page`.
 
 Grid: `display: grid` and `inline-grid`, `grid-template-columns`, `grid-template-rows`, `grid-template-areas`,
 `grid-auto-columns`, `grid-auto-rows`, `grid-auto-flow`, `grid-row-start`, `grid-row-end`, `grid-column-start`,
@@ -1022,8 +1023,7 @@ declaration and layout or paint reads the value. The parser accepts some values 
 that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
 `supports` is false for them. The list now: `hyphens: auto`, the values of `text-wrap-style` that the layout takes as `auto` (`stable`, `pretty`),
 a gradient in `list-style-image`, a list of `filter` or `backdrop-filter` with `url()`, and the values of `break-before`,
-`break-after`, and `break-inside` that are not for columns (`avoid` between boxes, and the values for pages and
-regions).
+`break-after`, and `break-inside` that are not for columns (the values for pages and regions).
 `text-combine-upright: digits` does not parse.
 For the font properties, the answer depends on the host (section 6, "Font properties").
 A property that the engine does not know does not parse, so the answer is false (`ruby-merge`, and so on).
@@ -1892,7 +1892,7 @@ start of the inline direction: at the right edge of the content box for `directi
 column and no end. The block layout and the inline layout do not know about columns. Then the container finds three
 kinds of places in the fragment tree of the strip (`collect`):
 
-- An atom does not break: a line box, a replaced box, a float, a box with `break-inside: avoid`, a box that clips its
+- An atom does not break: a line box, a replaced box, a float, a box that clips its
   overflow, a box with a transform or with a filter (`filter`, `backdrop-filter`), and each box that is not a block
   container in normal flow (a flex container, a grid, a table, a multi-column container). The top border and the
   top padding of a block are one atom with the
@@ -1906,10 +1906,25 @@ fit, or in a slice at the height, or in a margin. An atom that is higher than a 
 end is outside of the column; the next content starts the next column. `break-before: column` and
 `break-after: column` (also `always` and `all`) put a break at the edge of the box.
 
-- `column-fill: balance` (the initial value): `Strip::balance` finds the smallest height with which the content needs
-  no more columns than the count. It tries the height of an equal division, and then at most 16 heights by halves
-  between that height and the height of one column: 17 runs of `fill`, each with at most count + 1 columns. The content
-  has no second layout.
+Some breaks are bad (CSS Fragmentation 3, section 4.4; `Appeal`). From the worst to the best:
+
+1. A break between two boxes with `break-before` or `break-after` `avoid` or `avoid-column`, or in a box with
+   `break-inside: avoid` or `avoid-column`. The value of the first or of the last child counts for its parent too.
+2. A break with fewer than `orphans` lines of a block before it in the column (in a later column of the block, the
+   larger one of `orphans` and `widows`).
+3. Each other break.
+
+If the content fits up to a bad break, `Strip::best` takes the last better place in the column. If there is none, the bad
+break stays: a box with `break-inside: avoid` that is higher than a column breaks. If fewer than `widows` lines of a
+block are after a break, more lines go to the next column, but the `orphans` stay. `break-before: column` and
+`break-after: column` win against `avoid`. The rules are the rules of Chrome: the page
+`crates/gloria-ref/tests/chrome/breaks.html` has 431 lines, and the result is the same.
+
+- `column-fill: balance` (the initial value): `Strip::balance` finds a height with which the content needs
+  no more columns than the count and has no bad break. As Chrome, it starts with the height of an equal division
+  (`Strip::equal`: the forced breaks divide the content first), and it adds the smallest height that one of the
+  columns needs for more content. It tries at most 64 heights; then it tries 16 heights by halves. Each try is a run of `fill` with at
+  most count + 1 columns. The content has no second layout.
 - A container with a `height` or a `max-height` has columns that are not higher. The content that does not fit makes
   more columns in the inline direction, outside of the content box. For `direction: rtl` these columns are at the
   left of the content box, and a container that scrolls reaches them with a negative scroll offset ("Overflow and
@@ -1943,7 +1958,8 @@ above the background of the container (`Builder::column_rules`). `column-rule-wi
 with a `column-count`, each is that width for each column, and the gaps.
 
 **The limits for input that is not trusted.** The count and the number of columns have the limit of 1000. The search
-for the balanced height has 17 steps. Each part of a box is a fragment, so the layout meter counts it; the lists of
+for the balanced height has at most 80 steps, and the search for better breaks reads at most 256 Ki places for one container
+(`MAX_PLACES`): after them, a column ends where the content does not fit. Each part of a box is a fragment, so the layout meter counts it; the lists of
 the atoms, of the slices, and of the columns count too. `collect` and `cut` recurse for each level of blocks in the
 strip: with a low stack, a block does not break (`stack_probe.rs`, the cases `layout-deep-multicol*`). A container in
 a container has one layout for each layout of its parent (`tests/layout_time.rs`).
@@ -1952,9 +1968,10 @@ The limits of multi-column layout:
 
 - A flex container, a grid, a table, a multi-column container, and a box that clips its overflow do not break
   between columns. A box with a transform or with a filter does not break.
-- `orphans` and `widows` do not parse: a break can be after the first line or before the last line of a block.
-  `break-before`, `break-after`, and `break-inside` have an effect only for columns; the values `avoid` of
-  `break-before` and `break-after` and the values for pages parse and do nothing (`CSS.supports` is false for them).
+- `break-before`, `break-after`, and `break-inside` have an effect only for columns: the values for pages and regions
+  parse and do nothing (`CSS.supports` is false for them).
+- `orphans` and `widows` count the line boxes that are children of one block. If `widows` is larger than the number of
+  lines of a column, a block that starts at the top of a later column can have other breaks than in Chrome.
 - The lines keep the width that they have in the strip. A float is next to the lines that are next to it in the
   strip, also when a break is between them. A box with `position: relative` breaks at its moved position.
 - The radii of a border apply to each part of a box. A background image starts again in each part.
@@ -6311,7 +6328,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   a text control (section 6, "Web fonts").
 - A generic `monospace` family does not make the default font size 13px.
 - Multi-column layout: the parts in the list at the end of section 6, "Multi-column layout" (a flex container, a
-  grid, and a table do not break between columns; `orphans` and `widows`).
+  grid, and a table do not break between columns).
 - The parts of transitions and animations in the list at the end of section 5, "Transitions and animations".
 - The parts of filters in the list of section 6, "Filters and blend modes" (`url()`, for example), and the parts of masks and
   shapes in the list of section 6, "Masks and shapes".

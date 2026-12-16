@@ -1,41 +1,39 @@
 viewport <anon> 0,0 400x300
-  block <html> 0,0 400x275
-    block <body> 0,0 400x275
-      multicol <div#m> 0,0 400x180
-        block <p#p1> 0,0 190x20
+  block <html> 0,0 400x295
+    block <body> 0,0 400x295
+      multicol <div#m> 0,0 400x200
+        block <p#p1> 0,0 190x40
           line 0,0 190x20
             text "aaaa bbbb cccc dddd" 0,0 190x20
-        block-part <p#p1> 210,0 190x20
-          line 210,0 190x20
-            text "eeee ffff" 210,0 90x20
-        block <h2#h1> 30,30 340x30
-          line 35,35 330x20
-            text "first heading" 35,35 130x20
-        block <section#s> 0,70 190x40
-          block <p#p2> 10,70 180x40
-            line 10,70 180x20
-              text "gggg hhhh iiii" 10,70 140x20
+          line 0,20 190x20
+            text "eeee ffff" 0,20 90x20
+        block <h2#h1> 30,50 340x30
+          line 35,55 330x20
+            text "first heading" 35,55 130x20
+        block <section#s> 0,90 190x40
+          block <p#p2> 10,90 180x40
             line 10,90 180x20
-              text "jjjj kkkk llll" 10,90 140x20
-        block-part <section#s> 210,70 190x30
-          block-part <p#p2> 220,70 180x20
-            line 220,70 180x20
-              text "mmmm nnnn" 220,70 90x20
-        block <h2#h2> 30,120 340x30
-          line 35,125 330x20
-            text "second" 35,125 60x20
-        block-part <section#s> 0,160 190x20
-          block <p#p3> 10,160 180x20
-            line 10,160 180x20
-              text "oooo pppp" 10,160 90x20
-        column-rule <anon> 190,0 20x20
-        column-rule <anon> 190,70 20x40
-      multicol <div#n> 0,190 400x85
-        block <div#w0> 0,190 400x15
-        block <div#a> 0,205 133.33x20
-        block <div#b> 0,225 133.33x20
-        block <div#c> 133.33,205 133.33x20
-        block <div#d> 133.33,225 133.33x20
-        block <div#w1> 0,245 400x15
-        block <div#w2> 0,260 400x15
-        column-rule <anon> 133.33,205 0x40
+              text "gggg hhhh iiii" 10,90 140x20
+            line 10,110 180x20
+              text "jjjj kkkk llll" 10,110 140x20
+        block-part <section#s> 210,90 190x30
+          block-part <p#p2> 220,90 180x20
+            line 220,90 180x20
+              text "mmmm nnnn" 220,90 90x20
+        block <h2#h2> 30,140 340x30
+          line 35,145 330x20
+            text "second" 35,145 60x20
+        block-part <section#s> 0,180 190x20
+          block <p#p3> 10,180 180x20
+            line 10,180 180x20
+              text "oooo pppp" 10,180 90x20
+        column-rule <anon> 190,90 20x40
+      multicol <div#n> 0,210 400x85
+        block <div#w0> 0,210 400x15
+        block <div#a> 0,225 133.33x20
+        block <div#b> 0,245 133.33x20
+        block <div#c> 133.33,225 133.33x20
+        block <div#d> 133.33,245 133.33x20
+        block <div#w1> 0,265 400x15
+        block <div#w2> 0,280 400x15
+        column-rule <anon> 133.33,225 0x40

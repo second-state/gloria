@@ -1,6 +1,6 @@
-viewport <anon> 0,0 400x315
-  block <html> 0,0 400x315
-    block <body> 0,0 400x315
+viewport <anon> 0,0 400x325
+  block <html> 0,0 400x325
+    block <body> 0,0 400x325
       multicol <div#count> 0,0 400x60
         block <div#c1> 0,0 120x30
         block <div#c2> 0,30 120x30
@@ -15,44 +15,43 @@ viewport <anon> 0,0 400x315
         block-part <div#w1> 273.33,70 126.67x30
         column-rule <anon> 126.67,70 10x30
         column-rule <anon> 263.33,70 10x30
-      multicol <div#text> 0,110 400x90
-        block <p#p1> 10,120 170x70
+      multicol <div#text> 0,110 400x100
+        block <p#p1> 10,120 170x80
           line 10,120 170x20
             text "aaaa bbbb cccc" 10,120 140x20
           line 10,140 170x20
             text "dddd eeee ffff" 10,140 140x20
           line 10,160 170x20
             text "gggg hhhh iiii" 10,160 140x20
-        block-part <p#p1> 220,120 170x20
+          line 10,180 170x20
+            text "jjjj" 10,180 40x20
+        block <p#p2> 220,120 170x40
           line 220,120 170x20
-            text "jjjj" 220,120 40x20
-        block <p#p2> 220,150 170x40
-          line 220,150 170x20
-            text "kkkk llll mmmm" 220,150 140x20
-          line 220,170 170x20
-            text "nnnn" 220,170 40x20
-        column-rule <anon> 180,120 40x70
-      multicol <div#slice> 0,210 400x55
-        block <div#s1> 0,210 100x55
-          line 4,220 92x20
-            text "xx" 4,220 20x20
-        block-part <div#s1> 100,210 100x55
-        block-part <div#s1> 200,210 100x55
-        block-part <div#s1> 300,210 100x55
-        column-rule <anon> 100,210 0x55
-        column-rule <anon> 200,210 0x55
-        column-rule <anon> 300,210 0x55
-      multicol <ul> 0,275 400x40
-        block <li> 40,275 170x20
-          marker <anon> 22,282.5 7x7
-          line 40,275 170x20
-            text "one" 40,275 30x20
-        block <li> 40,295 170x20
-          marker <anon> 22,302.5 7x7
-          line 40,295 170x20
-            text "two" 40,295 30x20
-        block <li> 230,275 170x20
-          marker <anon> 212,282.5 7x7
-          line 230,275 170x20
-            text "three" 230,275 50x20
-        column-rule <anon> 210,275 20x40
+            text "kkkk llll mmmm" 220,120 140x20
+          line 220,140 170x20
+            text "nnnn" 220,140 40x20
+        column-rule <anon> 180,120 40x80
+      multicol <div#slice> 0,220 400x55
+        block <div#s1> 0,220 100x55
+          line 4,230 92x20
+            text "xx" 4,230 20x20
+        block-part <div#s1> 100,220 100x55
+        block-part <div#s1> 200,220 100x55
+        block-part <div#s1> 300,220 100x55
+        column-rule <anon> 100,220 0x55
+        column-rule <anon> 200,220 0x55
+        column-rule <anon> 300,220 0x55
+      multicol <ul> 0,285 400x40
+        block <li> 40,285 170x20
+          marker <anon> 22,292.5 7x7
+          line 40,285 170x20
+            text "one" 40,285 30x20
+        block <li> 40,305 170x20
+          marker <anon> 22,312.5 7x7
+          line 40,305 170x20
+            text "two" 40,305 30x20
+        block <li> 230,285 170x20
+          marker <anon> 212,292.5 7x7
+          line 230,285 170x20
+            text "three" 230,285 50x20
+        column-rule <anon> 210,285 20x40

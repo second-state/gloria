@@ -638,7 +638,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   the width of a column, finds the places where the strip can break (`collect`: atoms, slices, margins), puts the
   breaks (`Strip::fill`, `Strip::balance`), and cuts the fragment tree into the columns (`Cutter::cut`). The block
   layout and the inline layout do not know about columns. A new kind of box fragment is an atom until `breakable`
-  names it. A block that breaks has more than one fragment for one node: the first has the role `block`, the others
+  names it. A place that a property does not want for a break is in a list of `Strip` (`avoid`, `nested`, `blocks`),
+  and `Strip::judge` says how bad a break is. A block that breaks has more than one fragment for one node: the first has the role `block`, the others
   `block-part`. A box with `column-span: all` records its place in `LayoutCx::spanners`; a new path into a formatting
   context that does not go through `layout_box` must take that list away. The rules are fragments with the role
   `column-rule`, and the paint reads their style from the container. A flex container, a grid, a table, a

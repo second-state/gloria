@@ -274,12 +274,26 @@ keywords!(TextOverflow { Clip = "clip", Ellipsis = "ellipsis" });
 keywords!(ScrollbarWidth { Auto = "auto", Thin = "thin", None = "none" });
 keywords!(ColumnSpan { None = "none", All = "all" });
 keywords!(ColumnFill { Balance = "balance" | "balance-all", Auto = "auto" });
-// `break-before` and `break-after`. Only a forced break between columns has an effect: there are no pages.
+// `break-before` and `break-after`. Only the values for columns have an effect: there are no pages.
 keywords!(BreakBetween {
-    Auto = "auto", Avoid = "avoid" | "avoid-page" | "avoid-column" | "avoid-region",
-    Column = "column" | "always" | "all", Page = "page" | "left" | "right" | "recto" | "verso" | "region",
+    Auto = "auto", Avoid = "avoid", AvoidPage = "avoid-page", AvoidColumn = "avoid-column", AvoidRegion = "avoid-region",
+    Column = "column" | "always" | "all", Page = "page", Left = "left", Right = "right", Recto = "recto", Verso = "verso", Region = "region",
 });
-keywords!(BreakInside { Auto = "auto", Avoid = "avoid" | "avoid-column", Other = "avoid-page" | "avoid-region" });
+keywords!(BreakInside { Auto = "auto", Avoid = "avoid", AvoidPage = "avoid-page", AvoidColumn = "avoid-column", AvoidRegion = "avoid-region" });
+
+impl BreakBetween {
+    /// True if a break between columns at this place is not wanted.
+    pub fn avoids_column(self) -> bool {
+        matches!(self, BreakBetween::Avoid | BreakBetween::AvoidColumn)
+    }
+}
+
+impl BreakInside {
+    pub fn avoids_column(self) -> bool {
+        matches!(self, BreakInside::Avoid | BreakInside::AvoidColumn)
+    }
+}
+
 keywords!(RepeatMode { Repeat = "repeat", Space = "space", Round = "round", NoRepeat = "no-repeat" });
 keywords!(BorderRepeat { Stretch = "stretch", Repeat = "repeat", Round = "round", Space = "space" });
 // `Text` is only a value of `background-clip`.

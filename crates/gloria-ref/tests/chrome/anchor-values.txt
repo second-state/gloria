@@ -1,8 +1,8 @@
 b minWidth 40px
 b maxHeight 20px
 b marginLeft 20px
-b left 48px
-b top 29px
+b left 40px
+b top 21px
 b width 40px
 c maxHeight none
 c marginLeft 0px
