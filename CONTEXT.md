@@ -27,7 +27,7 @@ Use one name for one concept. Read this page before you write documents or code.
 | effect | A transition or an animation of CSS that an element has. The `Animator` of a page holds the effects. | tween |
 | worker | A dedicated worker of the HTML Standard: a script with a global scope and an engine of its own. The page runs its tasks on the thread of the page. | web worker, thread, background script |
 | owner (of a worker) | The document, or the worker, whose script made the worker. The events of the worker go to the `Worker` object of the owner. | parent, creator |
-| budget | The bytes of one kind that a page holds now, and their limit (`budget::Budget`). A page has three: the canvases, the messages that wait, and the Blob objects with the `blob:` URLs. | quota, pool, cap |
+| budget | The bytes of one kind that a page holds now, and their limit (`budget::Budget`). A page has five: the canvases, the messages that wait, the Blob objects with the `blob:` URLs, the states of the session history, and the images. | quota, pool, cap |
 | foreign document | A document that a frame shows, and whose origin is not the origin of the document of the page. The foreign documents and their workers together get one half of each budget. | third-party document, cross-origin frame |
 | logical space | The coordinates in which the layout of a formatting context works: x is the inline axis and y is the block axis of its writing mode (`writing::Mode`). For `horizontal-tb` it is the physical space. | logical coordinates, flow space, abstract space |
 | orthogonal flow | The content of a box whose writing mode is not the writing mode of the formatting context around it. The box is `BoxKind::Orthogonal` around the box of the content. | island, rotated box |

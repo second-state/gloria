@@ -9,7 +9,7 @@ use super::outline::Outline;
 use super::sheet::{document_bytes, styler_bytes, Css, Styler};
 use super::style::{mixed_color, parse_len, parse_transform, Len, PaintSpec, Spec, TransformSpec, Weight, MAX_STYLE_WORK, PRESENTATION};
 use super::smil::{Timeline, MAX_WORK};
-use super::{parse_view_box, xml, Tf, Document, Env, Fonts, Memory, Node, Picture, Tree};
+use super::{parse_view_box, xml, Tf, Document, Env, Fonts, Node, Picture, Tree};
 use crate::budget::{Budget, Charge};
 use crate::css::cascade::{RuleSet, Scopes};
 use crate::css::properties::Prop;
@@ -589,7 +589,7 @@ fn document(dom: &Dom, root: NodeId, ids: &mut Ids, hidden: &mut Hidden, around:
     }
     let style = hidden.style(dom, root)?.clone();
     let mut document = finish(tree, &style, picture);
-    document.memory = Memory { _charge: Charge::take(around.held, room - left, around.foreign).map(Rc::new) };
+    document.set_memory(Charge::take(around.held, room - left, around.foreign));
     Some(document)
 }
 

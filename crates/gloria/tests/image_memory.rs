@@ -202,6 +202,23 @@ fn a_picture_has_one_pixel_for_each_pixel_of_the_device() {
 }
 
 #[test]
+fn the_search_for_what_shows_follows_transforms_and_filters() {
+    // The picture is 20 pixels to the right of the viewport. In a projection, each picture counts as one that shows.
+    let with = |style: &str| format!("<div style='position:absolute;left:0;top:0;width:400px;height:300px;{style}'><img src=/0 style='position:absolute;left:420px;top:0;width:1000px;height:800px'></div>");
+    for (style, shows) in [("", false), ("transform:translateX(-30px)", true), ("transform:translateX(30px)", false), ("filter:blur(20px)", true), ("filter:drop-shadow(-30px 0 0 red)", true), ("overflow:hidden;transform:translateX(-30px)", false), ("perspective:100px;transform:rotateY(80deg)", true)] {
+        let h = page(&with(style), 64 * MIB, 1, (1000, 800));
+        let got = h.page.image_memory().1 > MIB;
+        assert_eq!(got, shows, "{style}");
+    }
+    // The scale of a transform selects the size of the pixels.
+    for (style, width) in [("transform:scale(.25)", 250), ("transform:scale(.3)", 500), ("zoom:.5", 500), ("transform:none", 1000)] {
+        let h = page(&format!("<div style='{style};transform-origin:0 0'><img src=/0></div>"), 64 * MIB, 1, (1000, 800));
+        let ids: Vec<ImageId> = h.page.display_list().items.iter().filter_map(|i| if let DisplayItem::Image { image, .. } = i { Some(*image) } else { None }).collect();
+        assert_eq!(pixels(&h, ids[0]).width, width, "{style}");
+    }
+}
+
+#[test]
 fn backgrounds_masks_posters_and_borders_come_late_too() {
     let far = "<div style='height:5000px'></div>";
     let cases = [
@@ -343,6 +360,32 @@ fn the_files_that_no_document_uses_go_away() {
     eval(&mut h, "i.src = '/f0'; 0");
     h.settle();
     assert_eq!((colors(&h), h.net.take_requests().len()), (vec![color(0)], 1));
+}
+
+#[test]
+fn large_files_leave_room_for_the_pixels_that_show() {
+    // 40 files of 1 MiB and a limit of 16 MiB: the first ones have room, and what shows has its pixels.
+    let limit = 16 * MIB;
+    let mut h = empty();
+    h.page.set_image_limit(limit);
+    for n in 0..40 {
+        let mut file = png(800, 600, color(n));
+        file.resize(MIB, 0);
+        h.net.respond("GET", &format!("{ORIGIN}/{n}"), ScriptedResponse::new(200, "image/png", &file));
+    }
+    let body: String = (0..40).map(|i| format!("<img src=/{i} width=800 height=600>")).collect();
+    h.net.respond("GET", &format!("{ORIGIN}/"), ScriptedResponse::html(&format!("<!doctype html><style>body{{margin:0}} img{{display:block}}</style>{body}")));
+    h.page.navigate(&format!("{ORIGIN}/"));
+    settle(&mut h);
+    below(&h, limit);
+    assert_eq!(colors(&h), [color(0)]);
+    assert_eq!(ends(&mut h), ["http://portal.test/"]);
+    for n in 0..11 {
+        eval(&mut h, &format!("scrollTo(0, {})", n * 600));
+        h.settle();
+        assert_eq!(colors(&h), [color(n)]);
+        below(&h, limit);
+    }
 }
 
 #[test]

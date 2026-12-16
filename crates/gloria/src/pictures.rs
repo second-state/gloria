@@ -23,6 +23,8 @@ const KEEP_PART: usize = 2;
 const EAGER_BYTES: usize = 1 << 20;
 /// A picture with fewer bytes of pixels never gets a smaller form.
 const REDUCE_FROM: usize = 1 << 20;
+/// The files hold at most this part of the limit, so that there is room for the pixels of what shows: 3 of 4.
+const FILES_PART: [usize; 2] = [3, 4];
 /// The memory of the records of one file.
 const RECORD: usize = 512;
 
@@ -57,7 +59,7 @@ struct File {
     broken: bool,
     /// The number of the last use.
     used: u64,
-    _charge: Charge,
+    _charges: [Charge; 2],
 }
 
 struct Pixels {
@@ -71,6 +73,8 @@ struct Pixels {
 
 pub(crate) struct Pictures {
     pub held: Rc<Budget>,
+    /// The part of `held` that the files and the documents of SVG files have.
+    file_bytes: Rc<Budget>,
     /// The last id.
     last: u32,
     files: HashMap<u32, File>,
@@ -91,8 +95,9 @@ pub(crate) struct Pictures {
 
 impl Pictures {
     pub fn new() -> Pictures {
-        Pictures {
-            held: Rc::new(Budget::new(crate::budget::DEFAULT_IMAGE_BYTES, usize::MAX)),
+        let pictures = Pictures {
+            held: Rc::new(Budget::new(0, usize::MAX)),
+            file_bytes: Rc::new(Budget::new(0, usize::MAX)),
             // The first id is 0.
             last: u32::MAX,
             files: HashMap::new(),
@@ -104,7 +109,25 @@ impl Pictures {
             came: 0,
             searched: 0,
             work: 0,
-        }
+        };
+        pictures.set_limit(crate::budget::DEFAULT_IMAGE_BYTES);
+        pictures
+    }
+
+    pub fn set_limit(&self, bytes: usize) {
+        self.held.set_limit(bytes);
+        self.file_bytes.set_limit(bytes / FILES_PART[1] * FILES_PART[0]);
+    }
+
+    /// The number of bytes that a new file of a document can take at most.
+    pub fn room_for_file(&self, foreign: bool) -> usize {
+        self.available(foreign).min(self.file_bytes.room(foreign))
+    }
+
+    /// Takes the memory of a file. `None`: the page has no room.
+    pub fn reserve_file(&mut self, bytes: usize, foreign: bool) -> Option<[Charge; 2]> {
+        let file = Charge::take(&self.file_bytes, bytes, foreign)?;
+        Some([self.reserve(bytes, foreign)?, file])
     }
 
     /// A new document comes: all images go away. The ids do not come again.
@@ -163,12 +186,12 @@ impl Pictures {
                 first = Some(image);
             }
         }
-        let Some(charge) = self.reserve(bytes, owner.foreign) else {
+        let Some(charges) = self.reserve_file(bytes, owner.foreign) else {
             self.refuse(owner);
             return None;
         };
         let id = self.new_file();
-        self.files.insert(id, File { source: Source::File(data.into_boxed_slice()), header, owner: owner.clone(), small: None, broken: false, used: self.clock, _charge: charge });
+        self.files.insert(id, File { source: Source::File(data.into_boxed_slice()), header, owner: owner.clone(), small: None, broken: false, used: self.clock, _charges: charges });
         if let Some(image) = first {
             if let Some(charge) = Charge::take(&self.held, image.rgba.len(), owner.foreign) {
                 self.keep(id, Rc::new(image), charge, true);
@@ -181,9 +204,9 @@ impl Pictures {
     pub fn add_tint(&mut self, from: u32, color: [u8; 4]) -> Option<u32> {
         let file = self.files.get(&from)?;
         let (header, owner) = (file.header, file.owner.clone());
-        let charge = self.reserve(RECORD, owner.foreign)?;
+        let charges = self.reserve_file(RECORD, owner.foreign)?;
         let id = self.new_id();
-        self.files.insert(id, File { source: Source::Tint(from, color), header, owner, small: None, broken: false, used: self.clock, _charge: charge });
+        self.files.insert(id, File { source: Source::Tint(from, color), header, owner, small: None, broken: false, used: self.clock, _charges: charges });
         Some(id)
     }
 
@@ -427,8 +450,8 @@ impl Pictures {
 
     /// True if the files need so much memory that the page searches for the files that no document uses.
     pub fn wants_search(&mut self) -> bool {
-        let much = |held: usize, limit: usize| held > limit / 4 * 3;
-        let full = std::mem::take(&mut self.full) || much(self.held.get(), self.held.limit()) || much(self.held.foreign(), self.held.foreign_limit());
+        let much = |held: &Budget| held.get() > held.limit() / 4 * 3 || held.foreign() > held.foreign_limit() / 4 * 3;
+        let full = std::mem::take(&mut self.full) || much(&self.held) || much(&self.file_bytes);
         // Without a new file, the last search found all of them.
         full && std::mem::replace(&mut self.searched, self.came) != self.came
     }

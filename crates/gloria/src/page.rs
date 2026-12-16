@@ -2044,13 +2044,13 @@ impl Core {
     /// paint asks for a drawing at the size that the page shows. `more` is the memory of the URL.
     fn install_svg(&mut self, bytes: &[u8], more: usize, owner: &Owner) -> Option<ImageInfo> {
         let now = self.script_clock();
-        let mut memory = self.pictures.available(owner.foreign);
+        let mut memory = self.pictures.room_for_file(owner.foreign);
         let mut document = self.svgs.get_mut().parse(bytes, now, owner.foreign, &mut memory)?;
-        let Some(charge) = self.pictures.reserve(memory.saturating_add(more), owner.foreign) else {
+        let Some(charges) = self.pictures.reserve_file(memory.saturating_add(more), owner.foreign) else {
             self.pictures.refuse(owner);
             return None;
         };
-        document.set_memory(charge);
+        document.set_memory(charges);
         // The size of an SVG image is its natural size in CSS pixels.
         let n = document.natural();
         let id = self.pictures.new_file();
@@ -5898,7 +5898,7 @@ impl Page {
     /// whose origin is not the origin of the document of the page hold at most one half of the number
     /// (`crate::budget::Budget`).
     pub fn set_image_limit(&mut self, bytes: usize) {
-        self.c.pictures.held.set_limit(bytes);
+        self.c.pictures.set_limit(bytes);
     }
 
     /// Sets the size of the viewport: the part of the screen that shows the page. The layout viewport has this size, if

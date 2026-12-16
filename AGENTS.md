@@ -136,6 +136,15 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `meter::sub` when it goes away in the pass), and a new loop over such items must stop when `meter::over()`
   is true. A new list or string of `ComputedStyle` or of one of its groups must be in `list_bytes` there. `gloria-ref` has
   `--layout-limit MIB`; the record of `--events` has the line `layout`.
+- The images of a page have a memory limit (`Page::set_image_limit`, 256 MiB; `Page::image_memory`;
+  `crates/gloria/src/pictures.rs`; `docs/browser-design.md`, section 6, "The memory of images"; tests:
+  `crates/gloria/tests/image_memory.rs`). The page keeps the file, and `Pictures::show` decodes the pixels of what shows.
+  New code that reads the size of an image calls `Pictures::size`, never the pixels. New code that reads pixels calls
+  `Pictures::full` and has an answer for `None`. A new place that decodes an image reads `image::header` first and takes
+  `Header::work` from the budget (`Pictures::reserve`) before the decoder allocates. A new id comes from `Pictures::new_id`: an id never
+  names other pixels. A new element or style that shows an image must be in `Core::picture_source` or
+  `ComputedStyle::image_urls`, or the page can forget its image. `gloria-ref` has `--image-limit MIB`; the record of
+  `--events` has the line `images`.
 - `GLORIA_GC_STRESS=1` makes each safepoint collect (in a heap of more than 8 MiB, less often). Test262, `intl402`, and `cargo test` pass with it
   (`tests/engine.rs` needs minutes; use `--release`).
 - WeakMap and WeakSet are ephemeron tables. WeakRef and FinalizationRegistry are weak. Symbols are collected.
@@ -351,9 +360,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   without a response gets the policies of the document that asked (`page::Creator`): a new path that installs a document
   must give it its list. Never give the value of a nonce to a selector or to a serializer. A new place needs a case in
   `tests/csp.rs` and an attack test in `tests/csp_security.rs`. The page sends no report over the network.
-- A page has four budgets for memory that its scripts control (`crates/gloria/src/budget.rs`; `docs/browser-design.md`,
+- A page has five budgets for memory that its scripts control (`crates/gloria/src/budget.rs`; `docs/browser-design.md`,
   section 9, "The memory of messages and of Blob objects"; tests: `tests/memory_limits.rs`, `tests/memory_review.rs`):
-  the canvases, the messages that wait (`Page::set_message_limit`, default 128 MiB; it has also the request bodies
+  the images (above), the canvases, the messages that wait (`Page::set_message_limit`, default 128 MiB; it has also the request bodies
   that the host did not send), the Blob objects with the `blob:` URLs and the data of the `FontFace` objects (`Page::set_blob_limit`, default 256 MiB),
   and the states of the session history (`Page::set_history_limit`, default 32 MiB; `history_memory`). The foreign
   documents and their workers get one half of each.

@@ -275,7 +275,7 @@ pub struct Document {
 /// The part of a budget that a document and its copies hold. It is not a part of the identity of the document.
 #[derive(Clone, Debug, Default)]
 struct Memory {
-    _charge: Option<Rc<Charge>>,
+    _charges: Vec<Rc<Charge>>,
 }
 
 impl PartialEq for Memory {
@@ -333,9 +333,9 @@ impl Document {
         document
     }
 
-    /// Gives the document the memory that it holds in a budget.
-    pub(crate) fn set_memory(&mut self, charge: Charge) {
-        self.memory = Memory { _charge: Some(Rc::new(charge)) };
+    /// Gives the document the memory that it holds in budgets.
+    pub(crate) fn set_memory(&mut self, charges: impl IntoIterator<Item = Charge>) {
+        self.memory = Memory { _charges: charges.into_iter().map(Rc::new).collect() };
     }
 
     /// `parse` with the limits that are left.
