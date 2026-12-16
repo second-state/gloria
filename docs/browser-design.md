@@ -2619,6 +2619,7 @@ interfaces did not change: the host draws an `Image` item.
 | `stroke.rs` | The outline of a stroke: caps, joins, the miter limit, and dashes. |
 | `raster.rs` | The rasterizer: 16 lines for each row of pixels and an exact part of each pixel in the row. The fill rules are `nonzero` and `evenodd`. It has layers, masks, and gradients. |
 | `render.rs` | The walk through the tree of a document. |
+| `text.rs` | The layout of `text`, `tspan`, and `textPath`. |
 | `inline.rs` | The `svg` element of an HTML document, and the store of the drawings of a page. |
 
 **The two sources.** One renderer draws the two:
@@ -2645,8 +2646,10 @@ interfaces did not change: the host draws an `Image` item.
    `style` attribute, `:hover`, `currentColor`, and inheritance from HTML apply. A `style` element in an `svg`
    element is a style sheet of the document. The SVG properties are `fill`, `stroke`, `fill-opacity`,
    `stroke-opacity`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `stroke-dasharray`,
-   `stroke-dashoffset`, `fill-rule`, `clip-rule`, `stop-color`, and `stop-opacity`. A computed style keeps the text
-   of their values. `clip-path` and `mask` of an element in an `svg` element come only from the attributes.
+   `stroke-dashoffset`, `fill-rule`, `clip-rule`, `stop-color`, `stop-opacity`, `text-anchor`, `dominant-baseline`,
+   `alignment-baseline`, and `baseline-shift`. A computed style keeps the text of their values. The font properties,
+   `letter-spacing`, `word-spacing`, `direction`, and `text-transform` are the ones of CSS; a number without a unit
+   is a number of pixels in their attributes. `clip-path` and `mask` of an element in an `svg` element come only from the attributes.
    A reference (`use`, a paint, a clip path, a mask) can name an element of another `svg` element of the same
    document, also one with `display: none`.
 
@@ -2666,10 +2669,22 @@ and its properties, `opacity` of a group, `display`, `visibility`, `linearGradie
 (`clipPathUnits`, `clip-rule`, and a clip path on a clip path), `mask` (the luminance of its content), the CSS colors, and
 lengths with units and percentages.
 
+**Text.** The shapes of the glyphs come from `TextHost::outline`, as for a canvas. A host without outlines (the
+default of the interface) shows no text in a drawing; the other shapes show. `text.rs` makes runs: the host shapes a
+run as one piece, so kerning and ligatures apply in it. A character with a position in `x`, `y`, `dx`, or `dy`, with
+a rotation, or on a path starts a run of its own. Done: the position lists of `text` and `tspan` (the index counts
+UTF-16 code units of the text after the white space rules), `rotate`, `textPath` with `href`, `startOffset`, and
+`pathLength`, `text-anchor` for each chunk, `dominant-baseline`, `alignment-baseline`, `baseline-shift`,
+`letter-spacing`, `word-spacing`, `textLength` with `lengthAdjust`, `xml:space` and `white-space`, text from right
+to left with the bidirectional algorithm, a fill and a stroke with a paint server (the bounding box is the one of
+the full text), and text in a `clipPath`. The engine asks for outlines at font sizes from 4 to 1000 pixels and
+scales the result for another size. The text of an `svg` element uses the web fonts of the document, and the page
+loads them for it. An SVG file has only the fonts of the host: a document must not give its fonts to a file of
+another origin, and a file loads nothing. Not done: `writing-mode`, `unicode-bidi`, `text-decoration`, a color glyph
+(it has no outline), `side` and `method` of `textPath`, and the opacity of a `tspan`.
+
 **What it does not draw.** Each of these shows nothing; none of them is a wrong shape:
 
-- `text` and its children. The text interface of the host measures and shapes text for the display list; it gives no
-  pixels to the engine. Thus the engine cannot put text into a drawing.
 - `image`, `foreignObject`, `marker`, and a `pattern` as a paint (the fallback color after the `url()` applies).
 - The `filter` element, and the `filter` property on an element in an `svg` element: the element shows without the
   filter. The `filter` property of the `svg` element itself applies (section 6, "Filters and blend modes").
@@ -2695,6 +2710,7 @@ lengths with units and percentages.
 | The elements that one drawing visits (a `use` counts each time) | 200 000 | The rest does not show. |
 | The segments of one path, and the points of one drawing | 500 000 and 4 000 000 | The rest does not show. |
 | The steps of the rasterizer for one drawing | 400 000 000 | The rest does not show. |
+| The characters of the text, and the values of the position lists | 200 000 (a `use` counts each time) | The rest does not show. |
 | Open references (`use`, clip path, mask) | 24 | The reference does not show. A reference to an element around itself shows nothing. |
 | Layers at one time (groups with opacity or a mask) | 8 | A deeper group draws without its own layer. |
 | The stops of a gradient, the length of a chain of `href` of gradients | 256 and 8 | |

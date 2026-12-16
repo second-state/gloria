@@ -1233,6 +1233,9 @@ impl Computed<'_> {
                 Prop::StrokeMiterlimit => "4",
                 Prop::StrokeDashoffset => "0px",
                 Prop::FillRule | Prop::ClipRule => "nonzero",
+                Prop::TextAnchor => "start",
+                Prop::DominantBaseline | Prop::AlignmentBaseline => "auto",
+                Prop::BaselineShift => "0px",
                 _ => "1",
             }
             .to_string();
@@ -1403,6 +1406,10 @@ impl Computed<'_> {
             P::StrokeDashoffset => self.svg(prop, &s.inherited.stroke_dashoffset),
             P::FillRule => self.svg(prop, &s.inherited.fill_rule),
             P::ClipRule => self.svg(prop, &s.inherited.clip_rule),
+            P::TextAnchor => self.svg(prop, &s.inherited.svg.text_anchor),
+            P::DominantBaseline => self.svg(prop, &s.inherited.svg.dominant_baseline),
+            P::AlignmentBaseline => self.svg(prop, &s.rarer.svg.alignment_baseline),
+            P::BaselineShift => self.svg(prop, &s.rarer.svg.baseline_shift),
             P::StopColor => self.svg(prop, &s.stop_color),
             P::StopOpacity => self.svg(prop, &s.stop_opacity),
             _ => return None,

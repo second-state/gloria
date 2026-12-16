@@ -336,3 +336,25 @@ fn a_file_that_fails_gives_the_next_entry_of_src() {
     assert_eq!(warnings(&mut h).len(), 4);
     h.page.check_incremental().unwrap();
 }
+
+#[test]
+fn the_text_of_an_svg_element_uses_a_web_font() {
+    let (mut h, _) = start(FixedText::with_web_fonts());
+    font(&h, "f.ttf", TTF);
+    font(&h, "g.ttf", TTF);
+    let css = "<style>@font-face { font-family: F; src: url(f.ttf) } @font-face { font-family: G; src: url(g.ttf) } svg { font-size: 10px; display: block } .f { font-family: F } .g { font-family: G }</style>";
+    // An SVG file does not see the fonts of the document.
+    let file = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='10'%3E%3Ctext y='9' font-size='10' font-family='F'%3Ea%3C/text%3E%3C/svg%3E";
+    load(&mut h, &format!("{css}<svg id=s width=40 height=10><g class=f><text y=9>a</text></g><text id=t display=none class=g>b</text></svg><img alt='' src=\"{file}\">"));
+    assert_eq!(font_requests(&h), ["/f.ttf"]);
+    let width = |h: &Harness, index: usize| {
+        let mut images = h.page.display_list().items.iter().filter_map(|i| if let gloria::paint::DisplayItem::Image { image, .. } = i { h.page.image(*image) } else { None });
+        let image = images.nth(index).expect("a drawing");
+        (0..image.width as usize).filter(|x| image.rgba[(5 * image.width as usize + x) * 4 + 3] == 255).count()
+    };
+    assert_eq!((width(&h, 0), width(&h, 1)), (10, 5));
+    // New text in a drawing asks for its font, also if no box changes.
+    eval(&mut h, "const t = document.getElementById('t'); t.setAttribute('x', '20'); t.setAttribute('y', '9'); t.removeAttribute('display'); return 0;");
+    assert_eq!(font_requests(&h), ["/g.ttf"]);
+    assert_eq!(width(&h, 0), 20);
+}

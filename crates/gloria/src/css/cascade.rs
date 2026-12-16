@@ -2285,7 +2285,7 @@ fn line_height(style: &ComputedStyle) -> f32 {
     style.line_height_px(style.font_size * NORMAL_LINE_HEIGHT)
 }
 
-fn bolder(parent: u16) -> u16 {
+pub(crate) fn bolder(parent: u16) -> u16 {
     match parent {
         0..=349 => 400,
         350..=549 => 700,
@@ -2293,7 +2293,7 @@ fn bolder(parent: u16) -> u16 {
     }
 }
 
-fn lighter(parent: u16) -> u16 {
+pub(crate) fn lighter(parent: u16) -> u16 {
     match parent {
         0..=549 => 100,
         550..=749 => 400,
@@ -2408,6 +2408,9 @@ fn svg_hints(el: &crate::dom::ElementData) -> Vec<Declaration> {
                 _ => continue,
             };
             out.extend(parse_declaration(name, &value, false).unwrap_or_default());
+        } else if matches!(name, "font-size" | "letter-spacing" | "word-spacing") && value.trim_ascii().parse::<f32>().is_ok_and(f32::is_finite) {
+            // A length of an attribute needs no unit.
+            out.extend(parse_declaration(name, &format!("{}px", value.trim_ascii()), false).unwrap_or_default());
         } else if PRESENTATION.contains(&name) && !matches!(name, "clip-path" | "mask") {
             // The SVG renderer reads `clip-path` and `mask` from the attributes.
             out.extend(parse_declaration(name, value, false).unwrap_or_default());

@@ -411,3 +411,47 @@ fn a_view_box_without_a_size_in_a_box_that_shrinks_to_fit() {
     assert_eq!(size(&h, "row"), (20.0, 10.0));
     assert_eq!(size(&h, "high"), (48.0, 24.0));
 }
+
+/// The drawing of an element as rows of letters: `R`, `G`, `B`, `K` for black, `.` for transparent, `?` for another color.
+fn rows(h: &Harness, id: &str) -> Vec<String> {
+    let image = drawing(h, id);
+    let letter = |x, y| match px(image, x, y) {
+        RED => 'R',
+        GREEN => 'G',
+        BLUE => 'B',
+        [0, 0, 0, 255] => 'K',
+        NONE => '.',
+        _ => '?',
+    };
+    (0..image.height).map(|y| (0..image.width).map(|x| letter(x, y)).collect()).collect()
+}
+
+#[test]
+fn text_has_the_styles_of_the_document() {
+    // The host draws a character as a rectangle of 0.5 em by 0.8 em.
+    let html = "<style>.t{font-size:10px;fill:red} .end{text-anchor:end} .up{text-transform:uppercase;letter-spacing:5px}</style>
+        <svg id=a width=40 height=10><text class=t y=9>a b</text></svg>
+        <svg id=b width=40 height=10><text class='t end' x=20 y=9>ab</text></svg>
+        <svg id=c width=40 height=10><text class='t up' y=9>\u{df}</text></svg>
+        <div style='font-size:10px;color:blue'><svg id=d width=40 height=10 fill=currentColor><text y=9>a<tspan fill=green> \u{e9} </tspan></text></svg></div>
+        <svg id=e width=40 height=10 font-size=10 font-family=serif><text xml:space=preserve y=9> a</text></svg>
+        <img id=f alt=f src='/t.svg'>";
+    let file = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='10'><text y='9' font-size='10' fill='green'>ab</text></svg>";
+    let mut h = load(html, &[("/t.svg", "image/svg+xml", file)]);
+    assert_eq!(rows(&h, "a")[4], "RRRRR.....RRRRR.........................");
+    assert_eq!(rows(&h, "b")[4], "..........RRRRRRRRRR....................");
+    // `\u{df}` in upper case is two letters.
+    assert_eq!(rows(&h, "c")[4], "RRRRR.....RRRRR.........................");
+    assert_eq!(rows(&h, "d")[4], "BBBBB.....GGGGG.........................");
+    assert_eq!(rows(&h, "e")[4], ".....KKKKK..............................");
+    assert_eq!(rows(&h, "f")[4], "GGGGGGGGGG..............................");
+    // A change of the text makes a new drawing, and so does a change of a style.
+    eval(&mut h, "document.querySelector('#a text').firstChild.data = 'abc'; document.querySelector('#b text').classList.remove('end'); return 0;");
+    assert_eq!(rows(&h, "a")[4], "RRRRRRRRRRRRRRR.........................");
+    assert_eq!(rows(&h, "b")[4], "....................RRRRRRRRRR..........");
+    eval(&mut h, "document.querySelector('#a text').setAttribute('text-anchor', 'middle'); document.querySelector('#a text').setAttribute('x', 20); return 0;");
+    assert_eq!(rows(&h, "a")[4].find('R'), Some(13).or(Some(12)));
+    h.page.check_incremental().expect("the incremental update");
+    assert_eq!(eval(&mut h, "const s = getComputedStyle(document.querySelector('#a text')); return [s.textAnchor, s.dominantBaseline, s.baselineShift, s.getPropertyValue('alignment-baseline')];"), "[\"middle\",\"auto\",\"0px\",\"auto\"]");
+    assert_eq!(eval(&mut h, "return [CSS.supports('text-anchor', 'end'), CSS.supports('text-anchor', 'left'), CSS.supports('dominant-baseline: central')];"), "[true,false,true]");
+}

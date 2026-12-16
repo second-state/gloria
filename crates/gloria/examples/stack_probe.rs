@@ -350,6 +350,7 @@ fn cases() -> Vec<(&'static str, String)> {
         ("module-cycle", "net:cycle".to_string()),
         ("module-async-chain", "net:tla".to_string()),
         ("svg-deep-groups", format!("html:<svg width=20 height=20>{}<rect width=9 height=9 />{}</svg>", rep("<g opacity=.9>", 5000), rep("</g>", 5000))),
+        ("svg-deep-text", format!("html:<svg width=20 height=20><text y=9>{}x{}</text></svg>", rep("<tspan x=1>", 5000), rep("</tspan>", 5000))),
         ("svg-deep-svg", format!("html:<svg width=20 height=20>{}<rect width=9 height=9 />{}</svg>", rep("<svg viewBox='0 0 9 9'>", 5000), rep("</svg>", 5000))),
         ("svg-use-chain", format!("html:<svg width=20 height=20>{}<rect id=u3000 width=9 height=9 /><use href='%23u0' /></svg>", (0..3000).map(|i| format!("<g id=u{i}><use href='%23u{}' /></g>", i + 1)).collect::<String>()).replace("%23", "#")),
         ("svg-clip-chain", format!("html:<svg width=20 height=20>{}<rect clip-path='url(%23c0)' mask='url(%23m0)' width=9 height=9 /></svg>", (0..3000).map(|i| format!("<clipPath id=c{i} clip-path='url(%23c{})'><rect width=9 height=9 /></clipPath><mask id=m{i} mask='url(%23m{})'><rect width=9 height=9 fill=white /></mask>", i + 1, i + 1)).collect::<String>()).replace("%23", "#")),

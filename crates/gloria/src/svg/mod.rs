@@ -13,6 +13,7 @@ pub mod raster;
 mod render;
 pub mod stroke;
 pub mod style;
+mod text;
 pub mod xml;
 
 use crate::geom::Color;
@@ -87,7 +88,7 @@ pub struct Node {
     pub name: Box<str>,
     pub attrs: Vec<(Box<str>, Box<str>)>,
     pub children: Vec<u32>,
-    /// The text of a `style` element.
+    /// The text of a `style` element, or of a text node (`Node::of_text`).
     pub text: String,
     /// The presentation properties that the element specifies.
     pub spec: Spec,
@@ -96,6 +97,15 @@ pub struct Node {
 impl Node {
     pub fn new(name: &str) -> Node {
         Node { name: name.into(), attrs: Vec::new(), children: Vec::new(), text: String::new(), spec: Spec::default() }
+    }
+
+    /// A text node of a `text` element. A renderer reads the text with its neighbors (`text`).
+    pub fn of_text(text: &str) -> Node {
+        Node { text: text.to_string(), ..Node::new("#text") }
+    }
+
+    pub fn is_text(&self) -> bool {
+        &*self.name == "#text"
     }
 
     pub fn attr(&self, name: &str) -> Option<&str> {
@@ -227,9 +237,14 @@ impl Document {
     }
 
     /// Draws the document into a box of `width` by `height` CSS pixels, as an image of `px_width` by `px_height`
-    /// pixels. The caller gets the size in pixels from `raster_size`.
-    pub fn render(&self, width: f32, height: f32, px_width: u32, px_height: u32) -> crate::paint::Image {
-        render::render(self, width, height, px_width, px_height)
+    /// pixels. The caller gets the size in pixels from `raster_size`. `text` gives the shapes of the glyphs.
+    pub fn render(&self, text: &mut dyn crate::host::TextHost, width: f32, height: f32, px_width: u32, px_height: u32) -> crate::paint::Image {
+        render::render(self, text, width, height, px_width, px_height)
+    }
+
+    /// True if the document has text. The fonts of the page are then a part of its drawing.
+    pub fn has_text(&self) -> bool {
+        self.tree.nodes.iter().any(Node::is_text)
     }
 }
 

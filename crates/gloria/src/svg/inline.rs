@@ -5,9 +5,11 @@
 //! is different from the value of the parent. An element that a `use` element shows thus inherits from the `use`
 //! element, as SVG says.
 
-use super::style::{parse_len, Len, Spec, PRESENTATION};
+use super::style::{parse_len, Len, Spec, Weight, PRESENTATION};
 use super::{parse_view_box, xml, Document, Node, Tree};
 use crate::dom::{Dom, DomTree, ElementData, NodeId};
+use crate::font::{LoadedFace, PageText};
+use crate::layout::tree::transform_text;
 use crate::paint::{DisplayItem, DisplayList, Image, ImageId};
 use crate::style::{ComputedStyle, Display, Visibility};
 use std::collections::{HashMap, HashSet};
@@ -15,6 +17,7 @@ use std::rc::Rc;
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
 /// The largest number of elements from other places of the HTML document that one `svg` element can refer to.
 const MAX_IMPORTS: usize = 64;
@@ -105,7 +108,11 @@ fn spec_of(dom: &Dom, node: NodeId, el: &ElementData, root: bool) -> Spec {
     }
     if parent.is_none_or(|p| p.font_size != s.font_size) {
         // The zoom of the page applies to the drawing as one (`Store::request`).
-        spec.font_size = Some(s.rem());
+        spec.font_size = Some(Len::Px(s.rem()));
+    }
+    text_of(s, parent, &mut spec);
+    if let Some(space) = el.attrs.iter().find(|a| &*a.name.ns == XML_NS && &*a.name.local == "space") {
+        spec.text().preserve = Some(space.value.trim_ascii() == "preserve");
     }
     if let Some(value) = &s.stop_color.0 {
         spec.set("stop-color", value);
@@ -125,13 +132,62 @@ fn spec_of(dom: &Dom, node: NodeId, el: &ElementData, root: bool) -> Spec {
     spec
 }
 
+/// Gives a spec the text properties that are different from the ones of the parent.
+fn text_of(s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
+    let differs = |same: fn(&ComputedStyle, &ComputedStyle) -> bool| parent.is_none_or(|p| !same(p, s));
+    if differs(|a, b| Rc::ptr_eq(&a.font_family, &b.font_family) || a.font_family == b.font_family) {
+        spec.text().families = Some(s.font_family.clone());
+    }
+    if differs(|a, b| a.font_weight == b.font_weight) {
+        spec.text().weight = Some(Weight::Number(s.font_weight));
+    }
+    if differs(|a, b| a.font_style == b.font_style) {
+        spec.text().italic = Some(s.font_style == crate::style::FontStyle::Italic);
+    }
+    if differs(|a, b| a.inherited.font == b.inherited.font) {
+        spec.text().font = Some(Rc::new((*s.inherited.font).clone()));
+    }
+    if differs(|a, b| a.letter_spacing == b.letter_spacing) {
+        spec.text().letter_spacing = Some(Len::Px(s.letter_spacing / s.used_zoom()));
+    }
+    if differs(|a, b| a.word_spacing == b.word_spacing) {
+        spec.text().word_spacing = Some(Len::Px(s.word_spacing / s.used_zoom()));
+    }
+    if differs(|a, b| a.direction == b.direction) {
+        spec.text().rtl = Some(s.direction == crate::style::Direction::Rtl);
+    }
+    if differs(|a, b| a.white_space_collapse == b.white_space_collapse) {
+        spec.text().preserve = Some(s.keeps_spaces());
+    }
+    let values = [
+        ("text-anchor", &s.inherited.svg.text_anchor, parent.map(|p| &p.inherited.svg.text_anchor)),
+        ("dominant-baseline", &s.inherited.svg.dominant_baseline, parent.map(|p| &p.inherited.svg.dominant_baseline)),
+        ("alignment-baseline", &s.rarer.svg.alignment_baseline, None),
+        ("baseline-shift", &s.rarer.svg.baseline_shift, None),
+    ];
+    for (name, value, parent) in values {
+        if let Some(text) = value.0.as_ref().filter(|_| parent != Some(value)) {
+            spec.set(name, text);
+        }
+    }
+}
+
 /// Copies an element and its descendants into the tree. Returns the index of the copy of the element.
 fn copy(dom: &Dom, from: NodeId, root: bool, tree: &mut Tree) -> Option<u32> {
     let first = tree.nodes.len() as u32;
-    // The work list: the element, the index of its parent in the tree, and its depth.
-    let mut work: Vec<(NodeId, Option<u32>, usize)> = vec![(from, None, 0)];
-    while let Some((n, parent, depth)) = work.pop() {
-        let Some(el) = dom.element(n) else { continue };
+    // The work list: the node, the index of its parent in the tree, its depth, and true in a `text` element.
+    let mut work: Vec<(NodeId, Option<u32>, usize, bool)> = vec![(from, None, 0, false)];
+    while let Some((n, parent, depth, in_text)) = work.pop() {
+        let Some(el) = dom.element(n) else {
+            if let (true, Some(p), Some(text)) = (in_text && tree.nodes.len() < xml::MAX_NODES, parent, dom.text(n)) {
+                // The text has the style of its parent.
+                let text = dom.parent(n).and_then(|e| dom.style(e)).map_or_else(|| text.to_string(), |s| transform_text(text, s.text_transform));
+                let index = tree.nodes.len() as u32;
+                tree.nodes[p as usize].children.push(index);
+                tree.nodes.push(Node::of_text(&text));
+            }
+            continue;
+        };
         if tree.nodes.len() >= xml::MAX_NODES || depth >= xml::MAX_DEPTH {
             break;
         }
@@ -155,8 +211,9 @@ fn copy(dom: &Dom, from: NodeId, root: bool, tree: &mut Tree) -> Option<u32> {
         tree.nodes.push(node);
         if svg {
             // The list gives its last item first, so the children go in from the last child to the first child.
+            let in_text = in_text || &*el.name.local == "text";
             let children: Vec<NodeId> = dom.children(n).collect();
-            work.extend(children.into_iter().rev().map(|c| (c, Some(index), depth + 1)));
+            work.extend(children.into_iter().rev().map(|c| (c, Some(index), depth + 1, in_text)));
         }
     }
     (tree.nodes.len() as u32 > first).then_some(first)
@@ -252,6 +309,8 @@ pub struct Store {
     /// The `svg` elements whose documents this paint made.
     current: HashSet<NodeId>,
     ids: Ids,
+    /// The web fonts of the last paint.
+    fonts: Rc<Vec<LoadedFace>>,
     /// The ids of images that a new drawing can use, and the next id after them.
     free: Vec<u32>,
     next: u32,
@@ -308,8 +367,13 @@ impl Store {
     }
 
     /// Starts a paint. `free` has the ids of images that are free, and `next` is the first id after all images.
-    pub fn begin(&mut self, free: Vec<u32>, next: u32) {
+    /// `fonts` has the web fonts of the document: text gets new shapes when they change.
+    pub(crate) fn begin(&mut self, free: Vec<u32>, next: u32, fonts: &Rc<Vec<LoadedFace>>) {
         (self.free, self.next) = (free, next);
+        if !Rc::ptr_eq(&self.fonts, fonts) {
+            self.fonts = fonts.clone();
+            self.elements.retain(|_, document| !document.has_text());
+        }
         self.ids = Ids::default();
         self.current.clear();
     }
@@ -377,7 +441,8 @@ impl Store {
     }
 
     /// Ends a paint: draws the new drawings into the images of the page. Returns the ids that are still free.
-    pub fn draw(&mut self, images: &mut Vec<Image>) -> Vec<u32> {
+    /// An SVG file has the fonts of the host only: the web fonts belong to the document that shows the file.
+    pub(crate) fn draw(&mut self, images: &mut Vec<Image>, text: &mut PageText) -> Vec<u32> {
         if images.len() < self.next as usize {
             images.resize(self.next as usize, Image { width: 0, height: 0, rgba: Vec::new() });
         }
@@ -401,7 +466,8 @@ impl Store {
             images[id as usize] = image;
         }
         for (id, document, width, height, w, h, color) in self.waiting.drain(..) {
-            let mut image = document.render(width, height, w, h);
+            let host = if document.image { text.plain() } else { text.as_mut() };
+            let mut image = document.render(host, width, height, w, h);
             if let Some(color) = color {
                 tint(&mut image, color);
             }

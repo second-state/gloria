@@ -1,4 +1,5 @@
-//! A small reader of XML for SVG files. It makes the tree of the elements and keeps the text of `style` elements.
+//! A small reader of XML for SVG files. It makes the tree of the elements. It keeps the text
+//! of `style` elements and the text nodes in `text` elements.
 //!
 //! The reader has no recursion. It reads elements, attributes, CDATA sections, the five predefined entities,
 //! numeric character references, and the entities that the internal subset of the document type declares with
@@ -148,6 +149,17 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Adds a text node to an element. `None`: the document has too many nodes.
+fn add_text(nodes: &mut Vec<Node>, parent: u32, text: &str) -> Option<()> {
+    if nodes.len() >= MAX_NODES {
+        return None;
+    }
+    let id = nodes.len() as u32;
+    nodes[parent as usize].children.push(id);
+    nodes.push(Node::of_text(text));
+    Some(())
+}
+
 /// Parses a document. Returns `None` if the text is not well-formed, if it has too many elements, or if they
 /// nest too deep. The name of an element or an attribute keeps its prefix.
 pub fn parse(text: &str) -> Option<Tree> {
@@ -156,6 +168,8 @@ pub fn parse(text: &str) -> Option<Tree> {
     // The elements whose end tags did not come yet.
     let mut open: Vec<u32> = Vec::new();
     let mut done = false;
+    // The number of open elements around the outermost open `text` element.
+    let mut text_at: Option<usize> = None;
     loop {
         // Text up to the next tag.
         let rest = r.rest();
@@ -172,6 +186,7 @@ pub fn parse(text: &str) -> Option<Tree> {
                 let text = r.unescape(text)?;
                 nodes[parent as usize].text.push_str(&text);
             }
+            Some(&parent) if text_at.is_some() && !text.is_empty() => add_text(&mut nodes, parent, &r.unescape(text)?)?,
             None if !text.trim_matches(XML_SPACE).is_empty() => return None,
             _ => {}
         }
@@ -181,6 +196,7 @@ pub fn parse(text: &str) -> Option<Tree> {
             let data = r.skip_past("]]>")?;
             match open.last() {
                 Some(&parent) if nodes[parent as usize].keeps_text() => nodes[parent as usize].text.push_str(data),
+                Some(&parent) if text_at.is_some() => add_text(&mut nodes, parent, data)?,
                 Some(_) => {}
                 None => return None,
             }
@@ -200,6 +216,9 @@ pub fn parse(text: &str) -> Option<Tree> {
             let node = open.pop()?;
             if &*nodes[node as usize].name != name {
                 return None;
+            }
+            if text_at == Some(open.len()) {
+                text_at = None;
             }
             done = open.is_empty();
         } else {
@@ -243,6 +262,9 @@ pub fn parse(text: &str) -> Option<Tree> {
             if closed {
                 done = open.is_empty();
             } else {
+                if name == "text" && text_at.is_none() {
+                    text_at = Some(open.len());
+                }
                 open.push(id);
             }
         }

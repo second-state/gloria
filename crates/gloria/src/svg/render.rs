@@ -7,8 +7,10 @@ use super::path::{self, Seg, Sub};
 use super::raster::{add_polygon, Edge, Gradient, GradientKind, Layer, Mask, Paint, Spread};
 use super::stroke::{stroke, Cap, Join, StrokeStyle};
 use super::style::{parse_len, parse_transform, Len, PaintSpec, Spec};
+use super::text::TextState;
 use super::{parse_view_box, Document, Node, Shared, Tf};
 use crate::geom::Color;
+use crate::host::TextHost;
 use std::rc::Rc;
 
 /// The largest number of elements that one drawing visits. An element that `use` shows counts each time.
@@ -29,7 +31,7 @@ const MAX_HREF: usize = 8;
 
 /// The inherited properties of an element.
 #[derive(Clone)]
-struct State {
+pub(super) struct State {
     fill: PaintSpec,
     stroke: PaintSpec,
     color: Color,
@@ -44,11 +46,13 @@ struct State {
     fill_rule: bool,
     clip_rule: bool,
     visible: bool,
-    font_size: f32,
+    pub(super) font_size: f32,
+    pub(super) text: Rc<TextState>,
 }
 
 impl State {
-    fn with(&self, spec: &Spec) -> State {
+    pub(super) fn with(&self, spec: &Spec) -> State {
+        let font_size = spec.font_size.map_or(self.font_size, |l| l.resolve(self.font_size, self.font_size));
         State {
             fill: spec.fill.clone().unwrap_or_else(|| self.fill.clone()),
             stroke: spec.stroke.clone().unwrap_or_else(|| self.stroke.clone()),
@@ -64,16 +68,17 @@ impl State {
             fill_rule: spec.fill_rule.unwrap_or(self.fill_rule),
             clip_rule: spec.clip_rule.unwrap_or(self.clip_rule),
             visible: spec.visible.unwrap_or(self.visible),
-            font_size: spec.font_size.unwrap_or(self.font_size),
+            font_size,
+            text: spec.text.as_ref().map_or_else(|| self.text.clone(), |t| Rc::new(self.text.with(t, font_size))),
         }
     }
 }
 
 /// The size of the viewport that percentages of an element use.
 #[derive(Clone, Copy)]
-struct Viewport {
-    w: f32,
-    h: f32,
+pub(super) struct Viewport {
+    pub(super) w: f32,
+    pub(super) h: f32,
 }
 
 impl Viewport {
@@ -86,15 +91,18 @@ impl Viewport {
 /// The size that a `use` element gives to the `svg` or `symbol` element that it shows.
 type UseSize = (Option<Len>, Option<Len>);
 
-struct Renderer<'a> {
-    doc: &'a Document,
+pub(super) struct Renderer<'a> {
+    pub(super) doc: &'a Document,
+    pub(super) host: &'a mut dyn TextHost,
     layers: Vec<Layer>,
     /// The size of the buffer in pixels.
     size: (usize, usize),
     /// The size of the outermost viewport in CSS pixels.
     outer: Viewport,
-    visits: u32,
-    points: usize,
+    pub(super) visits: u32,
+    pub(super) points: usize,
+    /// The number of characters that the drawing can still lay out.
+    pub(super) chars: usize,
     work: u64,
     /// The targets of the `use`, `clipPath`, and `mask` references that are open. A target that is in the list
     /// is not opened again, so a reference cycle ends.
@@ -103,7 +111,7 @@ struct Renderer<'a> {
     base: State,
 }
 
-pub fn render(doc: &Document, width: f32, height: f32, px_width: u32, px_height: u32) -> crate::paint::Image {
+pub fn render(doc: &Document, host: &mut dyn TextHost, width: f32, height: f32, px_width: u32, px_height: u32) -> crate::paint::Image {
     let (w, h) = (px_width.clamp(1, super::MAX_SIDE) as usize, px_height.clamp(1, super::MAX_SIDE) as usize);
     let empty = |w: usize, h: usize| crate::paint::Image { width: w as u32, height: h as u32, rgba: vec![0; w * h * 4] };
     if w * h > super::MAX_PIXELS || !(width > 0.0 && height > 0.0) {
@@ -125,14 +133,17 @@ pub fn render(doc: &Document, width: f32, height: f32, px_width: u32, px_height:
         clip_rule: false,
         visible: true,
         font_size: doc.font_size,
+        text: Rc::new(TextState::initial()),
     };
     let mut r = Renderer {
         doc,
+        host,
         layers: vec![Layer::new(w, h)],
         size: (w, h),
         outer: Viewport { w: width, h: height },
         visits: MAX_VISITS,
         points: MAX_POINTS,
+        chars: super::text::MAX_CHARS,
         work: MAX_WORK,
         open: Vec::new(),
         base,
@@ -172,7 +183,7 @@ impl Renderer<'_> {
         &self.doc.tree.nodes
     }
 
-    fn len(&self, n: &Node, name: &str, base: f32, st: &State) -> Option<f32> {
+    pub(super) fn len(&self, n: &Node, name: &str, base: f32, st: &State) -> Option<f32> {
         Some(parse_len(n.attr(name)?)?.resolve(base, st.font_size))
     }
 
@@ -201,7 +212,7 @@ impl Renderer<'_> {
         let doc = self.doc;
         let n = &doc.tree.nodes[id as usize];
         let shown = match &*n.name {
-            "svg" | "g" | "a" | "switch" | "use" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => true,
+            "svg" | "g" | "a" | "switch" | "use" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text" => true,
             // A `symbol` shows only as the target of a `use` element.
             "symbol" => size.is_some(),
             _ => false,
@@ -265,13 +276,14 @@ impl Renderer<'_> {
             "switch" => {
                 let first = n.children.iter().find(|c| {
                     let name = &*doc.tree.nodes[**c as usize].name;
-                    !name.contains(':') && !matches!(name, "foreignObject" | "text" | "image" | "title" | "desc")
+                    !name.contains(':') && !matches!(name, "foreignObject" | "image" | "title" | "desc")
                 });
                 if let Some(&child) = first {
                     self.node(child, tf, st, vp, None, false);
                 }
             }
             "use" => self.use_element(id, tf, st, vp),
+            "text" => self.text(id, tf, st, vp),
             _ => self.shape(id, tf, st, vp),
         }
     }
@@ -405,10 +417,14 @@ impl Renderer<'_> {
     }
 
     /// The lines of a shape element. The tolerance of the curves is a part of a pixel after the transform.
-    fn lines(&mut self, n: &Node, tf: &Tf, st: &State, vp: Viewport) -> (Vec<Sub>, f32) {
+    pub(super) fn lines(&mut self, n: &Node, tf: &Tf, st: &State, vp: Viewport) -> (Vec<Sub>, f32) {
         let segs = self.outline(n, st, vp);
+        self.flatten(&segs, tf)
+    }
+
+    fn flatten(&mut self, segs: &[Seg], tf: &Tf) -> (Vec<Sub>, f32) {
         let tolerance = 0.025 / tf.mean_scale().max(1e-6);
-        (path::flatten(&segs, tolerance, &mut self.points), tolerance)
+        (path::flatten(segs, tolerance, &mut self.points), tolerance)
     }
 
     fn shape(&mut self, id: u32, tf: Tf, st: &State, vp: Viewport) {
@@ -418,17 +434,35 @@ impl Renderer<'_> {
         let doc = self.doc;
         let n = &doc.tree.nodes[id as usize];
         let (subs, tolerance) = self.lines(n, &tf, st, vp);
-        if subs.is_empty() {
-            return;
+        if !subs.is_empty() {
+            let bounds = bounds_of(&subs);
+            self.draw(&subs, tolerance, bounds, st.fill_rule, tf, st, vp);
         }
-        let bounds = bounds_of(&subs);
+    }
+
+    /// Draws a `text` element. The bounding box for a gradient is the box of the full text.
+    fn text(&mut self, id: u32, tf: Tf, st: &State, vp: Viewport) {
+        let runs = self.layout_text(id, st, vp);
+        let Some(bounds) = box_of(runs.iter().flat_map(|r| r.corners())) else { return };
+        for run in runs.iter().filter(|r| r.state.visible) {
+            let segs = self.glyphs(run);
+            let (subs, tolerance) = self.flatten(&segs, &tf);
+            if !subs.is_empty() {
+                self.draw(&subs, tolerance, bounds, false, tf, &run.state, vp);
+            }
+        }
+    }
+
+    /// Fills and strokes the lines of a shape with the bounding box `bounds`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(&mut self, subs: &[Sub], tolerance: f32, bounds: [f32; 4], even_odd: bool, tf: Tf, st: &State, vp: Viewport) {
         let mut edges: Vec<Edge> = Vec::new();
         if let Some(paint) = self.paint(&st.fill, st, bounds, &tf, vp) {
-            for sub in &subs {
+            for sub in subs {
                 add_polygon(&mut edges, &sub.pts, &tf);
             }
             if let Some(layer) = self.layers.last_mut() {
-                layer.fill(&mut edges, st.fill_rule, &paint, st.fill_opacity, &mut self.work);
+                layer.fill(&mut edges, even_odd, &paint, st.fill_opacity, &mut self.work);
             }
         }
         let width = st.stroke_width.resolve(vp.diagonal(), st.font_size);
@@ -443,7 +477,7 @@ impl Renderer<'_> {
                     dash_offset: st.dash_offset.resolve(vp.diagonal(), st.font_size),
                 };
                 edges.clear();
-                for polygon in stroke(&subs, &style, tolerance, &mut self.points) {
+                for polygon in stroke(subs, &style, tolerance, &mut self.points) {
                     add_polygon(&mut edges, &polygon, &tf);
                 }
                 if let Some(layer) = self.layers.last_mut() {
@@ -579,6 +613,7 @@ impl Renderer<'_> {
         let mut mask = Mask::new(self.size.0, self.size.1);
         self.open.push(clip);
         for &child in &n.children {
+            let mut index = child;
             let mut c = &doc.tree.nodes[child as usize];
             if c.spec.hidden == Some(true) || self.visits == 0 {
                 continue;
@@ -591,16 +626,27 @@ impl Renderer<'_> {
                 let Some(&target) = c.href().and_then(|h| doc.ids.get(h)) else { continue };
                 let x = self.len(c, "x", vp.w, &shape_st).unwrap_or(0.0);
                 let y = self.len(c, "y", vp.h, &shape_st).unwrap_or(0.0);
+                index = target;
                 c = &doc.tree.nodes[target as usize];
                 shape_tf = shape_tf.then(&Tf::translate(x, y));
                 shape_tf = c.attr("transform").map_or(shape_tf, |t| shape_tf.then(&parse_transform(t)));
                 shape_st = shape_st.with(&c.spec);
             }
+            let mut edges = Vec::new();
+            if &*c.name == "text" {
+                for run in self.layout_text(index, &shape_st, vp).iter().filter(|r| r.state.visible) {
+                    let segs = self.glyphs(run);
+                    for sub in &self.flatten(&segs, &shape_tf).0 {
+                        add_polygon(&mut edges, &sub.pts, &shape_tf);
+                    }
+                }
+                mask.add(&mut edges, false, &mut self.work);
+                continue;
+            }
             if !matches!(&*c.name, "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon") || !shape_st.visible {
                 continue;
             }
             let (subs, _) = self.lines(c, &shape_tf, &shape_st, vp);
-            let mut edges = Vec::new();
             for sub in &subs {
                 add_polygon(&mut edges, &sub.pts, &shape_tf);
             }
@@ -685,6 +731,12 @@ impl Renderer<'_> {
                     add([x, y, x, y]);
                 }
             }
+            "text" => {
+                for (x, y) in self.layout_text(id, st, vp).iter().flat_map(|r| r.corners()) {
+                    let (x, y) = tf.apply(x, y);
+                    add([x, y, x, y]);
+                }
+            }
             _ => {}
         }
         all.map(|[x0, y0, x1, y1]| [x0, y0, x1 - x0, y1 - y0])
@@ -693,9 +745,14 @@ impl Renderer<'_> {
 
 /// The bounding box of the points of the lines: x, y, width, height.
 fn bounds_of(subs: &[Sub]) -> [f32; 4] {
+    box_of(subs.iter().flat_map(|s| s.pts.iter().copied())).unwrap_or_default()
+}
+
+/// The bounding box of points. `None`: there is no point.
+fn box_of(points: impl Iterator<Item = (f32, f32)>) -> Option<[f32; 4]> {
     let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-    for p in subs.iter().flat_map(|s| &s.pts) {
+    for p in points {
         (x0, y0, x1, y1) = (x0.min(p.0), y0.min(p.1), x1.max(p.0), y1.max(p.1));
     }
-    [x0, y0, x1 - x0, y1 - y0]
+    (x0 <= x1).then_some([x0, y0, x1 - x0, y1 - y0])
 }

@@ -1898,12 +1898,12 @@ impl Core {
     }
 
     /// Asks for the font files that the text of the last layout uses.
-    fn load_used_fonts(&mut self) {
+    fn load_used_fonts(&mut self, dom: &Dom) {
         if !self.fonts.can_load() {
             return;
         }
         let Some(root) = &self.fragment else { return };
-        for id in self.fonts.scan(root) {
+        for id in self.fonts.scan(root, dom) {
             self.start_font(id);
         }
     }
@@ -2405,9 +2405,8 @@ impl Core {
             crate::policy::report_styles(dom, self);
         }
         // The elements in an `svg` element have no boxes: the paint reads them from the tree.
-        if changes.as_ref().is_some_and(|c| c.iter().any(|change| change.nodes().into_iter().flatten().any(|n| crate::svg::inline::in_svg(dom, n)))) {
-            self.paint_dirty = true;
-        }
+        let drawing = changes.as_ref().is_some_and(|c| c.iter().any(|change| change.nodes().into_iter().flatten().any(|n| crate::svg::inline::in_svg(dom, n))));
+        self.paint_dirty |= drawing;
         let rules = self.rule_set();
         let hosts = self.scope_rule_sets(dom, &rules);
         self.sync_fonts(&rules);
@@ -2467,6 +2466,11 @@ impl Core {
         }
         self.load_style_images(dom, &styled);
         let mut laid_out = self.layout_pass(dom, &rules, foreign);
+        if drawing && !laid_out {
+            // The text of a drawing can use a font that the page did not ask for.
+            self.load_used_fonts(dom);
+            laid_out = self.layout_pass(dom, &rules, foreign);
+        }
         // The sizes of the containers after the layout: the elements that read another size get new styles
         // (`css::container`). The limit ends a document whose containers nest deeper, or whose sizes do not settle.
         for _ in 0..crate::css::container::MAX_PASSES {
@@ -2527,7 +2531,7 @@ impl Core {
                 crate::layout::store_rects(dom, f);
                 self.has_sticky = crate::layout::sticky::any(f);
             }
-            self.load_used_fonts();
+            self.load_used_fonts(dom);
         }
         laid_out
     }
@@ -4831,7 +4835,7 @@ impl Page {
         let room = self.c.layout_held.room(foreign) / copies;
         let mut refused = false;
         let core = &mut *self.c;
-        core.svgs.get_mut().begin(std::mem::take(&mut core.free_images), core.images.len() as u32);
+        core.svgs.get_mut().begin(std::mem::take(&mut core.free_images), core.images.len() as u32, core.fonts.loaded());
         core.list = match &core.fragment {
             Some(f) => {
                 let base = &core.base_url;
@@ -4897,7 +4901,7 @@ impl Page {
         }
         // The paint asked for drawings of SVG documents: the store draws the new ones now.
         let core = &mut *self.c;
-        core.free_images = core.svgs.get_mut().draw(&mut core.images);
+        core.free_images = core.svgs.get_mut().draw(&mut core.images, &mut core.hosts.text);
         // The images of the canvases that changed get a copy of the bitmaps.
         for (id, node) in core.svgs.get_mut().take_canvases() {
             if let Some((px, width, height, _)) = crate::canvas::shown(&self.dom, node) {

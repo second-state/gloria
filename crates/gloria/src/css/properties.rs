@@ -652,6 +652,10 @@ properties! {
     StrokeDashoffset, "stroke-dashoffset", inherited.stroke_dashoffset, true, Syn::Svg("stroke-dashoffset");
     FillRule, "fill-rule", inherited.fill_rule, true, Syn::Svg("fill-rule");
     ClipRule, "clip-rule", inherited.clip_rule, true, Syn::Svg("clip-rule");
+    TextAnchor, "text-anchor", inherited.svg.text_anchor, true, Syn::Svg("text-anchor");
+    DominantBaseline, "dominant-baseline", inherited.svg.dominant_baseline, true, Syn::Svg("dominant-baseline");
+    AlignmentBaseline, "alignment-baseline", rarer.svg.alignment_baseline, false, Syn::Svg("alignment-baseline");
+    BaselineShift, "baseline-shift", rarer.svg.baseline_shift, false, Syn::Svg("baseline-shift");
     StopColor, "stop-color", stop_color, false, Syn::Svg("stop-color");
     StopOpacity, "stop-opacity", stop_opacity, false, Syn::Svg("stop-opacity");
 }

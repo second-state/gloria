@@ -1912,6 +1912,20 @@ impl std::ops::DerefMut for ComputedStyle {
     }
 }
 
+/// The inherited presentation properties of SVG that few drawings set. `InheritedStyle` shares the group.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SvgInherited {
+    pub text_anchor: SvgValue,
+    pub dominant_baseline: SvgValue,
+}
+
+/// The presentation properties of SVG that few drawings set and that are not inherited. `RarerStyle` shares the group.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SvgRare {
+    pub alignment_baseline: SvgValue,
+    pub baseline_shift: SvgValue,
+}
+
 /// The inherited properties of `ComputedStyle` that few pages set. Each property of this group is inherited: a
 /// style shares the group of its parent.
 #[derive(Clone, Debug, PartialEq)]
@@ -1943,6 +1957,7 @@ pub struct InheritedStyle {
     pub stroke_dashoffset: SvgValue,
     pub fill_rule: SvgValue,
     pub clip_rule: SvgValue,
+    pub svg: Shared<SvgInherited>,
     /// Not a property: the product of the `zoom` of the element and of the elements around it. The lengths of the
     /// style have this factor (`crate::zoom`).
     pub used_zoom: f32,
@@ -2077,6 +2092,7 @@ pub struct RarerStyle {
     pub animation_play_state: Layers<AnimationPlayState>,
     pub stop_color: SvgValue,
     pub stop_opacity: SvgValue,
+    pub svg: Shared<SvgRare>,
     /// `perspective` in pixels. `None` is `none`.
     pub perspective: Option<f32>,
     pub perspective_origin: [LP; 2],
@@ -2184,7 +2200,8 @@ impl InheritedStyle {
         // The group with the initial values counts nothing (`group_bytes`).
         let text = INITIAL.with(|initial| self.text.bytes(&initial.inherited.text, TextStyle::list_bytes));
         let font = INITIAL.with(|initial| self.font.bytes(&initial.inherited.font, FontProps::list_bytes));
-        svg(&self.fill) + svg(&self.stroke) + svg(&self.stroke_dasharray) + text + font
+        let group = INITIAL.with(|initial| self.svg.bytes(&initial.inherited.svg, |_| 0));
+        svg(&self.fill) + svg(&self.stroke) + svg(&self.stroke_dasharray) + text + font + group
     }
 }
 
@@ -2268,6 +2285,7 @@ impl RarerStyle {
             + layers_bytes(&self.animation_fill_mode)
             + layers_bytes(&self.animation_play_state)
             + part(&self.will_change.names, self.will_change.names.iter().map(|n| std::mem::size_of::<Rc<str>>() + n.len()).sum())
+            + INITIAL.with(|initial| self.svg.bytes(&initial.rarer.svg, |_| 0))
     }
 }
 
@@ -2380,6 +2398,7 @@ impl ComputedStyle {
             animation_play_state: Layers::one(AnimationPlayState::Running),
             stop_color: SvgValue::default(),
             stop_opacity: SvgValue::default(),
+            svg: Shared::new(SvgRare::default()),
             perspective: None,
             perspective_origin: [LP::percent(0.5); 2],
             transform_style: TransformStyle::Flat,
@@ -2484,6 +2503,7 @@ impl ComputedStyle {
             stroke_dashoffset: SvgValue::default(),
             fill_rule: SvgValue::default(),
             clip_rule: SvgValue::default(),
+            svg: Shared::new(SvgInherited::default()),
         };
         ComputedStyle {
             display: Display::Inline,
@@ -2705,7 +2725,7 @@ impl ComputedStyle {
                 column_rule_width column_rule_style column_rule_color
                 transition_property transition_duration transition_delay transition_timing_function transition_behavior
                 animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
-                animation_direction animation_fill_mode animation_play_state stop_color stop_opacity
+                animation_direction animation_fill_mode animation_play_state stop_color stop_opacity svg
                 perspective_origin backface_visibility in_space scroll_behavior overscroll_behavior_x overscroll_behavior_y
                 overflow_clip_margin
                 container_name
