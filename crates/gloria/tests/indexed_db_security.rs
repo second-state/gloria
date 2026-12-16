@@ -231,6 +231,10 @@ fn the_work_of_an_operation_has_a_limit() {
 /// A result that waits holds no memory of the page: only the request is in the queue.
 #[test]
 fn many_reads_of_a_large_store_need_little_memory() {
+    // The reads make millions of values, and each one is a safepoint: the stress mode needs hours.
+    if std::env::var_os("GLORIA_GC_STRESS").is_some() {
+        return;
+    }
     let databases = Databases::new();
     let h = &mut page(&databases, &[]);
     let code = "const db = await opened('m', 1, (db) => { const s = db.createObjectStore('s'); for (let i = 0; i < 5000; i++) s.put(i, i); });
