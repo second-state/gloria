@@ -107,3 +107,16 @@ fn a_long_paragraph() {
     let plain = work(10000, "");
     assert!(large <= plain * 3, "{plain} {large}");
 }
+
+/// The style of the second paragraph has the values of the line style of its parent, but it is a style of its own.
+#[test]
+fn a_block_gets_a_first_line_with_the_values_of_its_parent() {
+    let mut h = harness("<!DOCTYPE html><style>div::first-line, .on::first-line { color: #0f0 }</style><div><p>one</p><p id=p>two</p></div>");
+    assert_eq!(joined(&mut h, "00ff00"), "one");
+    js(&mut h, "p.className = 'on'");
+    assert_eq!(joined(&mut h, "00ff00"), "one|two");
+    h.page.check_incremental().unwrap();
+    js(&mut h, "p.className = ''");
+    assert_eq!(joined(&mut h, "00ff00"), "one");
+    h.page.check_incremental().unwrap();
+}

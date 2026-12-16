@@ -1634,16 +1634,22 @@ impl<'a> Cx<'a> {
         paint: &mut Vec<(Rc<ComputedStyle>, Rc<ComputedStyle>)>,
     ) -> bool {
         let old = dom.pseudo_style(node, pseudo).cloned();
+        // A block in a block with a line style has that style, or one of its own. The box tree reads from the address
+        // which of the two it is (`Builder::mark_first_line`), so equal values are not enough.
+        let nested = pseudo == Pseudo::FirstLine
+            && new.is_some()
+            && dom.style(node).is_some_and(|s| is_block_container(s.display))
+            && dom.flat_parent_element(node).is_some_and(|p| dom.pseudo_style(p, Pseudo::FirstLine).is_some());
         match (&old, &new) {
             (None, None) => return false,
-            (Some(old), Some(new)) if Rc::ptr_eq(old, new) || (self.partial.is_some() && old == new) => return false,
+            (Some(old), Some(new)) if Rc::ptr_eq(old, new) || (self.partial.is_some() && !nested && old == new) => return false,
             _ => {}
         }
         if let Some(new) = new.as_ref().filter(|_| self.partial.is_none() || old.is_none()) {
             crate::layout::meter::add(crate::layout::meter::STYLE + new.list_bytes());
         }
         match (old, &new) {
-            (Some(old), Some(new)) if old.same_layout(new) => paint.push((old, new.clone())),
+            (Some(old), Some(new)) if !nested && old.same_layout(new) => paint.push((old, new.clone())),
             _ => *changed = true,
         }
         dom.set_pseudo_style(node, pseudo, new);
