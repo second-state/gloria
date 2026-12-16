@@ -499,6 +499,7 @@ properties! {
     ScrollbarWidth, "scrollbar-width", scrollbar_width, false, kw!(ScrollbarWidth);
     ScrollbarGutter, "scrollbar-gutter", scrollbar_gutter, false, Syn::Gutter;
     ScrollbarColor, "scrollbar-color", inherited.text.scrollbar_color, true, Syn::TwoColors;
+    TouchCallout, "-webkit-touch-callout", inherited.text.touch_callout, true, kw!(TouchCallout);
     CaretColor, "caret-color", inherited.text.caret_color, true, Syn::AutoColor;
     Resize, "resize", resize, false, kw!(Resize);
     FieldSizing, "field-sizing", field_sizing, false, kw!(FieldSizing);

@@ -1,5 +1,5 @@
-//! `window.visualViewport` (CSSOM View, section 11). The page has no pinch zoom, so the visual viewport is the
-//! layout viewport (docs/browser-design.md, section 12, the notes on the global object).
+//! `window.visualViewport` (CSSOM View, section 11) of a page without a zoom: the visual viewport is the layout viewport
+//! (docs/browser-design.md, section 12, the notes on the global object). `pinch_zoom.rs` has the page with a zoom.
 
 mod common;
 

@@ -6,6 +6,7 @@
 //! `docs/browser-design.md`, section 12, "The Fullscreen API", has the rules.
 
 use crate::dom::{self, Dom, DomTree, ElementState, NodeId};
+use crate::geom::Point;
 use crate::js;
 use crate::navigate::PageEvent;
 use crate::page::{Core, DocOrigin, DomEvent, EventField, Page, ACTIVATION_MS};
@@ -43,6 +44,8 @@ pub(crate) struct Fullscreen {
     answer: Option<bool>,
     /// Each document must leave: the user, or a document that goes away.
     pub(crate) leave: bool,
+    /// The scale and the offset of the visual viewport before the full screen.
+    view: Option<(f32, Point)>,
     next: u32,
     asks: Vec<Ask>,
     events: Vec<Event>,
@@ -280,6 +283,8 @@ impl Page {
             chain.push((rec.parent, rec.element));
             id = rec.parent;
         }
+        let before = self.c.view();
+        let was_on = self.c.fullscreen.on;
         // The document of the page gets its event first.
         for (id, n) in chain.into_iter().rev() {
             let own = id == frame;
@@ -299,6 +304,11 @@ impl Page {
                 }
                 page.c.fullscreen.on |= id == 0;
             });
+        }
+        if self.c.fullscreen.on && !was_on {
+            // The element fills the layout viewport: the screen shows all of it.
+            self.c.fullscreen.view = Some((before.scale, before.offset()));
+            self.c.set_view(0.0, Point::default());
         }
         self.in_frame(frame, |page| element_of(&page.dom, page.dom.document())) == Some(Some(n)) && self.c.fullscreen.on
     }
@@ -385,6 +395,9 @@ impl Page {
             self.take_fullscreen(id, true);
         }
         if std::mem::take(&mut self.c.fullscreen.on) {
+            if let Some((scale, offset)) = self.c.fullscreen.view.take() {
+                self.c.set_view(scale, offset);
+            }
             self.events.push(PageEvent::FullscreenEnded);
         }
     }

@@ -902,7 +902,7 @@ Round 1 (this round):
 `translate`, `rotate`, `scale`, `content`, `word-break`,
 `overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `touch-action`, `scroll-behavior`, `overscroll-behavior`, `scroll-snap-type`, `scroll-snap-align`,
 `scroll-snap-stop`, `scroll-padding`, `scroll-margin` (section 6, "Scroll snapping and smooth scrolling"), `contain`, `content-visibility`,
-`contain-intrinsic-width`, `contain-intrinsic-height`, `will-change`, `overflow-clip-margin` (section 6, "Containment"), `zoom` ("Zoom" below), `-webkit-text-fill-color`, `accent-color`, `caret-color`, `appearance`, `resize`, `field-sizing`, `scrollbar-width`, `scrollbar-color`, `scrollbar-gutter`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
+`contain-intrinsic-width`, `contain-intrinsic-height`, `will-change`, `overflow-clip-margin` (section 6, "Containment"), `zoom` ("Zoom" below), `-webkit-text-fill-color`, `accent-color`, `caret-color`, `-webkit-touch-callout`, `appearance`, `resize`, `field-sizing`, `scrollbar-width`, `scrollbar-color`, `scrollbar-gutter`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
 `transition-timing-function`, `transition-behavior`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
 `animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
@@ -4004,8 +4004,23 @@ a navigation cannot leave a handle of an old heap.
   can have changed the tree. The events go only to the document that the finger touched: if a listener moved a frame
   below the finger, the tap ends without a click. Thus a page cannot make a click of the user in a frame of another
   origin. A canceled `touchstart` or `touchend` stops the tap. A canceled `pointerdown` stops
-  only the mouse events. There is no time limit, no long press, and no double tap. The hover state stays at the
-  element until the next tap or the next scroll, as on a phone.
+  only the mouse events. The hover state stays at the element until the next tap or the next scroll, as on a phone.
+- **The double tap** (`input/gesture.rs`; tests: `tests/double_tap.rs`). Two taps in 300 ms and 100 px zoom the page to the
+  block at the point, and two more go back to the smallest scale. The block is the nearest ancestor with a block box; a
+  frame is one block. The numbers are the ones of `AnimateDoubleTapZoom` of Chrome: a margin of 5 px, at most the scale 1,
+  and at least 1.2 times the smallest scale. There is no animation. The two taps give no mouse event and no `click`.
+  Such a page gives one tap its `click` after the 300 ms. Only a page with a layout viewport that is wider than the
+  screen, with a range for the scale, and with `touch-action` that permits it has this zoom. Each other page gives the
+  `click` at once, and its second fast tap gives `dblclick`.
+- **The long press** (tests: `tests/context_menu.rs`). One finger that stays in its 10 px for 500 ms. The time comes from
+  `Clock`, and `Page::pump` does the work (`Page::touch_tick`). `InputEvent::Touch` has no time, so the page cannot see
+  that an `End` is late. Thus the first `pump` after the 500 ms only marks the press, and a `pump` at least 16 ms later
+  starts it (`LATE_END_TIME`). An `End` between the two is a tap: a slow frame of the host gives no menu. The section
+  "The context menu" has the events. The release gives `pointerup` and `touchend`, and no `click`. Until then the finger
+  does not scroll. It extends the selection by words, or it drags an element with `draggable=true`. A canceled
+  `touchstart` stops the long press, and a finger on a slider has none.
+- **`dblclick`.** `detail` of `mousedown`, `mouseup`, and `click` is the number of the fast presses at one place: 500 ms
+  and 6 px for the mouse, 300 ms and 20 px for a finger. After the second `click`, the page dispatches `dblclick`.
 - **The scroll.** After the first `touchmove` that no listener canceled, the page decides. It scrolls if there is
   one finger, `touchstart` was not canceled, `touch-action` permits the direction, and something at the place has a
   range on the axis. The scroll has one axis (the axis of the larger distance), it starts after the 10 px, and it
@@ -4013,15 +4028,19 @@ a navigation cannot leave a handle of an old heap.
   the scroll containers and the text controls from the innermost one, the viewport, and then the documents around
   the frame. The first one that can move in the direction is the result. If none can move, the first one with a
   range is the result: a finger at the end of a list scrolls nothing. If nothing has a range, the events go on.
-- A second finger before the scroll ends the tap and the scroll: the events of all fingers go to the document.
+- **The pinch** (tests: `tests/pinch_zoom.rs`). A second finger ends the tap. If the device has a touch screen, the page
+  can zoom, and `touch-action` permits `pinch-zoom`, two fingers zoom the visual viewport after one of them moved
+  10 px: the documents get `pointercancel` and `touchcancel`. The point in the middle of the fingers stays below them. When one finger leaves, the
+  other one scrolls on both axes. If a listener canceled a `touchstart` or the first `touchmove`, the events of the two
+  fingers go to the document. The elements around the `iframe` count for `touch-action`, because the pinch zooms the page.
 - A drag along a slider moves its thumb. A drag across it scrolls.
 - The inertia is the work of the host: it knows the speed of the finger and the frame rate of the display. It reads
   `Page::touch_scrolls` before the `End` and sends `Wheel` events after it.
 - Chrome goes on with `touchmove` events that a listener cannot cancel while it scrolls. Gloria sends `touchcancel`
   at the start of the scroll, as older browsers did: a page then has one end for each touch.
-- **`touch-action`** has `auto`, `none`, `manipulation`, `pan-x`, `pan-y`, the four directions, and `pinch-zoom` (it
-  parses; there is no zoom). The used value is the intersection of the values from the target to the nearest scroll
-  container.
+- **`touch-action`** has `auto`, `none`, `manipulation`, `pan-x`, `pan-y`, the four directions, and `pinch-zoom`. For a
+  scroll, the used value is the intersection of the values from the target to the nearest scroll container. For a zoom,
+  it is the intersection of the values of all elements around the target. `auto` alone permits the double-tap zoom.
 - **Passive listeners.** A listener of `touchstart`, `touchmove`, `wheel`, or `mousewheel` of the window, the document,
   the root element, or the body is passive if its options do not say `passive` (DOM Standard, "default passive
   value"). An event handler (`window.ontouchmove`) is passive there too, and its result `false` does nothing.
@@ -4037,8 +4056,78 @@ a navigation cannot leave a handle of an old heap.
   and the handlers `ontouchstart`, `ontouchmove`, `ontouchend`, and `ontouchcancel` only if the number was not 0 when the
   page made it: pages use `'ontouchstart' in window` to find a phone. Without the setting, a finger gives the
   pointer events and the mouse events and no touch events.
-- Not implemented: `getCoalescedEvents`, `getPredictedEvents`, the size and the pressure of a finger,
-  and pinch zoom.
+- Not implemented: `getCoalescedEvents`, `getPredictedEvents`, the size and the pressure of a finger, the zoom with one
+  finger after a tap, and the animation of a zoom.
+
+### The visual viewport
+
+The layout viewport is the rectangle in which the page has its layout and its fixed boxes. The visual viewport is the
+part of it that the screen shows (`crates/gloria/src/visual.rs`; tests: `tests/pinch_zoom.rs`). Its scale changes with the
+pinch, the double tap, and `Page::set_page_scale`. A change of the scale does not change the layout. Only the document of the
+page has a visual viewport of its own; a frame always has the scale 1, so it cannot see the zoom of the page.
+
+`View` is the one conversion between the two spaces. The page converts at its boundary: `handle_event`, `hit_test`,
+`TextInputState`, `PickerRequested`, `ContextMenu`, `selection_ends`, and `drag_over` have coordinates of the screen. All
+other code works in the layout viewport. A new function of `Page` with a place must use `View::point_in_page` or
+`View::rect_on_screen` (`Page::on_screen` for a place in a frame).
+
+- **Paint.** If the scale is not 1 or the offset is not 0, all items of the display list are in one `PushTransform`.
+  The size of the glyphs comes from the transform, so the text is sharp. The raster of an SVG drawing follows the scale in
+  steps of 1, 2, and 4. The scroll bars of the document are at the edges of the screen, and their size does not change.
+- **The scroll of the user** moves the visual viewport first (`Core::pan`), and then the layout viewport. A scroll of a
+  script moves only the layout viewport, as in Chrome.
+- **The coordinates of a script** are the ones of the layout viewport: `clientX`, `getBoundingClientRect`, and `pageX`.
+  `visualViewport` has `offsetLeft`, `offsetTop`, `pageLeft`, `pageTop`, `width`, `height`, and `scale`.
+- **The keyboard.** `Page::set_keyboard_height` makes the visual viewport lower. The layout does not change.
+
+**The touch screen decides.** The viewport tag, the fallback of 980 pixels, the pinch, and the double tap have an effect
+only if `Page::set_touch_points` gave a number that is not 0. Chrome on a desktop computer ignores the tag too. Without a
+touch screen, the layout viewport has the size of the host, and the scale of `Page::set_page_scale` has the limits 1 and
+5. The page keeps the tag (`Core::used_tag` decides if it has an effect). Thus a change of the number applies the rule
+again, and the window gets `resize` if the layout viewport changed.
+
+**The viewport tag** (`visual/tag.rs`; tests: `tests/meta_viewport.rs`). The last `<meta name=viewport>` of the document of
+the page gives the size of the layout viewport and the limits of the scale. The rules are the ones of Chrome on Android, and
+the tests have numbers that Chrome gave.
+
+| Property | Values |
+|---|---|
+| `width` | `device-width`, `device-height`, or a number from 1 to 10000. The height follows the form of the screen. |
+| `initial-scale`, `minimum-scale`, `maximum-scale` | A number. The page limits it to 0.25 … 5. |
+| `user-scalable` | `no` and a number between -1 and 1 forbid each zoom of the user. |
+| `interactive-widget` | `resizes-visual` (default), `resizes-content` (the keyboard makes the layout viewport lower too), `overlays-content` (the keyboard changes nothing). |
+
+- Only a comma and white space separate two properties. A semicolon is a part of the value, as in Chrome.
+- A page without a width and without a scale gets the size of the screen. With `Page::set_wide_fallback`, it gets a width
+  of 980 pixels at the scale that fits.
+- The smallest scale shows the full layout viewport: the visual viewport is never larger.
+- A change by a script has its effect at the next update, or when the script reads `innerWidth`. The window gets `resize`,
+  and then `visualViewport` gets it. The scale of the user stays, unless the new tag has another `initial-scale`. If a script
+  removes the tag, the viewport stays.
+- Chrome also makes the smallest scale smaller if the content is wider than the layout viewport, and it starts at that
+  scale. Gloria does not: the page scrolls.
+
+### The context menu
+
+`input/menu.rs`; tests: `tests/context_menu.rs`. A long press, a press of the secondary button, and the context-menu key
+(or Shift+F10) dispatch `contextmenu`, a trusted `PointerEvent`. `button` is 2 for the mouse and -1 for the others, as in
+Chrome. If no listener cancels it, the host gets `PageEvent::ContextMenu` with the link, the image, the selected text, and
+the state of the control. The page has no menu of its own.
+
+- **A long press** on a link or on an image gives only the menu. `-webkit-touch-callout: none` stops this menu. On text,
+  it selects the word, and a text control and an editing host get the focus. `user-select: none` stops the selection. A
+  press on the selection keeps it. A finger on a place with none of these gives the event and no menu.
+- **A draggable element** (`draggable=true`) starts its drag when the finger moves after the long press: `dragstart`,
+  `pointercancel`, `touchcancel`, and then the operation of the section "Drag and drop". A link, an image, and the
+  selection have no drag with a finger.
+- **The secondary button** moves the focus and the caret to the point before the event. A press on the selection
+  keeps it.
+- **The key** uses the caret, the middle of the element with the focus, or the start of the selection.
+
+Security: the event goes only to the document at the point. The facts go only to the host, because the link can be in a
+frame of another origin. A menu and a selection come only if the element that got the event is still at the point after the
+listeners: a page cannot put another link below the finger. A long press is no user activation. Its release is one, as
+for each finger.
 
 ### The selection of a document
 
@@ -4115,6 +4204,11 @@ only.
 
 Events: `selectstart` at the node of the start (it bubbles, and a script can cancel it). `selectionchange` at the
 document, one time in the `pump` after one or more changes, also for a change by a script.
+
+The handles of a selection: the host draws them (`input/handles.rs`; tests: `tests/selection_handles.rs`).
+`Page::selection_ends` gives the caret rectangle of each end on the screen, and `Page::move_selection_end` moves one
+end to the text at a point. The two work for the selection that `selected_text` gives, so also for a text control and for
+a frame. The moved end stays in its editing host and in its element with `user-select: contain`.
 
 The clipboard: `Page::copy`, `cut`, and `paste` (and Ctrl+C, Ctrl+X, Ctrl+V) act in the document that gets the keys.
 Each dispatches a `ClipboardEvent` (`copy`, `cut`, `paste`) at the element with the focus or at the body, with a
@@ -4211,7 +4305,7 @@ no event. A sandboxed frame has its own origin. A drop from outside of the page 
 a listener and without a control that takes the data, nothing occurs: the page does not navigate to a dropped file or URL.
 
 Not implemented: a drag out of the page, an image of the drag (`setDragImage` checks its arguments and does nothing), the
-caret at the place of the drop, the scroll at the edge of a scroll container, a drag with a finger, the file of a dragged
+caret at the place of the drop, the scroll at the edge of a scroll container, a drag of a link with a finger, the file of a dragged
 image, and `webkitGetAsEntry`.
 
 ### The clipboard for scripts
@@ -6654,9 +6748,9 @@ Blob objects"): the cache lives longer than a page, and more than one page uses 
 - The development command: `cargo run -p gloria-ref -- page.html --width 480 --height 800 --scale 2 --out page.png`.
   `--dump` prints the layout tree. `--full` makes the picture as high as the page.
 - `--do STEPS` runs input steps before the picture: `click X,Y`, `dblclick`, `down`, `up`, `move`, `drag X,Y X,Y`, `type TEXT`,
-  `tap X,Y`, `swipe X,Y X,Y`, `touch ID start|move|end|cancel X,Y`, `compose TEXT`, `key NAME`, `pick VALUE`, `files PATH...`, `dropfile X,Y PATH...`, `droptext X,Y TEXT`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
+  `rightclick X,Y`, `tap X,Y`, `doubletap X,Y`, `longpress X,Y`, `swipe X,Y X,Y`, `pinch X,Y FACTOR`, `touch ID start|move|end|cancel X,Y`, `compose TEXT`, `key NAME`, `pick VALUE`, `files PATH...`, `dropfile X,Y PATH...`, `droptext X,Y TEXT`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
   Example: `--do "click 240,238; type li@example.com; key Tab; type secret12; shot before.png; key Enter; shot after.png"`.
-  `--touch` states a touch screen before the load.
+  `--touch` states a touch screen before the load. `--wide` calls `Page::set_wide_fallback`.
   The clock of the command moves only with `wait`. `gloria_ref::run_script` is the same function for tests.
 - The command loads the page with a `file:` URL through `FileNetwork`. `FileNetwork` ignores the method and the query of a
   request, so a form of a local page can submit to a local file.
@@ -7148,9 +7242,8 @@ Notes on the table:
   uses `document.all` only to find a very old browser, and "not defined" gives the same answer to that test.
 - `IntersectionObserver` clips a target only with the root, not with the scroll containers between them.
 - `requestIdleCallback` runs its callback in a task of a timer: the page has no idle period of its own.
-- `visualViewport` has the size and the place of the layout viewport, because there is no pinch zoom: `scale` is 1, and
-  `offsetLeft` and `offsetTop` are 0. The host makes the viewport smaller for its on-screen keyboard
-  (`Page::set_viewport`), so `height` follows the keyboard. The page dispatches the events at the end of a `pump`
+- `visualViewport` has the part of the layout viewport that the screen shows (section 7, "The visual viewport"). `height`
+  follows the on-screen keyboard of the host (`Page::set_keyboard_height`, `Page::set_viewport`). The page dispatches the events at the end of a `pump`
   (`Page::visual_viewport_events`): `resize` after a change of the size in CSS pixels, and `scroll` after a change of
   `pageLeft` or `pageTop`, also by a script. Chrome dispatches `scroll` there only when a zoomed viewport moves in the
   page. Gloria dispatches it for each scroll, so a listener that reads `pageTop` gets the new value. `scrollend` does
@@ -7260,6 +7353,9 @@ needs no answer.
 document is on the full screen of its own document too. The root element only matches `:fullscreen`: its box stays the
 box of the document, under the top layer. The popovers that do not contain the element hide.
 `fullscreenElement` of a document or a shadow root gives the element that this tree can see.
+
+The visual viewport has its smallest scale on the full screen, so that the screen shows the full element. The zoom of the
+user comes back at the end.
 
 **The end.** `exitFullscreen` takes the topmost element away, and the next element shows. If it was the last one, the document
 around the frame leaves too. An element that leaves the document, a document that goes away, the host, and the Escape

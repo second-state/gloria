@@ -1011,11 +1011,10 @@ impl Page {
             let now = self.dom.scroll_offset(p);
             inner = inner.translate(-now.x, -now.y);
         }
-        if let Some(port) = self.c.scroll_style(&self.dom, None).and_then(|s| self.c.snapport(&self.dom, None, &s)) {
-            let now = self.c.scroll;
-            let to = Point::new(axis(inner.x - port.x, inner.width, port.width, now.x), axis(inner.y - port.y, inner.height, port.height, now.y));
-            self.c.move_scroll(&mut self.dom, None, to, Behavior::Instant, Intent::End);
-        }
+        // The user sees the visual viewport: with a zoom, it is smaller than the layout viewport.
+        let (port, now) = (self.c.view_port(&self.dom), self.c.view_scroll());
+        let to = Point::new(axis(inner.x - port.x, inner.width, port.width, now.x), axis(inner.y - port.y, inner.height, port.height, now.y));
+        self.c.move_view(&mut self.dom, to, Behavior::Instant, Intent::End);
         inner.translate(-self.c.scroll.x, -self.c.scroll.y)
     }
 

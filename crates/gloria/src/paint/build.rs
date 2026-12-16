@@ -49,6 +49,8 @@ pub struct PaintInput<'a> {
     /// The scroll offset of the viewport.
     pub scroll: Point,
     pub viewport: GSize,
+    /// The visual viewport: the scroll bars of the document are at its edges.
+    pub(crate) view: crate::visual::View,
     /// The display items of the text of the text controls, relative to the content box of each control.
     /// The builder paints them in place of the children of the box (see `crate::input::text`).
     pub controls: &'a HashMap<NodeId, Vec<DisplayItem>>,

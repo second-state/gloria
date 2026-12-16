@@ -271,6 +271,7 @@ keywords!(Appearance {
     SquareButton = "square-button", Textarea = "textarea",
 });
 keywords!(UserSelect { Auto = "auto", Text = "text", None = "none", All = "all", Contain = "contain" });
+keywords!(TouchCallout { Default = "default", None = "none" });
 keywords!(PointerEvents {
     Auto = "auto", VisiblePainted = "visiblepainted", VisibleFill = "visiblefill", VisibleStroke = "visiblestroke", Visible = "visible",
     Painted = "painted", Fill = "fill", Stroke = "stroke", All = "all", None = "none",
@@ -1710,7 +1711,7 @@ impl TouchAction {
     pub const UP: u8 = 4;
     pub const DOWN: u8 = 8;
     pub const PINCH: u8 = 16;
-    /// The zoom of a double tap. The page has no zoom, so no code reads the bits `PINCH` and `DOUBLE_TAP`.
+    /// The zoom of a double tap.
     pub const DOUBLE_TAP: u8 = 32;
     pub const X: u8 = Self::LEFT | Self::RIGHT;
     pub const Y: u8 = Self::UP | Self::DOWN;

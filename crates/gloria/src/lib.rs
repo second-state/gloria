@@ -55,6 +55,7 @@ pub mod storage;
 pub mod style;
 pub mod svg;
 mod toplayer;
+pub mod visual;
 mod webp;
 pub mod worker;
 mod worker_task;

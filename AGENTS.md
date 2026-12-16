@@ -406,7 +406,16 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   borders), and a mouse event goes through `Page::fire_mouse`. A document sees only its own fingers. A new way for the
   user to scroll reads `Page::user_range` or `Page::viewport_scroll_range` (`overflow: hidden` does not scroll).
   `Page::set_touch_points` decides if a document has `TouchEvent` and `ontouchstart`. The inertia is the work of the host.
-  `visualViewport` follows the layout viewport (`Page::visual_viewport_events`; tests: `crates/gloria/tests/visual_viewport.rs`).
+  The page has a layout viewport (`Core::viewport`) and a visual viewport with a scale (`visual.rs`, `visual/tag.rs`;
+  `docs/browser-design.md`, section 7, "The visual viewport"; tests: `tests/pinch_zoom.rs`, `tests/meta_viewport.rs`,
+  `tests/visual_viewport.rs`). The viewport tag and the zoom of the fingers have an effect only if the number of
+  `Page::set_touch_points` is not 0 (`Core::used_tag`). `Core::screen` is the size that the host set. The code of the page works in the layout
+  viewport; a new function of `Page` that takes or gives a place converts it with `View` (`Page::on_screen`). A scroll
+  of the user that can reach the viewport goes through `Page::pan_viewport`.
+  The double tap and the long press are in `input/gesture.rs`, and `contextmenu` is in `input/menu.rs` (section 7, "The
+  context menu"; tests: `tests/double_tap.rs`, `tests/context_menu.rs`). The facts of a menu go only to the host
+  (`PageEvent::ContextMenu`). A default action after a listener checks that its element is still at the point.
+  The ends of a selection for the handles of a host are in `input/handles.rs` (tests: `tests/selection_handles.rs`).
   A change of a scroll offset goes only through `Core::scroll_node` (an element) or `Core::scroll_to` (the viewport):
   they record the container, and the next `pump` dispatches `scroll` and `scrollend` one time
   (`Page::scroll_events`; `docs/browser-design.md`, section 6; tests: `crates/gloria/tests/scroll_events.rs`).

@@ -34,6 +34,10 @@ Use one name for one concept. Read this page before you write documents or code.
 | upright, sideways | The two forms of a character in a vertical line: it stands, or it is turned 90 degrees with its line (`writing::TextFlow`). | rotated text, vertical glyph (for the form) |
 | finger | One touch of the screen from its start to its end. The host gives it a number (`InputEvent::Touch`), and the page gives it a pointer. | touch point (`navigator.maxTouchPoints` is an exception), contact |
 | tap | A finger that leaves the screen near the place where it came. It makes a `click`. | press, click |
+| long press | A finger that stays at one place for 500 ms. It asks for a context menu. | hold, tap and hold |
+| pinch | Two fingers that change the scale of the page. | zoom gesture |
+| layout viewport | The rectangle in which the document of the page has its layout and its fixed boxes (`Core::viewport`). | |
+| visual viewport | The part of the layout viewport that the screen shows, with a scale (`visual::View`). | zoom window |
 | base, annotation | The text of ruby, and the small text next to it. The elements are `rb` and `rt`. | ruby text (for the annotation), furigana |
 | pair | A base and its annotations (`BoxKind::RubyPair`). A line does not break in a pair. | ruby column, ruby segment (a segment is a row of pairs) |
 | level | The annotations of one segment at one place: a row of `rt` elements, or one `rtc` element. | |

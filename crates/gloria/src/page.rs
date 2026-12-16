@@ -198,6 +198,15 @@ impl DomEvent {
         self
     }
 
+    /// Gives a field of the event another value.
+    pub(crate) fn set(mut self, name: &'static str, value: EventField) -> DomEvent {
+        match self.fields.iter_mut().find(|f| f.0 == name) {
+            Some(field) => field.1 = value,
+            None => self.fields.push((name, value)),
+        }
+        self
+    }
+
     pub fn interface(mut self, name: &'static str) -> DomEvent {
         self.interface = name;
         self
@@ -233,7 +242,12 @@ impl DomEvent {
             .with("screenX", EventField::Number(x as f64))
             .with("screenY", EventField::Number(y as f64))
             .with("button", EventField::Number(number))
-            .with("buttons", EventField::Number(if pressed { 1.0 } else { 0.0 }))
+            .with("buttons", EventField::Number(match (pressed, button) {
+                (false, _) => 0.0,
+                (_, PointerButton::Primary) => 1.0,
+                (_, PointerButton::Secondary) => 2.0,
+                (_, PointerButton::Middle) => 4.0,
+            }))
             .with("detail", EventField::Number(if kind == "click" || kind == "mousedown" || kind == "mouseup" { 1.0 } else { 0.0 }));
         if interface == "PointerEvent" {
             e.with("pointerId", EventField::Number(1.0)).with("pointerType", EventField::Text("mouse".to_string())).with("isPrimary", EventField::Bool(true))
@@ -980,7 +994,7 @@ frame_core! {
     image_done: Vec<(String, bool)> = Vec::new(),
     fonts_changed: bool = false,
     fonts_watched: bool = false,
-    visual: Option<(Size, Point)> = None,
+    visual: Option<(crate::visual::View, Point)> = None,
     reselect: bool = false,
     observing: bool = false,
     fonts: crate::font::FontSet = Default::default(),
@@ -1273,6 +1287,16 @@ pub(crate) struct Core {
     #[allow(clippy::vec_box)]
     pub(crate) spares: Vec<Box<Vm>>,
     pub(crate) viewport: Viewport,
+    /// The viewport that the host set: the size of the screen of the page.
+    pub(crate) screen: Viewport,
+    /// The height of the on-screen keyboard that covers the screen (`Page::set_keyboard_height`).
+    pub(crate) keyboard: f32,
+    /// A page without a viewport tag gets a wide layout viewport (`Page::set_wide_fallback`).
+    pub(crate) wide: bool,
+    /// The viewport tag changed the layout viewport: the window gets `resize`.
+    pub(crate) viewport_changed: bool,
+    /// The visual viewport of the document of the page. The other documents have none (`Core::view`).
+    pub(crate) pinch: crate::visual::Pinch,
     pub(crate) url: String,
     pub(crate) base_url: String,
     pub(crate) title: String,
@@ -1512,11 +1536,11 @@ pub(crate) struct Core {
     /// True after the first use of the CSS Font Loading API in the document. Before it, no binding needs to
     /// know a change.
     pub(crate) fonts_watched: bool,
-    /// The size and the place of the visual viewport that the scripts know: a change gives the events of
+    /// The visual viewport and the scroll offset that the scripts know: a change gives the events of
     /// `visualViewport`. `None` before the first `pump` of the document.
-    visual: Option<(Size, Point)>,
+    visual: Option<(crate::visual::View, Point)>,
     /// True after a change of the viewport: the `img` elements select their sources again.
-    reselect: bool,
+    pub(crate) reselect: bool,
     /// The errors of scripts of this task that no code handled: the message and the URL.
     pub(crate) script_errors: Vec<ScriptErrorInfo>,
     /// True while an observer of the layout has a target (`ResizeObserver`, `IntersectionObserver`).
@@ -2329,6 +2353,7 @@ impl Core {
         self.schemes = schemes_of(dom, &nodes);
         self.icon_items.clear();
         self.icon_version += 1;
+        self.read_viewport_tag(dom, &nodes);
         for &n in &nodes {
             let scope = if shadow { dom.containing_shadow_root(n) } else { None };
             if self.frame_id == 0 && scope.is_none() && (dom.is_html(n, "link") || dom.is_html(n, "meta")) {
@@ -3152,6 +3177,7 @@ impl Core {
             ink: &|_, _| Rc::from([]),
             scroll: self.scroll,
             viewport: Size::new(self.viewport.width, self.viewport.height),
+            view: self.view(),
             controls: &self.control_items,
             ranges: &self.text_ranges,
             frames: &HashMap::new(),
@@ -3539,6 +3565,11 @@ impl Page {
             time,
             dialogs: None,
             viewport,
+            screen: viewport,
+            keyboard: 0.0,
+            wide: false,
+            viewport_changed: false,
+            pinch: Default::default(),
             realm: 0,
             frames: Vec::new(),
             next_frame_id: 1,
@@ -4504,6 +4535,9 @@ impl Page {
         core.fonts = Default::default();
         core.hosts.text.get_mut().set_faces(core.fonts.loaded());
         core.scroll = Point::default();
+        core.pinch = Default::default();
+        core.fit_viewport(true);
+        core.viewport_changed = false;
         core.drop_layout();
         core.layout_refused = false;
         core.list_refused = false;
@@ -4938,6 +4972,7 @@ impl Page {
         debug_assert!(self.frame == 0 && self.frame_stack.is_empty(), "the host calls pump when the page is in no frame");
         self.run_later();
         self.drag_tick();
+        self.touch_tick();
         self.sync_all_frames();
         // A script of one frame can ask for work in each other frame.
         self.each_frame(false, |page| page.frame_work());
@@ -5041,7 +5076,7 @@ impl Page {
         // A message to a window of another origin or to a `BroadcastChannel`, the event of a violation of a policy, and
         // the rest of a text search wait for the next call.
         let next_timer = if self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && !self.c.locks.has_work() && self.c.violations.is_empty() && !self.c.fullscreen.waits() && !self.find_waits() { next_timer } else { Some(self.c.clock_now()) };
-        let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer(), self.dnd.as_ref().map(|d| d.next)].into_iter().flatten().reduce(f64::min);
+        let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer(), self.dnd.as_ref().map(|d| d.next), self.touch_next()].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
 
@@ -5243,13 +5278,19 @@ impl Page {
         }
     }
 
-    /// Dispatches `resize` and `scroll` at `visualViewport` after a change of the viewport or of its scroll offset.
-    /// There is no pinch zoom, so the visual viewport is the layout viewport.
+    /// Dispatches `resize` and `scroll` at `visualViewport` after a change of the visual viewport or of the scroll
+    /// offset.
     fn visual_viewport_events(&mut self) {
-        let now = (Size::new(self.c.viewport.width, self.c.viewport.height), self.c.scroll);
+        if self.frame == 0 && std::mem::take(&mut self.c.viewport_changed) && self.c.phase == Phase::Complete {
+            self.dispatch_window_event(DomEvent::new("resize", false, false));
+        }
+        let now = (self.c.view(), self.c.scroll);
         let Some(before) = self.c.visual.replace(now) else { return };
         // The window gets no `resize` before the end of the load.
-        for (kind, changed) in [("resize", before.0 != now.0 && self.c.phase == Phase::Complete), ("scroll", before.1 != now.1)] {
+        let size = |v: &crate::visual::View| (v.scale, v.rect.width, v.rect.height);
+        let resized = size(&before.0) != size(&now.0) && self.c.phase == Phase::Complete;
+        let scrolled = before.1 != now.1 || before.0.offset() != now.0.offset();
+        for (kind, changed) in [("resize", resized), ("scroll", scrolled)] {
             if changed {
                 self.task(|vm| {
                     let target = js::hook(vm, "visualViewport", &[])?;
@@ -5423,11 +5464,15 @@ impl Page {
     /// `any-pointer` are `coarse`, and `hover` and `any-hover` are `none`. The interfaces `TouchEvent`, `Touch`,
     /// and `TouchList` and the handlers `ontouchstart` and the others are in a document only if the number was
     /// not 0 when the page made the document. Thus call this function before the first navigation.
+    ///
+    /// Only a page with a touch screen reads `<meta name=viewport>` and has the zoom of the fingers, as in Chrome.
+    /// Without one, the layout viewport has the size of `set_viewport`.
     pub fn set_touch_points(&mut self, points: u32) {
         if self.c.touch_points != points {
             self.c.touch_points = points;
             self.c.style_dirty = true;
             dom::state_mut(&mut self.dom).touch_points = points;
+            self.refit_viewport();
         }
     }
 
@@ -5495,7 +5540,8 @@ impl Page {
                     Some(ImageState::Ready(info)) => Some(*info),
                     _ => None,
                 };
-                let (svgs, ratio) = (&core.svgs, core.viewport.device_pixel_ratio);
+                let view = core.view();
+                let (svgs, ratio) = (&core.svgs, core.viewport.device_pixel_ratio * view.detail());
                 let image_size = |id: ImageId| svgs.borrow().natural(id).or_else(|| images.get(id.0 as usize).map(|i| (i.width, i.height)));
                 let around = crate::svg::inline::Surroundings { picture: &background, rules: core.rules.as_ref(), scopes: &core.scope_rules, held: &core.layout_held, foreign, device: core.device() };
                 let svg = |source, width: f32, height: f32| svgs.borrow_mut().request(&self.dom, source, width, height, ratio, &around);
@@ -5525,6 +5571,7 @@ impl Page {
                     ink: &ink,
                     scroll: core.scroll,
                     viewport: Size::new(core.viewport.width, core.viewport.height),
+                    view,
                     controls: &core.control_items,
                     ranges: &core.text_ranges,
                     frames: &frames,
@@ -5581,6 +5628,11 @@ impl Page {
             // The list of the top frame has the items of all frames: a drawing that is not in it shows nowhere.
             let core = &mut *self.c;
             core.svgs.get_mut().sweep(&core.list, &mut core.images, &mut core.free_images);
+            // The scale of the page is one transform around all items: the host draws sharp glyphs with its scale.
+            if let Some(matrix) = core.view().matrix() {
+                core.list.items.insert(0, DisplayItem::PushTransform { matrix });
+                core.list.items.push(DisplayItem::PopTransform);
+            }
         }
         self.c.dirty = true;
         true
@@ -5592,7 +5644,8 @@ impl Page {
         self.flush_requests();
     }
 
-    /// The display list of the last `pump`. Its coordinates are CSS pixels in the viewport.
+    /// The display list of the last `pump`. Its coordinates are CSS pixels in the viewport. If the page has a scale
+    /// (`visual_viewport`), one `PushTransform` is around all items.
     pub fn display_list(&self) -> &DisplayList {
         &self.c.list
     }
@@ -5600,7 +5653,7 @@ impl Page {
     /// The region of the viewport that changed since the last call. It is the full viewport after each change.
     pub fn take_dirty(&mut self) -> Option<Rect> {
         if std::mem::take(&mut self.c.dirty) {
-            Some(Rect::new(0.0, 0.0, self.c.viewport.width, self.c.viewport.height))
+            Some(Rect::new(0.0, 0.0, self.c.screen.width, self.c.screen.height))
         } else {
             None
         }
@@ -5705,35 +5758,52 @@ impl Page {
         self.c.images.get(id.0 as usize)
     }
 
-    /// Sets the size of the viewport. If a text control has the focus, the next `pump` scrolls the page so that
-    /// the control shows.
+    /// Sets the size of the viewport: the part of the screen that shows the page. The layout viewport has this size, if
+    /// the document has no `<meta name=viewport>` that states another one (`visual_viewport`). If a text control has
+    /// the focus, the next `pump` scrolls the page so that the control shows.
     pub fn set_viewport(&mut self, viewport: Viewport) {
-        self.apply_viewport(viewport);
+        if viewport != self.c.screen {
+            self.c.screen = viewport;
+            self.refit_viewport();
+        }
     }
 
-    /// Sets the viewport of the current frame.
+    /// Sets the viewport of the current frame, which is not the frame of the page.
     pub(crate) fn apply_viewport(&mut self, viewport: Viewport) {
         if viewport != self.c.viewport {
             self.c.viewport = viewport;
             // Media queries and viewport units read the viewport.
             self.c.style_dirty = true;
             self.c.reselect = true;
-            // A host makes the viewport smaller when it shows its on-screen keyboard: the control that the user
-            // edits stays in view.
-            if self.editable_focus().is_some() {
-                self.input.reveal_focus = true;
-            }
-            if self.c.phase == Phase::Complete {
-                self.dispatch_window_event(DomEvent::new("resize", false, false));
-            }
+            self.viewport_resized();
         }
     }
 
-    pub fn viewport(&self) -> Viewport {
-        self.c.viewport
+    /// The layout viewport of the current document has a new size.
+    pub(crate) fn viewport_resized(&mut self) {
+        // A host makes the viewport smaller when it shows its on-screen keyboard: the control that the user
+        // edits stays in view.
+        self.reveal_focus();
+        if self.c.phase == Phase::Complete {
+            self.dispatch_window_event(DomEvent::new("resize", false, false));
+        }
     }
 
-    /// The scroll offset of the viewport. `x` is zero or negative if the principal direction of the document
+    /// The next `pump` scrolls the text control with the focus into view.
+    pub(crate) fn reveal_focus(&mut self) {
+        if self.editable_focus().is_some() {
+            self.input.reveal_focus = true;
+        }
+    }
+
+    /// The viewport that the host set.
+    #[allow(clippy::misnamed_getters)]
+    pub fn viewport(&self) -> Viewport {
+        self.c.screen
+    }
+
+    /// The scroll offset of the layout viewport. The part that the screen shows is at this offset plus the offset of
+    /// `visual_viewport`. `x` is zero or negative if the principal direction of the document
     /// is from right to left (see `scroll_range`).
     pub fn scroll_offset(&self) -> Point {
         self.c.scroll
@@ -5758,8 +5828,12 @@ impl Page {
         self.c.user_scrolled(&self.dom, None, from, finger, crate::scroll::Intent::End);
     }
 
+    /// Scrolls by a distance on the screen, as a scroll of the user. The visual viewport moves first, and then the
+    /// layout viewport.
     pub fn scroll_by(&mut self, dx: f32, dy: f32) {
-        self.scroll_to(self.c.scroll.x + dx, self.c.scroll.y + dy);
+        let scale = self.c.view().scale;
+        let rest = self.c.pan(Point::new(dx / scale, dy / scale));
+        self.scroll_to(self.c.scroll.x + rest.x, self.c.scroll.y + rest.y);
     }
 
     /// The size of the scrollable area of the page.
@@ -5858,16 +5932,18 @@ impl Page {
 
     /// The deepest node at a point of the viewport. The result is `None` when the tree changed after the last layout.
     pub fn hit_test(&self, x: f32, y: f32) -> Option<NodeId> {
+        let Point { x, y } = self.c.view().point_in_page(Point::new(x, y));
         self.c.hit_test(&self.dom, x, y)
     }
 
     /// The cursor for a point of the viewport. `cursor: auto` gives the cursor of a link, of a text field, or the default.
     pub fn cursor_at(&self, x: f32, y: f32) -> Cursor {
         let dom: &Dom = &self.dom;
+        let Point { x, y } = self.c.view().point_in_page(Point::new(x, y));
         if let Some(cursor) = self.part_cursor(x, y) {
             return cursor;
         }
-        let Some(mut n) = self.hit_test(x, y) else { return Cursor::Default };
+        let Some(mut n) = self.c.hit_test(dom, x, y) else { return Cursor::Default };
         if !dom.is_element(n) {
             match dom.flat_parent_element(n) {
                 Some(p) => n = p,
@@ -5907,14 +5983,14 @@ impl Page {
         if !crate::svg::inline::is_svg(&self.dom, node, "use") || crate::editing::is_editable(&self.dom, node) {
             return None;
         }
-        self.hit_test(x, y)?;
+        self.c.hit_test(&self.dom, x, y)?;
         self.c.copied_link.take().filter(|l| l.0 == node).map(|l| l.1)
     }
 
     /// The element at a point, or the parent element of the text at the point. The element can be in a shadow
     /// tree: the dispatch of an event gives each listener the target of its tree.
     pub(crate) fn element_at(&self, x: f32, y: f32) -> Option<NodeId> {
-        let n = self.hit_test(x, y)?;
+        let n = self.c.hit_test(&self.dom, x, y)?;
         if self.dom.is_element(n) {
             Some(n)
         } else {
@@ -5959,25 +6035,12 @@ impl Page {
                 return true;
             }
         }
-        let old = self.c.scroll;
-        let to = self.viewport_scroll_range().clamp(Point::new(old.x + dx, old.y + dy));
-        self.scroll_viewport(to, false);
-        if self.c.scroll == old {
+        if !self.pan_viewport(Point::new(dx, dy), false) {
             // The frame around this document does not get the scroll.
             let (stop_x, stop_y) = self.overscroll_stops(None);
             return (dx != 0.0 || dy != 0.0) && (dx == 0.0 || stop_x) && (dy == 0.0 || stop_y);
         }
         true
-    }
-
-    /// Scrolls the viewport for the user. `finger` is true while a finger scrolls or the pointer drags the thumb.
-    pub(crate) fn scroll_viewport(&mut self, to: Point, finger: bool) {
-        let old = self.c.scroll;
-        self.c.scroll_to(to.x, to.y);
-        if self.c.scroll != old {
-            let intent = if finger { crate::scroll::Intent::End } else { crate::scroll::Intent::Direction };
-            self.c.user_scrolled(&self.dom, None, old, finger, intent);
-        }
     }
 
     /// `overscroll-behavior` of a scroll container, or of the viewport: true for an axis whose scroll does not go
@@ -6040,7 +6103,13 @@ impl Page {
         let target = captured.filter(|n| self.dom.is_connected(*n)).or(hit);
         self.move_over(Border::Mouse, target, at, pressed);
         match target {
-            Some(t) => self.tell(t, DomEvent::pointer("MouseEvent", &format!("mouse{name}"), at.x, at.y, button, pressed)),
+            Some(t) => {
+                let mut event = DomEvent::pointer("MouseEvent", &format!("mouse{name}"), at.x, at.y, button, pressed);
+                if name != "move" && button == PointerButton::Primary {
+                    event = event.set("detail", EventField::Number(self.click_count() as f64));
+                }
+                self.tell(t, event)
+            }
             None => true,
         }
     }
@@ -6083,6 +6152,7 @@ impl Page {
         if matches!(&event, InputEvent::KeyDown { key: Key::Escape, .. }) && self.leave_by_key() {
             return;
         }
+        let event = self.event_in_page(event);
         self.busy += 1;
         // The events of the mouse and of the keys belong to the drag and drop operation while it runs.
         if !self.drag_event(&event) {
@@ -6123,6 +6193,10 @@ impl Page {
                 if self.touch.tap.is_none() {
                     self.pointer_state(MOUSE).down = true;
                 }
+                if button == PointerButton::Primary {
+                    self.count_press(x, y);
+                }
+                let popup = self.input.popup.is_some();
                 let go = self.fire_mouse(hit, "down", Point::new(x, y), button, true);
                 self.light_dismiss(true, hit, Point::new(x, y));
                 self.update_layout();
@@ -6137,6 +6211,9 @@ impl Page {
                     self.set_chain(old, ElementState::ACTIVE, false);
                     self.set_chain(to, ElementState::ACTIVE, true);
                     self.dom.document_data_mut().active = to;
+                }
+                if button == PointerButton::Secondary && !popup {
+                    self.mouse_menu(x, y);
                 }
             }
             InputEvent::PointerUp { x, y, button } => {
@@ -6154,8 +6231,13 @@ impl Page {
                     let target = captured.filter(|n| self.dom.is_connected(*n)).unwrap_or(target);
                     let pointer = self.touch.tap.map_or(MOUSE, |tap| tap.pointer);
                     self.dom.document_data_mut().copied_link = self.link_in_copy(target, x, y).map(|link| (target, link));
-                    self.dispatch_event(target, pointer.event("click", Point::new(x, y), button, false));
+                    self.hold(&[target]);
+                    let count = EventField::Number(self.click_count() as f64);
+                    self.dispatch_event(target, pointer.event("click", Point::new(x, y), button, false).set("detail", count.clone()));
                     self.dom.document_data_mut().copied_link = None;
+                    if self.click_count() == 2 && self.dom.is_connected(target) {
+                        self.tell(target, DomEvent::pointer("MouseEvent", "dblclick", x, y, button, false).set("detail", count));
+                    }
                 }
             }
             InputEvent::Wheel { x, y, dx, dy } => {
@@ -6188,7 +6270,9 @@ impl Page {
                 // ==== default action ====
                 if go {
                     self.update_layout();
-                    self.default_key_action(&key, modifiers);
+                    if !self.menu_key(&key, modifiers) {
+                        self.default_key_action(&key, modifiers);
+                    }
                 }
             }
             InputEvent::KeyUp { key, modifiers } => {
@@ -6231,21 +6315,24 @@ impl Page {
     /// The default action of a key that no element used: the viewport scrolls. Returns true if the key is a scroll key.
     pub(crate) fn scroll_key(&mut self, key: &Key) -> bool {
         let line = 40.0;
-        let page = (self.c.viewport.height * 0.9).max(line);
+        let page = (self.c.view().rect.height * 0.9).max(line);
         use crate::scroll::Intent;
-        let Point { x, y } = self.c.scroll;
-        let (x, y, intent) = match key {
-            Key::ArrowUp => (x, y - line, Intent::Direction),
-            Key::ArrowDown => (x, y + line, Intent::Direction),
-            Key::ArrowLeft => (x - line, y, Intent::Direction),
-            Key::ArrowRight => (x + line, y, Intent::Direction),
-            Key::PageUp => (x, y - page, Intent::Direction),
-            Key::PageDown | Key::Space => (x, y + page, Intent::Direction),
-            Key::Home => (x, 0.0, Intent::End),
-            Key::End => (x, f32::MAX, Intent::End),
+        let (dx, dy, intent) = match key {
+            Key::ArrowUp => (0.0, -line, Intent::Direction),
+            Key::ArrowDown => (0.0, line, Intent::Direction),
+            Key::ArrowLeft => (-line, 0.0, Intent::Direction),
+            Key::ArrowRight => (line, 0.0, Intent::Direction),
+            Key::PageUp => (0.0, -page, Intent::Direction),
+            Key::PageDown | Key::Space => (0.0, page, Intent::Direction),
+            Key::Home => (0.0, f32::MIN, Intent::End),
+            Key::End => (0.0, f32::MAX, Intent::End),
             _ => return false,
         };
-        self.c.move_scroll(&mut self.dom, None, Point::new(x, y), crate::scroll::Behavior::Instant, intent);
+        // The visual viewport moves first.
+        let rest = self.c.pan(Point::new(dx, dy));
+        let Point { x, y } = self.c.scroll;
+        let y = if *key == Key::Home { 0.0 } else { y + rest.y };
+        self.c.move_scroll(&mut self.dom, None, Point::new(x + rest.x, y), crate::scroll::Behavior::Instant, intent);
         true
     }
 }

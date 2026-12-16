@@ -101,6 +101,9 @@ pub enum PageEvent {
     /// viewport of the page. A host without a picker ignores the event: the user types a date as text.
     /// For a file control, `value` is empty or a name, and the host answers with `Page::set_picked_files`.
     PickerRequested { node: NodeId, kind: crate::input::PickerKind, value: String, rect: crate::geom::Rect },
+    /// The user asked for a context menu, and no listener canceled the `contextmenu` event. A host that has a menu shows
+    /// it. For a long press on text, the page selected a word.
+    ContextMenu(crate::input::ContextMenu),
     /// The page did not load a document into a frame, and the frame shows nothing: the URL has a scheme that a
     /// frame does not show, the page has too many frames, or a header of the response forbids a frame. A frame
     /// of another origin loads. `url` is the URL of the document and `reason` is a text for a person
@@ -1819,8 +1822,8 @@ impl Page {
     }
 
     fn scroll_to_place(&mut self, y: f32) {
-        let to = Point::new(self.c.scroll.x, y);
-        self.c.move_scroll(&mut self.dom, None, to, crate::scroll::Behavior::Auto, crate::scroll::Intent::End);
+        let to = Point::new(self.c.view_scroll().x, y);
+        self.c.move_view(&mut self.dom, to, crate::scroll::Behavior::Auto, crate::scroll::Intent::End);
     }
 
     /// The work of `pump` after style and layout: the scroll to the target of the fragment, the scroll offset of

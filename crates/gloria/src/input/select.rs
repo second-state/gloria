@@ -6,7 +6,7 @@
 use super::{edit, text_control_kind, TextInputKind};
 use crate::dom::{DomTree, NodeId, Pos, Pseudo};
 use crate::editing::{self, geom::Map};
-use crate::geom::{Color, Rect};
+use crate::geom::{Color, Point, Rect};
 use crate::page::{DomEvent, Key, Modifiers, Page};
 use crate::paint::build::{SelectionPaint, TextMark};
 use crate::style::{Direction, UserSelect};
@@ -561,6 +561,7 @@ impl Page {
     #[doc(hidden)]
     pub fn position_at(&mut self, x: f32, y: f32) -> Option<Pos> {
         self.update_layout();
+        let Point { x, y } = self.c.view().point_in_page(Point::new(x, y));
         let within = self.element_at(x, y);
         let map = self.selection_map()?;
         map.position_at(&self.dom, self.c.hosts.text.get_mut().as_mut(), x, y, within, false)

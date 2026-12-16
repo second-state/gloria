@@ -1032,6 +1032,7 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         // `visiblePainted` is one word.
         "pointer-events" => format!("{:?}", s.pointer_events).to_ascii_lowercase(),
         "user-select" => return kw(&s.user_select),
+        "-webkit-touch-callout" => return kw(&s.inherited.text.touch_callout),
         "touch-action" => s.touch_action.text(),
         "appearance" => return kw(&s.appearance),
         "image-rendering" => return kw(&s.image_rendering),

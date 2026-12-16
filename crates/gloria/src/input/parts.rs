@@ -97,13 +97,13 @@ impl Page {
     }
 
     fn part_offset(&self, node: Option<NodeId>) -> Point {
-        node.map_or(self.c.scroll, |n| self.dom.scroll_offset(n))
+        node.map_or(self.c.view_scroll(), |n| self.dom.scroll_offset(n))
     }
 
-    /// True while the user holds a scroll: a finger scrolls, or the pointer drags the thumb of a scroll bar. The
+    /// True while the user holds a scroll: fingers scroll or zoom, or the pointer drags the thumb of a scroll bar. The
     /// container does not snap, and `scrollend` waits.
     pub(crate) fn holds_scroll(&self) -> bool {
-        self.touch_scrolls() || matches!(self.input.part, Some(PartDrag::Thumb { .. }))
+        self.touch_moves_page() || matches!(self.input.part, Some(PartDrag::Thumb { .. }))
     }
 
     /// Moves a scroll container or the viewport to an offset on one axis, at once. `held`: the pointer drags the
@@ -116,7 +116,9 @@ impl Page {
                 let range = self.c.scroll_area(n);
                 self.scroll_box(n, range, dx, dy, held);
             }
-            None => self.scroll_viewport(Point::new(old.x + dx, old.y + dy), held),
+            None => {
+                self.pan_viewport(Point::new(dx, dy), held);
+            }
         }
     }
 
