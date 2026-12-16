@@ -81,6 +81,8 @@ fn cases() -> Vec<(&'static str, String)> {
         ("css-deep-calc", format!("html:<div style='width:{}1px{}'>x", rep("calc(", 5000), rep(")", 5000))),
         ("css-deep-math", format!("html:<div style='width:{}1px{}'>x", rep("round(abs(hypot(", 2000), rep(")), 1px)", 2000))),
         ("css-math-at-limit", js(format!("document.body.style.cssText='width:{o}1px{c}';[document.body.style.width.length,getComputedStyle(document.body).width]", o = rep("max(1px, 1em * (1px / ", 15), c = rep("))", 15)))),
+        // The formula stays in the style: the layout, the animation, the text, and the drop read its tree.
+        ("css-formula-at-limit", js(format!("var b=document.body;b.style.cssText='width:{o}1px{c}';var w=b.offsetWidth;var f=b.animate([{{width:'50%'}},{{width:'{o}9%{c}'}}],1000);f.currentTime=500;var t=getComputedStyle(b).maxWidth+b.offsetWidth;b.style.cssText='';f.cancel();[w,t,getComputedStyle(b).width]", o = rep("abs(1% - max(1px, 0.5 * ", 9), c = rep("))", 9)))),
         ("css-long-calc", js(format!("document.body.style.cssText='width:calc(1em{})';[document.body.style.width,getComputedStyle(document.body).width]", rep(" + 1em", 50000)))),
         ("css-deep-blocks", format!("html:<style>{}a{{color:red}}{}</style>x", rep("@media all{", 5000), rep("}", 5000))),
         ("css-deep-scope", format!("html:<style>{}a{{color:red}}{}</style><a>x", rep("@scope (:scope, *) to (.x) {", 5000), rep("}", 5000))),
@@ -284,6 +286,8 @@ fn cases() -> Vec<(&'static str, String)> {
         ("layout-deep-table-cell", js(deep("div", "display:table-cell", "d.getBoundingClientRect().width"))),
         ("layout-deep-float", js(deep("div", "float:left", "d.getBoundingClientRect().width"))),
         ("layout-deep-abs", js(deep("div", "position:absolute;overflow:auto", "d.getBoundingClientRect().width"))),
+        ("css-deep-hidden-style", js(deep("div", "", "document.body.style.display='none';getComputedStyle(d,'::before').color+getComputedStyle(d).fontSize"))),
+        ("layout-deep-highlight", js(deep("div", "", "d.append('x');var s=document.createElement('style');s.textContent='::highlight(h){color:red}';document.head.append(s);var r=new Range();r.selectNodeContents(document.body);CSS.highlights.set('h',new Highlight(r));getComputedStyle(d,'::highlight(h)').color+CSS.highlights.highlightsFromPoint(1,1).length"))),
         ("layout-deep-anchor", js(deep("div", "position:absolute;anchor-name:--a;position-area:bottom right;position-try-fallbacks:flip-block,flip-start;overflow:auto", "d.getBoundingClientRect().width"))),
         ("layout-deep-anchor-function", js(deep("div", "position:absolute;anchor-name:--a;left:calc(anchor(--a right, 1px) + 1px);width:anchor-size(width)", "getComputedStyle(d).left"))),
         ("css-deep-anchor", format!("html:<div style='position:absolute;top:{}1px{}'>x", rep("anchor(top, ", 5000), rep(")", 5000))),
