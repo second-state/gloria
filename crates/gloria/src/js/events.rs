@@ -1026,7 +1026,10 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
             }
             (false, None) => {
                 // The other default actions (a link, a submit button, a label) belong to the page.
-                if !vm.state(a).contains(ElementState::DISABLED) {
+                // A submit button of a form whose `formdata` event runs now submits nothing.
+                let form = crate::forms::is_submit_button(vm, a).then(|| crate::forms::form_owner(vm, a)).flatten();
+                let constructing = form.is_some_and(|f| super::net::constructing(vm, f));
+                if !constructing && !vm.state(a).contains(ElementState::DISABLED) {
                     // A script that calls `click()` reads the state of the popover after the call.
                     super::toplayer::invoke_button(vm, a, path[0])?;
                     vm.document_data_mut().pinned.push(a);

@@ -56,6 +56,8 @@ pub(crate) struct FetchLoad {
     no_cors: bool,
     /// The worker of this global scope whose script the request loads.
     worker: Option<u32>,
+    /// The record of the fetch for the performance timeline (`Core::timings`). A preflight has none.
+    timing: Option<u32>,
 }
 
 /// True if a request of a script is not complete. The connection of an `EventSource` does not count: it stays open.
@@ -89,7 +91,11 @@ impl Core {
                     fetch.response_headers = headers.clone();
                 }
                 let url = if url.is_empty() { load.url.clone() } else { url };
-                let (credentials, no_cors, worker) = (load.credentials, load.no_cors, load.worker);
+                let (credentials, no_cors, worker, timing) = (load.credentials, load.no_cors, load.worker, load.timing);
+                let (now, cache) = (self.script_clock(), self.hosts.network.cache_answer(id));
+                if let Some(t) = self.timings.open(timing) {
+                    t.response(status, &headers, &url, cache, now);
+                }
                 if credentials {
                     self.store_cookies(&url, &headers, false);
                 }
@@ -108,6 +114,9 @@ impl Core {
             NetworkEvent::Data(bytes) => {
                 let load = self.fetches.get_mut(&id)?;
                 load.body = None;
+                if let Some(t) = self.timings.open(load.timing) {
+                    t.data(bytes.len());
+                }
                 load.data.extend_from_slice(&bytes);
                 if load.want {
                     load.want = false;
@@ -127,7 +136,14 @@ impl Core {
                 }
                 None
             }
-            NetworkEvent::Done => Some(FetchOut::Done(self.fetches.remove(&id)?.data)),
+            NetworkEvent::Done => {
+                let load = self.fetches.remove(&id)?;
+                let now = self.script_clock();
+                if let Some(t) = self.timings.open(load.timing) {
+                    t.finish(now);
+                }
+                Some(FetchOut::Done(load.data))
+            }
             NetworkEvent::Error(message) => {
                 self.fetches.remove(&id)?;
                 Some(FetchOut::Error(message))
@@ -372,6 +388,7 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let cache_mode = CacheMode::from_token(&string(vm, arg(&more, 4))?);
     let event_source = vm.to_boolean(arg(&more, 5));
     let worker = arg(&more, 6).as_num().filter(|_| dest == "worker").map(|n| n as u32);
+    let timing = arg(&more, 7).as_num().map(|n| n as u32).filter(|n| *n != 0);
     let in_worker = core(vm).is_none_or(|c| c.worker_id != 0);
     let meta = if in_worker { None } else { crate::page::meta_policy(vm) };
     let Some(c) = core(vm) else { return Ok(Value::int(0)) };
@@ -451,7 +468,11 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         add_fetch_metadata(&mut headers, &parsed, site, mode, dest, false);
     }
     let id = c.new_request_id();
-    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive, fetch, body: charge, _kept: kept_charge, want: false, parts: false, held: None, foreign, stream, no_cors: mode == "no-cors", worker });
+    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive, fetch, body: charge, _kept: kept_charge, want: false, parts: false, held: None, foreign, stream, no_cors: mode == "no-cors", worker, timing });
+    let now = c.script_clock();
+    if let Some(t) = c.timings.open(timing) {
+        t.request(&target, !chain.is_empty(), now);
+    }
     let how = if event_source { CacheUse { partition: None, mode: CacheMode::NoStore, foreign } } else { c.cache_use(cache_mode, foreign) };
     c.hosts.network.start(id, Request { url: target, method, headers, body, kind: ResourceKind::Other }, how);
     Ok(Value::num(id.0 as f64))
@@ -843,7 +864,14 @@ pub(crate) fn entries_of(vm: &mut Vm, v: Value) -> JsResult<Vec<Entry>> {
     for item in list(vm, v)? {
         let parts = list(vm, item)?;
         let name = string(vm, arg(&parts, 0))?;
-        if parts.len() >= 4 {
+        if let (true, Some(buffer), Some(file)) = (parts.len() == 5, arg(&parts, 3).as_obj(), arg(&parts, 4).as_obj()) {
+            // The submission of a form reads the bytes of a `File` object from the heap.
+            let (file_name, content_type) = (string(vm, parts[1])?, string(vm, parts[2])?);
+            size = size.saturating_add(name.len() + file_name.len() + content_type.len());
+            vm.heap_room(size, NO_MEMORY)?;
+            let file = form::FormFile { name: file_name, content_type, bytes: Vec::new(), selected: Some((file, buffer)) };
+            out.push(Entry { name, value: EntryValue::File(file) });
+        } else if parts.len() >= 4 {
             let (file_name, content_type) = (string(vm, parts[1])?, string(vm, parts[2])?);
             size = size.saturating_add(name.len() + file_name.len() + content_type.len()).saturating_add(buffer_len(vm, parts[3]));
             vm.heap_room(size, NO_MEMORY)?;
@@ -865,9 +893,7 @@ fn entry_values(vm: &mut Vm, entries: &[Entry]) -> R {
         let parts = match &entry.value {
             EntryValue::Text(text) => vec![name, vm.str(text)],
             // The script gets the `File` object of the control.
-            EntryValue::File(form::FormFile { selected: Some((n, i)), .. }) => {
-                vec![name, crate::dom::files(vm, *n).get(*i).map_or(Value::NULL, |f| f.object)]
-            }
+            EntryValue::File(form::FormFile { selected: Some((file, _)), .. }) => vec![name, Value::obj(*file)],
             EntryValue::File(file) => vec![name, vm.str(&file.name), vm.str(&file.content_type), new_buffer(vm, &file.bytes)?],
         };
         out.push(Value::obj(vm.new_array(parts)));
@@ -983,12 +1009,54 @@ fn multipart_decode(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     }
 }
 
-/// `$.formEntries(form, submitter)`: the entry list of a form, for `new FormData(form)`.
+/// `$.formEntries(form, submitter, x, y)`: the entry list of a form, or null if the form constructs a list now (HTML
+/// Standard, "constructing the entry list"). The form is in this state until `$.formEntriesDone(form)`.
 fn form_entries(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let form = super::this_el(vm, arg(args, 0))?;
     let submitter = super::opt_node_arg(vm, arg(args, 1))?;
-    let entries = crate::forms::entry_list(vm, form, submitter, (0, 0));
-    entry_values(vm, &entries)
+    let point = (vm.to_number(arg(args, 2))?, vm.to_number(arg(args, 3))?);
+    if constructing(vm, form) {
+        return Ok(Value::NULL);
+    }
+    let entries = crate::forms::entry_list(vm, form, submitter, (point.0 as i32, point.1 as i32));
+    let out = entry_values(vm, &entries)?;
+    if let Some(c) = core(vm) {
+        let task = c.task_number;
+        c.constructing.retain(|(_, t)| *t == task);
+        c.constructing.push((form, task));
+    }
+    Ok(out)
+}
+
+fn form_entries_done(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let form = super::this_el(vm, arg(args, 0))?;
+    if let Some(c) = core(vm) {
+        c.constructing.retain(|(f, _)| *f != form);
+    }
+    Ok(Value::UNDEFINED)
+}
+
+/// True if the event `formdata` of the form runs now. The state ends with its task: the page can stop a listener, and then
+/// no code of the bindings runs after it.
+pub(crate) fn constructing(vm: &mut Vm, form: crate::dom::NodeId) -> bool {
+    core(vm).is_some_and(|c| c.constructing.contains(&(form, c.task_number)))
+}
+
+/// Constructs the entry list of a form that the page submits, with the event `formdata`. `None`: the form constructs a
+/// list already. The buffers of the files are roots until the page made the request (`Page::submit_now`).
+pub(crate) fn construct_entries(vm: &mut Vm, form: crate::dom::NodeId, submitter: Option<crate::dom::NodeId>, point: (i32, i32)) -> JsResult<Option<Vec<Entry>>> {
+    let args = [form.value(), super::nv(submitter), Value::num(point.0 as f64), Value::num(point.1 as f64)];
+    let list = super::hook(vm, "formEntries", &args)?;
+    if list.as_obj().is_none() {
+        return Ok(None);
+    }
+    let entries = entries_of(vm, list)?;
+    let files = entries.iter().filter_map(|e| match &e.value {
+        EntryValue::File(f) => f.selected.map(|(_, buffer)| buffer),
+        EntryValue::Text(_) => None,
+    });
+    crate::dom::DomTree::document_data_mut(vm).form_files = files.collect();
+    Ok(Some(entries))
 }
 
 // ---- Blob objects and `blob:` URLs ----
@@ -1194,7 +1262,8 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("mime", 1, mime),
         ("multipartEncode", 1, multipart_encode),
         ("multipartDecode", 2, multipart_decode),
-        ("formEntries", 2, form_entries),
+        ("formEntries", 4, form_entries),
+        ("formEntriesDone", 1, form_entries_done),
         ("setFiles", 2, set_files),
         ("files", 1, files),
         ("blob", 3, blob),

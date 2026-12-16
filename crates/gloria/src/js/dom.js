@@ -155,7 +155,7 @@
 
   // ---- Event handlers (`onclick`) ----
 
-  const elementHandlers = ['abort', 'beforeinput', 'beforetoggle', 'blur', 'cancel', 'change', 'click', 'close', 'command', 'contextmenu', 'dblclick', 'drag', 'dragend', 'dragenter', 'dragleave', 'dragover', 'dragstart', 'drop', 'error', 'focus', 'focusin', 'focusout',
+  const elementHandlers = ['abort', 'beforeinput', 'beforetoggle', 'blur', 'cancel', 'change', 'click', 'close', 'command', 'contextmenu', 'dblclick', 'drag', 'dragend', 'dragenter', 'dragleave', 'dragover', 'dragstart', 'drop', 'error', 'focus', 'focusin', 'focusout', 'formdata',
     'input', 'invalid', 'keydown', 'keypress', 'keyup', 'load', 'mousedown', 'mouseenter', 'mouseleave', 'mousemove', 'mouseout', 'mouseover',
     'mouseup', 'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'gotpointercapture', 'lostpointercapture', 'reset', 'resize', 'scroll', 'scrollend', 'securitypolicyviolation', 'select', 'submit', 'toggle', 'wheel',
     'transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart', 'animationiteration', 'animationend', 'animationcancel'];
@@ -614,7 +614,7 @@
   // The largest value of a reflected `long` and `unsigned long` (HTML, 2.6.1).
   const MAX = 2147483647;
   // A `double` of Web IDL: an infinity or NaN is a TypeError.
-  const finite = (v) => {
+  const finite = S.finite = (v) => {
     v = num(v);
     if (!Number.isFinite(v)) throw new TypeError('The value is not a finite number');
     return v;
@@ -665,6 +665,8 @@
       get() { const a = $.attr(this, attr); if (a === null) return null; const l = asciiLower(a); return l === 'use-credentials' ? l : 'anonymous'; },
       set(v) { $.setAttr(this, attr, v === null ? null : str(v)); },
     }),
+    // A string or null: null for no attribute. An assignment of null removes the attribute.
+    maybe: (attr) => ({ get() { return $.attr(this, attr); }, set(v) { $.setAttr(this, attr, v === null || v === undefined ? null : str(v)); } }),
     // A string with `[LegacyNullToEmptyString]`: an assignment of null sets the empty string.
     nstr: (attr) => ({ get() { return $.attr(this, attr) ?? ''; }, set(v) { $.setAttr(this, attr, v === null ? '' : str(v)); } }),
     // An `unsigned long` (HTML, 2.6.1): a value that is not a non-negative integer or that is larger than 2147483647
@@ -720,7 +722,7 @@
     type: ['enum', 'type', inputTypes, 'text'], name: 'str', defaultValue: ['str', 'value'], defaultChecked: ['bool', 'checked'], disabled: 'bool',
     readOnly: 'bool', required: 'bool', placeholder: 'str', maxLength: ['nonNegLong', 'maxlength'], minLength: ['nonNegLong', 'minlength'], min: 'str',
     max: 'str', step: 'str', pattern: 'str', autocomplete: 'str', autofocus: 'bool', multiple: 'bool', size: ['positive', 'size', 20], src: 'url',
-    alt: 'str', accept: 'str', inputMode: 'str', formAction: 'url', formMethod: 'str', formNoValidate: 'bool',
+    alt: 'str', accept: 'str', capture: 'str', webkitdirectory: 'bool', inputMode: 'str', formAction: 'url', formMethod: 'str', formNoValidate: 'bool',
   });
   reflect('HTMLLabelElement', { htmlFor: ['str', 'for'] });
   reflect('HTMLLIElement', { value: 'long' });
@@ -1033,6 +1035,13 @@
     mix(P(name), validation);
   }
   const buttonType = Object.getOwnPropertyDescriptor(P('HTMLButtonElement'), 'type').get;
+  // The submitter of `requestSubmit` and of the constructor of `FormData`: a submit button of the form, or null.
+  const checkSubmitter = S.checkSubmitter = (form, submitter) => {
+    if (submitter === null) return;
+    const button = isNode(submitter) && ($.isHtml(submitter, 'button') ? buttonType.call(submitter) === 'submit' : $.isHtml(submitter, 'input') && ['submit', 'image'].includes(inputType(submitter)));
+    if (!button) throw new TypeError('The submitter is not a submit button');
+    if ($.control(submitter, 'form') !== form) fail('NotFoundError', 'The submitter is not a button of this form');
+  };
   const formThis = (v) => {
     if (!isNode(v) || !$.isHtml(v, 'form')) throw new TypeError('Illegal invocation');
     return v;
@@ -1332,11 +1341,7 @@
     // HTML Standard: the submitter is a submit button, and its form owner is this form.
     requestSubmit(submitter = null) {
       formThis(this);
-      if (submitter !== null) {
-        const button = $.isHtml(submitter, 'button') ? buttonType.call(submitter) === 'submit' : $.isHtml(submitter, 'input') && ['submit', 'image'].includes(inputType(submitter));
-        if (!button) throw new TypeError('The submitter is not a submit button');
-        if ($.control(submitter, 'form') !== this) fail('NotFoundError', 'The submitter is not a button of this form');
-      }
+      checkSubmitter(this, submitter);
       $.page('submit', this, submitter, true);
     },
     reset() {
@@ -1403,6 +1408,20 @@
       });
     },
     get currentSrc() { return $.image('info', this)[3]; },
+  });
+  for (const name of ['HTMLInputElement', 'HTMLSelectElement']) {
+    mix(P(name), {
+      showPicker() {
+        if (!isNode(this) || !$.isHtml(this, name === 'HTMLInputElement' ? 'input' : 'select')) throw new TypeError('Illegal invocation');
+        $.showPicker(this);
+      },
+    });
+  }
+  Object.defineProperty(win.HTMLScriptElement, 'supports', {
+    value: { supports(type) {
+      if (arguments.length === 0) throw new TypeError('The function needs 1 argument');
+      return ['classic', 'module', 'importmap'].includes(str(type));
+    } }.supports, writable: true, enumerable: true, configurable: true,
   });
   mix(P('HTMLScriptElement'), {
     get text() { return textOf(this); },
@@ -1505,7 +1524,6 @@
       if (!C) fail('NotSupportedError', 'The event interface is not supported');
       return new C('');
     },
-    elementFromPoint(x, y) { x = num(x); return $.hitTest(x, num(y)); },
     open() { return this; },
     close() {},
   });

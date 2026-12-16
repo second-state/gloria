@@ -743,7 +743,17 @@
   // The time origin of the global scope does not change. The page reads it at the first use after the bindings
   // (`$.timeOrigin` gives null while the page installs them).
   let timeOrigin = null;
-  expose('performance', {
+  // The properties are on the object, not on the interface, as the properties of `navigator`.
+  class Performance extends win.EventTarget {
+    constructor() {
+      if (arguments[0] !== secret) throw new TypeError('Illegal constructor');
+      super();
+    }
+  }
+  Object.defineProperty(Performance.prototype, Symbol.toStringTag, { value: 'Performance', configurable: true });
+  handlerAccessor(Performance.prototype, 'resourcetimingbufferfull');
+  expose('Performance', Performance);
+  expose('performance', Object.defineProperties(new Performance(secret), Object.getOwnPropertyDescriptors({
     now: () => $.now(),
     get timeOrigin() {
       if (timeOrigin === null) timeOrigin = $.timeOrigin();
@@ -753,7 +763,7 @@
     measure() {},
     getEntriesByName: () => [],
     getEntriesByType: () => [],
-  });
+  })));
   // The properties are on the object, not on the interface. A page finds the interface with `instanceof`.
   const navigatorName = dom ? 'Navigator' : 'WorkerNavigator';
   const Navigator = { [navigatorName]: class { constructor() { throw new TypeError('Illegal constructor'); } } }[navigatorName];

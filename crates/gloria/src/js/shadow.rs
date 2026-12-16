@@ -198,6 +198,30 @@ fn shadow_hit(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(nv(el.map(|e| super::events::retarget(vm, e, root))))
 }
 
+/// `$.hitList(root, x, y)`: the elements at a point of the viewport, from the top, as a document or as a shadow tree
+/// sees them (CSSOM View 1, `elementsFromPoint`). Two entries after each other for one element are one entry, as in
+/// Chrome: a pseudo-element is its element, and a shadow tree is its host.
+fn hit_list(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let root = node_arg(vm, arg(args, 0))?;
+    let (x, y) = (vm.to_number(arg(args, 1))? as f32, vm.to_number(arg(args, 2))? as f32);
+    let mut out = Vec::new();
+    if vm.is_connected(root) {
+        let found = with_core(vm, |vm, c| {
+            c.update_layout(vm);
+            c.hit_steps.set(0);
+            (c.hit_list(vm, x, y), c.hit_steps.get())
+        });
+        let (found, steps) = found.unwrap_or_default();
+        vm.tick(steps)?;
+        for n in found {
+            let el = if vm.is_element(n) { Some(n) } else { vm.flat_parent_element(n) };
+            out.extend(el.map(|e| super::events::retarget(vm, e, root)));
+        }
+        out.dedup();
+    }
+    Ok(array(vm, out))
+}
+
 /// `$.setAdopted(root, list)`: the adopted style sheets of a document or of a shadow root. The list has the
 /// media query and the rules of each sheet (`$.ruleTexts`): `[media, rules, media, rules, ...]`.
 fn set_adopted(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
@@ -227,6 +251,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("setHTMLUnsafe", 2, set_html_unsafe),
         ("shadowActive", 1, shadow_active),
         ("shadowHit", 3, shadow_hit),
+        ("hitList", 3, hit_list),
         ("setAdopted", 2, set_adopted),
     ];
     for (name, length, func) in list {

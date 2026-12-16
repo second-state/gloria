@@ -489,27 +489,10 @@
 
   // The element that an attribute of a button names: an element that a script set, or the element with that ID in the
   // tree of the button.
-  const explicit = { __proto__: null, popovertarget: new WeakMap(), commandfor: new WeakMap() };
-  const named = (el, attr) => {
-    const id = $.attr(el, attr);
-    if (id === null) return null;
-    const set = id === '' ? explicit[attr].get(el) : undefined;
-    if (set !== undefined) {
-      // The element must be in the tree of the button, or in a tree around it.
-      let root = tree.root(el);
-      for (;;) {
-        if (tree.root(set) === root) return set;
-        if ($.kind(root) !== 11 || $.shadowHost(root) === null) return null;
-        root = tree.root($.shadowHost(root));
-      }
-    }
-    return $.elementById(el, id);
-  };
+  const named = (el, attr) => $.elementRef(el, attr);
   const setNamed = (el, attr, v) => {
     if (v !== null && v !== undefined && !isElement(v)) throw new TypeError('The value is not an Element');
-    $.setAttr(el, attr, v === null || v === undefined ? null : '');
-    if (v === null || v === undefined) explicit[attr].delete(el);
-    else explicit[attr].set(el, v);
+    $.setElementRefs(el, attr, v === null || v === undefined ? null : [v]);
   };
   const BUTTON_INPUTS = ['submit', 'image', 'reset', 'button'];
   const isButton = (el) => $.isHtml(el, 'button') || ($.isHtml(el, 'input') && BUTTON_INPUTS.includes(lower($.attr(el, 'type') ?? '')));

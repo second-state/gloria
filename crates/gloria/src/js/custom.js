@@ -454,13 +454,52 @@
   S.face = { check: checkFaceValidity, defined: () => formDefinitions !== 0 };
 
   // The string properties of `ARIAMixin`. The page has no accessibility tree: the values are only kept.
-  // The properties that refer to elements (`ariaLabelledByElements` and the others) are not implemented.
   const ARIA = ['role', 'ariaAtomic', 'ariaAutoComplete', 'ariaBrailleLabel', 'ariaBrailleRoleDescription', 'ariaBusy', 'ariaChecked', 'ariaColCount',
     'ariaColIndex', 'ariaColIndexText', 'ariaColSpan', 'ariaCurrent', 'ariaDescription', 'ariaDisabled', 'ariaExpanded', 'ariaHasPopup', 'ariaHidden',
     'ariaInvalid', 'ariaKeyShortcuts', 'ariaLabel', 'ariaLevel', 'ariaLive', 'ariaModal', 'ariaMultiLine', 'ariaMultiSelectable', 'ariaOrientation',
     'ariaPlaceholder', 'ariaPosInSet', 'ariaPressed', 'ariaReadOnly', 'ariaRelevant', 'ariaRequired', 'ariaRoleDescription', 'ariaRowCount',
     'ariaRowIndex', 'ariaRowIndexText', 'ariaRowSpan', 'ariaSelected', 'ariaSetSize', 'ariaSort', 'ariaValueMax', 'ariaValueMin', 'ariaValueNow',
     'ariaValueText'];
+  // The properties of `ARIAMixin` that refer to elements. The last one refers to one element.
+  const ARIA_ELEMENTS = ['ariaControlsElements', 'ariaDescribedByElements', 'ariaDetailsElements', 'ariaErrorMessageElements', 'ariaFlowToElements',
+    'ariaLabelledByElements', 'ariaOwnsElements', 'ariaActiveDescendantElement'];
+  // The content attribute of a property: `aria-labelledby` for `ariaLabelledByElements`.
+  const lower = (s) => s.replace(/[A-Z]+/g, (c) => c.toLowerCase());
+  const ariaAttribute = (name) => (name === 'role' ? name : 'aria-' + lower(name.slice(4).replace(/Elements?$/, '')));
+  const elementItem = (v) => {
+    if (!isNode(v) || $.kind(v) !== 1) throw new TypeError('The value is not an Element');
+    return v;
+  };
+  // The list that the getter gave before, if it has the same elements: a property gives one object until it changes.
+  const sameList = (kept, name, list) => {
+    const old = kept[name];
+    if (old !== undefined && old.length === list.length && old.every((e, i) => e === list[i])) return old;
+    return (kept[name] = Object.freeze(list));
+  };
+  // The accessors of the properties. `get(o, name, attribute, one)` gives a list, an element, or null, and
+  // `set(o, name, attribute, list)` gets a list or null.
+  const ariaElements = (proto, get, set) => {
+    for (const name of ARIA_ELEMENTS) {
+      const one = name === 'ariaActiveDescendantElement', attr = ariaAttribute(name);
+      Object.defineProperty(proto, name, {
+        get() { return get(this, name, attr, one); },
+        set(v) { set(this, name, attr, v === null || v === undefined ? null : one ? [elementItem(v)] : seq(v, elementItem)); },
+        enumerable: true,
+        configurable: true,
+      });
+    }
+  };
+  S.reflect('Element', Object.fromEntries(ARIA.map((name) => [name, ['maybe', ariaAttribute(name)]])));
+  // The lists that the getters of the elements gave.
+  const ariaLists = new WeakMap();
+  ariaElements(P('Element'), (el, name, attr, one) => {
+    if (one) return $.elementRef(el, attr);
+    const list = $.elementRefs(el, attr);
+    if (list === null) return null;
+    let kept = ariaLists.get(el);
+    if (kept === undefined) ariaLists.set(el, kept = { __proto__: null });
+    return sameList(kept, name, list);
+  }, (el, name, attr, list) => $.setElementRefs(el, attr, list));
 
   let targetOf;
   // The target element of an `ElementInternals` object, if it is a form-associated custom element. The constructor
@@ -481,6 +520,7 @@
     #target;
     #states = null;
     #aria = { __proto__: null };
+    #lists = { __proto__: null };
     constructor(key, target) {
       if (key !== secret) throw new TypeError('Illegal constructor');
       this.#target = target;
@@ -528,11 +568,20 @@
       for (const name of ARIA) {
         Object.defineProperty(ElementInternals.prototype, name, {
           get() { targetOf(this); return this.#aria[name] ?? null; },
-          set(v) { targetOf(this); this.#aria[name] = v === null ? null : str(v); },
+          set(v) { targetOf(this); this.#aria[name] = v === null || v === undefined ? null : str(v); },
           enumerable: true,
           configurable: true,
         });
       }
+      ariaElements(ElementInternals.prototype, (o, name, attr, one) => {
+        const el = targetOf(o), set = o.#aria[name];
+        if (set === undefined || set === null) return null;
+        const list = $.elementsInScope(el, set);
+        return one ? list[0] ?? null : sameList(o.#lists, name, list);
+      }, (o, name, attr, list) => {
+        targetOf(o);
+        o.#aria[name] = list;
+      });
     }
   }
   Object.defineProperty(ElementInternals.prototype, Symbol.toStringTag, { value: 'ElementInternals', configurable: true });

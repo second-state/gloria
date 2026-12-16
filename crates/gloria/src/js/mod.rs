@@ -15,6 +15,7 @@ pub mod compression;
 pub(crate) mod documents;
 pub(crate) mod editing;
 mod highlight;
+mod xpath;
 pub(crate) mod crypto;
 pub mod digest;
 pub(crate) mod drag;
@@ -24,6 +25,8 @@ pub(crate) mod frames;
 pub(crate) mod globals;
 pub(crate) mod idb;
 mod platform;
+mod refs;
+mod timing;
 pub(crate) mod internals;
 pub(crate) mod named;
 pub(crate) mod net;
@@ -60,7 +63,7 @@ pub(crate) fn count_css(vm: &mut Vm, bytes: usize) -> JsResult<()> {
 static PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
-static PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("highlight.js", include_str!("highlight.js")), ("transfer.js", include_str!("transfer.js")), ("editing.js", include_str!("editing.js")), ("touch.js", include_str!("touch.js")), ("custom.js", include_str!("custom.js")), ("popover.js", include_str!("popover.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("svg.js", include_str!("svg.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
+static PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("highlight.js", include_str!("highlight.js")), ("xpath.js", include_str!("xpath.js")), ("transfer.js", include_str!("transfer.js")), ("editing.js", include_str!("editing.js")), ("touch.js", include_str!("touch.js")), ("custom.js", include_str!("custom.js")), ("popover.js", include_str!("popover.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("svg.js", include_str!("svg.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
 /// The parts of the bindings of the global scope of a worker, after the prelude.
 static WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
 
@@ -95,7 +98,7 @@ const WORKER_INTERNAL: &[&str] = &[
     "idbKey", "idbKeyLike", "idbKeyValue", "idbPathOk", "idbOpen", "idbList", "idbClose", "idbEstimate", "idbTx", "idbState", "idbPause", "idbCommit", "idbAbort",
     "idbSchema", "idbCheck", "idbPut", "idbRun", "setParent",
     "platformSecure", "clipboardPossible", "lockRequest", "lockRelease", "lockQuery", "taskNumber",
-    "fontNew", "fontLoad", "fontMember", "fontDescriptor", "fontStates", "fontRules", "fontMatch",
+    "fontNew", "fontLoad", "fontMember", "fontDescriptor", "fontStates", "fontRules", "fontMatch", "timingStart", "timingEnd", "resourceEntries",
 ];
 
 /// The interfaces that have a prototype object made by Rust: the name and the name of the parent interface.
@@ -754,6 +757,7 @@ pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
     canvas::install_internal(vm, all);
     offscreen::install_internal(vm, all);
     fonts::install_internal(vm, all);
+    timing::install_internal(vm, all);
     let internal = vm.new_object();
     for name in WORKER_INTERNAL {
         let key = vm.key(name);
@@ -809,6 +813,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     documents::install_internal(vm, internal);
     editing::install_internal(vm, internal);
     highlight::install_internal(vm, internal);
+    xpath::install_internal(vm, internal);
     pointer::install_internal(vm, internal);
     internals::install_internal(vm, internal);
     toplayer::install_internal(vm, internal);
@@ -825,6 +830,8 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     compression::install_internal(vm, internal);
     crypto::install_internal(vm, internal);
     fonts::install_internal(vm, internal);
+    timing::install_internal(vm, internal);
+    refs::install_internal(vm, internal);
     animations::install_internal(vm, internal);
     svg::install_internal(vm, internal);
     convert::install_internal(vm, internal);

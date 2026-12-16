@@ -186,6 +186,9 @@ pub struct ElementData {
     assigned: Vec<NodeId>,
     /// For a `slot` element: the nodes of `slot.assign()`. A shadow root with manual slot assignment reads them.
     manual: Vec<NodeId>,
+    /// The elements that a script set with a property that refers to elements (`js/refs.rs`), by the name of the
+    /// attribute. A later write of the attribute removes them.
+    references: Vec<(LocalName, Vec<NodeId>)>,
     /// The value of a text control after a change by the user or by a script. `None` means: the default value.
     value: Option<String>,
     /// The checkedness changed after the element was made. Then the `checked` attribute does not set it.
@@ -304,6 +307,10 @@ impl ElementPolicy {
 impl ElementData {
     pub fn id(&self) -> Option<&str> {
         self.id.as_deref()
+    }
+    /// The elements that a script set for an attribute (`js/refs.rs`).
+    pub(crate) fn references(&self, name: &str) -> Option<&[NodeId]> {
+        self.references.iter().find(|r| &*r.0 == name).map(|r| &r.1[..])
     }
     pub fn classes(&self) -> &[String] {
         &self.classes
@@ -520,9 +527,13 @@ pub struct DocumentData {
     pub parser_nodes: Vec<NodeId>,
     /// The nodes that Rust code of the page holds during a call into the engine. They are roots.
     pub pinned: Vec<NodeId>,
+    /// The ArrayBuffers with the files of the form that the page submits now. They are roots.
+    pub(crate) form_files: Vec<ObjId>,
     /// The changes since the last `take_changes`. `None` means: all of the document can be different.
     /// The nodes of the changes are roots.
     changes: Option<Vec<Change>>,
+    /// The number of changes of the nodes, the attributes, and the texts that have this document.
+    pub(crate) tree_changes: u64,
     /// The `slot` elements whose assigned nodes changed and that did not get their `slotchange` event. They are roots.
     slot_signals: Vec<NodeId>,
     /// The `details` elements whose `open` attribute changed and that did not get their `toggle` event, each with
@@ -891,6 +902,7 @@ impl Node {
                     + e.policy.nonce.as_ref().map_or(0, |v| BLOCK + v.len())
                     + e.sheet_edit.as_ref().map_or(0, |edit| std::mem::size_of::<SheetEdit>() + text(&edit.source))
                     + (e.assigned.capacity() + e.manual.capacity()) * std::mem::size_of::<NodeId>()
+                    + e.references.iter().map(|r| std::mem::size_of_val(r) + r.1.capacity() * std::mem::size_of::<NodeId>()).sum::<usize>()
                     + e.files.iter().map(|f| std::mem::size_of::<ControlFile>() + f.name.capacity() + f.content_type.capacity()).sum::<usize>()
             }
             NodeData::Document(d) => {
@@ -927,7 +939,7 @@ impl HostObject for Node {
                 tracer.mark(opt_value(e.template_contents));
                 tracer.mark(opt_value(e.shadow_root));
                 tracer.mark(opt_value(e.custom.as_ref().and_then(|c| c.anchor)));
-                for n in e.assigned.iter().chain(&e.manual) {
+                for n in e.assigned.iter().chain(&e.manual).chain(e.references.iter().flat_map(|r| &r.1)) {
                     tracer.mark(n.value());
                 }
                 for f in &e.files {
@@ -947,6 +959,9 @@ impl HostObject for Node {
                 }
                 for n in d.parser_nodes.iter().chain(&d.pinned) {
                     tracer.mark(n.value());
+                }
+                for f in &d.form_files {
+                    tracer.mark(Value::obj(*f));
                 }
                 for n in d.changes.iter().flatten().flat_map(Change::nodes).flatten() {
                     tracer.mark(n.value());
@@ -1083,7 +1098,9 @@ impl DocumentData {
             current_script: None,
             parser_nodes: Vec::new(),
             pinned: Vec::new(),
+            form_files: Vec::new(),
             changes: None,
+            tree_changes: 0,
             slot_signals: Vec::new(),
             details_toggles: Vec::new(),
             adopted: Vec::new(),
@@ -1453,6 +1470,9 @@ fn push_change(vm: &mut Vm, change: Change) {
     let [Some(n), _] = change.nodes() else { return };
     let document = node(vm, n).document.unwrap_or(n);
     let NodeData::Document(d) = &mut node_mut(vm, document).data else { return };
+    if matches!(change, Change::Attr { .. } | Change::Insert { .. } | Change::Remove { .. } | Change::Text(_)) {
+        d.tree_changes += 1;
+    }
     if !d.shown {
         return;
     }
@@ -2965,6 +2985,7 @@ pub trait DomTree {
             shadow_root: None,
             assigned: Vec::new(),
             manual: Vec::new(),
+            references: Vec::new(),
             value: None,
             checked_dirty: false,
             selected: None,
@@ -3293,6 +3314,7 @@ pub trait DomTree {
                 }
             };
             e.refresh();
+            e.references.retain(|r| &*r.0 != key);
             e.policy.attr_changed(key, Some(value));
             let meta = matches!(key, "http-equiv" | "content") && &*e.name.local == "meta";
             let checked = key == "checked" && e.refresh_checked();
@@ -3336,6 +3358,16 @@ pub trait DomTree {
         }
     }
 
+    /// Keeps the elements that a script set for the attribute `name` (`js/refs.rs`).
+    fn set_references(&mut self, n: NodeId, name: &str, list: Vec<NodeId>) {
+        let bytes = std::mem::size_of_val(&list[..]);
+        if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
+            e.references.retain(|r| &*r.0 != name);
+            e.references.push((LocalName::from(name), list));
+            self.vm_mut().note_host_bytes(bytes);
+        }
+    }
+
     /// Removes the attribute without a namespace whose local name is `name`. Returns true if the element had the
     /// attribute.
     fn remove_attr(&mut self, n: NodeId, name: &str) -> bool {
@@ -3353,6 +3385,7 @@ pub trait DomTree {
                 let key = if ns.is_empty() { local } else { "" };
                 let old_id = if key == "id" { e.id.take() } else { None };
                 e.refresh();
+                e.references.retain(|r| &*r.0 != key);
                 e.policy.attr_changed(key, None);
                 if key == "checked" {
                     e.refresh_checked();

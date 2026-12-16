@@ -313,8 +313,8 @@ pub fn entry_list(dom: &Dom, form: NodeId, submitter: Option<NodeId>, point: (i3
         } else if is_checkbox(dom, n) || is_radio(dom, n) {
             out.push(Entry::text(name, dom.attr(n, "value").unwrap_or("on")));
         } else if is_input_of(dom, n, &["file"]) {
-            for (i, f) in crate::dom::files(dom, n).iter().enumerate() {
-                let file = FormFile { name: f.name.clone(), content_type: f.content_type.clone(), bytes: Vec::new(), selected: Some((n, i)) };
+            for f in crate::dom::files(dom, n) {
+                let file = FormFile { name: f.name.clone(), content_type: f.content_type.clone(), bytes: Vec::new(), selected: f.object.as_obj().zip(f.buffer.as_obj()) };
                 out.push(Entry { name: name.to_string(), value: EntryValue::File(file) });
             }
             if crate::dom::files(dom, n).is_empty() {
@@ -328,10 +328,17 @@ pub fn entry_list(dom: &Dom, form: NodeId, submitter: Option<NodeId>, point: (i3
     out
 }
 
-/// The bytes of a file of an entry list. The bytes of a selected file are in the heap.
+/// True if the user can change the value of an `input` or a `select` element (HTML Standard, "mutable"). The `readonly`
+/// attribute has no effect on the types without a text.
+pub(crate) fn is_mutable(dom: &Dom, n: NodeId) -> bool {
+    let text = !is_input_of(dom, n, &["hidden", "range", "color", "checkbox", "radio", "file", "submit", "image", "reset", "button"]);
+    !is_disabled(dom, n) && !(dom.is_html(n, "input") && text && dom.has_attr(n, "readonly"))
+}
+
+/// The bytes of a file of an entry list. The bytes of a `File` object are in the heap.
 pub(crate) fn selected_bytes<'a>(dom: &'a Dom, file: &'a FormFile) -> &'a [u8] {
     match file.selected {
-        Some((n, i)) => crate::dom::files(dom, n).get(i).and_then(|f| dom.array_buffer_slice(f.buffer)).unwrap_or_default(),
+        Some((_, buffer)) => dom.array_buffer_slice(gloria_js::Value::obj(buffer)).unwrap_or_default(),
         None => &file.bytes,
     }
 }
@@ -912,6 +919,11 @@ impl Page {
     /// Submits a form without validation and without a `submit` event: constructs the entry list and navigates
     /// the page. `form.submit()` of a script does this.
     pub(crate) fn submit_now(&mut self, form: NodeId, submitter: Option<NodeId>) {
+        self.send_form(form, submitter);
+        self.dom.document_data_mut().form_files.clear();
+    }
+
+    fn send_form(&mut self, form: NodeId, submitter: Option<NodeId>) {
         if self.c.sandbox.forms {
             self.c.log(crate::page::LogLevel::Warn, "The sandbox attribute of the frame does not allow a form submission.".to_string());
             return;
@@ -923,6 +935,13 @@ impl Page {
             .map(|(geom, (_, at, _))| ((at.x - geom.rect.x).round() as i32, (at.y - geom.rect.y).round() as i32))
             .filter(|(x, y)| *x >= 0 && *y >= 0)
             .unwrap_or((0, 0));
+        // The entry list, after the listeners of `formdata` changed it. A form that constructs its list already sends
+        // nothing, and the same is true for a form that a listener removed.
+        let Some(entries) = self.task(move |vm| crate::js::net::construct_entries(vm, form, submitter, point)).flatten() else { return };
+        if !self.dom.is_connected(form) {
+            return;
+        }
+        let submitter = submitter.filter(|s| self.dom.is_connected(*s));
         let dom = &self.dom;
         // The method `dialog` closes the dialog around the form, and it sends nothing. The result is the value of
         // the button.
@@ -941,7 +960,6 @@ impl Page {
             });
             return;
         }
-        let entries = entry_list(dom, form, submitter, point);
         // Many controls can have the same files, so the body can be much larger than the files. It counts in the budget
         // of the messages, as the bodies of the other requests do.
         let foreign = crate::frames::foreign_document(dom);

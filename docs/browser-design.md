@@ -3894,6 +3894,20 @@ test follows stacking contexts, `z-index`, positioned boxes, and floats exactly 
 - A box with an opacity of zero takes the point.
 - If only the viewport has the point, the result is the root element.
 
+- The root element is below each other box, also below a box with a negative `z-index`.
+- A box without a node belongs to the element around it. The box of an absolutely positioned pseudo-element is in the
+  fragment of its containing block: `build::pseudo_owner` finds its element, so a click on a card that the `::after` of a
+  link covers goes to the link.
+
+`elementsFromPoint` of a document and of a shadow root gives each element at the point, from the top
+(`build::hit_list`). The builder keeps each fragment at the point in place of the last one only, and an `svg` element
+gives each shape. The rules are the ones of Chrome: the text of an element does not put the element into the list, a
+pseudo-element is its element, two equal entries after each other are one entry, and the last entry is the root
+element. A shadow root also gives the elements around its host. Chrome gives the planes of a 3D rendering context in
+the order of the document; Gloria gives them in the order of their depth, as CSSOM View says. A shadow root that is not
+connected gives no element. The fragments that a search visits count as steps of the task. The tests are
+`crates/gloria/tests/elements_from_point.rs`.
+
 `Page::hit_test`, `document.elementFromPoint`, the hover state, and the pointer events use it. The wheel scrolls the
 scroll containers that are ancestors of the result in the fragment tree. A box with `overflow: hidden` or
 `overflow: clip` on an axis does not scroll on that axis for the user; a script can scroll only a box with
@@ -6231,9 +6245,37 @@ A change of a priority goes through the dependent signals with a list, not with 
 type and the status come from `Core::navigation`, which `Page::commit` writes. The times of the events of the document are the times that
 `performance.timing` shows, and they come from `Core::now`. The page does not record the times of the request, the sizes, the protocol, and the
 number of redirects: these attributes are 0 or empty. A `PerformanceObserver` gets the entry after the `load`
-event. `PerformanceResourceTiming` is not defined.
+event. The interface inherits from `PerformanceResourceTiming` ("Resource timing" below).
 
 The tests are `crates/gloria/tests/platform.rs`.
+
+### Resource timing
+
+`performance.getEntriesByType('resource')` has an entry for each HTTP resource that the document or the worker loaded
+(Resource Timing). The module is `crates/gloria/src/resource_timing.rs`, the native functions are in `js/timing.rs`, and the buffer and the
+interfaces are in `js/common.js`. The tests are `crates/gloria/tests/resource_timing.rs`; their facts come from Chrome.
+
+- A `Record` follows one request through its redirects. A load of the page has it in `Load::timing`, a fetch of a script in
+  `Timings::open`, and a navigation that the `src` attribute of a frame started in `PendingNav::timing`. When the request
+  ends, `Record::entry` makes the entry.
+- **Rust decides what a script learns.** It uses the origin of the document in `page::Core` and the headers of the network. A
+  resource of another origin shows its URL, its start, and its end. `Timing-Allow-Origin` must permit the document in each
+  response on the way; then the times, the sizes, and `deliveryType` show too. The status and the type of the content need a response that the
+  script can read: the same origin, or CORS. After a redirect from another origin to a third one, the origin of the
+  request is `null`. A failed check of CORS, `nosniff`, or `Cross-Origin-Resource-Policy` is a network error: the entry has no status.
+- If the host followed a redirect itself, the page did not see each response, so it hides the details.
+- A sheet that the document must not read (another origin without CORS) loads its files without entries, as in Chrome. The
+  page keeps the hashes of the URLs of such a sheet (`HiddenFiles`). An entry of the same URL in another sheet goes away too. If such a
+  sheet has a `url()` in a custom property or next to `var()`, no file of a sheet has an entry.
+- A document gets no entry for a navigation that its frame started itself, and no entry of the document in the frame.
+- The times are times of `Core::script_clock` (the grid of 0.1 ms).
+- The page gives the entries to the bindings when a script reads them. Before that, Rust keeps at most 250 entries and
+  1 MiB of URLs; then the bindings get them in a task, and the memory counts in the heap. The buffer has 250 entries at the
+  start. The event `resourcetimingbufferfull` and the second buffer follow section 4.5 of the standard.
+- The host does not tell the times of the connection and the protocol: `domainLookupStart` to `requestStart` are the start of the
+  last request, and `nextHopProtocol` is empty. `transferSize` is the size of the body and 300 bytes.
+- The connection of an `EventSource` gets its entry at its end. `serverTiming`, `contentEncoding`, `workerStart` with a value, and the
+  entries of `WebSocket` (it has none in the standard) are not there.
 
 ### WebSocket and EventSource
 
@@ -6731,7 +6773,7 @@ Implemented:
   blocks, so a box out of flow moves only with the scroll containers that contain it. `offsetLeft`, `offsetWidth`,
   and `ResizeObserver` have the values of the layout. The place of a text control for the input is the transformed
   top left corner with the size of the layout: the caret is not correct in a box with a rotation or a scale.
-- Layout values: `getBoundingClientRect`, `offset*`, `client*`, `scroll*`, `elementFromPoint`, `scrollTo`,
+- Layout values: `getBoundingClientRect`, `offset*`, `client*`, `scroll*`, `elementFromPoint`, `elementsFromPoint`, `scrollTo`,
   `scrollIntoView`, `checkVisibility`, `matchMedia`, `innerWidth`, `innerHeight`. A read makes the style and the layout current.
   An element that is not connected, or that is in a document that the page does not show, has no box: its
   rectangle is zero, and it has no offset parent (`DomTree::layout_rect`; a layout empties the layout slots of
@@ -6909,6 +6951,7 @@ Not implemented:
 - A `beforeunload` handler that returns a text does not ask the user: only `preventDefault()` and `returnValue` do.
 - A `<meta http-equiv="refresh">` that a script adds after the parse is not read.
 - The back-forward cache: a document that comes back is loaded again (`pageshow` has `persisted` false).
+- `HTMLScriptElement.supports` is true for `classic`, `module`, and `importmap`. There are no speculation rules.
 - An import map (`<script type="importmap">` with its text in the document) gives the URL of a module specifier
   (`ModuleFiles::resolve` in `page.rs`; the tests are `tests/dom_modules.rs`). `imports` and `scopes` are
   implemented, with the keys that end with `/` and with the entries that block a specifier (a value that is not
@@ -6997,7 +7040,7 @@ Not implemented:
     element gets the focus and the message, as an element without an anchor does.
   - The "is value" exists only for `document.createElement(name, { is })` of an element without a definition.
   - The `ARIAMixin` members of `ElementInternals` that are strings keep their values; the page has no accessibility
-    tree. The members that refer to elements (`ariaLabelledByElements` and the others) are not implemented.
+    tree. The members that refer to elements are in "The ARIA properties" below.
 - Shadow DOM: `attachShadow`, `ShadowRoot`, `HTMLSlotElement`, `assignedSlot`, `getHTML`, `setHTMLUnsafe`,
   `Document.parseHTMLUnsafe`, declarative shadow roots, and the style and event rules of shadow trees (section 3,
   "Shadow trees"; section 5, "The style sheets of shadow trees").
@@ -7013,14 +7056,14 @@ present and does nothing is not permitted: a page then takes the wrong branch wi
 
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
-| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
-| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Highlight`, `HighlightRegistry` (`CSS.highlights`), `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` and the interface of each usual SVG element (section 6, "The SVG DOM"), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
+| Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `FormDataEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
+| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `XPathEvaluator`, `XPathExpression`, `XPathResult`, `MutationObserver`, `MutationRecord`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Highlight`, `HighlightRegistry` (`CSS.highlights`), `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` and the interface of each usual SVG element (section 6, "The SVG DOM"), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
 | Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `MediaList`, `CSSRuleList`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPositionTryRule` with `name` and `style`, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSRuleList`, `CSSMarginRule`, `CSSFontFeatureValuesRule`, `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie`, `indexedDB` with the `IDB` interfaces and `DOMStringList` (section 9, "IndexedDB"), `navigator.storage` and `navigator.locks` with `StorageManager`, `LockManager`, and `Lock` (only in a secure context), `navigator.permissions` with `Permissions` and `PermissionStatus` (section 9, "Web Locks, the storage manager, and the permissions") | `caches`, `openDatabase` |
-| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance.now`, `mark`, `measure`, `getEntries`, `timing`, `PerformanceObserver` (the entry types `mark`, `measure`, and `navigation` only), `PerformanceNavigationTiming`, `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `screen.orientation`, `navigator.geolocation`, `mediaDevices`, `credentials`, `share` |
+| Window | The timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance` and its interface `Performance` (`now`, `mark`, `measure`, `getEntries`, `timing`, `setResourceTimingBufferSize`, `clearResourceTimings`), `PerformanceObserver` (the entry types `mark`, `measure`, `navigation`, and `resource` only), `PerformanceNavigationTiming`, `PerformanceResourceTiming` (section 9, "Resource timing"), `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `location.ancestorOrigins`, `screen.orientation`, `navigator.geolocation`, `mediaDevices`, `credentials`, `share` |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource`, `requestFullscreen` |
 | Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix`, `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `OffscreenCanvas` (`getContext`, `convertToBlob`, `transferToImageBitmap`), `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `canvas.transferControlToOffscreen`; in a document and in a worker (section 6, "Canvas") | `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `drawFocusIfNeeded`, the events `contextlost` and `contextrestored` |
 | Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
@@ -7120,6 +7163,63 @@ anchor of the popover (section 6, "Anchor positioning").
 Not implemented: the property `overlay` (a popover leaves the top layer at once, also with a transition of `display`),
 the attribute `anchor`, the interest invokers (`interestfor`), and `requestFullscreen`. `:fullscreen` and `:autofill`
 parse and match nothing. `:lang()` does not read `<meta http-equiv=content-language>`.
+
+### The ARIA properties
+
+`Element` and `ElementInternals` have `ARIAMixin`: `role`, the strings (`ariaLabel` and the others), and the properties that refer to
+elements (`ariaLabelledByElements`, `ariaDescribedByElements`, `ariaControlsElements`, `ariaOwnsElements`, `ariaFlowToElements`,
+`ariaDetailsElements`, `ariaErrorMessageElements`, `ariaActiveDescendantElement`). They are in `js/custom.js` and `js/refs.rs`. The tests are
+`crates/gloria/tests/aria.rs`; `tests/aria/elements.txt` has the results of Chrome.
+
+- The elements that a script set are in the element (`dom::ElementData::references`). The attribute gets the empty text. Each
+  later write or removal of the attribute in the tree removes them. `popoverTargetElement` and `commandForElement` use the same functions.
+- The getter gives only elements in the tree of the element or in a tree around it (a shadow-including ancestor). Thus a property
+  does not give an element of a shadow tree to the code outside. An element that comes back into the scope shows again.
+- Without such elements, the getter finds the IDs of the attribute in the tree of the element. It walks the tree one time for more than two IDs.
+- A getter gives the same frozen array until the list changes.
+- Two differences from Chrome: `ElementInternals` has the same rule for the scope (HTML Standard, "reflecting content attributes in
+  IDL attributes"), and a list keeps an element that is in it two times. The page has no accessibility tree, so the values have no
+  other effect.
+
+### XPath
+
+`document.evaluate`, `createExpression`, `createNSResolver`, `XPathEvaluator`, `XPathExpression`, and `XPathResult` are done
+for XPath 1.0 (`crates/gloria/src/xpath/`, `js/xpath.rs`, `js/xpath.js`). The tests are `tests/xpath.rs`. The two
+pages in `tests/xpath/` write one line for each case, and the two text files have the lines of Chrome. After a
+change of a page, run it in Chrome and write its text file again. The test names each case with another result.
+
+**The parts.** `xpath::parse` makes the syntax tree of a text and the list of its prefixes. The bindings ask the
+resolver of the script for the namespace of each prefix, one time, after the parse and before the evaluation.
+`xpath::eval` calculates the value. It calls no script, so the tree does not change while it runs. A node set is a list
+of `Item` (a node, or an attribute of an element) in document order without a double entry.
+
+**HTML documents.** A name without a prefix is the name of an HTML element. Such a name, and the name of an attribute of
+an HTML element, match without the case of the ASCII letters. An element of another namespace (`svg`) needs a prefix
+or `local-name()`. In an XML document, a name without a prefix has no namespace, and the case counts.
+
+**The result.** An iterator is invalid when a node, an attribute, or a text of its document changed
+(`DocumentData::tree_changes`). A snapshot keeps its nodes.
+
+**The limits.** An expression has at most 64 KiB and 128 levels of parentheses, predicates, and calls: more is a
+RangeError. A list of operators or of steps has no depth. Each node that the evaluation visits is a step of the task,
+and the bytes of the texts count too. `Eval::held` counts the bytes of the lists and of the texts that are in memory:
+they must fit below the heap limit (`Vm::heap_room`).
+
+**The time.** `//a` is one walk of the tree: the parser makes `descendant::a` from the two steps if no predicate reads the
+position. For many context nodes, a walk of an axis stops where another walk was before. Thus `//div//span`,
+`//a/ancestor::div`, and `//a/following::b` visit each node one time. Two node sets are compared with a table of their texts.
+An expression that reads a set for each node (`//a[. = //b]`) has the product of the two sizes.
+
+**The differences from Chrome.**
+
+- A set has the document order for each result type. Chrome does not sort the result of a reverse axis or of a union.
+- The text of a number has the shortest digits and no exponent (XPath 1.0, section 4.2). Chrome gives six digits.
+- `string-length`, `substring`, and `translate` count the characters of Unicode (section 3.6), not UTF-16 units.
+- An exception of the resolver goes to the caller. Chrome gives a `NamespaceError`.
+- An `Attr` object without an element cannot be the context: `NotSupportedError`.
+
+The namespace axis is always empty, as in Chrome. A variable (`$x`) is an empty string: the interfaces give no
+variables.
 
 ### `crypto.subtle`
 
@@ -7261,7 +7361,12 @@ Implemented:
   value sanitization algorithm, sets the value, and fires `input` and `change`. The function changes nothing and
   returns false for a control that went away, that is disabled, or that is `readonly`, and for a value that is not
   a value of the type. The request needs a user activation of the document in the last 5 seconds, so `click()`
-  of a script alone opens no picker. `showPicker()` is not implemented.
+  of a script alone opens no picker.
+- `showPicker()` of `input` and `select` (tests: `crates/gloria/tests/show_picker.rs`). Rust makes the checks of the standard in their
+  order (`js::window::show_picker`): a control that the user can change, the origin, the action of the user, and the box of a `select`.
+  In a document whose origin is not the origin of the page, only the file type and the color type have a picker.
+  The call uses the action of the user (`Core::picker_spent`), also for a control without a picker. The page opens the picker after the
+  task (`Page::show_picker`): a date field without a box opens none, and a `select` opens its list.
 - `details`: the element is open if it has the `open` attribute (`HTMLDetailsElement.open`).
   - Boxes: the box tree (`Builder::details_children`) gives the first `summary` child its box first. The other
     children (elements and text) get boxes only if the element is open. Content without a box takes no space, gets
@@ -7326,6 +7431,10 @@ Implemented:
   `alpha` and `colorspace` attributes are not implemented.
 - Submission: the entry list, GET and POST, the three encoding types, `formaction`, `formmethod`, `formenctype`, the
   `form` attribute, image buttons, reset.
+- The event `formdata` (`FormDataEvent`; tests: `crates/gloria/tests/form_data_event.rs`). `new FormData(form)` and each submission construct
+  the entry list in Rust, put it into a `FormData`, and dispatch the event (`constructList` in `js/net.js`). The submission sends the
+  list after the listeners. While the event runs, the form submits nothing, and `new FormData(form)` gives `InvalidStateError`
+  (`js::net::constructing`; the state ends with the task). The method `dialog` gives the event too, as the standard says; Chrome gives none.
 - Form-associated custom elements take part in the entry list, in validation, and in reset (section 12, "Scripts and
   the DOM bindings").
 - Navigation: links, fragments with `:target`, cookies on documents and sub-resources, redirects (301, 302, 303, 307, 308),
@@ -7354,7 +7463,7 @@ Not implemented:
 
 - The request: `PageEvent::PickerRequested` with `PickerKind::Files { multiple, accept }`. It needs a user activation
   of the document, so `input.click()` opens a picker only in or after an event of the user. One action of the user gives
-  one request, for each kind of picker (`Page::picker_spent`). The control can be hidden, or it can be out of the tree:
+  one request, for each kind of picker (`Core::picker_spent`). The control can be hidden, or it can be out of the tree:
   then `rect` is empty.
 - **A late answer.** `Page::file_requests` has the last 16 requests. The collector keeps their nodes, so no other node
   gets the id of a control that asked. An answer goes only to the document that asked: a control that moved to another
@@ -7366,7 +7475,7 @@ Not implemented:
   `input.value` is `C:\fakepath\name`, and `webkitRelativePath` is empty.
 - **One copy.** The host gives the bytes as a `Vec`. The vector becomes the block of an ArrayBuffer of the heap, and the
   `File` object, the file control, and each `FormData` use that buffer. No script gets the buffer. The submission of a form
-  makes the only copy: the body of the request. The entry list names the control and the index of the file
+  makes the only copy: the body of the request. The entry list names the `File` object and its buffer
   (`FormFile::selected`). Many controls can have the same files, so the body has a limit: it counts in the budget of the
   messages (`NavRequest::held`) until the response comes.
 - **The limit.** The bytes count in the budget of the Blob objects of the document (`Page::set_blob_limit`): a foreign
@@ -7375,7 +7484,9 @@ Not implemented:
   empty text. These changes give no event.
 - The control shows a button and the name of the file, or the number of the files.
 
-Not implemented: `capture`, `webkitdirectory`, `webkitEntries`, `showPicker()`, and the event `formdata`.
+The attributes `capture` and `webkitdirectory` are only properties (`input.capture`): the host gets files, not a directory.
+
+Not implemented: `webkitEntries`.
 
 ## 13. Open choices
 

@@ -194,16 +194,18 @@ impl Renderer<'_> {
         super::stroke::stroke(subs, &style, tolerance, &mut self.points)
     }
 
-    /// The element that a point of the box of the outermost `svg` element shows: the one that the drawing paints last.
-    /// `tf` moves the coordinates of the parent to that box. A `use` element takes the points of what it shows.
-    pub(super) fn hit(&mut self, id: u32, tf: Tf, parent: &State, vp: Viewport, size: Option<UseSize>, at: (f32, f32)) -> Option<u32> {
+    /// Finds the elements that a point of the box of the outermost `svg` element shows, from the one that the drawing
+    /// paints last. `tf` moves the coordinates of the parent to that box. A `use` element takes the points of what it
+    /// shows. The result is true if the search is at its end: without `all`, it ends at the first element.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn hit(&mut self, id: u32, tf: Tf, parent: &State, vp: Viewport, size: Option<UseSize>, at: (f32, f32), all: bool, out: &mut Vec<u32>) -> bool {
         if crate::guard::stack_low() || !self.visit(id) {
-            return None;
+            return false;
         }
         let doc = self.doc;
         let n = &doc.tree.nodes[id as usize];
         if !self.shows(n, size) {
-            return None;
+            return false;
         }
         let st = parent.with(&n.spec);
         // A `use` element can show the outermost element too.
@@ -211,31 +213,38 @@ impl Renderer<'_> {
         let tf = if root { tf } else { tf.then(&self.transform_of(id, parent, vp)) };
         if let Some(clip) = n.spec.clip_path.as_deref().and_then(|c| self.target(c, "clipPath")) {
             if !self.in_clip(clip, id, tf, &st, vp, at) {
-                return None;
+                return false;
             }
         }
         // The last child is above the other children.
-        let among = |r: &mut Self, children: &[u32], tf: Tf, vp: Viewport| children.iter().rev().find_map(|&c| r.hit(c, tf, &st, vp, None, at));
+        let mut among = |r: &mut Self, children: &[u32], tf: Tf, vp: Viewport| children.iter().rev().any(|&c| r.hit(c, tf, &st, vp, None, at, all, out));
         match &*n.name {
             "svg" | "symbol" => {
-                let (inner, area, inner_vp) = self.viewport_of(n, &st, vp, size, root)?;
+                let Some((inner, area, inner_vp)) = self.viewport_of(n, &st, vp, size, root) else { return false };
                 if !root && n.spec.overflow != Some(true) && !in_box(&tf, area, at) {
-                    return None;
+                    return false;
                 }
                 among(self, &n.children, tf.then(&inner), inner_vp)
             }
             "g" | "a" => among(self, &n.children, tf, vp),
             "switch" => {
-                let child = self.switched(id)?;
+                let Some(child) = self.switched(id) else { return false };
                 among(self, &[child], tf, vp)
             }
             "use" => {
-                let (target, size, shift) = self.used(id, &st, vp)?;
-                let found = self.hit(target, tf.then(&shift), &st, vp, Some(size), at);
+                let Some((target, size, shift)) = self.used(id, &st, vp) else { return false };
+                let start = out.len();
+                self.hit(target, tf.then(&shift), &st, vp, Some(size), at, false, out);
                 self.open.pop();
-                found.map(|_| id)
+                out.truncate(start + 1);
+                out[start..].fill(id);
+                out.len() > start && !all
             }
-            _ => self.hit_shape(id, tf, &st, vp, at).then_some(id),
+            _ => {
+                let found = self.hit_shape(id, tf, &st, vp, at);
+                out.extend(found.then_some(id));
+                found && !all
+            }
         }
     }
 
@@ -292,12 +301,13 @@ impl Renderer<'_> {
     }
 }
 
-/// `Document::hit`: the index of the element at a point of the box of the root, and the work in steps of a task.
-pub(super) fn hit<'a>(doc: &'a Document, env: Env<'a>, [w, h]: [f32; 2], at: (f32, f32)) -> (Option<u32>, u64) {
+/// `Document::hit`: the indexes of the elements at a point of the box of the root, and the work in steps of a task.
+pub(super) fn hit<'a>(doc: &'a Document, env: Env<'a>, [w, h]: [f32; 2], at: (f32, f32), all: bool) -> (Vec<u32>, u64) {
     let mut r = renderer(doc, env, (1, 1), Viewport { w, h }, Tf::IDENTITY);
     let state = r.base.clone();
-    let found = r.hit(0, Tf::IDENTITY, &state, r.outer, None, at);
-    (found, r.steps())
+    let mut out = Vec::new();
+    r.hit(0, Tf::IDENTITY, &state, r.outer, None, at, all, &mut out);
+    (out, r.steps())
 }
 
 /// True if a point is in a rectangle (x, y, width, height) after the transform.

@@ -176,6 +176,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   element is in `dom::CustomData`: `forms.rs` reads it for the entry list, validation, and `form.elements`, and
   `:state()` reads the custom states. The form reactions go into the queue of the custom element reactions.
   `formStateRestoreCallback` is not called.
+  The properties that refer to elements (`ariaLabelledByElements` and the others, `popoverTargetElement`) use `js/refs.rs`
+  (`docs/browser-design.md`, section 12, "The ARIA properties"; tests: `tests/aria.rs`): a getter gives no element out of the scope.
   An `iframe` shows a document of each origin. Each frame has its own realm and its own document in the heap of
   the page, and each document has an origin (`page::DocOrigin`). The rule: a script gets an object of another
   document only if the two have the same origin. `frames::frame_window` is the one function that gives a window:
@@ -328,6 +330,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - `scheduler` (`postTask`, `yield`) and `PerformanceNavigationTiming` are done (`js/platform.js`, `js/common.js`;
   `docs/browser-design.md`, section 9, "The scheduler and the navigation entry"; tests: `tests/platform.rs`). A part of the
   bindings that needs a task of its own calls `S.soon`, not `S.setTimer`: it has no limit of 4 ms.
+- `PerformanceResourceTiming` is done for documents and workers (`crates/gloria/src/resource_timing.rs`, `js/timing.rs`, `js/common.js`;
+  `docs/browser-design.md`, section 9, "Resource timing"; tests: `tests/resource_timing.rs`). Rust decides which facts a script
+  gets (`Record::entry`). A new kind of request gives its record each response, each redirect, and each refusal of a check;
+  a new kind of URL in a style sheet goes into `Stylesheet::each_url`.
 - `WebSocket` and `EventSource` are done for documents and workers (`crates/gloria/src/sockets.rs`, `js/sockets.js`,
   `js/sockets.rs`, `net/websocket.rs`, `net/event_stream.rs`; `docs/browser-design.md`, section 9, "WebSocket and
   EventSource"; tests: `tests/websocket.rs`, `tests/event_source.rs`, `tests/sockets_security.rs`, `tests/sockets_review.rs`). The host gives a network
@@ -464,7 +470,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
     (`input/picker.rs`). A click of the user gives the host `PageEvent::PickerRequested`, and the host answers
     with `Page::set_picked_value` (`docs/embedding.md`, section 4.5; tests: `tests/interaction_pickers.rs`).
     A new kind of picker must need the user activation, as `request_picker` does, and one action of the user opens one
-    picker (`Page::picker_spent`: each place that sets `Core::activated` clears it).
+    picker (`Core::picker_spent`: each place that sets `Core::activated` clears it). `showPicker()` makes its checks in
+    `js/window.rs` (tests: `tests/show_picker.rs`).
+  - The entry list of `new FormData(form)` and of a submission goes through the event `formdata` (`constructList` in `js/net.js`,
+    `js::net::construct_entries`; tests: `tests/form_data_event.rs`).
   - `input type=file` takes the files that the host gives (`Page::set_picked_files`; `docs/browser-design.md`,
     section 12, "The files of a file control"; `docs/embedding.md`, section 4.6; tests: `tests/file_control.rs`). A script
     must never read a path: a new way for a file into the page goes through `picker::host_files`, which keeps only the
@@ -557,6 +566,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   of an element is `style.inherited.dark`. A new color of the style sheet of the engine (`css/ua.rs`) uses
   `light-dark()`, and code that paints with a color of its own reads `inherited.dark`. A computed value that holds a
   color comes from `CssColor::in_scheme`. A new setting of the user is a field of `page::Prefs`: the frames get it too.
+- XPath 1.0 is done (`crates/gloria/src/xpath/`, `js/xpath.js`; `docs/browser-design.md`, section 12, "XPath", has the
+  rules, the limits, and the differences from Chrome; tests: `crates/gloria/tests/xpath.rs`, whose pages in
+  `tests/xpath/` run in Chrome too). The evaluation calls no script. A new loop over nodes calls `Eval::work`, and a new
+  list calls `Eval::grow`.
+- The hit test is the paint builder with a `HitState` (`paint::build::hit_test`, `hit_list`; `docs/browser-design.md`,
+  section 7; tests: `crates/gloria/tests/elements_from_point.rs`). `elementsFromPoint` reads each layer of the same walk
+  (`Core::hit_list`), so a new thing that the pointer can hit needs no other code. The owner of a pseudo-element gets the point.
 - Bidirectional text is done (`crates/gloria/src/bidi/`, `direction.rs`, `layout/inline.rs`; `docs/browser-design.md`,
   section 6, "Inline layout", has the rules and what is not done for `direction: rtl`). `bidi` is UAX 9 of Unicode
   17.0.0; `scripts/gen-bidi-tables.py` writes `bidi/tables.rs`, and `tests/bidi_conformance.rs` runs the two test files

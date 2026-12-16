@@ -5,7 +5,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { mix, dispatch, str, num, member, seq, tree } = S;
+  const { mix, dispatch, str, finite, member, seq, tree } = S;
   const P = (name) => win[name].prototype;
   const Event = win.Event;
   const setAttribute = P('Element').setAttribute;
@@ -70,7 +70,8 @@
     get clonable() { return info(this)[4]; },
     get serializable() { return info(this)[5]; },
     get activeElement() { info(this); return $.shadowActive(this); },
-    elementFromPoint(x, y) { info(this); x = num(x); return $.shadowHit(this, x, num(y)); },
+    elementFromPoint(x, y) { info(this); x = finite(x); return $.shadowHit(this, x, finite(y)); },
+    elementsFromPoint(x, y) { info(this); x = finite(x); return $.hitList(this, x, finite(y)); },
   });
   mix(P('ShadowRoot'), html);
 

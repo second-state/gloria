@@ -485,9 +485,12 @@
     constructor(form, submitter) {
       if (form === undefined) return;
       if (!isNode(form) || !$.isHtml(form, 'form')) throw new TypeError('The argument is not a form');
-      for (const e of $.formEntries(form, submitter === undefined ? null : submitter)) {
-        this.#list.push(e.length === 2 ? e : [e[0], makeFile([copyBytes(e[3])], e[1], e[2])]);
-      }
+      if (submitter === undefined) submitter = null;
+      S.checkSubmitter(form, submitter);
+      const data = constructList(form, submitter, 0, 0);
+      if (data === null) fail('InvalidStateError', 'The form constructs its entry list now');
+      // A copy: the object of the event stays with its listeners.
+      this.#list = formList(data).map((e) => [e[0], e[1]]);
     }
     append(name, value, fileName) { this.#list.push([usv(name), entryValue(value, fileName)]); }
     delete(name) { name = usv(name); this.#list = this.#list.filter((e) => e[0] !== name); }
@@ -531,6 +534,43 @@
     for (const e of entries) formList(data).push(e.length === 2 ? e : [e[0], makeFile([copyBytes(e[3])], e[1], e[2])]);
     return data;
   };
+
+  // ---- FormDataEvent ----
+
+  // HTML Standard, "constructing the entry list": the FormData after the listeners of `formdata`, or null if the form
+  // constructs a list already.
+  let constructList;
+  if (dom) {
+    class FormDataEvent extends Event {
+      #data;
+      constructor(type, init) {
+        const t = eventType(arguments.length, type);
+        if (arguments.length < 2) throw new TypeError('The constructor needs 2 arguments');
+        const base = eventInit(init), data = member(init, 'formData');
+        if (!isFormData(data)) throw new TypeError("The member 'formData' is not a FormData");
+        super(t, base);
+        this.#data = data;
+      }
+      get formData() { return this.#data; }
+    }
+    S.exposeEvents({ FormDataEvent });
+    constructList = (form, submitter, x, y) => {
+      const entries = $.formEntries(form, submitter, x, y);
+      if (entries === null) return null;
+      const data = formDataFrom(entries);
+      try {
+        dispatch.call(form, new FormDataEvent('formdata', { __proto__: null, bubbles: true, formData: data }));
+      } finally {
+        $.formEntriesDone(form);
+      }
+      return data;
+    };
+    // For the submission (`Page::submit_now`). Rust reads the bytes of a File from the heap.
+    hooks.formEntries = (form, submitter, x, y) => {
+      const data = constructList(form, submitter, x, y);
+      return data === null ? null : nativeEntries(data).map((e, i) => (e.length === 2 ? e : [...e, formList(data)[i][1]]));
+    };
+  }
 
   // ---- Headers ----
 
@@ -1032,7 +1072,7 @@
   // `keep`: false, true for a `keepalive` request, or the body of the `keepalive` request after this preflight.
   // `kept`: for a `keepalive` request, the state of the fetch: the page goes on with it when the document went
   // away (`keepalive.rs`).
-  // `more`: `[policy, mode, destination, chain, cache, stream, worker]` for `$.netStart`.
+  // `more`: `[policy, mode, destination, chain, cache, stream, worker, timing]` for `$.netStart`.
   const exchange = (sync, method, url, headers, bytes, credentials, referrer, on, keep = false, kept = null, more = null) => {
     const body = bytes && bytes.length ? exact(bytes) : null;
     const id = sync ? $.netSync(method, url, headers, body, credentials, referrer, keep, kept, more, sync.limit) : $.netStart(method, url, headers, body, credentials, referrer, keep, kept, more);
@@ -1103,13 +1143,19 @@
     let finished = false;
     let redirects = 0;
     let redirected = false;
+    // The response is an opaque redirect.
+    let manual = false;
     // `basic`, `cors`, or `opaque`. It does not go back to `basic`.
     let tainting = 'basic';
     // True after a redirect from another origin to a third one: the `Origin` header is then `null`.
     let taintedOrigin = false;
+    // The record of the fetch for the performance timeline (`resource_timing.rs`), or 0.
+    const timing = $.timingStart(req.url, req.initiator === undefined ? 'other' : req.initiator, req.mode === 'cors' ? req.credentials === 'include' : null);
+    const ended = (failed) => { if (timing !== 0) $.timingEnd(timing, failed); };
     const failWith = (message, kind = 'network') => {
       if (finished) return;
       finished = true;
+      ended(true);
       stop();
       cb.fail(kind, message);
     };
@@ -1169,6 +1215,7 @@
         cb.response(held[0], held[1], pull);
       }
       finished = true;
+      ended(manual);
       cb.done((tainting === 'opaque' && req.script !== true) || buffer === null ? null : new U8(buffer));
     };
     // A response that the page makes without the network.
@@ -1229,7 +1276,7 @@
           if (kind === 'done') return finish($.http('nullBody', status) || method === 'HEAD' ? null : a);
           if (kind === 'data') return cb.data === undefined ? undefined : cb.data(new U8(a));
           return onResponse(a, b, c || url);
-        }, req.keepalive === true, kept(false, []), [policy, req.mode, dest, chain, req.cache === undefined ? '' : req.cache, req.stream === true, req.worker]);
+        }, req.keepalive === true, kept(false, []), [policy, req.mode, dest, chain, req.cache === undefined ? '' : req.cache, req.stream === true, req.worker, timing]);
       };
       let status = 0;
       const onResponse = (code, responseHeaders, responseUrl) => {
@@ -1252,6 +1299,7 @@
         if (req.redirect === 'error') return failWith(`The response is a redirect, and the redirect mode is error: '${url}'`);
         stop();
         if (req.redirect === 'manual') {
+          manual = true;
           respond('opaqueredirect', 0, [], '');
           return finish(null);
         }
@@ -1313,6 +1361,7 @@
     return () => {
       if (finished) return;
       finished = true;
+      ended(true);
       stop();
     };
   };
@@ -1338,7 +1387,7 @@
       if (waiting) { const w = waiting; waiting = null; w.no(error); }
       if (settle) settle.no(error); else reject(error);
     };
-    const stop = fetching({ method: s.method, url: s.url, headers: s.headers, bytes: s.body.bytes, mode: s.mode, credentials: s.credentials, redirect: s.redirect, referrer: s.referrer, referrerPolicy: s.referrerPolicy, keepalive: s.keepalive, integrity: s.integrity, cache: s.cache }, null, {
+    const stop = fetching({ method: s.method, url: s.url, headers: s.headers, bytes: s.body.bytes, mode: s.mode, credentials: s.credentials, redirect: s.redirect, referrer: s.referrer, referrerPolicy: s.referrerPolicy, keepalive: s.keepalive, integrity: s.integrity, cache: s.cache, initiator: 'fetch' }, null, {
       response(info, raw, pull) {
         response = makeResponse(info);
         body = responseState(response).body;
@@ -1506,7 +1555,7 @@
         }
         if (type !== null && findHeader(headers, 'content-type') === null) headers.push(['Content-Type', type]);
       }
-      const req = { method: this.#method, url: this.#url, headers, bytes, mode: 'cors', credentials: this.#withCredentials ? 'include' : 'same-origin', redirect: 'follow', referrer: 'client' };
+      const req = { method: this.#method, url: this.#url, headers, bytes, mode: 'cors', credentials: this.#withCredentials ? 'include' : 'same-origin', redirect: 'follow', referrer: 'client', initiator: 'xmlhttprequest' };
       const upload = bytes !== null && bytes.length > 0 ? this.#upload : null;
       const size = bytes === null ? 0 : bytes.length;
       this.#reset();
@@ -1734,7 +1783,7 @@
         // result is false if the bodies of the `keepalive` requests of the document would be over 64 KiB, or if
         // the page has no memory for the body.
         let refused = false;
-        fetching({ method: 'POST', url: u[HREF], headers, bytes, mode, credentials: 'include', redirect: 'follow', referrer: 'client', keepalive: true }, null, {
+        fetching({ method: 'POST', url: u[HREF], headers, bytes, mode, credentials: 'include', redirect: 'follow', referrer: 'client', keepalive: true, initiator: 'beacon' }, null, {
           response() {},
           done() {},
           fail(kind) { if (kind === 'keepalive' || kind === 'memory') refused = true; },

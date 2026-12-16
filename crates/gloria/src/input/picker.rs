@@ -243,30 +243,49 @@ impl Page {
     /// request needs a user activation of the document: a script alone opens no picker. Returns false if the
     /// element has no picker.
     pub(crate) fn request_picker(&mut self, n: NodeId) -> bool {
-        if !self.dom.is_html(n, "input") {
-            return false;
-        }
-        let ty = forms::input_type(&self.dom, n);
-        let kind = match ty.as_str() {
-            "file" => PickerKind::Files {
-                multiple: self.dom.has_attr(n, "multiple"),
-                accept: self.dom.attr(n, "accept").unwrap_or("").to_string(),
-            },
-            _ => match picker_kind(&ty) {
-                Some(kind) => kind,
-                None => return false,
-            },
-        };
-        let files = matches!(kind, PickerKind::Files { .. });
+        let Some(kind) = self.picker_of(n) else { return false };
         let active = self.c.hosts.clock.now() - self.c.activated <= ACTIVATION_MS;
         // One action of the user opens one picker (HTML Standard, "show the picker": it consumes the activation).
-        if !active || self.picker_spent || forms::is_disabled(&self.dom, n) || (kind != PickerKind::Color && !files && self.dom.has_attr(n, "readonly")) {
-            return true;
+        if active && !self.c.picker_spent && self.open_picker(n, kind) {
+            self.c.picker_spent = true;
         }
+        true
+    }
+
+    /// The kind of the picker of an `input` element.
+    fn picker_of(&self, n: NodeId) -> Option<PickerKind> {
+        if !self.dom.is_html(n, "input") {
+            return None;
+        }
+        match forms::input_type(&self.dom, n).as_str() {
+            "file" => Some(PickerKind::Files {
+                multiple: self.dom.has_attr(n, "multiple"),
+                accept: self.dom.attr(n, "accept").unwrap_or("").to_string(),
+            }),
+            ty => picker_kind(ty),
+        }
+    }
+
+    /// `showPicker()` of an `input` or a `select` element. The native function made the checks and used the action of the
+    /// user (`js::window::show_picker`).
+    pub(crate) fn show_picker(&mut self, n: NodeId) {
+        if let Some(kind) = self.picker_of(n) {
+            self.open_picker(n, kind);
+        } else if self.dom.is_html(n, "select") && !forms::is_disabled(&self.dom, n) && self.box_of(n).is_some() && !super::controls::is_list_box(self, n) {
+            self.open_popup(n);
+        }
+    }
+
+    /// Asks the host for the picker of a control. Returns false if the control cannot change or has no place.
+    fn open_picker(&mut self, n: NodeId, kind: PickerKind) -> bool {
+        if !forms::is_mutable(&self.dom, n) {
+            return false;
+        }
+        let files = matches!(kind, PickerKind::Files { .. });
         let value = forms::value(&self.dom, n);
         // A page often hides its file control and calls `click()` from a button. Then the rectangle is empty.
-        if let Some(rect) = self.rect_in_page(n).or(files.then(Rect::default)) {
-            self.picker_spent = true;
+        let rect = self.rect_in_page(n).or(files.then(Rect::default));
+        if let Some(rect) = rect {
             if files {
                 self.file_requests.retain(|r| r.node != n);
                 self.file_requests.truncate(MAX_FILE_REQUESTS - 1);
@@ -274,7 +293,7 @@ impl Page {
             }
             self.events.push(PageEvent::PickerRequested { node: n, kind, value, rect });
         }
-        true
+        rect.is_some()
     }
 
     /// Gives a file control the files that the user selected (`PickerKind::Files`). The files replace the old ones, and

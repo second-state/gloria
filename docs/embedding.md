@@ -913,7 +913,7 @@ The page has no picker of its own. A date or time control is a text field: the u
 How to show a picker:
 
 1. Read `PageEvent::PickerRequested { node, kind, value, rect }` from `take_events`. The event comes after a
-   click of the user on the control. A script alone cannot cause it. One action of the user gives at most one event.
+   click of the user on the control, or after a call of `showPicker()` in an event of the user. A script alone cannot cause it. One action of the user gives at most one event.
 2. Show the picker of the host for `kind` near `rect`, with `value` as the start value. `page.dom().attr(node, "min")`,
    `"max"`, and `"step"` give the limits of the page, in the format of the value.
 3. When the user accepts, call `page.set_picked_value(node, value)`. The formats: `2024-02-29` (date), `2024-02`

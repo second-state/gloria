@@ -34,8 +34,9 @@ pub struct PaintInput<'a> {
     pub filter: &'a FindFilter<'a>,
     /// The SVG element with this id and this name (`mask` or `clipPath`).
     pub cover: &'a dyn Fn(&str, &str) -> Option<NodeId>,
-    /// For a hit test: the element that an `svg` element shows at a point of its content box, and the size of that box.
-    pub shape: &'a dyn Fn(NodeId, Point, GSize) -> Option<NodeId>,
+    /// For a hit test: the elements that an `svg` element shows at a point of its content box, from the top, and the
+    /// size of that box. `false`: only the first one.
+    pub shape: &'a dyn Fn(NodeId, Point, GSize, bool) -> Vec<NodeId>,
     /// The image of the bitmap of a `canvas` element and its size in pixels. `None`: the canvas has no bitmap.
     pub canvas: &'a dyn Fn(NodeId) -> Option<(super::ImageId, u32, u32)>,
     /// The contours of a text item or of a line item, with at most this number of points (`text_clip::contours`).
@@ -194,7 +195,11 @@ struct HitState<'a> {
     clips: Vec<bool>,
     /// The number of open clips that do not contain the point.
     outside: usize,
-    found: Option<Found>,
+    /// The last fragment at the point, or each one (`all`) in paint order.
+    found: Vec<Found>,
+    all: bool,
+    /// The number of the fragments that the builder visited.
+    visited: u64,
     /// The viewport fragment, if the document can have inert elements: the search does not find them.
     root: Option<&'a Fragment>,
     inert: crate::toplayer::InertNodes,
@@ -204,7 +209,20 @@ struct HitState<'a> {
     parts: Option<parts::PartSearch>,
 }
 
-impl HitState<'_> {
+impl<'a> HitState<'a> {
+    fn new(root: &'a Fragment, input: &PaintInput, x: f32, y: f32) -> HitState<'a> {
+        let root = crate::toplayer::can_have_inert(input.dom).then_some(root);
+        HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: Vec::new(), all: false, visited: 0, root, inert: Default::default(), owners: None, parts: None }
+    }
+
+    /// Records the results for what paints now.
+    fn add_found(&mut self, found: impl Iterator<Item = Found>) {
+        self.found.extend(found);
+        if !self.all {
+            self.found.drain(..self.found.len().saturating_sub(1));
+        }
+    }
+
     fn point(&self) -> Option<Point> {
         if self.outside > 0 {
             return None;
@@ -213,8 +231,8 @@ impl HitState<'_> {
     }
 
     /// Takes the results of the hit test: the next boxes are in another plane.
-    fn take_found(&mut self) -> (Option<Found>, Option<parts::Parts>) {
-        (self.found.take(), self.parts.as_mut().and_then(|s| s.found.take()))
+    fn take_found(&mut self) -> (Vec<Found>, Option<parts::Parts>) {
+        (std::mem::take(&mut self.found), self.parts.as_mut().and_then(|s| s.found.take()))
     }
 }
 
@@ -226,13 +244,71 @@ impl HitState<'_> {
 ///
 /// The node is the element of the drawing at the point, if the last fragment is an `svg` element.
 pub fn hit_test<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, x: f32, y: f32) -> (Vec<&'f Fragment>, Option<NodeId>) {
-    let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None, root: crate::toplayer::can_have_inert(input.dom).then_some(root), inert: Default::default(), owners: None, parts: None };
+    let (path, shape, _) = hit_path(root, input, x, y);
+    (path, shape)
+}
+
+/// `hit_test`, and the number of the fragments that the search visited.
+pub(crate) fn hit_path<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, x: f32, y: f32) -> (Vec<&'f Fragment>, Option<NodeId>, u64) {
+    let state = run_hit(root, input, HitState::new(root, input, x, y));
+    let visited = state.as_ref().map_or(0, |h| h.visited);
+    let mut path = Vec::new();
+    let Some(&(target, shape)) = state.as_ref().and_then(|h| h.found.last()) else { return (path, None, visited) };
+    find_path(root, target, &mut path);
+    (path, shape, visited)
+}
+
+/// The elements at a point of the viewport, from the one that is painted last, and the number of the fragments that
+/// the search visited. An element is in the list one time for its boxes, and one time for each pseudo-element. A text
+/// is not in the list, except a text in a `slot` element, which has no box: the result is the text node then.
+///
+/// The list is empty if the point is not in the viewport.
+pub(crate) fn hit_list(root: &Fragment, input: &PaintInput, x: f32, y: f32) -> (Vec<NodeId>, u64) {
+    let mut state = HitState::new(root, input, x, y);
+    state.all = true;
+    let Some(state) = run_hit(root, input, state) else { return Default::default() };
+    let dom = input.dom;
+    // The nodes of the fragments at the point, and true for a fragment with a node of its own. A backdrop has the node
+    // of the next child of the viewport.
+    let mut at: HashMap<*const Fragment, (Option<NodeId>, bool)> = state.found.iter().map(|f| (f.0, (None, false))).collect();
+    let (owners, mut visited) = owners(root, dom);
+    visited += state.visited;
+    let mut stack = vec![root];
+    while let Some(f) = stack.pop() {
+        visited += 1;
+        if let Some(entry) = at.get_mut(&(f as *const Fragment)) {
+            // Text that a style makes has no element.
+            let owner = || owners.get(&(f as *const Fragment)).copied().filter(|_| f.as_box().is_some());
+            *entry = (node_of(f).or_else(owner), node_of(f).is_some());
+        }
+        stack.extend(&f.children);
+    }
+    for pair in root.children.windows(2) {
+        if let Some(entry) = at.get_mut(&(&pair[0] as *const Fragment)).filter(|_| pair[0].as_box().is_some_and(|b| b.role == "backdrop")) {
+            entry.0 = node_of(&pair[1]);
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (f, shape) in state.found.iter().rev() {
+        let (node, own) = shape.map_or_else(|| at[f], |n| (Some(n), true));
+        let Some(n) = node else { continue };
+        let shows = dom.is_element(n) || dom.parent(n).is_some_and(|p| dom.is_html(p, "slot"));
+        if shows && (!own || seen.insert(n)) {
+            out.push(n);
+        }
+    }
+    // The viewport has the point: the root element takes it also if its box does not.
+    if !state.found.is_empty() {
+        out.extend(dom.root_element());
+    }
+    (out, visited)
+}
+
+fn run_hit<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, state: HitState<'f>) -> Option<HitState<'f>> {
     let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new() };
     b.context(root, Point::default(), true);
-    let mut path = Vec::new();
-    let Some((target, shape)) = b.hit.and_then(|h| h.found) else { return (path, None) };
-    find_path(root, target, &mut path);
-    (path, shape)
+    b.hit
 }
 
 fn node_of(f: &Fragment) -> Option<NodeId> {
@@ -253,20 +329,71 @@ impl HitState<'_> {
         // The fragment has no node: the box of a pseudo-element or an anonymous box. A backdrop is not inert, because
         // its element is in the top layer, over the boxes that a modal dialog blocks.
         let owners = self.owners.get_or_insert_with(|| {
-            let mut owners = HashMap::new();
-            let mut stack = vec![(root, None)];
-            while let Some((f, around)) = stack.pop() {
-                let own = node_of(f).or(around);
-                if let (None, Some(n)) = (node_of(f), around) {
-                    owners.insert(f as *const Fragment, n);
-                }
-                stack.extend(f.children.iter().map(|c| (c, own)));
-            }
+            let (owners, visited) = owners(root, dom);
+            self.visited += visited;
             owners
         });
         let owner = owners.get(&(f as *const Fragment)).copied();
         owner.is_some_and(|n| self.inert.has(dom, n))
     }
+}
+
+/// The style of the box of a pseudo-element that has another containing block than its element: its fragment is not in
+/// the fragment of the element.
+fn placed_pseudo(f: &Fragment) -> Option<*const ComputedStyle> {
+    let b = f.as_box().filter(|b| b.node.is_none() && matches!(b.style.position, Position::Absolute | Position::Fixed))?;
+    matches!(b.style.content, Content::Items(_)).then_some(std::rc::Rc::as_ptr(&b.style))
+}
+
+/// The pseudo-elements with a box that can have the style of `placed_pseudo`.
+fn generated(dom: &Dom, n: NodeId) -> impl Iterator<Item = *const ComputedStyle> + '_ {
+    [crate::dom::Pseudo::Before, crate::dom::Pseudo::After].into_iter().filter_map(move |p| dom.pseudo_style(n, p).map(std::rc::Rc::as_ptr))
+}
+
+/// The element of the pseudo-element whose box is the last one of a path of fragments or is around that one.
+/// `None`: each such box is in the fragment of its element, or the last fragment has a node.
+pub(crate) fn pseudo_owner(dom: &Dom, path: &[&Fragment]) -> Option<NodeId> {
+    let bare = path.iter().rposition(|f| node_of(f).is_some()).map_or(0, |i| i + 1);
+    let style = path[bare..].iter().rev().find_map(|f| placed_pseudo(f))?;
+    // The containing block is around the element in the flat tree.
+    let around = path[..bare].last().and_then(|f| node_of(f)).or_else(|| dom.root_element())?;
+    let has = |n: &NodeId| generated(dom, *n).any(|s| s == style);
+    Some(around).filter(has).or_else(|| dom.flat_descendants(around).into_iter().find(has))
+}
+
+/// The elements of the fragments without a node, and the number of the fragments and of the nodes that the function
+/// visited. An anonymous box belongs to the element around it.
+fn owners(root: &Fragment, dom: &Dom) -> (HashMap<*const Fragment, NodeId>, u64) {
+    #[derive(Clone, Copy)]
+    enum Around {
+        None,
+        Node(NodeId),
+        Pseudo(*const ComputedStyle),
+    }
+    let (mut owners, mut waiting) = (HashMap::new(), Vec::new());
+    let mut visited = 0;
+    let mut stack = vec![(root, Around::None)];
+    while let Some((f, around)) = stack.pop() {
+        visited += 1;
+        let own = match (node_of(f), placed_pseudo(f)) {
+            (Some(n), _) => Around::Node(n),
+            (None, Some(style)) => Around::Pseudo(style),
+            (None, None) => around,
+        };
+        match own {
+            Around::Node(n) if node_of(f).is_none() => drop(owners.insert(f as *const Fragment, n)),
+            Around::Pseudo(style) => waiting.push((f as *const Fragment, style)),
+            _ => {}
+        }
+        stack.extend(f.children.iter().map(|c| (c, own)));
+    }
+    if let Some(top) = dom.root_element().filter(|_| !waiting.is_empty()) {
+        let nodes = dom.flat_descendants(top);
+        visited += nodes.len() as u64;
+        let styles: HashMap<_, _> = std::iter::once(top).chain(nodes).flat_map(|n| generated(dom, n).map(move |s| (s, n))).collect();
+        owners.extend(waiting.into_iter().filter_map(|(f, style)| Some((f, *styles.get(&style)?))));
+    }
+    (owners, visited)
 }
 
 fn find_path<'f>(f: &'f Fragment, target: *const Fragment, path: &mut Vec<&'f Fragment>) -> bool {
@@ -843,21 +970,28 @@ impl<'a> Builder<'a> {
     /// Records a fragment for the hit test if the point is in the rectangle.
     fn region(&mut self, f: &Fragment, rect: Rect, radii: Radii, style: &ComputedStyle) {
         let Some(h) = &mut self.hit else { return };
+        h.visited += 1;
         if let Some(p) = h.point().filter(|p| rounded_contains(&rect, &radii, *p)) {
             let takes = style.visibility == Visibility::Visible && style.pointer_events != PointerEvents::None;
             let svg = f.as_box().and_then(|b| b.node).filter(|n| crate::svg::inline::is_svg(self.input.dom, *n, "svg"));
             if (!takes && svg.is_none()) || h.is_inert(self.input.dom, f) {
                 return;
             }
-            // An element of the drawing can take the point also if the `svg` element does not.
-            let shape = svg.zip(f.as_box()).and_then(|(n, b)| {
-                let content = rect.inset(&b.border).inset(&b.padding);
-                (self.input.shape)(n, Point::new(p.x - content.x, p.y - content.y), GSize::new(content.width, content.height))
-            });
-            if !takes && shape.is_none() {
+            // The root element is a stacking context, so it is below each other box, also below a box with a negative
+            // `z-index` that paints before it here. The viewport stands for it.
+            if !h.found.is_empty() && f.as_box().and_then(|b| b.node).is_some_and(|n| self.input.dom.root_element() == Some(n)) {
                 return;
             }
-            h.found = Some((f as *const Fragment, shape));
+            // An element of the drawing can take the point also if the `svg` element does not.
+            let shapes = svg.zip(f.as_box()).map_or_else(Vec::new, |(n, b)| {
+                let content = rect.inset(&b.border).inset(&b.padding);
+                (self.input.shape)(n, Point::new(p.x - content.x, p.y - content.y), GSize::new(content.width, content.height), h.all)
+            });
+            if !takes && shapes.is_empty() {
+                return;
+            }
+            let f = f as *const Fragment;
+            h.add_found(takes.then_some((f, None)).into_iter().chain(shapes.into_iter().rev().map(|n| (f, Some(n)))));
             if let Some(search) = &mut h.parts {
                 search.cover();
             }
@@ -1017,8 +1151,8 @@ impl<'a> Builder<'a> {
         self.full();
         let items = std::mem::take(&mut self.items);
         self.seen = 0;
-        let (found, parts) = self.hit.as_mut().map_or((None, None), HitState::take_found);
-        let some = !items.is_empty() || found.is_some() || parts.is_some();
+        let (found, parts) = self.hit.as_mut().map_or((Vec::new(), None), HitState::take_found);
+        let some = !items.is_empty() || !found.is_empty() || parts.is_some();
         let Some(planes) = self.planes.as_mut().filter(|_| !hidden && some) else { return };
         let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
         let overflow = f.as_box().map_or(rect, |b| b.overflow.translate(pos.x, pos.y).union(&rect));
@@ -1033,9 +1167,11 @@ impl<'a> Builder<'a> {
         for i in super::space::order(&planes) {
             let plane = &mut planes[i];
             if let Some(h) = &mut self.hit {
-                h.found = plane.found.or(h.found);
+                let found = std::mem::take(&mut plane.found);
+                let covers = !found.is_empty();
+                h.add_found(found.into_iter());
                 if let Some(search) = &mut h.parts {
-                    if plane.found.is_some() {
+                    if covers {
                         search.cover();
                     }
                     search.found = plane.parts.or(search.found);

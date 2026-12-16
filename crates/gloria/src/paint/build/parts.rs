@@ -110,11 +110,9 @@ impl PartSearch {
 /// Finds the part of a box that the user sees at a point of the viewport. With `of`, the result has the parts of
 /// that box (`None` is the viewport) and the place of the point, which can be out of the box.
 pub(crate) fn find_parts<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, x: f32, y: f32, of: Option<Option<NodeId>>) -> Option<Parts> {
-    let mut state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None, root: crate::toplayer::can_have_inert(input.dom).then_some(root), inert: Default::default(), owners: None, parts: None };
+    let mut state = HitState::new(root, input, x, y);
     state.parts = Some(PartSearch { of, found: None });
-    let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new() };
-    b.context(root, Point::default(), true);
-    b.hit?.parts?.found
+    super::run_hit(root, input, state)?.parts?.found
 }
 
 impl Builder<'_> {

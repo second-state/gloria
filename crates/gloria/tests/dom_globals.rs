@@ -19,7 +19,8 @@ fn eval(h: &mut Harness, code: &str) -> String {
 /// Expressions that must have the type `function`.
 const FUNCTIONS: &str = "
     Event CustomEvent UIEvent MouseEvent KeyboardEvent FocusEvent InputEvent CompositionEvent PointerEvent WheelEvent
-    MessageEvent ProgressEvent PopStateEvent HashChangeEvent PageTransitionEvent StorageEvent ErrorEvent PromiseRejectionEvent SubmitEvent SecurityPolicyViolationEvent
+    MessageEvent ProgressEvent PopStateEvent HashChangeEvent PageTransitionEvent StorageEvent ErrorEvent PromiseRejectionEvent SubmitEvent FormDataEvent SecurityPolicyViolationEvent
+    HTMLInputElement.prototype.showPicker HTMLSelectElement.prototype.showPicker HTMLScriptElement.supports
     TransitionEvent AnimationEvent ClipboardEvent DragEvent DataTransfer DataTransferItem DataTransferItemList
     Animation AnimationEffect KeyframeEffect AnimationTimeline DocumentTimeline AnimationPlaybackEvent CSSAnimation CSSTransition
     document.body.setPointerCapture document.body.releasePointerCapture document.body.hasPointerCapture
@@ -28,7 +29,8 @@ const FUNCTIONS: &str = "
     Node Element HTMLElement Document DocumentFragment Text Comment CharacterData Attr NodeList HTMLCollection DOMTokenList NamedNodeMap
     HTMLInputElement HTMLFormElement HTMLAnchorElement HTMLImageElement HTMLSelectElement HTMLTextAreaElement HTMLButtonElement
     HTMLDivElement HTMLSpanElement HTMLScriptElement HTMLStyleElement HTMLLinkElement HTMLIFrameElement HTMLTemplateElement
-    NodeFilter TreeWalker NodeIterator MessageChannel MessagePort BroadcastChannel WebSocket EventSource CloseEvent IDBFactory IDBDatabase IDBTransaction IDBObjectStore IDBIndex IDBKeyRange IDBCursor IDBCursorWithValue IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBRecord DOMStringList Permissions PermissionStatus navigator.permissions.query Scheduler scheduler.postTask scheduler.yield TaskController TaskSignal TaskPriorityChangeEvent PerformanceNavigationTiming Worker Worker.prototype.postMessage Worker.prototype.terminate
+    XPathEvaluator XPathExpression XPathResult document.evaluate document.createExpression document.createNSResolver XPathEvaluator.prototype.evaluate
+    NodeFilter TreeWalker NodeIterator MessageChannel MessagePort BroadcastChannel WebSocket EventSource CloseEvent IDBFactory IDBDatabase IDBTransaction IDBObjectStore IDBIndex IDBKeyRange IDBCursor IDBCursorWithValue IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBRecord DOMStringList Permissions PermissionStatus navigator.permissions.query Scheduler scheduler.postTask scheduler.yield TaskController TaskSignal TaskPriorityChangeEvent PerformanceNavigationTiming PerformanceResourceTiming Performance performance.clearResourceTimings performance.setResourceTimingBufferSize performance.addEventListener Worker Worker.prototype.postMessage Worker.prototype.terminate
     XMLDocument DocumentType ProcessingInstruction DOMImplementation DOMParser XMLSerializer Range Selection AbstractRange StaticRange Highlight HighlightRegistry InputEvent.prototype.getTargetRanges
     getSelection document.getSelection document.createRange document.createProcessingInstruction
     document.implementation.createHTMLDocument document.implementation.createDocument document.implementation.createDocumentType
@@ -99,7 +101,7 @@ const FUNCTIONS: &str = "
     document.getElementsByName document.createElement document.createElementNS document.createTextNode document.createComment
     document.createDocumentFragment document.createEvent document.createTreeWalker document.createNodeIterator
     document.addEventListener document.write document.writeln document.open document.close document.hasFocus
-    document.importNode document.adoptNode document.elementFromPoint document.execCommand
+    document.importNode document.adoptNode document.elementFromPoint document.elementsFromPoint document.execCommand
     document.createAttribute document.createAttributeNS document.body.setAttributeNode document.body.setAttributeNodeNS
     document.body.attributes.getNamedItem document.body.attributes.setNamedItem document.body.attributes.setNamedItemNS
     document.body.attributes.getNamedItemNS document.body.attributes.removeNamedItem document.body.attributes.removeNamedItemNS
@@ -110,7 +112,7 @@ const FUNCTIONS: &str = "
     document.body.getAttribute document.body.setAttribute document.body.hasAttribute document.body.removeAttribute document.body.toggleAttribute
     document.body.addEventListener document.body.compareDocumentPosition document.body.getRootNode
     ShadowRoot HTMLSlotElement document.body.attachShadow document.body.getHTML document.body.setHTMLUnsafe Document.parseHTMLUnsafe
-    ShadowRoot.prototype.getHTML ShadowRoot.prototype.elementFromPoint HTMLSlotElement.prototype.assign
+    ShadowRoot.prototype.getHTML ShadowRoot.prototype.elementFromPoint ShadowRoot.prototype.elementsFromPoint HTMLSlotElement.prototype.assign
     document.body.showPopover document.body.hidePopover document.body.togglePopover HTMLDialogElement.prototype.showModal HTMLDialogElement.prototype.requestClose
     document.body.classList.add document.body.classList.toggle document.body.style.setProperty document.body.style.getPropertyValue
    
@@ -145,7 +147,7 @@ const VALUES: &str = "
 const ABSENT: &str = "
     SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocketStream Notification caches
     document.body.requestFullscreen ScrollTimeline ViewTimeline GroupEffect SequenceEffect
-    location.ancestorOrigins PerformanceResourceTiming PerformancePaintTiming
+    location.ancestorOrigins PerformancePaintTiming
     navigator.storage navigator.locks StorageManager LockManager Lock
     navigator.serviceWorker navigator.geolocation navigator.clipboard Clipboard ClipboardItem navigator.mediaDevices navigator.credentials navigator.share
     WebGLRenderingContext WebGL2RenderingContext
