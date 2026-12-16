@@ -28,7 +28,7 @@ pub(crate) enum Role {
 }
 
 impl Role {
-    fn prefix(self) -> &'static str {
+    pub(crate) fn prefix(self) -> &'static str {
         match self {
             Role::Method => "",
             Role::Getter => "get ",
@@ -208,6 +208,8 @@ impl Vm {
     }
 
     /// Define the member `key` of a class or of an object literal with the later value `f`.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn define_later(&mut self, o: ObjId, key: PropKey, f: Value, role: Role, flags: u8) {
         match role {
             Role::Method => self.heap.put_later(o, key, flags, Some(f), None),

@@ -821,6 +821,11 @@ collection between the files of the bindings, and 1000 new members:
 The parts with the largest decrease are the function objects (373 KB for a frame, 683 KB in the table above) and the
 other shapes (128 KB and 343 KB).
 
+The benchmark programs of the engine: each binary ran 5 times, the binaries in turns. The sum of the medians of the 25
+programs was 1938.1 ms before and 1967.2 ms after (+1.5 %). The code of a cache hit did not change. The run loop must
+stay small: with the code of the later functions in it, the sum was 4.1 % larger and `fib` 11 % slower. Thus
+`Vm::closure`, `Vm::later_or_closure`, and `Vm::define_member` are functions of their own.
+
 The benchmark programs did not change. Each binary ran each program 9 times with `--runs 1`, the binaries in
 turns. The sum of the medians of the 25 programs was 1937.8 ms before and 1938.6 ms after (+0.0 %). The program
 with the largest increase is `mixed-scheduler` (287.6 ms and 293.1 ms, +1.9 %), and the one with the largest

@@ -882,6 +882,60 @@ impl Vm {
         }
     }
 
+    /// `Instr::DefineMethod`, `Instr::DefineGetter`, and `Instr::DefineSetter`. `trusted`: the code is trusted.
+    #[inline(never)]
+    fn define_member(&mut self, o: Value, key: Value, f: Value, role: Role, flags: u8, trusted: bool) -> JsResult<()> {
+        let o = o.as_obj().unwrap();
+        let k = self.to_key(key)?;
+        let flags = later::class_flags(flags, k, trusted);
+        if f.is_later() {
+            self.define_later(o, k, f, role, flags);
+            return Ok(());
+        }
+        self.set_home(f, Value::obj(o));
+        self.set_function_name(f, k, role.prefix())?;
+        let (get, set) = match role {
+            Role::Method => return self.define_data(o, k, f, flags),
+            Role::Getter => (Some(f), None),
+            Role::Setter => (None, Some(f)),
+        };
+        let d = PropDesc { get, set, enumerable: Some(flags & ENUMERABLE != 0), configurable: Some(true), ..Default::default() };
+        // A static accessor of a class with the name `prototype` cannot replace the property.
+        match self.define_own(o, k, &d)? {
+            true => Ok(()),
+            false => Err(self.make_error(ErrorType::Type, "Cannot define property")),
+        }
+    }
+
+    /// `Instr::Closure`: the function `idx` of `proto` with the variables of the frame `fi`, whose registers start at `base`.
+    /// It is not in the run loop, so that the loop stays small.
+    #[inline(never)]
+    fn closure(&mut self, fi: usize, proto: &FunctionProto, idx: usize, base: usize) -> Value {
+        let p = proto.protos[idx].clone();
+        let frame = &self.frames[fi];
+        let ups: Vec<CellId> = p
+            .upvals
+            .iter()
+            .map(|d| match d.from_local {
+                true => self.stack[base + d.index as usize].as_cell().expect("variable needed by the closure is not in a box"),
+                false => frame.upvalues[d.index as usize],
+            })
+            .collect();
+        let home = match frame.func.filter(|_| p.is_arrow).map(|f| &self.heap.obj(f).kind) {
+            Some(ObjectKind::Closure(c)) => c.home,
+            _ => Value::UNDEFINED,
+        };
+        Value::obj(self.make_closure(p, Rc::from(ups), home))
+    }
+
+    /// `Instr::LaterClosure`.
+    #[cold]
+    #[inline(never)]
+    fn later_or_closure(&mut self, fi: usize, proto: &Rc<FunctionProto>, idx: usize, base: usize) -> Value {
+        let upvalues = self.frames[fi].upvalues.clone();
+        self.later_closure(proto, &upvalues, idx, base).unwrap_or_else(|| self.closure(fi, proto, idx, base))
+    }
+
     pub(crate) fn make_closure(&mut self, p: Rc<FunctionProto>, upvalues: Rc<[CellId]>, home: Value) -> ObjId {
         let name = self.heap.atom_value(p.name);
         self.make_closure_in(self.heap.realm_id, p, upvalues, home, name)
@@ -2735,40 +2789,9 @@ impl Vm {
                         let k = tri!(self.to_key(k));
                         tri!(self.define_data(o, k, v, WEC));
                     }
-                    Instr::DefineMethod { obj, key, func, flags } => {
-                        let (o, k, f) = (reg!(obj).as_obj().unwrap(), reg!(key), reg!(func));
-                        let k = tri!(self.to_key(k));
-                        let flags = later::class_flags(flags, k, proto.trusted);
-                        if f.is_later() {
-                            self.define_later(o, k, f, Role::Method, flags);
-                            continue;
-                        }
-                        self.set_home(f, Value::obj(o));
-                        tri!(self.set_function_name(f, k, ""));
-                        tri!(self.define_data(o, k, f, flags));
-                    }
-                    Instr::DefineGetter { obj, key, func, flags } | Instr::DefineSetter { obj, key, func, flags } => {
-                        let is_get = matches!(instr, Instr::DefineGetter { .. });
-                        let (o, k, f) = (reg!(obj).as_obj().unwrap(), reg!(key), reg!(func));
-                        let k = tri!(self.to_key(k));
-                        let flags = later::class_flags(flags, k, proto.trusted);
-                        if f.is_later() {
-                            self.define_later(o, k, f, if is_get { Role::Getter } else { Role::Setter }, flags);
-                            continue;
-                        }
-                        self.set_home(f, Value::obj(o));
-                        tri!(self.set_function_name(f, k, if is_get { "get " } else { "set " }));
-                        let mut d = PropDesc { enumerable: Some(flags & ENUMERABLE != 0), configurable: Some(true), ..Default::default() };
-                        if is_get {
-                            d.get = Some(f);
-                        } else {
-                            d.set = Some(f);
-                        }
-                        // A static accessor of a class with the name `prototype` cannot replace the property.
-                        if !tri!(self.define_own(o, k, &d)) {
-                            throw!(self.make_error(ErrorType::Type, "Cannot define property"));
-                        }
-                    }
+                    Instr::DefineMethod { obj, key, func, flags } => tri!(self.define_member(reg!(obj), reg!(key), reg!(func), Role::Method, flags, proto.trusted)),
+                    Instr::DefineGetter { obj, key, func, flags } => tri!(self.define_member(reg!(obj), reg!(key), reg!(func), Role::Getter, flags, proto.trusted)),
+                    Instr::DefineSetter { obj, key, func, flags } => tri!(self.define_member(reg!(obj), reg!(key), reg!(func), Role::Setter, flags, proto.trusted)),
                     Instr::SetFuncName { func, key } => {
                         let (f, k) = (reg!(func), reg!(key));
                         let k = tri!(self.to_key(k));
@@ -3120,33 +3143,8 @@ impl Vm {
                         self.handlers.pop();
                     }
 
-                    Instr::Closure { dst, idx } | Instr::LaterClosure { dst, idx } => {
-                        if matches!(instr, Instr::LaterClosure { .. }) {
-                            let upvalues = self.frames[fi].upvalues.clone();
-                            if let Some(v) = self.later_closure(&proto, &upvalues, idx as usize, base) {
-                                reg!(dst) = v;
-                                continue;
-                            }
-                        }
-                        let p = proto.protos[idx as usize].clone();
-                        let mut ups = Vec::with_capacity(p.upvals.len());
-                        for d in p.upvals.iter() {
-                            ups.push(if d.from_local {
-                                reg!(d.index).as_cell().expect("variable needed by the closure is not in a box")
-                            } else {
-                                self.frames[fi].upvalues[d.index as usize]
-                            });
-                        }
-                        let home = if p.is_arrow {
-                            match self.frames[fi].func.map(|f| &self.heap.obj(f).kind) {
-                                Some(ObjectKind::Closure(c)) => c.home,
-                                _ => Value::UNDEFINED,
-                            }
-                        } else {
-                            Value::UNDEFINED
-                        };
-                        reg!(dst) = Value::obj(self.make_closure(p, Rc::from(ups), home));
-                    }
+                    Instr::Closure { dst, idx } => reg!(dst) = self.closure(fi, &proto, idx as usize, base),
+                    Instr::LaterClosure { dst, idx } => reg!(dst) = self.later_or_closure(fi, &proto, idx as usize, base),
                     Instr::ClassSetup { ctor, parent, proto: pr } => {
                         let (c, p) = (reg!(ctor).as_obj().unwrap(), reg!(parent));
                         reg!(pr) = Value::obj(tri!(self.class_setup(c, p)));
