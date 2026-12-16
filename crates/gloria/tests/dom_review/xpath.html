@@ -1,0 +1,73 @@
+<!doctype html><meta charset=utf-8><!-- tests/dom_review.rs: the page makes documents and XPath expressions from a fixed seed. xpath.txt has the lines of Chrome. --><body><pre id=out></pre>
+<script>
+let seed = 20261216;
+const next = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return (seed >>> 8) % n; };
+const pick = (list) => list[next(list.length)];
+const HTML = 'http://www.w3.org/1999/xhtml', SVG = 'http://www.w3.org/2000/svg', U = 'urn:u', XML = 'http://www.w3.org/XML/1998/namespace';
+const names = ['a', 'b', 'c', 'd'];
+const texts = ['1', '2', ' 2 ', 'ab', 'a b', '', '-3', '0.5', 'B', '10'];
+let nodes;
+const label = new Map();
+const keep = (n) => { label.set(n, (n.nodeType === 2 ? '@' : n.nodeType === 3 ? 't' : n.nodeType === 8 ? '!' : n.nodeType === 7 ? '?' : 'e') + nodes.length); nodes.push(n); return n; };
+// A tree with elements of three namespaces, attributes with and without a namespace, texts, comments, and instructions.
+const fill = (doc, parent, depth) => {
+  for (let i = 1 + next(4); i > 0; i--) {
+    const kind = next(10);
+    if (kind < 6) {
+      const ns = pick([HTML, HTML, HTML, SVG, U, null]);
+      const e = doc.createElementNS(ns, ns === U && next(2) ? 'u:' + pick(names) : next(8) === 0 ? pick(names).toUpperCase() : pick(names));
+      for (let k = next(3); k > 0; k--) {
+        if (next(5) === 0) e.setAttributeNS(U, 'u:' + pick(['x', 'y']), pick(texts));
+        else if (next(6) === 0) e.setAttributeNS(XML, 'xml:lang', pick(['en', 'en-US', 'de', '']));
+        else if (next(4) === 0) e.setAttribute('id', pick(['i1', 'i2', 'i3', 'i4']));
+        else e.setAttributeNS(null, pick(['x', 'y', 'X']), pick(texts));
+      }
+      parent.append(keep(e));
+      for (const a of e.attributes) keep(a);
+      if (depth > 0) fill(doc, e, depth - 1);
+    } else if (kind < 8) parent.append(keep(doc.createTextNode(pick(texts))));
+    else if (kind < 9) parent.append(keep(doc.createComment(pick(texts))));
+    else parent.append(keep(doc.createProcessingInstruction(pick(['p', 'q']), pick(texts))));
+  }
+};
+const axes = ['ancestor', 'ancestor-or-self', 'attribute', 'child', 'descendant', 'descendant-or-self', 'following', 'following-sibling', 'parent', 'preceding', 'preceding-sibling', 'self'];
+const test = () => pick([() => '*', () => pick(names), () => pick(names), () => 'node()', () => 'text()', () => 'comment()', () => 'u:' + pick(names), () => 'h:*', () => 'processing-instruction()', () => "processing-instruction('p')", () => pick(names).toUpperCase(), () => 'u:*'])();
+const predicates = (d) => { let s = ''; for (let i = pick([0, 0, 0, 1, 1, 2]); i > 0 && d > 0; i--) s += '[' + pick([() => String(1 + next(3)), () => 'last()', () => 'position()' + pick(['=', '<', '>=', '!=']) + (1 + next(3)), () => 'last()-' + next(2), () => any(d - 1), () => boolean(d - 1), () => set(d - 1), () => 'position() mod 2 = ' + next(2)])() + ']'; return s; };
+const step = (d) => pick([() => test() + predicates(d), () => pick(axes) + '::' + test() + predicates(d), () => pick(axes) + '::' + test() + predicates(d), () => '@' + pick(['x', 'y', '*', 'X', 'u:x', 'u:*', 'id']) + predicates(d), () => '.', () => '..'])();
+const path = (d) => { let s = pick(['', '', '/', '//', '//', './/']) + step(d); for (let i = next(3); i > 0; i--) s += pick(['/', '/', '//']) + step(d); return s; };
+const set = (d) => d <= 0 ? path(0) : pick([path, path, path, (d) => path(d - 1) + ' | ' + path(d - 1), (d) => '(' + set(d - 1) + ')' + predicates(d - 1), (d) => '(' + set(d - 1) + ')' + pick(['/', '//']) + step(d - 1), (d) => 'id(' + pick(["'i1'", "'i2 i1'", "'i3  i4 i1'", set(d - 1)]) + ')' + predicates(d - 1)])(d);
+// The text of a number has the same digits in all browsers only for small numbers.
+const number = (d) => d <= 0 ? pick(['0', '1', '2', '-1', '0.5', '3']) : pick([() => 'count(' + set(d - 1) + ')', () => 'sum(' + set(d - 1) + ')', () => 'number(' + any(d - 1) + ')', () => number(d - 1) + pick([' + ', ' - ', ' * ', ' mod ']) + number(d - 1), () => '-(' + number(d - 1) + ')', () => pick(['floor', 'ceiling', 'round']) + '(' + any(d - 1) + ')', () => 'string-length(' + any(d - 1) + ')', () => '(' + number(d - 1) + ') div ' + pick(['2', '0']), () => 'position()', () => 'last()'])();
+const string = (d) => d <= 0 ? "'" + pick(texts) + "'" : pick([() => 'string(' + any(d - 1) + ')', () => 'concat(' + any(d - 1) + ', ' + any(d - 1) + ')', () => 'normalize-space(' + any(d - 1) + ')', () => 'translate(' + any(d - 1) + ", 'a12 ', 'A-')", () => pick(['substring-before', 'substring-after']) + '(' + any(d - 1) + ', ' + any(d - 1) + ')', () => 'substring(' + any(d - 1) + ', ' + pick(['0', '1', '2', '1.5', '-1', '3']) + pick(['', ', 1', ', 2', ', 2.5']) + ')', () => pick(['name', 'local-name', 'namespace-uri']) + '(' + set(d - 1) + ')', () => pick(['name()', 'local-name()', 'namespace-uri()', 'string()', 'normalize-space()'])])();
+const boolean = (d) => d <= 0 ? pick(['true()', 'false()']) : pick([() => any(d - 1) + pick([' = ', ' != ', ' = ', ' < ', ' <= ', ' > ', ' >= ']) + any(d - 1), () => 'not(' + any(d - 1) + ')', () => 'boolean(' + any(d - 1) + ')', () => any(d - 1) + pick([' and ', ' or ']) + any(d - 1), () => pick(['starts-with', 'contains']) + '(' + any(d - 1) + ', ' + any(d - 1) + ')', () => "lang('en')", () => '(' + boolean(d - 1) + ') = (' + boolean(d - 1) + ')'])();
+const any = (d) => pick([set, set, number, string, boolean])(d);
+const value = (v) => typeof v === 'number' ? (Object.is(v, -0) ? '-0' : String(+v.toPrecision(6))) : JSON.stringify(v);
+const lines = [];
+for (let round = 0; round < 60; round++) {
+  nodes = []; label.clear();
+  const doc = round % 2 ? document.implementation.createDocument(null, 'r') : document.implementation.createHTMLDocument('');
+  const root = doc.documentElement;
+  label.set(doc, 'doc');
+  for (const e of doc.querySelectorAll('*')) label.set(e, e.localName);
+  for (const n of doc.childNodes) if (n.nodeType === 10) label.set(n, 'doctype');
+  for (const n of doc.querySelectorAll('title')) for (const t of n.childNodes) label.set(t, 'titletext');
+  while (nodes.length < 30) fill(doc, round % 2 ? root : doc.body, 3);
+  for (let i = 0; i < 50; i++) {
+    const context = next(4) === 0 ? doc : pick(nodes.filter((n) => n.nodeType !== 2)), x = any(3);
+    let out;
+    try {
+      const r = doc.evaluate(x, context, (p) => ({ u: U, h: HTML })[p] ?? null, 0);
+      if (r.resultType === 1) out = 'n ' + value(r.numberValue);
+      else if (r.resultType === 2) out = 's ' + value(r.stringValue);
+      else if (r.resultType === 3) out = 'b ' + r.booleanValue;
+      else {
+        const s = doc.evaluate(x, context, (p) => ({ u: U, h: HTML })[p] ?? null, 7);
+        out = 'l';
+        for (let k = 0; k < s.snapshotLength; k++) out += ' ' + label.get(s.snapshotItem(k));
+      }
+    } catch (e) { out = e.name; }
+    lines.push(round + ' ' + label.get(context) + ' ' + x + ' => ' + out);
+  }
+}
+document.getElementById('out').textContent = lines.join('\n');
+</script>

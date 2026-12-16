@@ -1076,7 +1076,7 @@ fn closest(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 fn get_element_by_id(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let root = this_node(vm, this)?;
     let id = string(vm, arg(args, 0))?;
-    Ok(nv(vm.element_by_id(root, &id)))
+    Ok(nv(crate::dom::id_element(vm, root, &id)?))
 }
 
 fn get_elements_by_tag_name(vm: &mut Vm, this: Value, args: &[Value]) -> R {
