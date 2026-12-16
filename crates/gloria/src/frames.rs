@@ -1274,6 +1274,21 @@ impl Page {
         self.c.frames.iter().find(|f| f.element == focus && f.parent == me && f.realm.is_some()).map(|f| (f.id, f.element))
     }
 
+    /// This frame or a child frame in which the pointer drags a scroll bar or a resize handle, and the place of its
+    /// viewport in the viewport of this frame. For a deeper frame, the result is the child frame that contains it.
+    fn part_frame(&mut self) -> Option<(u32, Point)> {
+        if self.input.part.is_some() {
+            return Some((self.frame, Point::default()));
+        }
+        if crate::guard::stack_low() {
+            return None;
+        }
+        let id = self.child_ids().into_iter().find(|id| self.in_frame(*id, |page| page.part_frame().is_some()) == Some(true))?;
+        let element = self.c.frames.iter().find(|f| f.id == id)?.element;
+        let content = self.box_of(element)?.content();
+        Some((id, Point::new(content.x, content.y)))
+    }
+
     fn child_ids(&self) -> Vec<u32> {
         let me = self.frame;
         self.c.frames.iter().filter(|f| f.parent == me && f.realm.is_some()).map(|f| f.id).collect()
@@ -1295,6 +1310,19 @@ impl Page {
             InputEvent::Touch { id, x, y, phase } => {
                 self.touch(id, x, y, phase);
                 true
+            }
+            // The document in which the user drags a scroll bar or a resize handle gets the events.
+            InputEvent::PointerMove { x, y } | InputEvent::PointerUp { x, y, .. } if self.touch.tap.is_none() && self.part_frame().is_some() => {
+                let Some((id, origin)) = self.part_frame() else { return false };
+                if id == self.frame {
+                    return self.handle_local(event);
+                }
+                let (x, y) = (x - origin.x, y - origin.y);
+                let inner = match event {
+                    InputEvent::PointerUp { button, .. } => InputEvent::PointerUp { x, y, button },
+                    _ => InputEvent::PointerMove { x, y },
+                };
+                self.in_frame(id, move |page| page.route_event(inner)).unwrap_or(false)
             }
             // The element that captured the mouse gets the events, also over a child frame.
             InputEvent::PointerMove { .. } | InputEvent::PointerUp { .. } if self.touch.tap.is_none() && self.captured(MOUSE).is_some() => self.handle_local(event),

@@ -761,7 +761,7 @@ impl<'a> LayoutCx<'a> {
         let style = &b.style;
         let line = self.line_height(style);
         match &b.control {
-            Some(Control::TextInput { cols }) => (Some(*cols as f32 * self.measure(style, "0")), Some(line)),
+            Some(Control::TextInput { cols }) => (cols.map(|cols| cols as f32 * self.measure(style, "0")), Some(line)),
             Some(Control::TextArea { cols, rows }) => {
                 (Some(*cols as f32 * self.measure(style, "0")), Some(*rows as f32 * line))
             }
@@ -774,7 +774,7 @@ impl<'a> LayoutCx<'a> {
                 let pad = if *rows > 1 { 4.0 } else { 0.0 };
                 (Some(w.ceil() + pad), Some(*rows as f32 * line))
             }
-            Some(Control::Button) => (None, None),
+            Some(Control::Button | Control::Content) => (None, None),
             None => (None, None),
         }
     }
@@ -803,7 +803,11 @@ impl<'a> LayoutCx<'a> {
         if let Some(v) = self.intrinsic.get(&key) {
             return *v;
         }
-        let v = self.compute_intrinsic(b, height);
+        let mut v = self.compute_intrinsic(b, height);
+        if matches!(b.control, Some(Control::Content | Control::TextInput { cols: None })) {
+            // An empty control has room for the caret.
+            v = (v.0.max(1.0), v.1.max(1.0));
+        }
         self.intrinsic.insert(key, v);
         v
     }

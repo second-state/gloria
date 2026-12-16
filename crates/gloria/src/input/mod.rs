@@ -23,6 +23,7 @@ pub(crate) mod editing;
 pub(crate) mod focus;
 pub(crate) mod gauge;
 mod history;
+mod parts;
 mod picker;
 pub(crate) mod pointer;
 mod rich;
@@ -148,6 +149,8 @@ pub(crate) struct InputState {
     pub histories: HashMap<NodeId, history::History>,
     /// The slider that the pointer drags.
     pub slider: Option<slider::SliderDrag>,
+    /// The thumb of a scroll bar or the resize handle that the pointer drags.
+    pub part: Option<parts::PartDrag>,
     /// The time, the place, and the count of the last press of the primary button.
     pub last_down: Option<(f64, Point, u32)>,
     /// The horizontal place that the caret keeps while it moves up and down.
@@ -182,6 +185,7 @@ impl InputState {
             modifiers: Modifiers::default(),
             selection_seen: 0,
             slider: None,
+            part: None,
             histories: HashMap::new(),
             last_down: None,
             input_type: None,
@@ -207,6 +211,7 @@ impl InputState {
             out.extend(d.root);
         }
         out.extend(self.slider.as_ref().map(|d| d.node));
+        out.extend(self.part.as_ref().and_then(|d| d.node()));
         out.extend(self.histories.keys().copied());
         out.extend(self.popup.as_ref().map(|p| p.select));
         out.extend(self.validation.as_ref().map(|v| v.0));
@@ -235,6 +240,9 @@ impl InputState {
         }
         if self.slider.as_ref().is_some_and(|d| gone(&d.node)) {
             self.slider = None;
+        }
+        if self.part.as_ref().and_then(|d| d.node()).is_some_and(|n| gone(&n)) {
+            self.part = None;
         }
         if self.popup.as_ref().is_some_and(|p| gone(&p.select)) {
             self.popup = None;
@@ -432,6 +440,9 @@ impl Page {
         if self.popup_pointer_move(x, y) {
             return;
         }
+        if self.part_pointer_move(x, y) {
+            return;
+        }
         let to = self.element_at(x, y);
         self.set_hover(to);
         if self.input.drag.is_some() {
@@ -454,9 +465,16 @@ impl Page {
         if button != PointerButton::Primary {
             return;
         }
+        // A finger does not hit a thin bar: the tap is for the content.
+        if self.touch.tap.is_none() && self.bar_pointer_down(x, y) {
+            return;
+        }
         self.set_chain(self.dom.document_data().active, crate::dom::ElementState::ACTIVE, false);
         self.set_chain(to, crate::dom::ElementState::ACTIVE, true);
         self.dom.document_data_mut().active = to;
+        if self.touch.tap.is_none() && self.handle_pointer_down(x, y) {
+            return;
+        }
 
         // The count of the presses at one place: 2 selects a word, 3 selects all.
         let now = self.c.hosts.clock.now();
@@ -501,6 +519,7 @@ impl Page {
         }
         self.input.drag = None;
         self.input.doc_drag = None;
+        self.input.part = None;
         self.slider_release();
         let pressed = self.dom.document_data_mut().active.take();
         self.set_chain(pressed, crate::dom::ElementState::ACTIVE, false);
@@ -515,6 +534,7 @@ impl Page {
     pub fn pointer_cancel_default(&mut self) {
         self.input.drag = None;
         self.input.doc_drag = None;
+        self.input.part = None;
         self.slider_release();
         let pressed = self.dom.document_data_mut().active.take();
         self.set_chain(pressed, crate::dom::ElementState::ACTIVE, false);

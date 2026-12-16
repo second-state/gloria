@@ -23,6 +23,7 @@ use crate::input::touch::TouchState;
 use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
 use crate::net::cache::{CacheMode, CacheUse, HttpCache, Start};
 use crate::net::url::{Url, MAX_URL_LEN};
+use crate::paint::build::parts::Parts;
 use crate::paint::build::{build_within, PaintInput};
 use crate::paint::{DisplayItem, DisplayList, Image, ImageId};
 use crate::script_time::{whole_steps, EngineClock, ScriptTime};
@@ -2614,11 +2615,10 @@ impl Core {
         Some(boxes)
     }
 
-    /// The boxes at a point of the viewport, from the viewport box to the box that is painted last at the point.
-    /// The search follows the paint order (`paint::build::hit_test`).
-    fn hit_path(&self, dom: &Dom, x: f32, y: f32) -> Vec<Hit> {
+    /// Runs a hit test on the fragment tree. `scrollbars`: the test finds the scroll bars too.
+    fn with_hit_input<T>(&self, dom: &Dom, scrollbars: bool, f: impl FnOnce(&Fragment, &PaintInput) -> T) -> Option<T> {
         self.update_sticky(dom);
-        let Some(root) = self.current_fragment(dom) else { return Vec::new() };
+        let root = self.current_fragment(dom)?;
         let input = PaintInput {
             dom,
             background: &|_| None,
@@ -2631,11 +2631,25 @@ impl Core {
             viewport: Size::new(self.viewport.width, self.viewport.height),
             controls: &self.control_items,
             frames: &HashMap::new(),
-            scrollbars: false,
+            scrollbars,
             selection: &Default::default(),
         };
-        let path = crate::paint::build::hit_test(root, &input, x, y);
-        path.into_iter().map(|f| Hit { node: f.as_box().and_then(|b| b.node), range: crate::paint::build::scroll_range(f) }).collect()
+        Some(f(root, &input))
+    }
+
+    /// The boxes at a point of the viewport, from the viewport box to the box that is painted last at the point.
+    /// The search follows the paint order (`paint::build::hit_test`).
+    fn hit_path(&self, dom: &Dom, x: f32, y: f32) -> Vec<Hit> {
+        self.with_hit_input(dom, false, |root, input| {
+            let path = crate::paint::build::hit_test(root, input, x, y);
+            path.into_iter().map(|f| Hit { node: f.as_box().and_then(|b| b.node), range: crate::paint::build::scroll_range(f) }).collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// The scroll bar or the resize handle at a point of the viewport (`paint::build::parts::find_parts`).
+    pub(crate) fn parts_at(&self, dom: &Dom, x: f32, y: f32, of: Option<Option<NodeId>>) -> Option<Parts> {
+        self.with_hit_input(dom, self.scrollbars, |root, input| crate::paint::build::parts::find_parts(root, input, x, y, of)).flatten()
     }
 
     pub(crate) fn hit_test(&self, dom: &Dom, x: f32, y: f32) -> Option<NodeId> {
@@ -4974,6 +4988,9 @@ impl Page {
     /// The cursor for a point of the viewport. `cursor: auto` gives the cursor of a link, of a text field, or the default.
     pub fn cursor_at(&self, x: f32, y: f32) -> Cursor {
         let dom: &Dom = &self.dom;
+        if let Some(cursor) = self.part_cursor(x, y) {
+            return cursor;
+        }
         let Some(mut n) = self.hit_test(x, y) else { return Cursor::Default };
         if !dom.is_element(n) {
             match dom.flat_parent_element(n) {
@@ -5160,8 +5177,9 @@ impl Page {
                 // ==== default action ====
                 if go {
                     self.pointer_down_default(x, y, button);
-                } else if button == PointerButton::Primary {
-                    // A canceled `mousedown` stops the move of the focus and the selection. The `click` comes.
+                } else if button == PointerButton::Primary && !(self.touch.tap.is_none() && self.bar_pointer_down(x, y)) {
+                    // A canceled `mousedown` stops the move of the focus and the selection. The `click` comes. It
+                    // does not stop a scroll bar, as in Chrome.
                     let to = self.element_at(x, y);
                     let old = self.dom.document_data().active;
                     self.set_chain(old, ElementState::ACTIVE, false);

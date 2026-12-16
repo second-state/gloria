@@ -10,6 +10,8 @@ use crate::layout::tree::ImageInfo;
 use crate::style::*;
 use std::collections::HashMap;
 
+pub(crate) mod parts;
+
 /// What the builder needs from the page.
 pub struct PaintInput<'a> {
     pub dom: &'a Dom,
@@ -138,6 +140,8 @@ struct HitState {
     outside: usize,
     /// The identity of the fragment. The builder does not read through the pointer.
     found: Option<*const Fragment>,
+    /// The search for a scroll bar or for a resize handle. `None`: the hit test does not look for them.
+    parts: Option<parts::PartSearch>,
 }
 
 impl HitState {
@@ -155,7 +159,7 @@ impl HitState {
 /// A box takes the point in its border box (with the border radii) if it has `visibility: visible` and
 /// `pointer-events: auto`. A clip of `overflow` or of `clip-path` and a transform apply as in paint.
 pub fn hit_test<'f>(root: &'f Fragment, input: &PaintInput, x: f32, y: f32) -> Vec<&'f Fragment> {
-    let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None };
+    let state = HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: None, parts: None };
     let mut b = Builder { input, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new() };
     b.context(root, Point::default(), true);
     let mut path = Vec::new();
@@ -622,6 +626,9 @@ impl<'a> Builder<'a> {
         }
         if h.point().is_some_and(|p| rounded_contains(&rect, &radii, p)) {
             h.found = Some(f as *const Fragment);
+            if let Some(search) = &mut h.parts {
+                search.cover();
+            }
         }
     }
 
@@ -712,7 +719,7 @@ impl<'a> Builder<'a> {
             self.entry(e);
         }
 
-        self.scrollbars(f, pos);
+        self.parts(f, pos);
         if has_opacity {
             self.items.push(DisplayItem::PopOpacity);
         }
@@ -870,115 +877,11 @@ impl<'a> Builder<'a> {
                         self.children(c, cpos, phase);
                         if phase == Phase::Inline {
                             self.outline(c, cpos);
-                            self.scrollbars(c, cpos);
+                            self.parts(c, cpos);
                         }
                     }
                 }
             }
-        }
-    }
-
-    /// Paints the scroll bars of a scroll container or of the viewport. `pos` is the page position of `f`.
-    ///
-    /// A scroll bar is above the content of its box and takes no space in layout. An axis with `overflow: scroll`
-    /// always has a track and a thumb. An axis with `overflow: auto` has a thumb if the content is larger than the box.
-    /// The length of the thumb is the part of the content that shows, and its place is the scroll offset.
-    fn scrollbars(&mut self, f: &Fragment, pos: Point) {
-        let Some(b) = f.as_box() else { return };
-        if !self.input.scrollbars || self.hit.is_some() || b.inline {
-            return;
-        }
-        let dom = self.input.dom;
-        // The elements that give the properties of the scroll bars. For the viewport: the root element and `body`.
-        let (owners, client, range): (Vec<NodeId>, Rect, ScrollRange) = if b.role == "viewport" {
-            let root = dom.root_element();
-            let body = root.and_then(|r| dom.children(r).find(|c| dom.is_html(*c, "body")));
-            let view = self.input.viewport;
-            (root.into_iter().chain(body).collect(), Rect::new(0.0, 0.0, view.width, view.height), viewport_range(f, view))
-        } else {
-            let Some(range) = scroll_range(f) else { return };
-            // The viewport shows the `overflow` of the root element, or of `body` if the root has `visible`.
-            let root = dom.root_element();
-            let root_visible = root.and_then(|r| dom.style(r)).is_some_and(|s| !s.clips_overflow());
-            let to_viewport = b.node.is_some_and(|n| Some(n) == root || (root_visible && dom.is_html(n, "body")));
-            if to_viewport {
-                return;
-            }
-            let p = f.padding_box();
-            (b.node.into_iter().collect(), p.translate(pos.x, pos.y), range)
-        };
-        // The place of the thumb is the distance from the smallest offset.
-        let max = range.size();
-        if client.is_empty() {
-            return;
-        }
-        let (mut overflow_x, mut overflow_y) = (b.style.overflow_x, b.style.overflow_y);
-        let mut thickness = 6.0f32;
-        let (mut hide_x, mut hide_y) = (false, false);
-        for (i, n) in owners.iter().enumerate() {
-            if let Some(s) = dom.style(*n) {
-                if b.role == "viewport" && (i == 0 || overflow_x == Overflow::Visible && overflow_y == Overflow::Visible) {
-                    // The viewport takes `overflow` from the root element, or from `body` if the root has `visible`.
-                    (overflow_x, overflow_y) = (s.overflow_x, s.overflow_y);
-                }
-                match s.scrollbar_width {
-                    ScrollbarWidth::None => (hide_x, hide_y) = (true, true),
-                    ScrollbarWidth::Thin => thickness = 4.0,
-                    ScrollbarWidth::Auto => {}
-                }
-            }
-            if let Some(s) = dom.pseudo_style(*n, Pseudo::Scrollbar) {
-                let none = s.display == Display::None;
-                hide_y |= none || s.width == Size::ZERO;
-                hide_x |= none || s.height == Size::ZERO;
-            }
-        }
-        if b.role == "viewport" {
-            let auto = |o: Overflow| if o == Overflow::Visible { Overflow::Auto } else { o };
-            (overflow_x, overflow_y) = (auto(overflow_x), auto(overflow_y));
-        }
-        let scroll = self.scroll_of(f);
-        let scroll = Point::new(scroll.x - range.min.x, scroll.y - range.min.y);
-        let shows = |o: Overflow, max: f32, hide: bool| !hide && (o == Overflow::Scroll || (o == Overflow::Auto && max > 0.5));
-        let show_x = shows(overflow_x, max.x, hide_x);
-        let show_y = shows(overflow_y, max.y, hide_y);
-        const MARGIN: f32 = 2.0;
-        const MIN_THUMB: f32 = 20.0;
-        let dark = owners.first().and_then(|n| dom.style(*n)).is_some_and(|s| s.inherited.dark);
-        let track_color = Color::rgba(128, 128, 128, 40);
-        let thumb_color = if dark { Color::rgba(160, 160, 160, 170) } else { Color::rgba(96, 96, 96, 170) };
-        let radii = Radii([(thickness / 2.0, thickness / 2.0); 4]);
-        // The two bars do not overlap in the corner.
-        let corner = if show_x && show_y { thickness + MARGIN } else { 0.0 };
-        let mut bar = |vertical: bool, overflow: Overflow| {
-            let (start, length, view, max, offset) = if vertical {
-                (client.y, client.height, client.height, max.y, scroll.y)
-            } else {
-                (client.x, client.width, client.width, max.x, scroll.x)
-            };
-            let track = length - 2.0 * MARGIN - corner;
-            if track <= 0.0 {
-                return;
-            }
-            let thumb = (track * view / (view + max)).max(MIN_THUMB).min(track);
-            let at = if max > 0.0 { (track - thumb) * (offset / max).clamp(0.0, 1.0) } else { 0.0 };
-            let rect = |from: f32, len: f32| {
-                if vertical {
-                    Rect::new(client.right() - MARGIN - thickness, start + MARGIN + from, thickness, len)
-                } else {
-                    Rect::new(start + MARGIN + from, client.bottom() - MARGIN - thickness, len, thickness)
-                }
-            };
-            if overflow == Overflow::Scroll {
-                self.items.push(DisplayItem::Rect { rect: rect(0.0, track), color: track_color, radii });
-            }
-            self.items.push(DisplayItem::Rect { rect: rect(at, thumb), color: thumb_color, radii });
-        };
-        if show_y {
-            bar(true, overflow_y);
-        }
-        if show_x {
-            bar(false, overflow_x);
         }
     }
 

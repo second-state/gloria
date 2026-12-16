@@ -680,6 +680,7 @@ impl Page {
                         },
                         selection: None,
                         caret: None,
+                        caret_color: style.caret_color(),
                         focused: false,
                         selection_background: None,
                         selection_color: None,
@@ -714,6 +715,7 @@ impl Page {
                 // A control without the focus keeps its selection and does not show it, as other browsers do.
                 selection: (has_selection && focused).then(|| (layout.to_display(start), layout.to_display(end))),
                 caret: (focused && editable && !has_selection && self.input.caret_on).then_some(caret),
+                caret_color: style.caret_color(),
                 focused,
                 scroll,
                 width: content.width,

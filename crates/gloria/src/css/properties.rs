@@ -220,6 +220,10 @@ pub enum Syn {
     Indent,
     /// `auto` or a string.
     AutoString,
+    /// `scrollbar-color`: `auto` or two colors.
+    TwoColors,
+    /// `scrollbar-gutter`.
+    Gutter,
     /// `none` or an integer that is 1 or more.
     LineClamp,
     /// One word of the first list alone, or words of the groups in each order, at most one of each group. The value
@@ -413,6 +417,11 @@ properties! {
     VerticalAlign, "vertical-align", vertical_align, false, Syn::VAlign;
     TextOverflow, "text-overflow", text_overflow, false, kw!(TextOverflow);
     ScrollbarWidth, "scrollbar-width", scrollbar_width, false, kw!(ScrollbarWidth);
+    ScrollbarGutter, "scrollbar-gutter", scrollbar_gutter, false, Syn::Gutter;
+    ScrollbarColor, "scrollbar-color", inherited.text.scrollbar_color, true, Syn::TwoColors;
+    CaretColor, "caret-color", inherited.text.caret_color, true, Syn::AutoColor;
+    Resize, "resize", resize, false, kw!(Resize);
+    FieldSizing, "field-sizing", field_sizing, false, kw!(FieldSizing);
     FlexDirection, "flex-direction", flex_direction, false, kw!(FlexDirection);
     FlexWrap, "flex-wrap", flex_wrap, false, kw!(FlexWrap);
     FlexGrow, "flex-grow", flex_grow, false, Syn::NumNN;
@@ -1332,6 +1341,15 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             Ok(Sv::DecorLines(bits))
         }
         Syn::DecorThickness => kw(input, &["auto", "from-font"]).or_else(|_| parse_len(input, true, false).map(Sv::Len)),
+        Syn::TwoColors => kw(input, &["auto"]).or_else(|_| {
+            Ok(Sv::List(vec![parse_longhand(Syn::Color, input, false)?, parse_longhand(Syn::Color, input, false)?]))
+        }),
+        Syn::Gutter => kw(input, &["auto"]).or_else(|_| {
+            let both = ident_in(input, |s| s == "both-edges").is_ok();
+            ident_in(input, |s| s == "stable")?;
+            let both = both || ident_in(input, |s| s == "both-edges").is_ok();
+            Ok(kwv(if both { "stable both-edges" } else { "stable" }))
+        }),
         Syn::AutoLp => kw(input, &["auto"]).or_else(|_| parse_len(input, true, false).map(Sv::Len)),
         Syn::TabSize => input
             .try_parse(|i| parse_number(i).and_then(|n| if n >= 0.0 { Ok(Sv::Num(n)) } else { Err(()) }))

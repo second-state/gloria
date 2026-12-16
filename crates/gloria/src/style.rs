@@ -10,9 +10,11 @@ use std::rc::Rc;
 
 mod font;
 mod text;
+mod ui;
 
 pub use font::*;
 pub use text::*;
+pub use ui::*;
 
 /// Changes a specified value to the computed value of one property type.
 pub trait FromSv: Sized {
@@ -1799,6 +1801,9 @@ pub struct RarerStyle {
     pub legacy_box: bool,
     /// The same, but `-webkit-line-clamp` made `display` `flow-root` or `inline-block`.
     pub legacy_clamp: bool,
+    pub resize: Resize,
+    pub scrollbar_gutter: ScrollbarGutter,
+    pub field_sizing: FieldSizing,
 }
 
 /// The part of `bytes` that one owner of a shared value counts.
@@ -2036,6 +2041,9 @@ impl ComputedStyle {
             webkit_box_orient: BoxOrient::Horizontal,
             legacy_box: false,
             legacy_clamp: false,
+            resize: Resize::None,
+            scrollbar_gutter: ScrollbarGutter::Auto,
+            field_sizing: FieldSizing::Fixed,
         };
         let rare = RareStyle {
             border_top_left_radius: [LP::ZERO; 2],
@@ -2323,7 +2331,7 @@ impl ComputedStyle {
                 transition_property transition_duration transition_delay transition_timing_function transition_behavior
                 animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
                 animation_direction animation_fill_mode animation_play_state stop_color stop_opacity
-                text_decoration_style text_decoration_thickness
+                text_decoration_style text_decoration_thickness resize scrollbar_gutter
             );
             if same_image {
                 to.border_image_source = from.border_image_source.clone();
@@ -2380,6 +2388,11 @@ impl ComputedStyle {
                 }
             }
         }
+    }
+
+    /// The color of the caret (`caret-color`).
+    pub fn caret_color(&self) -> Color {
+        self.inherited.text.caret_color.as_ref().map_or(self.color, |c| c.resolve(self.color))
     }
 
     /// The color of the glyphs of the text.

@@ -736,7 +736,7 @@ Round 1 (this round):
 `outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path` (`inset()`, `circle()`, `ellipse()`, `polygon()`), `clip`, `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `translate`, `rotate`, `scale`, `content`, `word-break`,
-`overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `touch-action`, `-webkit-text-fill-color`, `accent-color`, `appearance`, `scrollbar-width`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
+`overflow-wrap`, `line-break`, `hyphens`, `text-overflow`, `user-select`, `touch-action`, `-webkit-text-fill-color`, `accent-color`, `caret-color`, `appearance`, `resize`, `field-sizing`, `scrollbar-width`, `scrollbar-color`, `scrollbar-gutter`, `pointer-events`, `object-fit`, `object-position`, `image-rendering`, `aspect-ratio`, `counter-reset`,
 `counter-increment`, `counter-set`, `quotes`, `transition-property`, `transition-duration`, `transition-delay`,
 `transition-timing-function`, `transition-behavior`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
 `animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
@@ -1786,7 +1786,7 @@ The limits:
 - `Selection.modify` with `left` and `right` moves along the line in a vertical line, and with `line` it moves
   to the next line of the block.
 - A wheel event keeps its axes: a vertical wheel does not scroll a `vertical-rl` document on the horizontal axis.
-- The flow-relative values of `float`, `clear`, `caption-side`, and `resize` are not done. `text-align` has
+- The flow-relative values of `float`, `clear`, and `caption-side` are not done. `text-align` has
   `start` and `end`; `left` is the top end of a vertical line, and the bottom end for `sideways-lr`.
 - `glyph-orientation-vertical` is not done.
 
@@ -2015,7 +2015,7 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   `js/window.rs`). `block` and `inline` take `start`, `center`, `end`, and `nearest`; the defaults are `start` and
   `nearest`. The start of the inline axis is the right edge of a scrollport from right to left. The move has no
   animation (`behavior` is read and not used), and a box with `position: fixed` gets no special case.
-- The display list has the scroll bars (`Builder::scrollbars` in `paint/build.rs`). They are overlay scroll bars:
+- The display list has the scroll bars (`Builder::bars` in `paint/build/parts.rs`). They are overlay scroll bars:
   they take no space in layout, and they are above the content of their box. An axis with `overflow: scroll` always
   has a track and a thumb. An axis with `overflow: auto` has a thumb if the content is larger than the box. `hidden`
   and `clip` have no bar. The viewport has the bars of `auto`, or of the `overflow` of the root element (of `body` if
@@ -2025,7 +2025,21 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
 - `scrollbar-width: none` and a `::-webkit-scrollbar` rule with `display: none` or a zero `width` or `height` hide
   the bars. `scrollbar-width: thin` makes them 4 pixels thick. `Page::set_scrollbars(false)` removes all bars for a
   host that draws its own.
-- The bars do not take pointer events: a drag of the thumb is not implemented.
+- `scrollbar-color` gives the colors of the thumb and of the track. The track then shows also for `overflow: auto`. The
+  bars take no space, so `scrollbar-gutter` has no effect on the layout.
+- The user drags the thumb, and a press on the track scrolls by 0.875 of the scrollport, as in Chrome
+  (`input/parts.rs`). The margins of a bar are a part of it. The press gives `pointerdown` and `mousedown` to the
+  element, and no `click`. It moves no focus and no selection, and a listener that cancels `mousedown` does not stop
+  it. A finger does not hit a bar: it scrolls the content. A press that stays on the track does not repeat.
+- A scroll container with `resize` has a handle of 15 by 15 pixels in the corner at the bottom side and at the end
+  side (`Builder::parts`). A `textarea` has `resize: both`, and an `input` has no handle. A drag with the mouse or with a
+  finger writes `width` and `height` into the `style` attribute, as Chrome does. The border box does not get smaller than
+  the handle. The limits of the style (`min-width` and the others) apply in the layout and not to the new value.
+- `paint::build::parts::find_parts` finds a part with the hit test of the paint order, so a transform, a clip, and a box
+  above the part apply. During a drag, the document that has the part gets the pointer events, also when the
+  pointer is over another frame (`Page::part_frame`). A new part that the user drags is a variant of `Part` and of
+  `PartDrag`.
+- The tests are `crates/gloria/tests/ui_props.rs`.
 
 ### Replaced elements
 
@@ -3762,6 +3776,11 @@ pub enum PageEvent {
   for the caret, the selection, and the hit test, and the text scrolls in the control. The layout tree keeps one text child
   in the control only for the baseline. The display list builder does not paint the children of such a control; it puts
   the items of the page into the clip of the padding box.
+- `field-sizing: content` gives a text control the size of its value, or of its placeholder if the value is empty, and at
+  least 1 pixel for the caret. The text child then has the full text (`Control::Content` of `layout/tree.rs`). A drop-down
+  list has the width of its selected option, and a list box has all its rows. The attributes `size`, `cols`, and `rows` have
+  no effect.
+- A form control with `display: block` and `width: auto` has its own width, not the width of its container.
 - The drop-down list of a `select` and the message of the validation are items that the page adds at the end of the
   display list, in viewport coordinates. The host draws nothing of its own for them.
 - `navigate::decode_bytes` is the only function that makes text from the bytes of a document. It has UTF-8, UTF-16, and
@@ -5559,8 +5578,8 @@ Not implemented. The style system ignores the declaration, or the stage does the
   gradient with a size of zero shows a very small shape, not the special pictures of CSS for a zero width or height.
   The `-webkit-` forms: only `-webkit-linear-gradient()` parses.
 - `border-collapse: collapse` is an approximation: the cells overlap by the width of their border, and no conflict resolution is done.
-- A drag of the thumb of a scroll bar, and a press on the track. `scrollbar-color`, `scrollbar-gutter`, and the
-  other `::-webkit-scrollbar` pseudo-elements. A positioned box in a scroll container that has no stacking context
+- The other `::-webkit-scrollbar` pseudo-elements, the scroll bars of a `textarea`, `caret-shape`, and `resize` of an `iframe`.
+  `caret-color` and `scrollbar-color` have no transition. A positioned box in a scroll container that has no stacking context
   is painted above the scroll bar of the container.
 - The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
   viewport scrolls in each case. Only the scroll bars of the viewport read it.

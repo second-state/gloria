@@ -1003,6 +1003,8 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         "-webkit-text-fill-color" => color(&s.inherited.text_fill_color, s),
         "text-emphasis-color" => color(&s.inherited.text.emphasis_color, s),
         "accent-color" => s.inherited.accent_color.as_ref().map_or("auto".to_string(), |c| color(c, s)),
+        "caret-color" => color(s.inherited.text.caret_color.as_ref().unwrap_or(&crate::css::values::CssColor::Current), s),
+        "scrollbar-color" => s.inherited.text.scrollbar_color.0.as_ref().map_or("auto".to_string(), |c| format!("{} {}", color(&c[0], s), color(&c[1], s))),
         "text-emphasis-position" => {
             use crate::style::TextEmphasisPosition as T;
             match s.text_emphasis_position {

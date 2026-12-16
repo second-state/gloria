@@ -80,6 +80,8 @@ impl<'a> LayoutCx<'a> {
             (BoxKind::Replaced(r), _) => return self.replaced_size(b, r, cb, dims).width,
             (BoxKind::Table, _) => return self.auto_or_specified_width(b, cb, available, dims),
             (BoxKind::Orthogonal, _) if !super::parallel(b) => return self.auto_or_specified_width(b, cb, available, dims),
+            // A form control has its own width, also with `display: block`.
+            (_, Size::Auto) if b.control.is_some() => return self.auto_or_specified_width(b, cb, available, dims),
             // A definite height and `aspect-ratio` give the width.
             (_, Size::Auto) if self.ratio_width(style, cb.height, dims).is_some() => return self.auto_or_specified_width(b, cb, available, dims),
             (_, Size::Auto) => self.limit_by_ratio(style, available - dims.margin.horizontal() - dims.bp_h(), cb.height, dims),

@@ -115,7 +115,7 @@ input, textarea, select { background-color: light-dark(#ffffff, #3b3b3b); border
 input { padding: 1px 2px; cursor: text; box-sizing: content-box; overflow: hidden; }
 input[type=hidden i] { display: none; }
 textarea { padding: 2px; white-space: pre-wrap; overflow-wrap: break-word; font-family: monospace; cursor: text;
-  overflow: auto; vertical-align: text-bottom; box-sizing: content-box; }
+  overflow: auto; vertical-align: text-bottom; box-sizing: content-box; resize: both; }
 select { padding: 1px 20px 1px 4px; border-radius: 4px; overflow: hidden; }
 select[multiple], select[size]:not([size="1"], [size="0"]) { padding: 0; border-radius: 2px; overflow-y: auto; white-space: nowrap; }
 select[multiple] option:checked, select[size] option:checked { background-color: light-dark(#cecece, #5f5f5f); }

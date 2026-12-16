@@ -396,6 +396,10 @@ pub fn declared(name: &str, text: &str) -> Option<Vec<(Prop, String)>> {
                         None => BORDER_IMAGE_INITIAL.iter().find(|(name, _)| *name == prop.name()).map_or(String::new(), |(_, text)| text.to_string()),
                     },
                     PValue::Value(Sv::List(list)) if matches!(prop.syntax(), Syn::Indent) => list.iter().map(|v| one(prop, v)).collect::<Vec<_>>().join(" "),
+                    PValue::Value(Sv::List(list)) if matches!(prop.syntax(), Syn::TwoColors) => {
+                        let color = |v: &Sv| source(v).map_or_else(|| initial_text(prop, v), |text| specified(Syn::Color, v, text));
+                        list.iter().map(color).collect::<Vec<_>>().join(" ")
+                    }
                     PValue::Value(Sv::List(list)) => list.iter().map(|v| one(prop, v)).collect::<Vec<_>>().join(", "),
                     PValue::Value(v) if source(v).is_some() => one(prop, v),
                     // The shorthand `border-radius` gives each corner one length of each axis.
@@ -1114,6 +1118,12 @@ impl Computed<'_> {
             },
             P::TextOverflow => kw(&s.text_overflow),
             P::ScrollbarWidth => kw(&s.scrollbar_width),
+            P::ScrollbarGutter => match s.scrollbar_gutter {
+                ScrollbarGutter::StableBothEdges => "stable both-edges".to_string(),
+                other => kw(&other),
+            },
+            P::Resize => kw(&s.resize),
+            P::FieldSizing => kw(&s.field_sizing),
             P::AlignSelf => kw(&s.align_self),
             P::AlignContent => kw(&s.align_content),
             P::BreakBefore => kw(&s.break_before),

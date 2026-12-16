@@ -313,7 +313,8 @@ draws only `Horizontal` shows a page without vertical writing modes correctly.
 - The enum is `#[non_exhaustive]`. A host must ignore an item that it does not know.
 - The page draws the form controls, the caret, the selection, the open list of a `select`, and the message of
   the form validation with these items. The host draws no controls of its own.
-- The scroll bars of the viewport and of the scroll containers are rectangles in the list. They take no space in
+- The scroll bars of the viewport and of the scroll containers are rectangles in the list. The resize handle of a box is
+  two `Line` items. The user drags them with the usual pointer events, and `Page::cursor_at` gives their cursor. They take no space in
   the layout. A host that draws its own scroll bars calls `Page::set_scrollbars(false)` and draws the bar of the
   viewport from `scroll_offset`, `scroll_range`, and `viewport`.
 

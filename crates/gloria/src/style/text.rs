@@ -1,14 +1,14 @@
 //! The properties of text that few pages set: `TextStyle`, the group of the inherited ones, and the types of the
 //! text decorations.
 
-use super::{keywords, DecorLines, FromSv, Size, TextEmphasisStyle};
+use super::{keywords, DecorLines, FromSv, ScrollbarColor, Size, TextEmphasisStyle};
 use crate::css::color::CssColor;
 use crate::css::properties::Sv;
 use crate::css::values::{Ctx, LP};
 use crate::geom::Color;
 use std::rc::Rc;
 
-/// The inherited properties of text that few pages set. `InheritedStyle` shares the group.
+/// The inherited properties of text, of the caret, and of the scroll bars that few pages set. `InheritedStyle` shares the group.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextStyle {
     pub tab_size: TabSize,
@@ -21,6 +21,9 @@ pub struct TextStyle {
     pub skip_ink: SkipInk,
     pub emphasis_style: TextEmphasisStyle,
     pub emphasis_color: CssColor,
+    /// `caret-color`. `auto` is `None`.
+    pub caret_color: Option<CssColor>,
+    pub scrollbar_color: ScrollbarColor,
 }
 
 impl TextStyle {
@@ -34,6 +37,8 @@ impl TextStyle {
             skip_ink: SkipInk::Auto,
             emphasis_style: TextEmphasisStyle::None,
             emphasis_color: CssColor::Current,
+            caret_color: None,
+            scrollbar_color: ScrollbarColor(None),
         }
     }
 
@@ -51,6 +56,8 @@ impl TextStyle {
         s.underline_offset = new.underline_offset;
         s.skip_ink = new.skip_ink;
         s.emphasis_color = new.emphasis_color.clone();
+        s.caret_color = new.caret_color.clone();
+        s.scrollbar_color = new.scrollbar_color.clone();
         s == *new
     }
 }
