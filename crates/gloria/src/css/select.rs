@@ -236,6 +236,10 @@ pub enum PseudoElement {
     Scrollbar,
     Backdrop,
     FileSelectorButton,
+    /// These three parse and have no style: the page marks no text with them.
+    TargetText,
+    SpellingError,
+    GrammarError,
     Other,
 }
 
@@ -388,6 +392,9 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
             "-webkit-scrollbar" => PseudoElement::Scrollbar,
             "backdrop" => PseudoElement::Backdrop,
             "file-selector-button" | "-webkit-file-upload-button" => PseudoElement::FileSelectorButton,
+            "target-text" => PseudoElement::TargetText,
+            "spelling-error" => PseudoElement::SpellingError,
+            "grammar-error" => PseudoElement::GrammarError,
             "first-line" => PseudoElement::Other,
             n if n.starts_with("-webkit-") || n.starts_with("-moz-") || n.starts_with("-ms-") => {
                 PseudoElement::Other
@@ -895,8 +902,19 @@ pub fn pseudo_slot(p: PseudoElement) -> Option<Pseudo> {
         PseudoElement::Scrollbar => Pseudo::Scrollbar,
         PseudoElement::Backdrop => Pseudo::Backdrop,
         PseudoElement::FileSelectorButton => Pseudo::FileButton,
-        PseudoElement::Other => return None,
+        PseudoElement::TargetText | PseudoElement::SpellingError | PseudoElement::GrammarError | PseudoElement::Other => return None,
     })
+}
+
+/// The pseudo-element that a text names for `getComputedStyle`: a selector with one pseudo-element and no other part.
+pub(crate) fn parse_pseudo(text: &str) -> Option<PseudoElement> {
+    let mut input = cssparser::ParserInput::new(text);
+    let mut parser = cssparser::Parser::new(&mut input);
+    let list = parse_selectors(&mut parser).ok().filter(|_| parser.is_exhausted())?;
+    let [selector] = list.slice() else { return None };
+    let pseudo = selector.pseudo_element()?;
+    let alone = selector.iter_raw_match_order().all(|c| matches!(c, Component::PseudoElement(_) | Component::Combinator(selectors::parser::Combinator::PseudoElement)));
+    alone.then_some(*pseudo)
 }
 
 /// The state that one matching run keeps.

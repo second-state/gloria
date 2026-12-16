@@ -2708,6 +2708,15 @@ impl Core {
         self.fragment.as_ref().filter(|_| self.seen_tree == Some(dom.tree_version()))
     }
 
+    /// The style of a pseudo-element for a script: the style of its slot, or the style that it has without a box.
+    pub(crate) fn pseudo_style(&mut self, dom: &Dom, node: NodeId, pseudo: Option<crate::dom::Pseudo>) -> Option<Rc<crate::style::ComputedStyle>> {
+        if let Some(style) = pseudo.and_then(|p| dom.pseudo_style(node, p)) {
+            return Some(style.clone());
+        }
+        let rules = self.rules.clone()?;
+        rules.pseudo_style(dom, &self.scope_rules, &mut self.containers, node, pseudo).map(Rc::new)
+    }
+
     /// The fragments of the elements and of the text nodes, for the current layout.
     pub(crate) fn boxes(&self, dom: &Dom) -> Option<&crate::layout::boxes::Boxes> {
         let root = self.current_fragment(dom)?;

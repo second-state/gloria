@@ -1642,13 +1642,11 @@
   expose('alert', (message = '') => { $.dialog('alert', str(message), ''); });
   expose('confirm', (message = '') => $.dialog('confirm', str(message), ''));
   expose('prompt', (message = '', value = '') => { message = str(message); return $.dialog('prompt', message, str(value)); });
-  // The pseudo-elements whose style a script can read. Each other value of `pseudoElt` gives the style of the element.
-  const computedKinds = { __proto__: null, '::before': 'computed::before', ':before': 'computed::before', '::after': 'computed::after', ':after': 'computed::after', '::marker': 'computed::marker', '::backdrop': 'computed::backdrop', '::file-selector-button': 'computed::file' };
   expose('getComputedStyle', (el, pseudoElt) => {
     if (!isNode(el) || $.kind(el) !== 1) throw new TypeError('The argument is not an Element');
-    let kind = 'computed';
-    if (pseudoElt !== undefined && pseudoElt !== null) kind = computedKinds[asciiLower(str(pseudoElt))] ?? 'computed';
-    return $.collection(el, kind);
+    // A value without `:` gives the style of the element (CSSOM, section 7.2).
+    const pseudo = pseudoElt === undefined || pseudoElt === null ? '' : str(pseudoElt);
+    return $.collection(el, 'computed', pseudo);
   });
 
   const mediaF = { media: '', matches: false };

@@ -857,6 +857,36 @@ impl RuleSet {
         }
     }
 
+    /// The style of a pseudo-element without a style slot, for a script: the pseudo-element has no box, or no rule
+    /// matches it. The styles of the document are current.
+    pub(crate) fn pseudo_style(&self, dom: &Dom, scopes: &Scopes, containers: &mut Containers, node: NodeId, pseudo: Option<Pseudo>) -> Option<ComputedStyle> {
+        let parent = dom.style(node)?.clone();
+        let mut cx = self.context(dom, scopes, None, containers, None);
+        (cx.ctx.rem, cx.ctx.rlh) = dom.root_element().and_then(|r| dom.style(r)).map_or((16.0, 16.0 * NORMAL_LINE_HEIGHT), |s| root_units(s));
+        cx.matcher.set_ancestors(dom, node);
+        cx.set_levels(dom, node);
+        if cx.levels.on {
+            cx.push_level(node, &parent);
+        }
+        let decls = if pseudo.is_some() { cx.collect(dom, node, pseudo) } else { Vec::new() };
+        let mut style = cx.compute(&decls, &parent, false);
+        match pseudo {
+            // Only an element of the top layer has a backdrop that is `fixed`.
+            Some(Pseudo::Backdrop) => {
+                style.position = Position::Absolute;
+                (style.top, style.right, style.bottom, style.left) = (Size::Auto, Size::Auto, Size::Auto, Size::Auto);
+                style.display = Display::Block;
+            }
+            Some(Pseudo::Marker) if style.display == Display::Inline => style.display = Display::InlineBlock,
+            Some(Pseudo::Before | Pseudo::After) if style.content == Content::Normal => style.content = Content::None,
+            _ => {}
+        }
+        if style.display != Display::None && !matches!(pseudo, Some(Pseudo::Selection | Pseudo::FirstLetter)) {
+            fix_display(&mut style, false, Some(parent.display));
+        }
+        Some(style)
+    }
+
     /// Computes the styles of a part of the document. The other elements have current styles in their style slots.
     /// For a root with `true`, the function computes the style of the root and of all its descendants. For a root
     /// with `false`, it computes the style of the root, and the styles of the children of each element whose style

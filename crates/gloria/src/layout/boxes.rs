@@ -6,7 +6,7 @@
 use super::fragment::{FragKind, Fragment};
 use crate::dom::{Dom, DomTree, NodeId};
 use crate::geom::{Edges, Rect};
-use crate::style::{ComputedStyle, Display};
+use crate::style::{ComputedStyle, Content, Display};
 
 /// One fragment of the box of an element.
 #[derive(Clone, Copy, Debug)]
@@ -31,6 +31,8 @@ pub struct ElementBox {
 pub struct Boxes {
     elements: Vec<ElementBox>,
     texts: Vec<(NodeId, Rect)>,
+    /// The fragments of the pseudo-elements, with the address of the style in the slot of the element.
+    pseudos: Vec<(*const ComputedStyle, ElementBox)>,
     /// True if a block is in an inline element of the document: the block splits the box of that element
     /// (CSS 2.2, section 9.2.1.1).
     split: bool,
@@ -50,7 +52,8 @@ fn is_block(style: &ComputedStyle) -> bool {
 impl Boxes {
     /// Finds the fragments below `root`, the fragment of the viewport.
     pub fn new(dom: &Dom, root: &Fragment) -> Boxes {
-        fn walk(f: &Fragment, ox: f32, oy: f32, out: &mut Boxes) {
+        // The box of a pseudo-element has no node: it gets `root` in its place.
+        fn walk(f: &Fragment, ox: f32, oy: f32, root: Option<NodeId>, out: &mut Boxes) {
             if crate::guard::stack_low() {
                 return;
             }
@@ -58,15 +61,24 @@ impl Boxes {
             let rect = Rect::new(x, y, f.rect.width, f.rect.height);
             match &f.kind {
                 FragKind::Text(t) => out.texts.extend(t.node.map(|n| (n, rect))),
-                FragKind::Box(b) => out.elements.extend(b.node.map(|node| ElementBox { node, place: 0, rect, border: b.border, padding: b.padding, margin: b.margin, inset: b.inset, inline: b.inline })),
+                FragKind::Box(b) => {
+                    let made = |node| ElementBox { node, place: 0, rect, border: b.border, padding: b.padding, margin: b.margin, inset: b.inset, inline: b.inline };
+                    match b.node {
+                        Some(node) => out.elements.push(made(node)),
+                        None if b.role == "control" || matches!(b.style.content, Content::Items(_)) => {
+                            out.pseudos.extend(root.map(|node| (std::rc::Rc::as_ptr(&b.style), made(node))));
+                        }
+                        None => {}
+                    }
+                }
                 FragKind::Line => {}
             }
             for c in &f.children {
-                walk(c, x, y, out);
+                walk(c, x, y, root, out);
             }
         }
         let mut boxes = Boxes::default();
-        walk(root, 0.0, 0.0, &mut boxes);
+        walk(root, 0.0, 0.0, dom.root_element(), &mut boxes);
         for (i, b) in boxes.elements.iter_mut().enumerate() {
             b.place = i as u32;
             boxes.split = boxes.split
@@ -76,6 +88,8 @@ impl Boxes {
         // The sort is stable: the fragments of one node keep their order.
         boxes.elements.sort_by_key(|b| b.node);
         boxes.texts.sort_by_key(|t| t.0);
+        boxes.pseudos.sort_by_key(|p| p.0);
+        boxes.pseudos.shrink_to_fit();
         boxes.elements.shrink_to_fit();
         boxes.texts.shrink_to_fit();
         boxes
@@ -86,6 +100,12 @@ impl Boxes {
         let from = self.elements.partition_point(|b| b.node < node);
         let count = self.elements[from..].partition_point(|b| b.node == node);
         &self.elements[from..from + count]
+    }
+
+    /// The fragments of the pseudo-element with this style in its slot.
+    pub fn of_pseudo(&self, style: *const ComputedStyle) -> Vec<ElementBox> {
+        let from = self.pseudos.partition_point(|p| p.0 < style);
+        self.pseudos[from..].iter().take_while(|p| p.0 == style).map(|p| p.1).collect()
     }
 
     /// The rectangles of an element for a script (CSSOM View, `getClientRects`), in the order of the content: its
@@ -120,5 +140,6 @@ impl Boxes {
     /// The bytes of the list.
     pub fn bytes(&self) -> usize {
         self.elements.capacity() * std::mem::size_of::<ElementBox>() + self.texts.capacity() * std::mem::size_of::<(NodeId, Rect)>()
+            + self.pseudos.capacity() * std::mem::size_of::<(*const ComputedStyle, ElementBox)>()
     }
 }

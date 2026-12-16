@@ -149,7 +149,7 @@ input[type=range i], input[type=color i], input[type=file i], input[type=image i
 input[type=range i] { background-color: transparent; }
 input[type=file i] { background-color: transparent; border-radius: 0; cursor: default; white-space: pre; overflow: clip;
   text-overflow: ellipsis; }
-::file-selector-button { display: inline-block; padding: 1px 6px; margin-inline-end: 4px; background-color: light-dark(#efefef, #6b6b6b);
+input::file-selector-button { display: inline-block; padding: 1px 6px; margin-inline-end: 4px; background-color: light-dark(#efefef, #6b6b6b);
   border: 1px solid light-dark(#767676, #858585); border-radius: 3px; text-align: center; white-space: nowrap; box-sizing: border-box;
   cursor: default; overflow: clip; }
 input:disabled, select:disabled, textarea:disabled, button:disabled { color: light-dark(#808080, #aaaaaa); background-color: light-dark(#f4f4f4, #2b2b2b);

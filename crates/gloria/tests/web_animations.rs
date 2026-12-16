@@ -1022,7 +1022,7 @@ fn get_computed_style_gives_the_style_of_a_pseudo_element() {
     assert_eq!(pseudo(&mut h, "::before", "color"), "rgb(1, 2, 3)");
     assert_eq!(pseudo(&mut h, "::after", "color"), "rgb(9, 9, 9)");
     assert_eq!(eval(&mut h, "getComputedStyle(document.getElementById('l'), '::marker').color"), "rgb(4, 5, 6)");
-    assert_eq!(eval(&mut h, "getComputedStyle(document.getElementById('l'), '::before').color"), "", "the pseudo-element has no box");
+    assert_eq!(eval(&mut h, "(s => [s.color, s.display, s.width, s.content])(getComputedStyle(document.getElementById('l'), '::before')).join()"), "rgb(0, 0, 0),inline,auto,none", "the pseudo-element has no box");
     // A selector that is not one of the three gives the style of the element, as before.
     assert_eq!(pseudo(&mut h, "", "color"), "rgb(1, 2, 3)");
     assert_eq!(json(&mut h, &format!("{C} const s = getComputedStyle(c, '::before'); try {{ s.setProperty('height', '5px'); return 'set'; }} catch (e) {{ return [e.name, s.height, String(s)]; }}")), r#"["NoModificationAllowedError","10px","[object CSSStyleDeclaration]"]"#);
