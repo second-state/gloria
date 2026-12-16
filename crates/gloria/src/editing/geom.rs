@@ -954,6 +954,11 @@ impl Map {
         out
     }
 
+    /// The number of lines, text nodes, and boxes: the work to build the map is in proportion to it.
+    pub(crate) fn size(&self) -> usize {
+        self.lines.len() + self.by_node.len() + self.boxes.len()
+    }
+
     /// Gives each fragment of a part of a text node to `add`, with the part of the fragment. `part` has byte offsets of the
     /// text. Each byte of the text of a fragment is a step of `work`.
     pub(crate) fn covered(&self, dom: &Dom, host: &mut dyn TextHost, n: NodeId, part: (usize, usize), work: &mut usize, add: &mut dyn FnMut(Covered, &mut usize)) {

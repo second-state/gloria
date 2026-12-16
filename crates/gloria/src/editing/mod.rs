@@ -38,6 +38,17 @@ fn order_index(dom: &Dom, n: NodeId) -> isize {
     }
 }
 
+/// The number of nodes that `compare` visits at most for one of its points.
+pub(crate) fn compare_work(dom: &Dom, n: NodeId) -> usize {
+    let mut work = 1;
+    let mut at = Some(n);
+    while let Some(c) = at {
+        work += 1 + dom.index_of(c);
+        at = dom.parent(c);
+    }
+    work
+}
+
 /// The order of two boundary points of one document in tree order.
 pub(crate) fn compare(dom: &Dom, a: Pos, b: Pos) -> Ordering {
     if a.node == b.node {

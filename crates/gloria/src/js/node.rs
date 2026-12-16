@@ -174,7 +174,7 @@ pub(crate) fn remove_node(vm: &mut Vm, node: NodeId) -> JsResult<()> {
     if let Some(f) = vm.document_data().focus {
         count_ancestors(vm, f)?;
     }
-    vm.tick(dom::ranges::count(vm))?;
+    vm.tick(dom::ranges::count(vm, node))?;
     vm.remove(node);
     // A removed element cannot keep the focus.
     if let Some(f) = vm.document_data().focus {
@@ -456,7 +456,7 @@ fn replace_data(vm: &mut Vm, n: NodeId, text: &str) -> JsResult<()> {
 }
 
 fn edit_data(vm: &mut Vm, n: NodeId, text: &str, edit: Option<dom::TextEdit>) -> JsResult<()> {
-    vm.tick(dom::ranges::count(vm))?;
+    vm.tick(dom::ranges::count(vm, n))?;
     let old = vm.text(n).map(str::to_string);
     vm.edit_text(n, text, edit);
     record(vm, "characterData", n, &[], &[], None, None, None, old.as_deref())
@@ -772,6 +772,11 @@ fn normalize(vm: &mut Vm, this: Value, _: &[Value]) -> R {
         }
         let mut text = vm.text(t).unwrap_or("").to_string();
         let old = text.len();
+        // An empty node goes away, also before a node with text (DOM Standard, "normalize").
+        if old == 0 {
+            remove_node(vm, t)?;
+            continue;
+        }
         let mut joined = Vec::new();
         let mut next = vm.next_sibling(t);
         while let Some(n) = next.filter(|n| vm.kind(*n) == NodeKind::Text) {
@@ -782,16 +787,13 @@ fn normalize(vm: &mut Vm, this: Value, _: &[Value]) -> R {
         if text.len() > old {
             edit_data(vm, t, &text, Some((old, 0, text.len() - old)))?;
         }
-        let ranges = dom::ranges::count(vm);
+        let ranges = dom::ranges::count(vm, t);
         for (n, at) in joined {
             if ranges > 0 {
                 vm.tick(ranges + at as u64 / 64)?;
                 dom::ranges::before_join(vm, t, text[..at].encode_utf16().count() as u32, n);
             }
             remove_node(vm, n)?;
-        }
-        if text.is_empty() {
-            remove_node(vm, t)?;
         }
     }
     Ok(Value::UNDEFINED)
@@ -1414,7 +1416,7 @@ fn internal_set_range(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let points = points_arg(vm, args.get(1..).unwrap_or_default())?;
     // The bindings checked that the offset is not larger than the number of children.
     let walks: u64 = points.iter().filter(|p| vm.text(p.0).is_none()).map(|p| u64::from(p.1)).sum();
-    vm.tick(walks / 8)?;
+    vm.tick(walks)?;
     dom::ranges::set(vm, arg(args, 0), points);
     Ok(Value::UNDEFINED)
 }
@@ -1440,7 +1442,7 @@ fn internal_range_edits(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 fn internal_split_ranges(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let (n, rest) = (node_arg(vm, arg(args, 0))?, node_arg(vm, arg(args, 2))?);
     let at = vm.to_number(arg(args, 1))? as u32;
-    vm.tick(dom::ranges::count(vm))?;
+    vm.tick(dom::ranges::count(vm, n))?;
     dom::ranges::after_split(vm, n, at, rest);
     Ok(Value::UNDEFINED)
 }

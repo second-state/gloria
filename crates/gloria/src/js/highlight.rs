@@ -27,11 +27,10 @@ fn set(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         out.ranges.push(ranges.into_iter().filter(|r| crate::dom::ranges::is_range(vm, *r)).collect());
     }
     for item in vm.array_elems(arg(args, 0)).as_chunks::<3>().0 {
-        // The names of the registry are strings.
-        if item[0].as_str().is_none_or(|s| vm.heap.str_len(s) > MAX_NAME) {
-            continue;
-        }
-        let name = vm.to_rust_string(item[0])?;
+        // The names of the registry are strings. A highlight with a long name stays in the list: the bindings know a
+        // highlight by its number.
+        let long = item[0].as_str().is_none_or(|s| vm.heap.str_len(s) > MAX_NAME);
+        let name = if long { String::new() } else { vm.to_rust_string(item[0])? };
         out.list.push(Highlight { name: name.into(), priority: vm.to_int32(item[1])?, ranges: vm.to_number(item[2])? as usize });
     }
     let count = out.ranges.len();
@@ -51,11 +50,12 @@ fn from_point(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     for root in vm.array_elems(arg(args, 2)) {
         roots.push(super::node_arg(vm, root)?);
     }
-    let found = with_core(vm, |vm, c| {
+    let (found, steps) = with_core(vm, |vm, c| {
         c.update_layout(vm);
         c.highlights_at(vm, x, y, &roots)
     })
     .unwrap_or_default();
+    vm.tick(steps)?;
     let items: Vec<Value> = found
         .into_iter()
         .map(|(at, ranges)| {

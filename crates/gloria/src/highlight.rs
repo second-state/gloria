@@ -6,7 +6,8 @@
 //! highlight changes no layout. The cascade has no style slot for a highlight: only the elements with highlighted text
 //! need a style, and `RuleSet::highlight` computes it.
 
-use crate::dom::{ranges, Dom, DomTree, NodeId, Pos};
+use crate::dom::ranges::{self, Mark};
+use crate::dom::{Dom, DomTree, NodeId, Pos};
 use crate::editing::geom::Map;
 use crate::editing::{compare, element_of};
 use crate::geom::{Color, Rect};
@@ -110,6 +111,7 @@ impl Units {
             Some(list)
         });
         let Some(list) = list else { return units.min(text.len()) };
+        *work = work.saturating_sub(STEP as usize / 16);
         let (seen, byte) = list[list.partition_point(|e| e.0 as usize <= units) - 1];
         let (mut seen, mut byte) = (seen as usize, byte as usize);
         for c in text[byte..].chars() {
@@ -123,49 +125,83 @@ impl Units {
     }
 }
 
-/// The text nodes of a range in tree order, with the part of each text in bytes.
-fn texts(dom: &Dom, start: Pos, end: Pos, work: &mut usize, visit: &mut dyn FnMut(NodeId, usize, usize, &mut usize)) {
-    let next = |n: NodeId, skip: bool| {
-        let mut cur = n;
-        if let Some(c) = dom.first_child(n).filter(|_| !skip) {
-            return Some(c);
+/// The node after `n` in tree order, without the descendants of `n` if `skip` is true. Each node of the walk is work.
+fn next(dom: &Dom, n: NodeId, skip: bool, work: &mut usize) -> Option<NodeId> {
+    if let Some(c) = dom.first_child(n).filter(|_| !skip) {
+        return Some(c);
+    }
+    let mut cur = n;
+    while *work > 0 {
+        *work -= 1;
+        if let Some(s) = dom.next_sibling(cur) {
+            return Some(s);
         }
-        loop {
-            if let Some(s) = dom.next_sibling(cur) {
-                return Some(s);
-            }
-            cur = dom.parent(cur)?;
-        }
+        cur = dom.parent(cur)?;
+    }
+    None
+}
+
+/// One end of a range that shows: a place in the text of a node in bytes, or the first node after the place.
+#[derive(Clone, Copy)]
+enum Edge {
+    Text(NodeId, usize),
+    Before(Option<NodeId>),
+}
+
+/// Gives the text nodes between two ends in tree order to `visit`, with the part of each text in bytes.
+fn texts(dom: &Dom, start: Edge, end: Edge, work: &mut usize, visit: &mut dyn FnMut(NodeId, usize, usize, &mut usize)) {
+    let stop = match end {
+        Edge::Text(n, _) => next(dom, n, true, work),
+        Edge::Before(n) => n,
     };
-    let has_text = |n: NodeId| dom.text(n).is_some();
-    let stop = if has_text(end.node) { next(end.node, true) } else { dom.child_at(end.node, end.offset).or_else(|| next(end.node, true)) };
-    let mut cur = if has_text(start.node) { Some(start.node) } else { dom.child_at(start.node, start.offset).or_else(|| next(start.node, true)) };
+    let mut cur = match start {
+        Edge::Text(n, _) => Some(n),
+        Edge::Before(n) => n,
+    };
     while let Some(n) = cur.filter(|n| Some(*n) != stop && *work > 0) {
         *work -= 1;
         if let Some(text) = dom.text(n) {
-            let from = if n == start.node { start.offset } else { 0 };
-            let to = if n == end.node { end.offset } else { text.len() };
+            let place = |edge: Edge| match edge {
+                Edge::Text(of, at) if of == n => Some(at),
+                _ => None,
+            };
+            let (from, to) = (place(start).unwrap_or(0), place(end).unwrap_or(text.len()));
             if from < to {
                 visit(n, from, to, work);
             }
         }
-        cur = next(n, false);
+        cur = next(dom, n, false, work);
     }
 }
 
-/// The boundary points of a range that shows: its nodes are in the document, and its start is before its end.
-fn points(dom: &Dom, range: Value, units: &mut Units, work: &mut usize) -> Option<(Pos, Pos)> {
-    let (a, b) = (ranges::point(dom, range, 0)?, ranges::point(dom, range, 1)?);
-    if a == b || !dom.is_connected(a.0) || !dom.is_connected(b.0) {
+/// The ends of a range that shows: its nodes are in the document, and its start is before its end.
+fn edges(dom: &Dom, range: Value, units: &mut Units, work: &mut usize) -> Option<(Edge, Edge)> {
+    let (marks, live) = ranges::marks(dom, range)?;
+    if marks.iter().any(|m| !dom.is_connected(m.0)) {
         return None;
     }
-    let mut pos = |(node, offset): (NodeId, u32)| match dom.text(node) {
-        Some(_) => Some(Pos::new(node, units.bytes(dom, node, offset as usize, work))),
-        // A `StaticRange` can have an offset after the last child: such a range does not show.
-        None => Some(Pos::new(node, offset as usize)).filter(|p| p.offset <= dom.node_length(node)),
+    if !live {
+        // A `StaticRange` can have an offset after the last child, and an end before its start: such a range does not show.
+        let mut at = [Pos::new(marks[0].0, 0); 2];
+        for (pos, (node, mark)) in at.iter_mut().zip(&marks) {
+            let Mark::Units(offset) = *mark else { return None };
+            *work = work.saturating_sub(crate::editing::compare_work(dom, *node) + if dom.text(*node).is_some() { 0 } else { offset as usize });
+            *pos = Pos::new(*node, offset as usize);
+            if *work == 0 || (dom.text(*node).is_none() && offset > 0 && dom.child_at(*node, offset as usize - 1).is_none()) {
+                return None;
+            }
+        }
+        if dom.root_of(at[0].node) != dom.root_of(at[1].node) || compare(dom, at[0], at[1]) != Ordering::Less {
+            return None;
+        }
+    }
+    let mut edge = |(node, mark): &(NodeId, Mark)| match *mark {
+        Mark::Units(at) if dom.text(*node).is_some() => Edge::Text(*node, units.bytes(dom, *node, at as usize, work)),
+        Mark::Units(0) | Mark::After(None) => Edge::Before(next(dom, *node, false, work)),
+        Mark::Units(at) => Edge::Before(dom.child_at(*node, at as usize - 1).and_then(|c| next(dom, c, true, work))),
+        Mark::After(Some(child)) => Edge::Before(next(dom, child, true, work)),
     };
-    let (start, end) = (pos(a)?, pos(b)?);
-    (compare(dom, start, end) == Ordering::Less).then_some((start, end))
+    Some((edge(&marks[0]), edge(&marks[1])))
 }
 
 /// Gives each highlighted part of a text fragment to `add`: the number of the highlight, the number of the range, and
@@ -179,7 +215,7 @@ fn parts(dom: &Dom, map: &Map, host: &mut dyn TextHost, all: &Highlights, work: 
                 return;
             }
             *work -= 1;
-            let Some((start, end)) = points(dom, *range, &mut units, work) else { continue };
+            let Some((start, end)) = edges(dom, *range, &mut units, work) else { continue };
             texts(dom, start, end, work, &mut |node, from, to, work| map.covered(dom, host, node, (from, to), work, &mut |c, work| add(at, i, &c, work)));
         }
     }
@@ -200,13 +236,13 @@ pub(crate) struct Covered {
     pub rect: Rect,
 }
 
-/// One end of a part: the place, `1` at the start and `-1` at the end, and the layer.
-type Edge = (f32, i32, usize);
+/// One end of a part on a line: the place, `1` at the start and `-1` at the end, and the layer.
+type Side = (f32, i32, usize);
 
 /// The ends of the parts of one text fragment, and its highlights with their styles.
 #[derive(Default)]
 struct Layers {
-    edges: Vec<Edge>,
+    edges: Vec<Side>,
     layers: Vec<(usize, Rc<Highlighted>)>,
 }
 
@@ -255,10 +291,12 @@ pub(crate) fn show(dom: &Dom, map: &Map, host: &mut dyn TextHost, all: &Highligh
     out
 }
 
-/// The highlights at a point of the viewport, the top one first: the number of each, and the numbers of its ranges.
-pub(crate) fn at_point(dom: &Dom, map: &Map, host: &mut dyn TextHost, all: &Highlights, (x, y): (f32, f32), node: &dyn Fn(NodeId) -> bool) -> Vec<(usize, Vec<usize>)> {
+/// The highlights at a point of the viewport, the top one first: the number of each, and the numbers of its ranges. The
+/// second value is the work.
+pub(crate) fn at_point(dom: &Dom, map: &Map, host: &mut dyn TextHost, all: &Highlights, (x, y): (f32, f32), node: &dyn Fn(NodeId) -> bool) -> (Vec<(usize, Vec<usize>)>, usize) {
     let mut out: Vec<(usize, Vec<usize>)> = Vec::new();
-    parts(dom, map, host, all, &mut { MAX_WORK }, &mut |at, range, c, _| {
+    let mut work = MAX_WORK;
+    parts(dom, map, host, all, &mut work, &mut |at, range, c, _| {
         let r = &c.rect;
         if x < r.x || x >= r.right() || y < r.y || y >= r.bottom() || !node(c.key.0) {
             return;
@@ -273,7 +311,7 @@ pub(crate) fn at_point(dom: &Dom, map: &Map, host: &mut dyn TextHost, all: &High
         }
     });
     out.reverse();
-    out
+    (out, MAX_WORK - work)
 }
 
 #[cfg(test)]
