@@ -945,6 +945,13 @@ const MAX_ACTIONS: usize = 100;
 
 /// The default number of interpreter steps for one task (one script, one callback of a timer, one event).
 pub const DEFAULT_STEP_BUDGET: u64 = 200_000_000;
+/// The steps for the fragment of a box, or for the widths of its content, in a layout that a script asks for.
+const STEPS_PER_BOX: u64 = 16;
+/// The steps for the new style of an element.
+const STEPS_PER_STYLE: u64 = 32;
+/// The steps for the text of a text control that a script measures.
+const TEXT_BYTES_PER_STEP: u64 = 8;
+const STEPS_PER_LINE: u64 = 4;
 
 /// The default heap limit of the documents of a page, in bytes (`Page::set_heap_limit`).
 pub const DEFAULT_HEAP_LIMIT: usize = 512 << 20;
@@ -2458,9 +2465,10 @@ impl Core {
             multiline: kind == crate::input::TextInputKind::Multiline,
             preedit: None,
         };
-        let steps = source.value.len() as u64 / crate::js::BYTES_PER_STEP;
+        let bytes = source.value.len() as u64;
         let layout = TextLayout::new(self.hosts.text.get_mut().as_mut(), own.as_ref().unwrap_or(&style), &source, content.width, content.height);
         let range = control_range(&layout, &style, &content, &b.padding);
+        let steps = bytes / TEXT_BYTES_PER_STEP + layout.lines.len() as u64 * STEPS_PER_LINE;
         self.text_ranges.insert(n, range);
         let to = range.clamp(dom.scroll_offset(n));
         self.scroll_node(dom, n, to);
@@ -2505,7 +2513,15 @@ impl Core {
     /// A script can move the effect of an animation of CSS to another element. A pass that changes such an
     /// animation for the element that names it does not give the element with the effect a new style: that
     /// element gets its style in one more pass.
+    ///
+    /// The work counts as steps of the task: a script can change a style and read the layout in a loop.
     pub(crate) fn update_layout(&mut self, dom: &mut Dom) {
+        let boxes = crate::work::boxes();
+        self.update_passes(dom);
+        dom.steps = dom.steps.saturating_add(crate::work::boxes().wrapping_sub(boxes) * STEPS_PER_BOX);
+    }
+
+    fn update_passes(&mut self, dom: &mut Dom) {
         self.update_pass(dom);
         self.animator.end_update();
         for _ in 0..2 {
@@ -2586,6 +2602,7 @@ impl Core {
                 return;
             }
             styled = dom.composed_descendants(dom.document());
+            dom.steps = dom.steps.saturating_add(styled.len() as u64 * STEPS_PER_STYLE);
             self.layout_dirty = true;
         } else if !roots.is_empty() {
             self.animator.sync(self.script_clock(), self.time_origin);
@@ -2650,7 +2667,7 @@ impl Core {
                 scroll: self.scroll,
                 scroll_of: &|n| dom_now.scroll_offset(n),
                 states: &self.anchors,
-                sources: if crate::css::math::has_anchor_functions() { dom.document_data().top.sources() } else { Vec::new() },
+                sources: if crate::css::math::has_anchor_functions() { crate::layout::anchor::Sources::new(dom.document_data().top.sources()) } else { Default::default() },
             };
             let fragment = boxes.as_ref().map(|b| crate::layout::layout_document(&b.root, &b.top, self.hosts.text.get_mut().as_mut(), size, direction, &anchors));
             // The box tree goes away before the count ends: the count is then the bytes of the results.
@@ -2705,6 +2722,7 @@ impl Core {
             return false;
         }
         styled.extend(changed.iter().map(|c| c.node));
+        dom.steps = dom.steps.saturating_add(changed.len() as u64 * STEPS_PER_STYLE);
         // Layout runs only if a new style can give a different box tree or a different fragment tree.
         let mut room = crate::layout::TRANSFORM_WALK;
         let pairs: Option<Vec<Vec<_>>> = changed
@@ -2916,12 +2934,17 @@ impl Core {
     }
 
     /// The highlights at a point of the viewport (`highlight::at_point`). `roots` has the trees whose text counts.
-    pub(crate) fn highlights_at(&mut self, dom: &Dom, x: f32, y: f32, roots: &[NodeId]) -> Vec<(usize, Vec<usize>)> {
+    pub(crate) fn highlights_at(&mut self, dom: &Dom, x: f32, y: f32, roots: &[NodeId]) -> (Vec<(usize, Vec<usize>)>, u64) {
         self.update_sticky(dom);
-        let Some(root) = self.current_fragment(dom) else { return Vec::new() };
+        if dom.document_data().highlights.list.is_empty() {
+            return Default::default();
+        }
+        let Some(root) = self.current_fragment(dom) else { return Default::default() };
         let map = crate::editing::geom::Map::build(dom, root, self.scroll);
-        let in_roots = |n: NodeId| roots.contains(&dom.root_of(n));
-        crate::highlight::at_point(dom, &map, self.hosts.text.get_mut().as_mut(), &dom.document_data().highlights, (x, y), &in_roots)
+        let known = RefCell::new(std::collections::HashMap::new());
+        let in_roots = |n: NodeId| *known.borrow_mut().entry(n).or_insert_with(|| roots.contains(&dom.root_of(n)));
+        let (found, work) = crate::highlight::at_point(dom, &map, self.hosts.text.get_mut().as_mut(), &dom.document_data().highlights, (x, y), &in_roots);
+        (found, (work + map.size() * 4) as u64)
     }
 
     /// The fragments of the elements and of the text nodes, for the current layout.

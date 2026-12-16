@@ -127,6 +127,133 @@ fn a_formula_gives_no_negative_padding() {
     assert_eq!(eval(&mut h, "const r = document.querySelector('i').getBoundingClientRect(); [r.x, r.y, r.width, r.height, document.getElementById('u').offsetLeft].join()"), "0,0,0,10,10");
 }
 
+/// The time that a loop of a script takes until its 20 million steps end. The interpreter alone needs less than 0.2 seconds.
+fn drain(css: &str, body: &str, setup: &str, each: &str) -> Duration {
+    let (mut h, _) = styled(css, body);
+    eval(&mut h, &format!("{setup}; 0"));
+    h.page.set_step_budget(if cfg!(debug_assertions) { 2_000_000 } else { 20_000_000 });
+    let start = Instant::now();
+    let out = h.page.eval(&format!("for (;;) {{ {each} }}"));
+    assert_eq!(out.unwrap_err().to_string(), "the task stopped", "{each}");
+    start.elapsed()
+}
+
+/// Each of these calls needed up to 10 milliseconds and counted as a few steps: a loop ran for minutes or for hours.
+#[test]
+fn the_work_of_a_layout_and_of_a_text_counts() {
+    if std::env::var_os("GLORIA_GC_STRESS").is_some() {
+        return;
+    }
+    let marks = "var r = new Range(); r.selectNodeContents(p); CSS.highlights.set('a', new Highlight(r))";
+    for (body, setup, each) in [
+        (format!("<p id=p>{}</p>", "word ".repeat(20_000)), marks, "CSS.highlights.highlightsFromPoint(5, 5)"),
+        ("<textarea id=t style='width:10px'></textarea>".to_string(), "t.value = 'word '.repeat(20000)", "t.scrollTop"),
+        ("<textarea id=t wrap=off style='width:100px'></textarea>".to_string(), "t.value = 'word '.repeat(20000)", "t.scrollHeight"),
+        ("<p>one <b>two</b> three</p>".repeat(1000), "var n = 0", "document.body.style.width = 300 + n++ % 100 + 'px'; document.body.offsetHeight"),
+        ("<p>one <b>two</b> three</p>".repeat(1000), "var n = 0", "document.body.style.color = n++ % 2 ? 'red' : 'blue'; getComputedStyle(document.body.lastChild).color"),
+    ] {
+        let t = drain("::highlight(a) { color: red }", &body, setup, each);
+        println!("{each} {t:?}");
+        assert!(t < limit(15), "{each}: {t:?}");
+    }
+}
+
+/// Each lookup of an anchor read the list of all anchors, and each containing block copied the list.
+#[test]
+fn many_anchors_and_many_boxes() {
+    let many = if cfg!(debug_assertions) { 500 } else { 8000 };
+    let css: String = (0..many).map(|i| format!("#a{i}{{anchor-name:--a{i}}}#b{i}{{position:absolute;left:anchor(--a{i} right,0px);top:anchor(--a{i} top,0px)}}")).collect();
+    let body: String = (0..many).map(|i| format!("<p id=a{i}>x</p><i id=b{i}>y</i>")).collect();
+    let sum = "calc(0px".to_string() + &" + anchor(--x right,0px)".repeat(80) + ")";
+    let options = vec!["flip-inline"; 60].join(",");
+    let anchors = "<p style='anchor-name:--x'>x</p>".repeat(many / 2);
+    for (what, css, body) in [
+        ("names", css.as_str(), body),
+        ("containing blocks", "", anchors.clone() + &"<div style='position:fixed'><i style='position:fixed;left:anchor(--x right,0px)'>y</i></div>".repeat(many / 2)),
+        ("functions", "", anchors.clone() + &format!("<i style='position:absolute;left:{sum};right:{sum};top:0;margin-left:0;position-try-fallbacks:{options}'>y</i>").repeat(many / 20)),
+        ("nested", "", anchors + &"<div style='position:fixed;left:anchor(--x right,0px)'>".repeat(200)),
+    ] {
+        let (_, t) = styled(css, &body);
+        assert!(t < limit(8), "{what}: {t:?}");
+    }
+}
+
+/// The last anchor in tree order wins, also if it is in another containing block, and `anchor-scope` and a shadow tree limit a name.
+#[test]
+fn the_anchor_that_a_name_finds() {
+    let css = "body { margin: 0 } p, b, i { display: block; margin: 0; height: 10px } .x { anchor-name: --x } i { position: absolute; top: anchor(--x bottom, 999px) } .s { anchor-scope: --x }";
+    let body = "<p class=x></p><p class=x></p><i id=a></i><div class=s><p class=x></p><i id=b></i></div><div style='position:fixed;top:100px;height:50px'><p class=x></p><i style='position:fixed' id=d></i></div><div id=h><template shadowrootmode=open><p></p></template></div>";
+    let (mut h, _) = styled(css, "");
+    eval(&mut h, &format!("document.body.setHTMLUnsafe({body:?}); h.shadowRoot.innerHTML = '<style>p {{ anchor-name: --x; margin: 0; height: 10px }} i {{ position: absolute; top: anchor(--x bottom, 999px) }}</style><p></p><i></i>'; 0"));
+    h.settle();
+    let tops = eval(&mut h, "[a, b, d, h.shadowRoot.querySelector('i')].map((e) => Math.round(e.getBoundingClientRect().top)).join()");
+    assert_eq!(tops, "20,30,110,40");
+}
+
+/// 2000 ranges at the end of a list with 20000 children: each paint searched the index of a child for each range.
+#[test]
+fn many_highlights_in_a_long_list() {
+    let (nodes, ranges, paints) = if cfg!(debug_assertions) { (1000, 200, 2) } else { (20_000, 2000, 20) };
+    let setup = format!("var p = document.createElement('p'); for (let i = 0; i < {nodes}; i++) p.append(document.createElement('b')); document.body.append(p); var h = new Highlight(), at = {nodes} - 100");
+    for range in ["new Range(); r.setStart(p, at); r.setEnd(p, at + 1)", "new StaticRange({startContainer: p, startOffset: at, endContainer: p, endOffset: at + 1})"] {
+        let (mut h, _) = styled("::highlight(a) { color: red }", "");
+        eval(&mut h, &format!("{setup}; for (let i = 0; i < {ranges}; i++) {{ const r = {range}; h.add(r); }} CSS.highlights.set('a', h); 0"));
+        let start = Instant::now();
+        for i in 0..paints {
+            eval(&mut h, &format!("p.lastChild.remove(); h.priority = {i}; 0"));
+            h.clock.advance(20.0);
+            h.settle();
+        }
+        let t = start.elapsed();
+        assert!(t < limit(10), "{range} {t:?}");
+    }
+}
+
+/// A name that is too long for Rust changed the numbers of the highlights: a script got another highlight, or an error.
+#[test]
+fn a_highlight_with_a_long_name_keeps_the_numbers() {
+    let (mut h, _) = styled("body { margin: 0 }", "<p id=p style='margin:0'>one two</p>");
+    let code = "var range = (a, b) => { const r = new Range(); r.setStart(p.firstChild, a); r.setEnd(p.firstChild, b); return r; };
+      var first = new Highlight(range(0, 7)), second = new Highlight(range(0, 7), range(0, 7)), third = new Highlight(range(4, 7));
+      CSS.highlights.set('x'.repeat(2000), first); CSS.highlights.set('b', second); CSS.highlights.set('c', third);
+      CSS.highlights.highlightsFromPoint(2, 5).map((r) => [r.highlight === first, r.highlight === second, r.ranges.length]).join('|')";
+    assert_eq!(eval(&mut h, code), "false,true,2|true,false,1");
+}
+
+/// Values that run a script during a call, a wrong `this`, proxies, and built-in objects that the page changed.
+#[test]
+fn the_bindings_of_highlights() {
+    let (mut h, _) = styled("body { margin: 0 }", "<p id=p style='margin:0'>one two</p><div id=s></div>");
+    let code = "var log = [], r = new Range(); r.selectNodeContents(p); var hi = new Highlight(r), reg = CSS.highlights, tries = {
+        add: () => Highlight.prototype.add.call({}, r), proxy: () => Highlight.prototype.add.call(new Proxy(hi, {}), r), inherit: () => Object.create(hi).size, size: () => Object.getOwnPropertyDescriptor(Highlight.prototype, 'size').get.call(new Set()),
+        range: () => new Highlight(new Proxy(r, {})), range2: () => hi.add({startContainer: p}), set: () => reg.set('a', new Proxy(hi, {})), set2: () => HighlightRegistry.prototype.set.call({}, 'a', hi), make: () => new HighlightRegistry(), from: () => HighlightRegistry.prototype.highlightsFromPoint.call(new Proxy(reg, {}), 1, 1), roots: () => reg.highlightsFromPoint(1, 1, {shadowRoots: [document]}), type: () => hi.type = Symbol(), entries: () => HighlightRegistry.prototype.entries.call(new Map()) };
+      for (const k in tries) { try { tries[k](); log.push(k); } catch (e) { if (!(e instanceof TypeError)) log.push(k + e); } } log.join()";
+    assert_eq!(eval(&mut h, code), "");
+    let code = "reg.set('a', hi); var hits = (l) => l.map((x) => (x.highlight === hi) + ':' + x.ranges.map((y) => y === r).join('+')).join();
+      var during = hits(reg.highlightsFromPoint({valueOf() { reg.clear(); return 1; }}, {valueOf() { reg.set('b', new Highlight()); reg.set('c', hi); return 1; }}, {get shadowRoots() { hi.add(new Range()); return []; }}));
+      var itself = []; for (const x of hi) { itself.push(1); if (itself.length < 10) { hi.delete(x); hi.add(x); } } reg.forEach((v, k) => { if (reg.size < 10) reg.set(k + 'x', v); }); [during, itself.length, reg.size].join('|')";
+    assert_eq!(eval(&mut h, code), "true:true|11|10");
+    let code = "for (const C of [Set, Map, Array]) for (const k of ['forEach', 'values', 'keys', 'entries', 'has', 'get', 'set', 'add', 'map', 'push', Symbol.iterator]) if (k in C.prototype) C.prototype[k] = () => { throw new Error('changed ' + String(k)); };
+      hi.add(new Range()); var l = reg.highlightsFromPoint(1, 1); l.length + ' ' + l[0].ranges.length + ' ' + (l[0].highlight === hi)";
+    assert_eq!(eval(&mut h, code), "5 1 true");
+    h.settle();
+}
+
+/// A document of another origin sees no highlight, no range, and no anchor of the page, and the page sees none of it.
+#[test]
+fn the_highlights_and_the_anchors_of_a_frame() {
+    let css = "<style>body { margin: 0 } p { margin: 0; anchor-name: --same } ::highlight(h) { color: red } i { position: absolute; left: anchor(--SIDE right, 7px) }</style>";
+    let frame = css.replace("SIDE", "page") + "<p id=p>in the frame</p><i id=i>x</i><script>var r = new Range(); r.selectNodeContents(p); CSS.highlights.set('h', new Highlight(r))</script>";
+    let page = css.replace("SIDE", "frame") + "<style>iframe { position: absolute; left: 0; top: 0; border: 0 } .page { anchor-name: --page; width: 50px }</style><p id=p class=page>in the page</p><i id=i>x</i>";
+    let mut h = framed(&page, &frame);
+    assert_eq!(eval(&mut h, "CSS.highlights.size + ' ' + CSS.highlights.highlightsFromPoint(5, 5).length + ' ' + i.getBoundingClientRect().left"), "0 0 7");
+    assert_eq!(eval_frame(&mut h, "CSS.highlights.highlightsFromPoint(5, 5).length + ' ' + i.getBoundingClientRect().left"), "1 7");
+    eval(&mut h, "var r = new Range(); r.selectNodeContents(p); CSS.highlights.set('h', new Highlight(r)); 0");
+    h.settle();
+    assert_eq!(eval_frame(&mut h, "CSS.highlights.clear(); CSS.highlights.highlightsFromPoint(5, 5).length"), "0");
+    assert_eq!(eval(&mut h, "CSS.highlights.highlightsFromPoint(5, 5).length"), "1");
+}
+
 struct Random(u64);
 
 impl Random {

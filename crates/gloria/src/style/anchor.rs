@@ -197,6 +197,11 @@ impl ScopeLink {
         Some(Rc::new(ScopeLink { scope: scope.clone(), node, up: up.clone(), depth }))
     }
 
+    /// The number of elements in the list.
+    pub(crate) fn len(&self) -> usize {
+        usize::from(self.depth)
+    }
+
     /// The element that limits the name.
     pub(crate) fn of(list: &Option<Rc<ScopeLink>>, name: &str) -> Option<NodeId> {
         let mut at = list.as_deref();
