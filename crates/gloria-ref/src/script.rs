@@ -24,6 +24,7 @@
 //!   match and to the match before, and `findend` ends the search and selects the active match.
 //! - `info`: prints the icons, the theme color, and the manifest (`Page::page_info`).
 //! - `icon N SIZE FILE.png`: loads the icon with the number N of `info` (the first one is 1) and writes it to a file.
+//! - `eval FILE.js`: runs a file as a script of the page and prints an error of it.
 //! - `wheel X,Y DY`: the wheel at a place. A positive number scrolls down.
 //! - `wait MS`: moves the clock.
 //! - `back`, `forward`, `reload`: the session history.
@@ -283,6 +284,12 @@ pub fn run_script(page: &mut Page, text: &SharedText, clock: &ManualClock, scrip
                 }
                 let image = page.take_icon(&icon.url).ok_or_else(|| format!("{}: the icon did not load", icon.url))?;
                 save_image(&image, Path::new(file)).map_err(|error| format!("{file}: {error}"))?;
+            }
+            "eval" => {
+                let code = std::fs::read_to_string(rest).map_err(|error| format!("{rest}: {error}"))?;
+                if let Err(error) = page.eval(&code) {
+                    println!("{rest}: {error}");
+                }
             }
             "wait" => clock.advance(number(words.next(), step)?),
             "back" => page.go_back(),
