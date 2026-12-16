@@ -7,6 +7,7 @@ use super::font_face::FontFaceRule;
 use super::properties::{has_var, parse_property, Decl, Declaration};
 use super::select::{parse_scope_bounds, parse_scoped_selectors, parse_selectors, supports_selector, Impl};
 use super::values::{dimension, parse_ident, parse_len, parse_number, Ctx, Len};
+use super::vars::VarText;
 use cssparser::{
     AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserInput, ParserState,
     QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser, Token,
@@ -621,7 +622,7 @@ pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Decla
     }
     if name.starts_with("--") {
         return Some(vec![Declaration {
-            decl: Decl::Custom(name.to_string(), value.to_string()),
+            decl: Decl::Custom(name.into(), VarText::new(value)?),
             important,
             logical: false,
         }]);
@@ -638,7 +639,7 @@ pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Decla
             return None;
         }
         return Some(vec![Declaration {
-            decl: Decl::WithVar(canonical.to_string(), value.to_string(), None),
+            decl: Decl::WithVar(canonical.to_string(), VarText::new(value)?, None),
             important,
             logical,
         }]);

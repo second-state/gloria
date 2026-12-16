@@ -20,6 +20,7 @@ pub mod serialize;
 pub mod sheet;
 pub mod ua;
 pub mod values;
+pub mod vars;
 
 /// The largest nesting of functions, parentheses, brackets, and braces in one declaration value or in one list
 /// of selectors. A deeper item is not valid: the parser drops it.

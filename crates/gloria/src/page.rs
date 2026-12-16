@@ -2349,7 +2349,7 @@ impl Core {
             }
         }
         let foreign = crate::frames::foreign_core(dom, self);
-        self.animator.begin_update();
+        self.animator.begin_update(&self.layout_held, foreign);
         if self.style_dirty {
             self.style_dirty = false;
             // The fragment tree keeps the old styles in memory. All styles are new after this pass, and layout

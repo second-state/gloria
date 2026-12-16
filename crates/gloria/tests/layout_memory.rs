@@ -137,7 +137,7 @@ fn the_lists_of_a_style_count_for_each_element() {
         "'p { text-shadow: ' + Array.from({ length: 2000 }, (_, i) => i + 'px 0 red').join(',') + ' }'",
         "'p { background-image: url(data:image/png,' + big + ') }'",
         "'p::before { content: \\'' + big + '\\' }'",
-        "':root { --a: ' + big + ' } p { --b: 1 }'",
+        "':root { --a: ' + big + ' } p { --b: var(--a) 1 }'",
         "'p { font-family: ' + big + ' }'",
         "'p { grid-template-columns: ' + '1px '.repeat(4000) + ' }'",
     ] {

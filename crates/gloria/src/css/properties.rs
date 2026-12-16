@@ -2,6 +2,7 @@
 
 use super::grid;
 use super::values::*;
+use super::vars::VarText;
 use crate::style::*;
 use cssparser::{Parser, ParserInput, Token};
 use std::rc::Rc;
@@ -100,11 +101,11 @@ pub enum PValue {
 pub enum Decl {
     Longhand(Prop, PValue),
     /// A custom property: the name with `--` and the text of the value.
-    Custom(String, String),
+    Custom(Rc<str>, VarText),
     /// A declaration that contains `var()`: the name of the property (a longhand or a shorthand), the text, and
     /// the URL of the style sheet. A relative URL in the result is relative to the sheet of this declaration, also
     /// if it comes from a custom property of another sheet: a custom property is only text.
-    WithVar(String, String, Option<Rc<str>>),
+    WithVar(String, VarText, Option<Rc<str>>),
 }
 
 impl Sv {

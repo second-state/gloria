@@ -401,7 +401,9 @@ attributes with a walk of the tree (`dom::check_tree_tables`).
 - The `selectors` crate parses and matches selectors. `css::select` implements `selectors::Element` for `(&Dom, NodeId)`.
 - A declaration that does not parse is dropped. This is the rule of CSS for unknown properties and values.
 - A shorthand is expanded to longhands at parse time.
-- A declaration that contains `var()` is kept as text. It is substituted and parsed at cascade time.
+- A declaration that contains `var()` is kept as text with its references (`css::vars::VarText`). It is substituted and
+  parsed at cascade time. A reference with bad syntax (`var(a)`) drops the declaration. The section "The limits of
+  `var()`" has the rules.
 - A presentational attribute is read with the microsyntaxes of HTML (`crate::microsyntax`; HTML Standard, sections
   2.3.4 and 15): the rules for parsing integers, non-negative integers, dimension values, and legacy font sizes.
   Each other place of the browser that reads a number from an HTML attribute (`tabindex`, `colspan`, `maxlength`,
@@ -996,6 +998,34 @@ are `crates/gloria/tests/css_property.rs`; the expected values come from Chrome.
 Not implemented: the absolute URL in the computed value of `<url>` and `<image>` (`var()` makes the URL absolute where the
 declaration uses it); the lengths in a computed `<image>` keep their units, as in Chrome; `iterationComposite:
 'accumulate'` for a custom property; `composite: 'accumulate'` for a transform list is `add`.
+
+### The limits of `var()`
+
+`css::vars` has the substitution, and `css::custom` has the values of the custom properties of one element. The input is
+not trusted: without limits, `--a1: var(--a0) var(--a0); --a2: var(--a1) var(--a1); ...` doubles at each step.
+
+- **The parse.** A sheet parses the text of a value one time into a flat list of operations: text, a reference with the
+  index after its fallback, and "no value". The cascade runs the list. It does not read the text again, and it has no
+  recursion, so the length of a chain of properties has no limit.
+- **One value per property.** An element finds the value of each custom property one time, with a list in the place
+  of calls (`Customs::resolve`). Thus the time does not grow with the number of the paths between the properties. Each
+  property of a cycle has no value. A fallback that does not run makes no cycle, as in Chrome.
+- **One value** has at most 2 MiB (`MAX_VALUE_BYTES`, the number of Chrome). A declaration with a longer text is not
+  valid. A longer result of a substitution is invalid at computed-value time, so the fallback of a reference to it runs.
+- **Two texts stay two tokens.** `--a: x` and `var(--a)px` give `x/**/px`, as in Chrome.
+- **Shared texts.** The map of a style has `Rc<str>` names and values. A property whose full value is one reference shares
+  the text. An element with its own custom property copies the map, not the texts.
+- **The memory.** `list_bytes` counts the map and the texts of each style for the layout limit (section 9). The new texts of
+  an element are in the meter from the time at which `Customs` makes them (`Customs::count`). The values that the
+  keyframes and the transitions of an element hold are a `Charge` of the layout budget when they have more than 4 KiB
+  (`Animator::charge_texts`). Without room the effects change no custom property.
+- **The work of one pass.** The meter counts the bytes that the substitution makes or gives to a parser
+  (`meter::text`): declarations, fallbacks of `env()`, keyframes, conditions with `style()`, and registered properties (one byte
+  for the parser of a syntax counts as 16). After 256 MiB in one pass, a result with more than 1 KiB has no value. A result up to 1 KiB
+  always works, so a page with usual values has no limit. A value of a registered list has at most 16384 items.
+
+`env()` knows no variable: its fallback is the value. The tests are `crates/gloria/tests/css_var_limits.rs`. They read the
+counters of the memory and of the work (`gloria::work::items_done`).
 
 ### Counter styles
 

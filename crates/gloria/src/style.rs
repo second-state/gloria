@@ -3,9 +3,9 @@
 pub use crate::css::grid::{Breadth, GridAreas, GridAutoFlow, GridLine, TrackEntry, TrackList, TrackSize};
 use crate::css::properties::Sv;
 use crate::css::values::{CalcBasis, CssColor, Ctx, Len, LP};
+use crate::css::vars::CustomMap;
 use crate::geom::{Color, Edges};
 pub use crate::paint::BorderStyle;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Changes a specified value to the computed value of one property type.
@@ -1523,7 +1523,7 @@ pub struct ComputedStyle {
     pub touch_action: TouchAction,
 
     /// The custom properties (`--name`), inherited.
-    pub custom: Rc<HashMap<String, String>>,
+    pub custom: Rc<CustomMap>,
     /// The text decoration lines that apply to the text of this box: its own lines and the lines of its ancestors.
     pub decor_lines: DecorLines,
     /// The color of the lines in `decor_lines`.
@@ -1713,6 +1713,15 @@ fn part<T: ?Sized>(owner: &Rc<T>, bytes: usize) -> usize {
     bytes / Rc::strong_count(owner)
 }
 
+/// Most elements share the map of an ancestor, and their parts of a map with many owners are near zero: the loop runs only
+/// for a map with few owners.
+fn custom_bytes(map: &Rc<CustomMap>) -> usize {
+    if map.is_empty() || Rc::strong_count(map) > 8 {
+        return 0;
+    }
+    part(map, map.iter().map(|(name, value)| 2 * std::mem::size_of::<Rc<str>>() + part(name, name.len()) + part(value, value.len())).sum())
+}
+
 fn layers_bytes<T>(layers: &Layers<T>) -> usize {
     part(&layers.0, std::mem::size_of_val(&*layers.0))
 }
@@ -1871,7 +1880,7 @@ impl ComputedStyle {
             + part(&self.text_shadow, std::mem::size_of_val(&*self.text_shadow))
             + part(&self.font_family, self.font_family.iter().map(|f| std::mem::size_of::<String>() + f.capacity()).sum())
             + image_bytes(&self.list_style_image)
-            + part(&self.custom, self.custom.iter().map(|(k, v)| 2 * std::mem::size_of::<String>() + k.capacity() + v.capacity()).sum())
+            + custom_bytes(&self.custom)
             + self.group_bytes()
     }
 
@@ -2100,7 +2109,7 @@ impl ComputedStyle {
             pointer_events: PointerEvents::Auto,
             user_select: UserSelect::Auto,
             touch_action: TouchAction::AUTO,
-            custom: Rc::new(HashMap::new()),
+            custom: Rc::default(),
             decor_lines: DecorLines(0),
             decor_color: Color::BLACK,
             space: crate::writing::Mode::Htb,

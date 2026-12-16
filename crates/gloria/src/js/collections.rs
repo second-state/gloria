@@ -1035,7 +1035,7 @@ pub(crate) fn computed_text(vm: &Vm, el: Option<NodeId>, s: &ComputedStyle, name
         }),
         "object-position" => format!("{} {}", lp_text(s.object_position[0]), lp_text(s.object_position[1])),
         "border-spacing" => format!("{} {}", px(s.border_spacing[0]), px(s.border_spacing[1])),
-        _ if name.starts_with("--") => s.custom.get(name)?.clone(),
+        _ if name.starts_with("--") => s.custom.get(name)?.to_string(),
         _ => return other_text(vm, s, CssProp::from_name(name)?),
     })
 }

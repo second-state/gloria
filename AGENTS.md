@@ -486,6 +486,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   shorthand must be in `properties::SHORTHANDS` and in `serialize::shorthand_text`. A new longhand must have a text in
   `computed_text` or in `serialize::Computed`. A layout mode that gives space to `auto` margins writes the used
   margins into `BoxFrag::margin`, and it places a relative box with `LayoutCx::relative`, which writes `BoxFrag::inset`.
+- `var()` has limits (`crates/gloria/src/css/vars.rs`, `css/custom.rs`; `docs/browser-design.md`, section 5, "The limits
+  of `var()`"; tests: `crates/gloria/tests/css_var_limits.rs`). A sheet parses the references of a text one time
+  (`VarText`), and an element finds the value of each custom property one time. A value has at most 2 MiB. New code that
+  puts the values of `var()` into a text calls `vars::substitute_for_parser`, and new code that keeps such a text out
+  of a style owns a `Charge` (`Animator::charge_texts`) or adds its bytes to the meter.
 - Colors: `crates/gloria/src/css/color.rs` has the colors of CSS Color 4 and 5 (`docs/browser-design.md`, section 5,
   "Colors", has the table of the forms): the color spaces, `color-mix()`, and the relative color syntax. A color keeps
   its color space in the computed value (`CssColor::Abs`); an expression with `currentColor` stays as a tree
