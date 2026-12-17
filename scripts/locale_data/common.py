@@ -19,6 +19,9 @@ ca eu gl af zu sw am am-ET ln ff so ha yo ig
 eo yi ku kok
 """
 
+# The collation types that get tables (the option `--collations`). `None` is all types.
+COLLATIONS = None
+
 
 class Context:
     def __init__(self, cldr, root):

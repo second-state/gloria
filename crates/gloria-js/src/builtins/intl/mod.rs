@@ -42,12 +42,14 @@ pub struct IntlState {
     available: Option<Rc<HashSet<String>>>,
     /// %IntlLegacyConstructedSymbol% of each realm, by the id of the realm.
     pub(crate) fallback_symbols: std::collections::HashMap<u16, SymId>,
+    pub(crate) collation: collator::CollatorCache,
 }
 
 impl IntlState {
     pub fn set_host(&mut self, host: Box<dyn LocaleData>) {
         self.host = Some(host);
         self.available = None;
+        self.collation = Default::default();
     }
 }
 
@@ -73,7 +75,7 @@ pub struct IntlObject {
 /// The internal slots of each kind of `Intl` object.
 pub enum IntlData {
     Locale(Box<Tag>),
-    Collator(Box<collator::Collator>),
+    Collator(Rc<collator::Collator>),
     NumberFormat(Box<numberformat::NumberFormat>),
     PluralRules(Box<pluralrules::PluralRules>),
     ListFormat(Box<listformat::ListFormat>),
@@ -94,6 +96,7 @@ impl IntlData {
             IntlData::Segments(_) => 64,
             // Many DateTimeFormat objects can share one format.
             IntlData::DateTimeFormat(_) => 512,
+            IntlData::Collator(c) => 512 + c.bytes(),
             _ => 512,
         }
     }

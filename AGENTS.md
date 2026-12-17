@@ -66,6 +66,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   Map, Set, WeakMap, WeakSet, WeakRef, FinalizationRegistry, JSON, Date, Proxy, BigInt, RegExp, Iterator helpers,
   DisposableStack, ArrayBuffer, typed arrays, DataView, Atomics, Temporal.
 - `Intl` is done (see `docs/js-engine-design.md`, section 6a, for the limits).
+  `Intl.Collator` is the Unicode Collation Algorithm with the tables of CLDR 48.2 (`builtins/intl/collator/order.rs`;
+  the script is `scripts/locale_data/collation_rules.py`). After a change of the order or of the tables, run
+  `crates/gloria-locale-data/tests/collation_conformance.rs` and `collation_cases.rs`.
   The engine has no locale data: the host gives it through `LocaleData`. The crate `gloria-locale-data` has
   generated CLDR tables for the test runner. The Intl numbers are in `docs/test262-intl-summary.md`
   (`cargo run --release -p test262 -- --intl-only --summary docs/test262-intl-summary.md`).

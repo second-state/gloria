@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the Rust tables for `Intl` from CLDR JSON.
 
-Usage: scripts/gen-locale-data.py [--cldr DIR] [--locales LIST] [--out DIR] [part...]
+Usage: scripts/gen-locale-data.py [--cldr DIR] [--locales LIST] [--collations LIST] [--out DIR] [part...]
 
 Run scripts/get-cldr.sh first. The default DIR is vendor/cldr-json.
 Each part is one module in scripts/locale_data/. A part writes one or more Rust files:
@@ -11,8 +11,13 @@ Without a part name, the script runs all parts. The script uses only the standar
 
 `--locales en,zh` writes the tables of the data crate for these locales only. The default is the list in
 `scripts/locale_data/common.py`. `--out DIR` writes the tables of the data crate into DIR, and does not write the
-tables of the engine. A host that needs a small data crate copies `crates/gloria-locale-data` and replaces
+tables of the engine. `--collations pinyin,eor` writes only these collation types (and `standard` and `search`).
+The default is all types. A host that needs a small data crate copies `crates/gloria-locale-data` and replaces
 `src/tables/` with the content of DIR.
+
+The small tables of the crate (`src/tables_en_zh/`, without the feature `all-locales`) come from
+`--locales en,zh --collations pinyin,eor --out crates/gloria-locale-data/src/tables_en_zh`.
+The part `collation` needs the Unicode Character Database too (scripts/get-ucd.sh).
 """
 
 import importlib
@@ -52,9 +57,11 @@ def main():
         cldr = args[1]
         args = args[2:]
     out_dir = None
-    while args[:1] in (["--locales"], ["--out"]):
+    while args[:1] in (["--locales"], ["--collations"], ["--out"]):
         if args[0] == "--locales":
             common.LOCALES = args[1].replace(",", " ")
+        elif args[0] == "--collations":
+            common.COLLATIONS = args[1].split(",")
         else:
             out_dir = args[1]
         args = args[2:]
