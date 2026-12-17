@@ -26,7 +26,7 @@ text-transform: full-size-kana ¦ full-size-kana full-width lowercase ¦ full-wi
 white-space: preserve-spaces nowrap
 white-space-collapse: preserve-spaces
 
-# `CSS.supports` is false: the value parses and has no effect, because there is no printing, no dictionary for hyphens, and one result for each `text-wrap-style`, or because the host of this test does not have the ability (fonts) or the image (cursors).
+# `CSS.supports` is false: the value parses and has no effect, because there is no printing, no dictionary for hyphens, or because the host of this test does not have the ability (fonts) or the image (cursors).
 break-after break-before: avoid-page ¦ left ¦ page ¦ recto ¦ right ¦ verso
 break-inside: avoid-page
 clip-path: url("a.svg#b")
@@ -34,7 +34,6 @@ cursor: image-set("a.png" 1x), auto ¦ url(a.cur) 1 2, pointer ¦ url(a.cur), au
 hyphens: auto
 list-style-image: conic-gradient(red, blue) ¦ linear-gradient(red, blue) ¦ radial-gradient(red, blue)
 page-break-after page-break-before: always ¦ left ¦ right
-text-wrap text-wrap-style: pretty ¦ stable
 
 # The system colors are the ones of Gloria.
 color: AccentColor ¦ ActiveBorder ¦ ButtonBorder ¦ ButtonFace ¦ ButtonHighlight ¦ ButtonShadow ¦ GrayText ¦ Highlight ¦ HighlightText ¦ InactiveBorder ¦ InactiveCaptionText ¦ SelectedItem ¦ SelectedItemText ¦ ThreeDDarkShadow ¦ ThreeDFace ¦ ThreeDHighlight ¦ ThreeDLightShadow ¦ ThreeDShadow ¦ WindowFrame

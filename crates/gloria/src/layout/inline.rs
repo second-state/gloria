@@ -1091,7 +1091,9 @@ fn pretty_widths(cx: &mut LayoutCx, content: &Content, avail: f32, style: &Compu
         let mut room = fit(line);
         let mut start_edge = breaks[e].2 - room;
         let mut hope = 0.0f32;
-        for s in active..e {
+        // Chrome moves `active` in the loop, and the loop keeps its range.
+        let from = active;
+        for s in from..e {
             let (score, _, start_line) = best[s];
             if start_line != line {
                 line = start_line;
