@@ -4,6 +4,9 @@
 
 use gloria_js::{Engine, EngineError};
 
+#[path = "wasm_review/programs.rs"]
+mod programs;
+
 /// An engine with `wat`, `instance(text, imports)`, `bytes(list)`, and `error(f)`, which gives the error of a function
 /// as text.
 fn engine() -> Engine {
@@ -71,4 +74,61 @@ fn each_exported_global_has_its_own_object() {
     assert_eq!(run(&mut e, "x.set(-0x3ffffff000001n); x.b.value = {}; [x.a.value, typeof x.b.value].join()"), "-1125899890065409,object");
     e.gc();
     assert_eq!(run(&mut e, "x.a.value = 7n; x.set(x.a.value + 1n); x.a.value"), "8");
+}
+
+/// Random functions that are valid and that do not trap: the compiler must give the results of a model. The model has
+/// no registers, no lazy operands, and no joined branches. The seed is fixed, and the test has a bound of time.
+#[test]
+fn the_compiler_gives_the_results_of_a_model() {
+    use programs::*;
+    let mut e = Engine::new();
+    let start = std::time::Instant::now();
+    // `WASM_REVIEW_ROUNDS` gives a longer run by hand.
+    let rounds = std::env::var("WASM_REVIEW_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(if cfg!(debug_assertions) { 300 } else { 4000 });
+    let limit = if rounds > 4000 { 3600 } else { 60 };
+    let (mut done, mut size) = (0, 0);
+    for seed in 1..=rounds {
+        if start.elapsed().as_secs() > limit {
+            break;
+        }
+        let mut g = Gen::new(seed * 0x9e37_79b9_7f4a_7c15);
+        let n = g.rng.next(5) as u32;
+        let stmts = g.stmts(n + 2, 6);
+        let result = g.expr(T::I64, 7);
+        let bytes = module(&stmts, &result);
+        size += bytes.len();
+        let list: Vec<String> = bytes.iter().map(u8::to_string).collect();
+        let inputs: Vec<(u32, u64)> = (0..3).map(|_| (g.number(T::I32), g.number(T::I64))).map(|(a, b)| match (a, b) {
+            (programs::Val::I32(a), programs::Val::I64(b)) => (a, b),
+            _ => unreachable!(),
+        }).collect();
+        e.set_step_limit(50_000_000);
+        run(&mut e, &format!("var bytes = new Uint8Array([{}]); var m = new WebAssembly.Module(bytes)", list.join(",")));
+        for (p0, p1) in inputs {
+            let mut s = State::new(p0, p1);
+            let r = match s.run(&stmts).and_then(|_| s.eval(&result)) {
+                Ok(v) => match v {
+                    programs::Val::I64(x) => x,
+                    _ => unreachable!(),
+                },
+                Err(x) => x,
+            };
+            let g0 = match s.globals[0] {
+                programs::Val::I32(x) => x as u64,
+                _ => unreachable!(),
+            };
+            let g1 = match s.globals[1] {
+                programs::Val::I64(x) => x,
+                _ => unreachable!(),
+            };
+            let want = format!("{},{},{},{}", r as i64, s.checksum() as i64, g0, g1 as i64);
+            let have = e
+                .eval_script(&format!("var t = new WebAssembly.Instance(m).exports; [t.main({}, {}n), t.check(), t.g0(), t.g1.value].join()", p0 as i32, p1 as i64))
+                .unwrap_or_else(|error| format!("{error:?}"));
+            assert_eq!(have, want, "seed {seed}, inputs {p0} {p1}; bytes: {}", list.join(","));
+        }
+        done += 1;
+    }
+    assert!(done >= rounds / 4, "only {done} programs ran");
+    eprintln!("{done} programs, {} bytes each on average", size / done as usize);
 }
