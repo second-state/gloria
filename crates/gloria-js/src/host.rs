@@ -18,7 +18,8 @@ pub type OwnKeysHook = fn(&mut Vm, ObjId) -> Vec<PropKey>;
 ///
 /// A hook gets the VM and the object. It reads the host data with `Vm::host_data`.
 /// An ordinary own property with the same key comes first: the engine calls a hook only for a key that is not
-/// in the shape of the object. `Object.defineProperty` has no hook.
+/// in the shape of the object. `Object.defineProperty` of a calculated property calls `set` with the value of a
+/// data descriptor; another descriptor fails.
 pub struct HostHooks {
     /// `[[GetOwnProperty]]` for a key that the host calculates. `None` means that the host has no such property.
     /// `[[Get]]`, `[[HasProperty]]`, and `Object.getOwnPropertyDescriptor` use it. It must not run a script.
