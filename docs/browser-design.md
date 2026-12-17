@@ -2260,7 +2260,7 @@ The limits of multi-column layout:
 - The lines keep the width that they have in the strip. A float is next to the lines that are next to it in the
   strip, also when a break is between them. A box with `position: relative` breaks at its moved position.
 - The radii of a border apply to each part of a box. A background image starts again in each part.
-- A table cell and a list item with an outside marker are not multi-column containers.
+- A list item with an outside marker is not a multi-column container.
 - A margin after the last box of a row does not make balanced columns higher.
 - `column-span` has no effect on a box whose parent is an inline box. The floats before a spanning box do not move
   the lines after it.
@@ -2545,15 +2545,74 @@ rendered legend is the first `legend` child that does not float and is in the fl
 
 ### Table layout
 
-- The table makes a grid from row groups, rows, and cells with `colspan` and `rowspan`.
-  A cell does not span rows of the next row group. `rowspan="0"` spans to the end of the row group
-  (HTML, "the algorithm for growing downward-growing cells"), in quirks mode too. The rows that are
-  children of the table make one row group with the rows next to them.
-- `table-layout: auto`: each column gets a minimum and a maximum content width. The table width is distributed in proportion.
-- `table-layout: fixed`: the widths come from the columns and the cells of the first row.
-- `border-spacing` applies. `border-collapse: collapse` is an approximation: the spacing is zero and one of two borders that touch is not drawn.
-  The conflict resolution of section 17.6.2 is not implemented.
-- Captions go above or below the grid. `vertical-align` in a cell is `top`, `middle`, `bottom`, or `baseline` (as `top`).
+`layout/table.rs` is the algorithm of CSS Tables 3 with the rules of Chrome where the draft leaves a choice. The columns are
+in `table/columns.rs`, the rows in `table/rows.rs`, and the collapsed borders in `table/borders.rs`. The pages
+`table-*.html` of `crates/gloria-ref/tests/chrome` compare the rectangles with Chrome.
+
+**The grid.** A table makes a grid from its row groups, rows, and cells. A cell does not span rows of the next row
+group. `rowspan="0"` spans to the end of the row group (HTML, "the algorithm for growing downward-growing cells"). The rows
+that are children of the table make one row group with the rows next to them. A column in which no cell starts and whose
+`col` has no width is redundant: it has no width and no spacing. `table-layout: fixed` keeps each column.
+
+**One box.** A table is one box with its captions (`layout::table::TableBox` has the rectangle of the grid, if it is not the
+full box). `getBoundingClientRect` gives the box with the captions. The border and the background are around the grid.
+
+**The widths.**
+
+- Each column gets a minimum, a maximum, and a percentage from its cells and its `col` element (`Columns::add_cells`). The
+  cells with `colspan` come after the others, the ones with the smaller span first (`spread`).
+- The width of a table is never less than the minimum of its columns and of its captions. `auto` is the width that fits
+  (`used_width`). `distribute` gives the width to the columns: the minimums, then the percentages, the fixed widths, and
+  the `auto` columns.
+- `table-layout: fixed` has an effect only if the table has a width. The widths come from the columns and from the cells of
+  the first row (`fixed_widths`).
+- The percentages of the columns make the box around a table larger, but not in a cell, in a flex container, or in a grid
+  (`outward`, `LayoutCx::in_item`).
+
+**The heights.**
+
+- The first layout of a cell gives its natural height (`BoxHeight::Measure`). The rows take the heights of their cells, then
+  the cells with `rowspan` add theirs (`fit_tall`). If the table, a row group, or a row is higher, `grow_sections` and
+  `grow_rows` give the free space to the percentages, then to the rows without a height, then to all rows.
+- A cell gets a second layout with its used height if something in it reads that height (`Done::finish`). A percentage
+  height in a cell has this base only if the table, the row, or the cell has a height (`CellBase`).
+- The baseline of a row comes from its cells with `vertical-align: baseline`. A row without such a cell has the bottom of
+  the content of its cells. The last row gives the baseline for `last baseline`; the baseline of an `inline-block` does not
+  read the tables in it.
+- The block layout, a flex container, and a grid measure a box with the height `auto` and then with the final height. The
+  results of `layout_box` are kept, so a nested table does not get a time that grows exponentially (`tests/layout_time.rs`).
+
+**`visibility: collapse`.** A collapsed row has no height and no spacing after it. A collapsed column gets its width, the
+cells get their heights, and then the table becomes narrower. The cells get a new layout with the new width, but the rows
+keep their heights.
+
+**Collapsed borders.** Each edge between two cells has one border (CSS 2.2, section 17.6.2): `hidden` wins, then the wider
+border, then the style, then the cell before the row, the row group, the column, the column group, and the table. A half of
+the border is in each cell (`Borders::of_cell`). The border of the table is a half of the widest border at each side, and its
+padding has no effect. The paint draws the lines of `TableBox::lines` above the backgrounds. The lines have the colors, so a
+new color of such a border asks for a layout (`ComputedStyle::same_layout`).
+
+**The paint.** The background of a column, a column group, a row, and a row group shows only behind the cells, and an image
+has its place in the rectangle of that part (`Builder::part_background`, `column_backgrounds`). The pointer hits a cell or
+the table, never a row or a column.
+
+**For scripts.** `clientWidth` and `clientHeight` of a table contain its borders and its captions, as in Chrome. The offsets
+and the client sizes read the used borders, and these are a half of the collapsed borders (`table_border` in `js/window.rs`).
+A table or a cell is the `offsetParent` of a box only if that box has `position: static`.
+
+**The differences from Chrome that stay:**
+
+- Chrome rounds each length to 1/64 px. A table whose width comes from a small percentage can differ by some tenths of a
+  pixel.
+- In Chrome, a cell without a border after the last column with a border can read the border of the next row. Gloria does not
+  do this.
+- The joins of collapsed borders with equal widths and styles and different colors, the dashes, and the halves of `double`,
+  `ridge`, and `outset` borders can have other pixels. The borders that a collapsed row has at the next row do not show.
+- A column without a cell whose width is less than 1/64 px can have the height 0 here and the height of the rows in Chrome.
+- `min-width` of a `colgroup` element with `col` elements has no effect on these columns.
+- A table with a caption that stretches in a grid area and that has `max-height` does not add the height of its caption.
+- A cell whose content is in an orthogonal flow, and a table that breaks between columns or pages, have the limits of
+  "Vertical writing" and "Multi-column layout".
 
 ### Quirks mode
 
@@ -2596,6 +2655,7 @@ effect on a line only if the box has text of its own there, or a border or a pad
   the engine sheet has the internal value `-internal-body-color`, and a change of the color of the body gives each
   element a new style.
 - The `height` of a cell has its padding and its border, and it is a minimum.
+- The `nowrap` attribute and a width of a cell in pixels make that width the minimum of the cell.
 - The percentages in a cell read the used height of the cell if the table, the row, or the cell has a height.
 
 **The controls and the images.** Each `input` except `type=image`, and `textarea`, have `box-sizing: border-box`. An
@@ -2612,14 +2672,12 @@ logical properties, and the values in a math function accept no such value.
 its `scrollWidth` and `scrollHeight` are those of the document if it does not scroll by itself.
 
 **Not in Chrome 159**, so not in Gloria: one row for `rowspan="0"`; the end of a text decoration at a table (the
-decoration goes into the table in each mode); a minimum width for a cell with `nowrap` only in quirks mode.
+decoration goes into the table in each mode).
 
 **The differences from Chrome that stay:**
 
 - A root element that floats or that is out of flow fills nothing here.
 - A body with only a box that its margins collapse through gives the root element another height.
-- The percentages of cells and of rows against a table with a fixed height are approximations, also in standards mode.
-- The width of a replaced element with a percentage height in a cell does not go into the width of the column.
 - An item of a grid with `align-items: start` and a percentage in it can have another height.
 - `*:hover` matches each element here. In Chrome it matches only a link.
 - `font-size` keywords have one table: the second table of Chrome for quirks mode is not here.

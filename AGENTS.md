@@ -692,6 +692,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   has its static position from the alignment (`AbsPending::anchor`). After a change of this code, run
   `crates/gloria-ref/tests/flex_grid.rs`: it compares 297 cases with the rectangles of Chrome.
   To add a case, use `flex_grid.py` of that directory.
+- Tables follow Chrome (`layout/table.rs`, `layout/table/`; `docs/browser-design.md`, section 6, "Table layout", has the rules
+  and the differences that stay; tests: `table-*.html` of `crates/gloria-ref/tests/chrome`). A table and its captions are
+  one box: code that needs the box with the border reads `TableBox::grid`. New code that reads the border of a cell or of a
+  table reads the fragment, not the style, because a collapsed border is a half of another one. The bindings read it with
+  `border` of `js/dom.js`. A row, a row group, and a column are parts (`BoxFrag::is_part`): the paint shows their
+  backgrounds behind the cells, and the pointer does not hit them. A new paint property that a collapsed border reads must be
+  in `ComputedStyle::same_layout`.
 - `crates/gloria-ref/tests/chrome/` has small pages whose scripts write rectangles and computed values as text.
   `chrome_pages.rs` compares the text with the text of Chrome (`NAME.txt`, written by `chrome.py`). A new CSS feature
   gets a page there.
