@@ -457,6 +457,25 @@ impl ScrollRange {
     }
 }
 
+/// True if the style has a background that shows.
+fn has_background(style: &ComputedStyle) -> bool {
+    !style.background_color.resolve(style.color).is_transparent() || style.background_image.0.iter().any(|i| !matches!(i, BgImage::None))
+}
+
+/// Calls `run` with the border box of each visible cell in a part of a table. `pos` is the place of the part.
+fn each_cell(f: &Fragment, pos: Point, run: &mut dyn FnMut(Rect)) {
+    for c in &f.children {
+        let Some(b) = c.as_box() else { continue };
+        let at = Point::new(pos.x + c.rect.x, pos.y + c.rect.y);
+        match b.role {
+            "cell" if b.style.visibility == Visibility::Visible => run(Rect::new(at.x, at.y, c.rect.width, c.rect.height)),
+            // The depth is at most two: the row groups and the rows.
+            "row" | "row-group" => each_cell(c, at, run),
+            _ => {}
+        }
+    }
+}
+
 /// The sides at which the content of a box overflows: true for the left side (and not the right side), and true
 /// for the top side (and not the bottom side). The content overflows at the block end and at the inline end.
 pub(crate) fn overflow_sides(f: &Fragment) -> (bool, bool) {
@@ -481,8 +500,17 @@ pub fn overflow_range(f: &Fragment) -> ScrollRange {
     if !b.style.scrolls() {
         let end = |end: f32, own: f32, pad: f32| if end > own { end } else { pad };
         let start = |start: f32, pad: f32| if start < 0.0 { start } else { pad };
-        let (right, bottom) = (end(o.right(), f.rect.width, p.right()), end(o.bottom(), f.rect.height, p.bottom()));
+        let (mut right, mut bottom) = (end(o.right(), f.rect.width, p.right()), end(o.bottom(), f.rect.height, p.bottom()));
         (o.x, o.y) = (start(o.x, p.x), start(o.y, p.y));
+        // The captions of a table are outside of its border, and the collapsed borders are in the overflow.
+        if let BoxContent::Table(table) = &b.content {
+            let around = |r: Rect, (x, y): (f32, f32)| (x.max(r.right()), y.max(r.bottom()));
+            (right, bottom) = f.children.iter().filter(|c| c.as_box().is_some_and(|b| b.role == "caption")).fold((right, bottom), |m, c| around(c.rect, m));
+            if table.lines.is_some() {
+                (right, bottom) = around(Rect::new(0.0, 0.0, f.rect.width, f.rect.height), (right, bottom));
+                (o.x, o.y) = (o.x.min(0.0), o.y.min(0.0));
+            }
+        }
         (o.width, o.height) = (right - o.x, bottom - o.y);
     }
     let (left, top) = overflow_sides(f);
@@ -1536,6 +1564,9 @@ impl<'a> Builder<'a> {
         }
         let scroll = self.scroll_of(f);
         let off = Point::new(pos.x - scroll.x, pos.y - scroll.y);
+        if phase == Phase::Block && self.hit.is_none() && f.as_box().is_some_and(|b| b.role == "table") {
+            self.column_backgrounds(f, off);
+        }
         self.list(children, off, phase);
         if clip.is_some() {
             self.pop_clip();
@@ -1544,6 +1575,63 @@ impl<'a> Builder<'a> {
             if let Some(BoxContent::Table(table)) = f.as_box().filter(|b| b.style.visibility == Visibility::Visible).map(|b| &b.content) {
                 self.table_lines(table, pos);
             }
+        }
+    }
+
+    /// Paints the background of a row or of a row group. It shows only behind the cells, and its images have their place in
+    /// the rectangle of the part.
+    fn part_background(&mut self, f: &Fragment, b: &BoxFrag, pos: Point) {
+        if b.role.starts_with("column") || !has_background(&b.style) {
+            return;
+        }
+        let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
+        each_cell(f, pos, &mut |cell| self.cell_background(f, b, rect, cell));
+    }
+
+    /// Paints the background of the part `f` of a table behind one cell.
+    fn cell_background(&mut self, f: &Fragment, b: &BoxFrag, rect: Rect, cell: Rect) {
+        if !self.full() {
+            self.items.push(DisplayItem::PushClip { rect: cell, radii: Radii::ZERO });
+            // A cell with `rowspan` or `colspan` is larger than the part.
+            let color = b.style.background_color.resolve(b.style.color);
+            if !color.is_transparent() && b.style.background_image.0.iter().all(|i| matches!(i, BgImage::None)) {
+                self.items.push(DisplayItem::Rect { rect: cell, color, radii: Radii::ZERO });
+            } else {
+                self.background(f, b, rect, Radii::ZERO, None);
+            }
+            self.pop_clip();
+        }
+    }
+
+    /// Paints the backgrounds of the column groups of a table, then the ones of its columns. Such a background shows behind
+    /// the cells that start in the column.
+    #[inline(never)]
+    fn column_backgrounds(&mut self, f: &Fragment, off: Point) {
+        use crate::writing::Mode;
+        let Some(table) = f.as_box() else { return };
+        let mode = f.flow();
+        // The side of a cell at which its first column is.
+        let end = (table.style.direction == crate::style::Direction::Rtl) != (mode == Mode::Slr);
+        let start = |r: &Rect| {
+            let (from, size) = if mode == Mode::Htb { (r.x, r.width) } else { (r.y, r.height) };
+            let inside = (size / 2.0).min(0.5);
+            if end { from + size - inside } else { from + inside }
+        };
+        for role in ["column-group", "column"] {
+            let columns = f.children.iter().filter_map(|c| c.as_box().map(|b| (c, b))).filter(|(c, b)| b.role == role && has_background(&b.style) && !c.rect.is_empty());
+            let mut columns: Vec<(&Fragment, &BoxFrag, Rect)> = columns.map(|(c, b)| (c, b, c.rect.translate(off.x, off.y))).collect();
+            if columns.is_empty() {
+                continue;
+            }
+            let from = |r: &Rect| if mode == Mode::Htb { (r.x, r.right()) } else { (r.y, r.bottom()) };
+            columns.sort_by(|a, b| from(&a.2).0.total_cmp(&from(&b.2).0));
+            each_cell(f, off, &mut |cell| {
+                let at = start(&cell);
+                let i = columns.partition_point(|c| from(&c.2).0 <= at);
+                if let Some((c, b, rect)) = i.checked_sub(1).map(|i| columns[i]).filter(|c| at < from(&c.2).1) {
+                    self.cell_background(c, b, rect, cell);
+                }
+            });
         }
     }
 
@@ -1967,14 +2055,22 @@ impl<'a> Builder<'a> {
         let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
         let radii = border_radii(style, &rect);
         let edge = Edge::of(b, rect, radii).filter(|_| b.content != BoxContent::Bare);
+        let hidden = style.inherited.text.empty_cells == EmptyCells::Hide && style.display == Display::TableCell && style.border_collapse == BorderCollapse::Separate && f.children.is_empty();
         if self.hit.is_some() {
-            self.region(f, rect, radii, edge.as_deref(), style);
+            // The pointer hits a cell or the table, not a row or a column.
+            if !hidden && !b.is_part() {
+                self.region(f, rect, radii, edge.as_deref(), style);
+            }
             return;
+        }
+        // The background of a row shows also if the row is hidden and a cell in it is visible.
+        if b.is_part() && style.visibility != Visibility::Visible {
+            self.part_background(f, b, pos);
         }
         if style.visibility != Visibility::Visible || b.role == "viewport" {
             return;
         }
-        if style.inherited.text.empty_cells == EmptyCells::Hide && style.display == Display::TableCell && style.border_collapse == BorderCollapse::Separate && f.children.is_empty() {
+        if hidden {
             return;
         }
         if let BoxContent::Check { checked: true, .. } = b.content {
@@ -1994,8 +2090,7 @@ impl<'a> Builder<'a> {
         if let BoxContent::Table(table) = &b.content {
             // The captions are outside of the box that has the border and the background.
             let (grid, own) = (table.grid, if table.lines.is_some() { BoxContent::Bare } else { BoxContent::None });
-            let border = Edges { top: b.border.top - grid.y, bottom: b.border.bottom - (rect.height - grid.bottom()), left: b.border.left - grid.x, right: b.border.right - (rect.width - grid.right()) };
-            let own = Fragment::new_box(grid, BoxFrag { border, content: own, ..b.clone() });
+            let own = Fragment::new_box(grid, BoxFrag { content: own, ..b.clone() });
             return self.box_decorations(&own, Point::new(pos.x + grid.x, pos.y + grid.y));
         }
         if let Some(edge) = edge {
@@ -2012,7 +2107,11 @@ impl<'a> Builder<'a> {
                 inset: false,
             });
         }
-        self.background(f, b, rect, radii, None);
+        if b.is_part() {
+            self.part_background(f, b, pos);
+        } else {
+            self.background(f, b, rect, radii, None);
+        }
         // The scroll bars are above the background and the inner shadows.
         let border = b.own_border();
         let padding_box = rect.inset(&border);
@@ -2335,7 +2434,7 @@ impl<'a> Builder<'a> {
     fn background(&mut self, f: &Fragment, b: &BoxFrag, rect: Rect, radii: Radii, edge: Option<(&Edge, Rect)>) {
         let style = &b.style;
         // Most boxes have no background. A mask shows in the color of the background.
-        if style.background_color.resolve(style.color).is_transparent() && style.background_image.0.iter().all(|i| matches!(i, BgImage::None)) {
+        if !has_background(style) {
             self.text.fieldset = None;
             return;
         }

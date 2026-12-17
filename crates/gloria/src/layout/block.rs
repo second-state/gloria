@@ -54,6 +54,8 @@ pub struct Flow {
     /// The baselines, relative to the top of the content box.
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
+    /// The baseline of the last row of the last child, if it is not `last_baseline` (`BoxFrag::end_baseline`).
+    pub end_baseline: Option<f32>,
     /// The width of the widest line (inline content only).
     pub max_line_width: f32,
     /// A child without a size has clearance: its place does not change with the margin of the box, so the margins
@@ -383,9 +385,15 @@ impl<'a> LayoutCx<'a> {
                 }
                 // A block container that scrolls gives no last baseline to its parent.
                 if bf.style.scrolls() && !matches!(c.kind, BoxKind::Flex | BoxKind::Grid) {
-                    flow.last_baseline = None;
-                } else if let Some(l) = bf.last_baseline {
-                    flow.last_baseline = Some(l + frag.rect.y);
+                    (flow.last_baseline, flow.end_baseline) = (None, None);
+                } else {
+                    if let Some(end) = bf.end_baseline.or(bf.last_baseline) {
+                        flow.end_baseline = Some(end + frag.rect.y);
+                    }
+                    // The baseline of an `inline-block` does not read the tables in it.
+                    if let Some(l) = bf.last_baseline.filter(|_| c.kind != BoxKind::Table) {
+                        flow.last_baseline = Some(l + frag.rect.y);
+                    }
                 }
             }
             // The relative offset moves the fragment. It does not move the flow.
@@ -653,6 +661,7 @@ impl<'a> LayoutCx<'a> {
         }
         let first = flow.first_baseline.map(|v| v + oy);
         let last = flow.last_baseline.map(|v| v + oy);
+        let end = flow.end_baseline.map(|v| v + oy);
         for mut f in flow.fragments {
             f.rect.x += ox;
             f.rect.y += oy;
@@ -662,6 +671,7 @@ impl<'a> LayoutCx<'a> {
         if let Some(bf) = frag.as_box_mut() {
             bf.first_baseline = first;
             bf.last_baseline = last;
+            bf.end_baseline = end;
             if matches!(b.control, Some(Control::Select { rows: 1, .. })) {
                 bf.content = BoxContent::SelectArrow;
             }

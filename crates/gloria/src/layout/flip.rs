@@ -77,6 +77,7 @@ fn step(root: &mut Fragment, mode: Mode, out: bool, outer: Option<Size>) {
                 // The baselines are distances in the old space.
                 b.first_baseline = None;
                 b.last_baseline = None;
+                b.end_baseline = None;
             }
             FragKind::Text(t) => {
                 if let Some(physical) = t.style.physical.clone().filter(|_| out) {

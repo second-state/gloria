@@ -1253,7 +1253,7 @@ impl<'a> LayoutCx<'a> {
     pub fn auto_or_specified_width(&mut self, b: &'a LayoutBox, cb: Cb, available: f32, dims: &Dims) -> f32 {
         let style = &b.style;
         if b.kind == BoxKind::Table {
-            return table::used_width(self, b, Some(cb.width), available, dims);
+            return table::used_width(self, b, Some(cb.width), cb.height, available, dims);
         }
         if b.kind == BoxKind::Orthogonal && !parallel(b) {
             // The width is the block size of the orthogonal flow: the content gives it.
@@ -1343,12 +1343,13 @@ impl<'a> LayoutCx<'a> {
             if let Some(bf) = frag.as_box_mut() {
                 bf.first_baseline = bf.first_baseline.map(|v| v.clamp(0.0, h));
                 bf.last_baseline = bf.last_baseline.map(|v| v.clamp(0.0, h));
+                bf.end_baseline = bf.end_baseline.map(|v| v.clamp(0.0, h));
             }
         }
         // A box with layout containment has no baseline.
         if b.style.containment(false).has(Contain::LAYOUT) {
             if let Some(bf) = frag.as_box_mut() {
-                (bf.first_baseline, bf.last_baseline) = (None, None);
+                (bf.first_baseline, bf.last_baseline, bf.end_baseline) = (None, None, None);
             }
         }
         frag
@@ -1555,6 +1556,7 @@ impl<'a> LayoutCx<'a> {
             if let Some(bf) = frag.as_box_mut() {
                 bf.first_baseline = None;
                 bf.last_baseline = None;
+                bf.end_baseline = None;
             }
         }
         frag
@@ -1580,7 +1582,7 @@ impl<'a> LayoutCx<'a> {
                 let cb = if no_limit { Cb { width: 1.0e9, ..cb } } else { cb };
                 self.replaced_size(b, r, cb, &dims).width
             }
-            BoxKind::Table if !available.is_finite() => table::used_width(self, b, None, available, &dims),
+            BoxKind::Table if !available.is_finite() => table::used_width(self, b, None, None, available, &dims),
             // CSS Sizing 3, section 5.2.1: for the max-content width of the container, a percentage in `width`
             // is `auto`, and a percentage in `max-width` is `none`.
             _ if !available.is_finite() => {

@@ -151,6 +151,11 @@ pub struct BoxFrag {
 }
 
 impl BoxFrag {
+    /// True for a row, a row group, a column, or a column group of a table.
+    pub fn is_part(&self) -> bool {
+        matches!(self.role, "row" | "row-group" | "column" | "column-group")
+    }
+
     /// The boxes that the motion path reads.
     pub(crate) fn around(&self) -> Option<&crate::shape::Boxes> {
         self.sticky.around.as_deref()
@@ -380,7 +385,7 @@ impl Fragment {
         let area = |r: &Rect| r.width > 0.0 && r.height > 0.0;
         // An inline box, a table row, and a table row group are not containing blocks.
         let cb = match &self.kind {
-            FragKind::Box(b) if !b.inline && !matches!(b.role, "row" | "row-group" | "column" | "column-group") => Some((&**b, own)),
+            FragKind::Box(b) if !b.inline && !b.is_part() => Some((&**b, own)),
             _ => cb,
         };
         let line = matches!(self.kind, FragKind::Line);

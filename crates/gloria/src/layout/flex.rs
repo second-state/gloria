@@ -387,6 +387,14 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         };
         item.definite = definite_basis.is_some();
         item.base = match definite_basis {
+            // The height of a table does not contain its captions.
+            Some(_) if !row && cs.flex_basis.is_auto() && c.kind == BoxKind::Table && c.children.iter().any(|c| c.kind == BoxKind::Caption) => {
+                let w = column_item_width(cx, &item, style, content_w, item_cb);
+                cx.begin_measure();
+                let frag = cx.layout_box(c, w, item_cb, BoxHeight::Style);
+                cx.end_measure();
+                (frag.rect.height - idims.bp_v()).max(0.0)
+            }
             Some(v) => v,
             None => {
                 let content = content_size(cx, &mut item);
@@ -579,7 +587,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     // The distance from the last baseline of an item to the cross-end margin edge.
     let last_baseline_of = |item: &Item| -> f32 {
         let frag = item.frag.as_ref().expect("the item has a fragment");
-        let above = item.dims.margin.top + frag.as_box().and_then(|bf| bf.last_baseline).unwrap_or(frag.rect.height);
+        let above = item.dims.margin.top + frag.as_box().and_then(|bf| bf.end_baseline.or(bf.last_baseline)).unwrap_or(frag.rect.height);
         if cross_flipped { above } else { item.cross + item.margin_cross(true) - above }
     };
     let mut line_cross: Vec<f32> = Vec::new();

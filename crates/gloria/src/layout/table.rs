@@ -44,6 +44,8 @@ pub(super) struct Sizes {
     plain: f32,
     /// The smallest width of the margin boxes of the captions.
     caption: f32,
+    /// The space of a table without columns in the size of the box around it. The table itself does not have it.
+    empty: f32,
 }
 
 impl Sizes {
@@ -413,9 +415,9 @@ fn sizes<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox) -> Sizes {
         Some(t) => {
             let (min, max) = t.columns.sums(true);
             let gaps = t.gaps();
-            Sizes { border: t.border, min: min + gaps, max: max + gaps, plain: t.columns.sums(false).1 + gaps, caption: t.grid.captions.iter().map(|c| cx.outer_intrinsic(c).0).fold(0.0, f32::max) }
+            Sizes { border: t.border, min: min + gaps, max: max + gaps, plain: t.columns.sums(false).1 + gaps, caption: t.grid.captions.iter().map(|c| cx.outer_intrinsic(c).0).fold(0.0, f32::max), empty: if gaps > 0.0 { 0.0 } else { 2.0 * t.gap.0 } }
         }
-        None => Sizes { border: Edges::default(), min: 0.0, max: 0.0, plain: 0.0, caption: 0.0 },
+        None => Sizes { border: Edges::default(), min: 0.0, max: 0.0, plain: 0.0, caption: 0.0, empty: 0.0 },
     };
     cx.tables.insert(key, s);
     s
@@ -431,7 +433,7 @@ fn outward<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox) -> Sizes {
         _ if cx.in_item => s.plain,
         _ => s.max,
     };
-    Sizes { max, ..s }
+    Sizes { min: s.min + s.empty, max: max + s.empty, plain: s.plain + s.empty, ..s }
 }
 
 /// The padding of a table: the collapsing border model has none.
@@ -467,13 +469,16 @@ fn width_of(style: &ComputedStyle, size: &Size, s: &Sizes, dims: &Dims, cb_width
 
 /// The used content-box width of a table (CSS Tables 3, section 3.8.2). It is the width of the border box without the
 /// border and the padding of the style. `available` is the width that the margin box can have.
-pub(super) fn used_width<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, cb_width: Option<f32>, available: f32, dims: &Dims) -> f32 {
+pub(super) fn used_width<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, cb_width: Option<f32>, cb_height: Option<f32>, available: f32, dims: &Dims) -> f32 {
     let style = &table.style;
     let s = if cb_width.is_none() { outward(cx, table) } else { sizes(cx, table) };
     let (min, max) = s.outer(s.border.horizontal() + used_padding(style, dims).horizontal());
     let fit = available - dims.margin.horizontal();
     let of = |size: &Size| width_of(style, size, &s, dims, cb_width, fit);
-    let mut w = of(&style.width).unwrap_or(min.max(fit).min(max));
+    let mut w = match of(&style.width) {
+        Some(w) => w,
+        None => cx.ratio_width(style, cb_height, dims).map_or(min.max(fit).min(max), |w| w + dims.bp_h()),
+    };
     if let Some(most) = of(&style.max_width) {
         w = w.min(most);
     }
@@ -486,7 +491,7 @@ pub(super) fn used_width<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, cb_wid
 /// The min-content and max-content contributions of a table: the widths of its margin box.
 pub(super) fn contributions<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, dims: &Dims) -> (f32, f32) {
     let extra = dims.bp_h() + dims.margin.horizontal();
-    let (min, max) = (used_width(cx, table, None, 0.0, dims), used_width(cx, table, None, f32::INFINITY, dims));
+    let (min, max) = (used_width(cx, table, None, None, 0.0, dims), used_width(cx, table, None, None, f32::INFINITY, dims));
     (min + extra, max + extra)
 }
 
@@ -542,6 +547,7 @@ impl<'a> Done<'a> {
             bf.content = BoxContent::Bare;
             bf.first_baseline = bf.first_baseline.map(|v| v + dy);
             bf.last_baseline = bf.last_baseline.map(|v| v + dy);
+            bf.end_baseline = bf.end_baseline.map(|v| v + dy);
             done.move_content(dx, dy, false);
         }
         done
@@ -692,7 +698,8 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
     // The height of the grid that the style or the caller gives.
     let extra = if style.box_sizing == BoxSizing::BorderBox { dims.bp_v() } else { used.bp_v() };
     let given_h = match height {
-        BoxHeight::Style => cx.definite_height(style, cb.height, &dims).map(|h| cx.clamp_height(style, h, cb.height, &dims) + extra),
+        BoxHeight::Style => cx.definite_height(style, cb.height, &dims).map(|h| cx.clamp_height(style, h, cb.height, &dims) + extra).or_else(|| cx.ratio_height(style, content_w, cb.height, &dims).map(|h| h + dims.bp_v())),
+        BoxHeight::Content => cx.ratio_height(style, content_w, None, &dims).map(|h| h + dims.bp_v()),
         _ => height.value().map(|h| h + dims.bp_v() - top - under),
     };
     // The percentages in a cell read its height if the table has a height, also if that height is not definite. A height from
@@ -858,6 +865,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
                 if let Some(bf) = f.as_box_mut() {
                     bf.first_baseline = bf.first_baseline.map(|v| v + shift);
                     bf.last_baseline = bf.last_baseline.map(|v| v + shift);
+                    bf.end_baseline = bf.end_baseline.map(|v| v + shift);
                 }
                 let (dx, dy) = cx.relative(&mut f, cs, cb_grid, rtl);
                 (f.rect.x, f.rect.y) = (x_of(x, w) - start + dx, dy);
@@ -898,8 +906,8 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
     let grid = Rect::new(0.0, top, outer_w, grid_h);
     let table_box = (!t.grid.captions.is_empty() || t.borders.is_some()).then(|| TableBox { grid, lines: t.borders.as_ref().map(|b| table_lines(b, places, &lines, &t.grid, &x_of, (ox, oy))) });
     if let Some(bf) = frag.as_box_mut() {
-        // The captions are outside of the border: the padding box of the grid is the containing block.
-        bf.border = Edges { top: used.border.top + top, bottom: used.border.bottom + under, ..used.border };
+        // The captions are in the padding box too (`TableBox::grid`): it is the containing block of the positioned boxes.
+        bf.border = used.border;
         bf.padding = used.padding;
         bf.first_baseline = first_baseline;
         bf.last_baseline = first_baseline;

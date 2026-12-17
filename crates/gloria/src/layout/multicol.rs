@@ -39,7 +39,7 @@ const SMALL_STEP: f32 = 1.0 / 64.0;
 
 /// True if the box is a multi-column container.
 pub(super) fn applies(b: &LayoutBox) -> bool {
-    b.kind == BoxKind::Block && b.control.is_none() && b.fieldset != Fieldset::Legend && b.style.is_multicol()
+    matches!(b.kind, BoxKind::Block | BoxKind::Cell | BoxKind::Caption) && b.control.is_none() && b.fieldset != Fieldset::Legend && b.style.is_multicol()
 }
 
 /// The used gap between two columns. `normal` is 1em.
@@ -652,6 +652,7 @@ impl Cutter<'_> {
                     part.padding.bottom = 0.0;
                 }
                 part.last_baseline = None;
+                part.end_baseline = None;
                 Fragment::new(Rect::new(f.rect.x, t, f.rect.width, (b - t).max(0.0)), FragKind::Box(Box::new(part)), Vec::new())
             })
             .collect();

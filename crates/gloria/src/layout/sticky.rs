@@ -127,7 +127,7 @@ impl Walk<'_> {
             port
         };
         // An inline box, a table row, and a table row group are not containing blocks.
-        let child_cb = if b.inline || matches!(b.role, "row" | "row-group" | "column" | "column-group") {
+        let child_cb = if b.inline || b.is_part() {
             cb
         } else {
             let content = padding_box.inset(&b.padding);

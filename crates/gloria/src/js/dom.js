@@ -612,16 +612,22 @@
       while (p && !$.containsFixed(p)) p = parentElementOf(p);
       return p;
     }
-    while (p && p !== doc.body && computed(p, 'position') === 'static' && !$.containsFixed(p) && !['td', 'th', 'table'].includes(localNameOf(p))) p = parentElementOf(p);
+    // A cell or a table is the offset parent of a box that is not positioned.
+    const flow = computed(el, 'position') === 'static';
+    while (p && p !== doc.body && computed(p, 'position') === 'static' && !$.containsFixed(p) && !(flow && ['td', 'th', 'table'].includes(localNameOf(p)))) p = parentElementOf(p);
     return p;
   };
+  // The used width of a border, without the zoom: 0 is the left one, 1 the top, 2 the right, and 3 the bottom. `r` is the
+  // result of `$.rect(el)`. The border of a table and of its cells can be a half of a collapsed border.
+  const BORDERS = ['border-left-width', 'border-top-width', 'border-right-width', 'border-bottom-width'];
+  const border = (el, r, i) => r[15] > 1 ? r[16 + i] / r[11] : px(el, BORDERS[i]);
   // The distance from the edge of the padding box of the offset parent, in the lengths of the element: `r[11]` is the
   // zoom of the element.
-  const offsetOf = (el, i, border) => {
+  const offsetOf = (el, i) => {
     const r = $.rect(el), p = offsetParent(el, r);
     if (p === null) return Math.round(r[i] / (r[11] || 1));
     const q = $.rect(p);
-    return Math.round((r[i] - q[i] - px(p, border) * (q[11] || 1)) / r[11]);
+    return Math.round((r[i] - q[i] - border(p, q, i - 4) * (q[11] || 1)) / r[11]);
   };
   // The arguments of `scrollTo` and of the functions like it: two numbers, or `ScrollToOptions`. A member that
   // is not there stays `undefined`.
@@ -649,17 +655,21 @@
   const paddingSize = (el, i) => {
     const r = $.rect(el);
     if (r[6] !== 1) return 0;
-    const sides = i === 0 ? ['border-left-width', 'border-right-width'] : ['border-top-width', 'border-bottom-width'];
-    return Math.max(0, Math.round(r[2 + i] - px(el, sides[0]) - px(el, sides[1]) - r[12 + i]));
+    return Math.max(0, Math.round(r[2 + i] - border(el, r, i) - border(el, r, 2 + i) - r[12 + i]));
   };
-  const clientSize = (el, i) => $.viewportElement(el) & 1 ? $.viewport()[i] : paddingSize(el, i);
+  // The client size of a table contains its borders and its captions, as in each browser.
+  const clientSize = (el, i) => {
+    if ($.viewportElement(el) & 1) return $.viewport()[i];
+    const r = $.rect(el);
+    return r[15] & 1 ? Math.round(r[2 + i]) : paddingSize(el, i);
+  };
   mix(EP, {
     getBoundingClientRect() { const r = $.rect(this); return new DOMRect(r[7], r[8], r[9], r[10]); },
     getClientRects() { return S.domRectList($.rects(this)); },
     get clientWidth() { return clientSize(this, 0); },
     get clientHeight() { return clientSize(this, 1); },
-    get clientLeft() { const r = $.rect(this); return r[6] !== 1 ? 0 : Math.round(px(this, 'border-left-width') + r[14]); },
-    get clientTop() { return $.rect(this)[6] !== 1 ? 0 : Math.round(px(this, 'border-top-width')); },
+    get clientLeft() { const r = $.rect(this); return r[6] !== 1 ? 0 : Math.round(border(this, r, 0) + r[14]); },
+    get clientTop() { const r = $.rect(this); return r[6] !== 1 ? 0 : Math.round(border(this, r, 1)); },
     // The size of the scrollable overflow: the client size and the part of the content that is not in it.
     get scrollWidth() { return $.viewportElement(this) === 3 ? $.viewport()[5] : paddingSize(this, 0) + Math.round($.scrollArea(this)[0]); },
     get scrollHeight() { return $.viewportElement(this) === 3 ? $.viewport()[6] : paddingSize(this, 1) + Math.round($.scrollArea(this)[1]); },
@@ -715,8 +725,8 @@
     get offsetParent() { return offsetParent(this, $.rect(this)); },
     get offsetWidth() { return Math.round($.rect(this)[2]); },
     get offsetHeight() { return Math.round($.rect(this)[3]); },
-    get offsetLeft() { return offsetOf(this, 4, 'border-left-width'); },
-    get offsetTop() { return offsetOf(this, 5, 'border-top-width'); },
+    get offsetLeft() { return offsetOf(this, 4); },
+    get offsetTop() { return offsetOf(this, 5); },
   });
 
   // ---- Element ----
