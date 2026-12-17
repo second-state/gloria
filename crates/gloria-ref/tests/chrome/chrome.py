@@ -6,7 +6,7 @@ Usage: CHROME=/path/to/chrome python3 crates/gloria-ref/tests/chrome/chrome.py [
 Each page has a script that writes lines of text (`lib.js`). `NAME.txt` has the lines of Chrome, and
 `chrome_pages.rs` compares the lines of Gloria with them.
 
-`anchor-2.html`, `metrics.html`, `navigation.html`, and `trusted-types.html` need real frames or real time, and this script has a virtual time:
+`anchor-2.html`, `cookie-store.html`, `metrics.html`, `navigation.html`, and `trusted-types.html` need real frames or real time, and this script has a virtual time:
 open the page in Chrome and copy its lines.
 """
 import functools, glob, html, http.server, os, re, subprocess, sys, tempfile, threading
@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CHROME = os.environ.get('CHROME', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
 
 # The pages that need an HTTP URL. `HTTP` of `chrome_pages.rs` has the same names.
-HTTP = ['navigation', 'trusted-types']
+HTTP = ['cookie-store', 'navigation', 'trusted-types']
 
 
 class Files(http.server.SimpleHTTPRequestHandler):
@@ -35,7 +35,7 @@ def lines_of(page, port):
 
 
 def main():
-    pages = [p for p in sorted(glob.glob(os.path.join(HERE, '*.html'))) if not p.endswith(('anchor-2.html', 'metrics.html', 'navigation.html', 'trusted-types.html'))]
+    pages = [p for p in sorted(glob.glob(os.path.join(HERE, '*.html'))) if not p.endswith(('anchor-2.html', 'cookie-store.html', 'metrics.html', 'navigation.html', 'trusted-types.html'))]
     server = http.server.ThreadingHTTPServer(('localhost', 0), functools.partial(Files, directory=os.path.dirname(os.path.dirname(HERE))))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     for page in sys.argv[1:] or pages:

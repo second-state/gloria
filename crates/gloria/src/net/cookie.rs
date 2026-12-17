@@ -15,12 +15,12 @@
 //! - A line format that keeps the jar on disk ([`CookieJar::serialize`], [`CookieJar::deserialize`]).
 //!   This format is not from a standard.
 //!
+//! A connection is secure if its URL is trustworthy: `https`, `wss`, or this device (`http://localhost`), as in Chrome.
 //! There is no clock in this file. Each function gets `now`, in seconds since 1970-01-01T00:00:00Z.
 //! There is no public suffix list in this file. The caller supplies a predicate.
 //!
 //! Known gaps:
 //!
-//! - A "secure" protocol is `https` or `wss`. The file does not treat `http://localhost` as secure.
 //! - The "Lax-allowing-unsafe" mode (the two-minute exception for `POST`) is not implemented.
 //! - Partitioned cookies (CHIPS) and the `Priority` attribute are not implemented.
 //! - The length limits count the bytes of the UTF-8 string that the caller gives, not the
@@ -358,7 +358,7 @@ impl RequestContext<'static> {
 }
 
 fn is_secure_scheme(url: &Url) -> bool {
-    matches!(url.scheme(), "https" | "wss")
+    crate::policy::potentially_trustworthy(url)
 }
 
 fn is_safe_method(method: &str) -> bool {
@@ -475,15 +475,29 @@ impl CookieJar {
         now: i64,
         is_public_suffix: &dyn Fn(&str) -> bool,
     ) -> bool {
+        self.try_store(parsed, url, from_http, same_site_allowed, now, is_public_suffix) == Some(true)
+    }
+
+    /// The same as `store`. The result is `None` if the rules refuse the cookie, and `false` if the jar does not keep it:
+    /// it is expired (a deletion), or a limit removed it.
+    pub(crate) fn try_store(
+        &mut self,
+        parsed: ParsedSetCookie,
+        url: &Url,
+        from_http: bool,
+        same_site_allowed: bool,
+        now: i64,
+        is_public_suffix: &dyn Fn(&str) -> bool,
+    ) -> Option<bool> {
         let ParsedSetCookie { name, value, expires, max_age, domain, path, secure, http_only, same_site } = parsed;
         if name.is_empty() && value.is_empty() {
-            return false;
+            return None;
         }
         if has_forbidden_control(&name) || has_forbidden_control(&value) {
-            return false;
+            return None;
         }
         if name.len() + value.len() > MAX_NAME_VALUE_LENGTH {
-            return false;
+            return None;
         }
         let latest = now.saturating_add(MAX_COOKIE_AGE_SECONDS);
         let expiry = match (max_age, expires) {
@@ -495,20 +509,20 @@ impl CookieJar {
         let request_host = url.hostname();
         let mut domain_attribute = domain.unwrap_or_default();
         if !domain_attribute.is_ascii() {
-            return false;
+            return None;
         }
         if !domain_attribute.is_empty() && is_public_suffix(&domain_attribute) {
             if domain_attribute == request_host {
                 domain_attribute.clear();
             } else {
-                return false;
+                return None;
             }
         }
         let (host_only, domain) = if domain_attribute.is_empty() {
             (true, request_host)
         } else {
             if !domain_match(&request_host, &domain_attribute) {
-                return false;
+                return None;
             }
             (false, domain_attribute)
         };
@@ -516,10 +530,10 @@ impl CookieJar {
         let path = path.unwrap_or_else(|| default_path(&request_path(url)));
         let secure_scheme = is_secure_scheme(url);
         if secure && !secure_scheme {
-            return false;
+            return None;
         }
         if http_only && !from_http {
-            return false;
+            return None;
         }
         if !secure && !secure_scheme {
             let overlays_secure_cookie = self.cookies.iter().any(|c| {
@@ -530,23 +544,23 @@ impl CookieJar {
                     && path_match(&path, &c.path)
             });
             if overlays_secure_cookie {
-                return false;
+                return None;
             }
         }
         if same_site != SameSite::None && !same_site_allowed {
-            return false;
+            return None;
         }
         if same_site == SameSite::None && !secure {
-            return false;
+            return None;
         }
         if has_prefix(&name, "__Secure-") && !secure {
-            return false;
+            return None;
         }
         if has_prefix(&name, "__Host-") && !(secure && host_only && path_attribute_is_root) {
-            return false;
+            return None;
         }
         if name.is_empty() && (has_prefix(&value, "__Secure-") || has_prefix(&value, "__Host-")) {
-            return false;
+            return None;
         }
         let mut cookie = Cookie {
             name,
@@ -567,7 +581,7 @@ impl CookieJar {
         match old {
             Some(index) => {
                 if !from_http && self.cookies[index].http_only {
-                    return false;
+                    return None;
                 }
                 cookie.creation_time = self.cookies[index].creation_time;
                 self.cookies[index] = cookie.clone();
@@ -576,7 +590,7 @@ impl CookieJar {
         }
         self.remove_expired(now);
         self.evict(&cookie.domain);
-        self.cookies.contains(&cookie)
+        Some(self.cookies.contains(&cookie))
     }
 
     /// Removes cookies until the jar obeys its limits (section 5.7, the last steps).
@@ -678,6 +692,12 @@ impl CookieJar {
         let context = RequestContext { same_site, top_level_navigation: false, method: "GET" };
         let list = self.retrieve(url, false, &context, now);
         self.cookie_string(&list)
+    }
+
+    /// The cookies for `url` that a script can see, in the order of `document_cookie`.
+    pub(crate) fn script_cookies(&mut self, url: &Url, same_site: bool, now: i64) -> Vec<Cookie> {
+        let context = RequestContext { same_site, top_level_navigation: false, method: "GET" };
+        self.retrieve(url, false, &context, now).into_iter().map(|i| self.cookies[i].clone()).collect()
     }
 
     /// Writes the jar as text: one header line, then one line for each cookie.

@@ -149,11 +149,11 @@ missing StorageBucket*
 - Clipboard onclipboardchange
 
 # Interfaces that a page can use later: small, and not done.
-missing CookieStore CookieChangeEvent Sanitizer EditContext* TextFormat* TextUpdateEvent CharacterBoundsUpdateEvent IdleDetector
+missing Sanitizer EditContext* TextFormat* TextUpdateEvent CharacterBoundsUpdateEvent IdleDetector
 missing ScrollTimeline ViewTimeline TimelineTrigger* AnimationTrigger SnapEvent ContentVisibilityAutoStateChangeEvent CSSPseudoElement StylePropertyMap* CSSStyleValue CSSImageValue CSSKeywordValue CSSMath* CSSMatrixComponent CSSNumeric* CSSPerspective CSSPositionValue
 missing CSSRotate CSSScale CSSSkew* CSSTransform* CSSTranslate CSSUnitValue CSSUnparsedValue CSSVariableReferenceValue CSSFontFeatureValuesRule CSSFontPaletteValuesRule CSSFunction* CSSPositionTryDescriptors FileReaderSync
 missing-in-worker UserActivation
-- (global) cookieStore onscrollsnapchange onscrollsnapchanging oncontentvisibilityautostatechange onpointerrawupdate
+- (global) onscrollsnapchange onscrollsnapchanging oncontentvisibilityautostatechange onpointerrawupdate
 - * onscrollsnapchange onscrollsnapchanging oncontentvisibilityautostatechange onpointerrawupdate
 - Animation rangeEnd rangeStart
 - AnimationEvent animation pseudoTarget

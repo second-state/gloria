@@ -205,6 +205,18 @@ pub(crate) fn can_read(vm: &Vm, id: u32) -> bool {
     core.frame_id == id || doc_facts(vm, core, id).is_some_and(|f| f.0.same(&core.origin))
 }
 
+/// True if the `iframe` element of a frame, or of a frame around it, is in no document now.
+pub(crate) fn left(vm: &Vm, core: &Core, mut id: u32) -> bool {
+    // The tree of the frames has no circle, and each step goes to the parent.
+    while id != 0 {
+        match core.frames.iter().find(|f| f.id == id) {
+            Some(f) if vm.is_connected(f.element) => id = f.parent,
+            _ => return true,
+        }
+    }
+    false
+}
+
 /// True if the document of the current realm is a secure context (Secure Contexts, section 3.1): its URL and the
 /// URL of each document around it are potentially trustworthy (`policy::potentially_trustworthy`). A document with the URL `about:srcdoc` or `about:blank`
 /// has the URL of the document that made it.
@@ -656,15 +668,7 @@ impl Page {
 
     /// True if the `iframe` element of the current frame, or of a frame around it, is in no document now.
     pub(crate) fn frame_left(&self) -> bool {
-        let mut id = self.frame;
-        // The tree of the frames has no circle, and each step goes to the parent.
-        while id != 0 {
-            match self.c.frames.iter().find(|f| f.id == id) {
-                Some(f) if self.dom.is_connected(f.element) => id = f.parent,
-                _ => return true,
-            }
-        }
-        false
+        left(&self.dom, &self.c, self.frame)
     }
 
     /// The ids of the frames that show a document, the frame of the page first. A parent comes before its children.

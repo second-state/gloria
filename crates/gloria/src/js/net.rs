@@ -1260,11 +1260,14 @@ fn cookie(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
 
 fn set_cookie(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let value = string(vm, arg(args, 0))?;
+    let steps = core(vm).map_or(0, |c| c.cookie_steps());
+    vm.tick(steps)?;
     if let Some(c) = core(vm) {
         if let Some(target) = Url::parse(c.origin_url(), None).ok().filter(|u| matches!(u.scheme(), "http" | "https")) {
             let now = c.hosts.clock.unix_time();
             let same_site = !c.third_party;
             c.cookies.set_document_cookie(&value, &target, same_site, now, &no_public_suffix);
+            c.cookies_changed();
         }
     }
     Ok(Value::UNDEFINED)

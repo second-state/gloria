@@ -164,7 +164,7 @@ const VALUES: &str = "
 const ABSENT: &str = "
     SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocketStream Notification caches
     ScrollTimeline ViewTimeline GroupEffect SequenceEffect
-    navigator.storage navigator.locks StorageManager LockManager Lock
+    navigator.storage navigator.locks StorageManager LockManager Lock cookieStore CookieStore CookieChangeEvent CookieStoreManager
     navigator.serviceWorker navigator.geolocation navigator.clipboard Clipboard ClipboardItem navigator.mediaDevices navigator.credentials navigator.share
     WebGLRenderingContext WebGL2RenderingContext
     CanvasRenderingContext2D.prototype.drawFocusIfNeeded
@@ -246,6 +246,8 @@ fn a_secure_context_gives_its_names() {
     assert_eq!(out, r#"["object","function","function",true]"#);
     let out = eval(&mut h, "return [typeof navigator.storage.estimate, typeof navigator.locks.request, typeof StorageManager, typeof LockManager, typeof Lock];");
     assert_eq!(out, r#"["function","function","function","function","function"]"#);
+    let out = eval(&mut h, "return [typeof cookieStore.get, typeof CookieStore, typeof CookieChangeEvent];");
+    assert_eq!(out, r#"["function","function","function"]"#);
 }
 
 /// The names that a document has only on a device with a touch screen (`Page::set_touch_points`).

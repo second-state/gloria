@@ -12,6 +12,7 @@ pub(crate) mod canvas;
 pub(crate) mod collections;
 pub(crate) mod convert;
 pub mod compression;
+pub(crate) mod cookies;
 pub(crate) mod documents;
 pub(crate) mod editing;
 mod highlight;
@@ -848,6 +849,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     broadcast::install_internal(vm, internal);
     idb::install_internal(vm, internal);
     platform::install_internal(vm, internal);
+    cookies::install_internal(vm, internal);
     sockets::install_internal(vm, internal);
     compression::install_internal(vm, internal);
     crypto::install_internal(vm, internal);

@@ -861,6 +861,7 @@ impl Core {
         let now = self.hosts.clock.unix_time();
         for value in header_values(headers, "set-cookie") {
             self.cookies.set_from_header(value, &target, &context, now, &no_public_suffix);
+            self.cookies_changed();
         }
     }
 
@@ -1789,6 +1790,7 @@ impl Page {
                     if let Ok(target) = Url::parse(&pending.request.url, None) {
                         for value in header_values(&headers, "set-cookie") {
                             self.c.cookies.set_from_header(value, &target, &context, now, &no_public_suffix);
+                            self.c.cookies_changed();
                         }
                     }
                 }

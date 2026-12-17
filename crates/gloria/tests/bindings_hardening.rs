@@ -2056,6 +2056,19 @@ onclick = async () => {
     const lost = locks.request('b', () => new Promise(() => {}));
     say('steal ' + (await locks.request('b', D({ steal: true }), () => 'mine')));
     try { await lost; } catch (e) { say('stolen ' + e.name); }
+    const jar = own(cookieStore);
+    const turn = new Promise((done) => { jar.onchange = (e) => { own(e); done('cookie ' + e.changed[0].name + e.changed[0].value + e.changed[0].path + e.deleted.length); }; });
+    await jar.set(D({ name: 'a', value: '1', path: '/', expires: null, sameSite: 'lax' }));
+    say(await turn);
+    jar.onchange = null;
+    await jar.set('b', '2');
+    const cookies = await jar.getAll(D({ url: location.href }));
+    say('cookies ' + cookies.length + cookies[1].name + (await jar.get('a')).sameSite + (await jar.get(D({ name: 'c' }))));
+    await jar.delete('a');
+    await jar.delete(D({ name: 'b', domain: null }));
+    try { await jar.get(); } catch (e) { say('cookie ' + e.name); }
+    const turned = own(new CookieChangeEvent('c', D({ changed: L(D({ name: 'x', expires: 5 })), deleted: L() })));
+    say('cookie ' + turned.changed[0].expires + turned.deleted.length + (await jar.getAll()).length);
     await moves();
   } catch (e) {
     say('ERROR ' + e + ' ' + e.stack);
@@ -2074,7 +2087,7 @@ onclick = async () => {
         settle(&mut h);
         settle(&mut h);
         let out = eval(&mut h, "var text = ''; for (var i = 0; i < out.length; i++) text += out[i] + '\\n'; text");
-        assert_eq!(out, "text one\nitem 2 text/html <b>two</b> inline true\ntwo NotAllowedError\ntype NotFoundError\ncoalesced 1\nstorage 0falsefalse\nlocks ashared1exclusive\nlock why\nlock busy null\nsteal mine\nstolen AbortError\nnav change null https://a.test/\nnav start https://a.test/0trueone1falsefalsepushnulltrue\nnav push https://a.test/#1 -100true2truetruefalsetrueinullnullnullfalsefalse\nnav change push https://a.test/\nnav success\nnav first 12\nnav change replace https://a.test/#1\nnav dispose 2\nnav handler replace-1https://a.test/twoobjectobject\nnav added\nnav success\nnav two https://a.test/two\nnav change reload https://a.test/two\nnav error bad Uncaught bad\nnav reload bad5\nnav error AbortError: The navigation was aborted Uncaught AbortError: The navigation was aborted\nnav canceled AbortError\nnav change traverse https://a.test/two\nnav success\nnav change traverse https://a.test/\nnav success\nnav change traverse https://a.test/two\nnav success\nnav none InvalidStateError\nnav error AbortError: The navigation was aborted Uncaught AbortError: The navigation was aborted\nnav made SecurityErrorreload https://a.test/#x -100trueundefinedtruefalsefalsefalseundefined[object HTMLBodyElement]nullnullfalsefalse\nnav change 0\n", "sweep: {sweep}");
+        assert_eq!(out, "text one\nitem 2 text/html <b>two</b> inline true\ntwo NotAllowedError\ntype NotFoundError\ncoalesced 1\nstorage 0falsefalse\nlocks ashared1exclusive\nlock why\nlock busy null\nsteal mine\nstolen AbortError\ncookie a1/0\ncookies 2blaxnull\ncookie TypeError\ncookie 500\nnav change null https://a.test/\nnav start https://a.test/0trueone1falsefalsepushnulltrue\nnav push https://a.test/#1 -100true2truetruefalsetrueinullnullnullfalsefalse\nnav change push https://a.test/\nnav success\nnav first 12\nnav change replace https://a.test/#1\nnav dispose 2\nnav handler replace-1https://a.test/twoobjectobject\nnav added\nnav success\nnav two https://a.test/two\nnav change reload https://a.test/two\nnav error bad Uncaught bad\nnav reload bad5\nnav error AbortError: The navigation was aborted Uncaught AbortError: The navigation was aborted\nnav canceled AbortError\nnav change traverse https://a.test/two\nnav success\nnav change traverse https://a.test/\nnav success\nnav change traverse https://a.test/two\nnav success\nnav none InvalidStateError\nnav error AbortError: The navigation was aborted Uncaught AbortError: The navigation was aborted\nnav made SecurityErrorreload https://a.test/#x -100trueundefinedtruefalsefalsefalseundefined[object HTMLBodyElement]nullnullfalsefalse\nnav change 0\n", "sweep: {sweep}");
         assert_eq!(eval(&mut h, "hits"), "");
     }
 }

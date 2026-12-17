@@ -6651,6 +6651,25 @@ as the standard says for a permission that the browser does not support. The ans
 
 The tests are `crates/gloria/tests/platform.rs` and `tests/platform_review.rs` (the attack tests of an independent review).
 
+### The Cookie Store
+
+`cookieStore` is there in a secure context, for documents (`js/cookies.rs`, `js/platform.js`; tests: `tests/cookie_store.rs`,
+`cookie-store.html` of `crates/gloria-ref/tests/chrome`). It uses the cookie jar of the page:
+
+- Rust takes the URL, the origin, and the site of the document from `page::Core`. A list has the cookies of `document.cookie`:
+  an `HttpOnly` cookie is not in a list and not in an event, and `set` and `delete` do not change one.
+- `set` makes a cookie with `Secure`, `SameSite=Strict`, and the path `/`. The jar takes it from `http://localhost` too: a
+  connection to this device is secure, as in Chrome.
+- A document with an opaque origin gets a `SecurityError`, and a document whose frame left gets an `InvalidStateError`.
+- The first read of `cookieStore` makes a watcher (`cookies::Watcher`) with the cookies that the document sees. Each function that
+  changes the jar calls `Core::cookies_changed`, which compares the two lists. `pump` looks too: a cookie expires, and the host
+  can change the jar. At most 1000 changes wait, and each change is one `change` event in a task of its own.
+- The result of an operation comes in a task after the events of the operation (`Note::Done`).
+
+Differences from Chrome: the URL of an operation is the URL of the document now, not the URL at its start
+(`history.pushState` changes it). `expires` has a precision of one second. `partitioned` is always false, because the jar has
+no partitions. A worker has no `cookieStore`, as a dedicated worker in Chrome, and `CookieStoreManager` needs a service worker.
+
 ### The scheduler and the navigation entry
 
 **`scheduler`** (Prioritized Task Scheduling) has `postTask` and `yield`, for documents and for workers, with
@@ -7601,7 +7620,7 @@ members: the results, the errors, and the order of the events.
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `URLPattern`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
-| State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie`, `indexedDB` with the `IDB` interfaces and `DOMStringList` (section 9, "IndexedDB"), `navigator.storage` and `navigator.locks` with `StorageManager`, `LockManager`, and `Lock` (only in a secure context), `navigator.permissions` with `Permissions` and `PermissionStatus` (section 9, "Web Locks, the storage manager, and the permissions") | `caches`, `openDatabase` |
+| State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie`, `indexedDB` with the `IDB` interfaces and `DOMStringList` (section 9, "IndexedDB"), `navigator.storage` and `navigator.locks` with `StorageManager`, `LockManager`, and `Lock` (only in a secure context), `cookieStore` with `CookieStore` and `CookieChangeEvent` (only in a secure context; section 9, "The Cookie Store"), `navigator.permissions` with `Permissions` and `PermissionStatus` (section 9, "Web Locks, the storage manager, and the permissions") | `caches`, `openDatabase`, `CookieStoreManager` |
 | Window | `Window`, `Location` with `ancestorOrigins`, `History`, `navigation` with `Navigation`, `NavigateEvent`, and the other six interfaces (section 9, "The Navigation API"), `Screen`, `ScreenOrientation`, `BarProp`, `External`, `UserActivation`, `PluginArray` and `MimeTypeArray` (empty lists), `PerformanceTiming`, `PerformanceNavigation`, the timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `print` ("Printing" below), `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance` and its interface `Performance` (`now`, `mark`, `measure`, `getEntries`, `timing`, `setResourceTimingBufferSize`, `clearResourceTimings`), `PerformanceObserver`, `PerformanceNavigationTiming`, `PerformanceResourceTiming` (section 9, "Resource timing"), `PerformancePaintTiming`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `PerformanceEventTiming`, `EventCounts` (section 9, "The metrics of a page"), `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `navigator.geolocation`, `navigator.connection`, `navigator.userAgentData`, `navigator.vibrate`, `navigator.wakeLock`, `navigator.getBattery`, `mediaDevices`, `credentials`, `share`, `PerformanceLongTaskTiming` |
 | Trusted Types | `trustedTypes`, `TrustedHTML`, `TrustedScript`, `TrustedScriptURL`, `TrustedTypePolicy`, `TrustedTypePolicyFactory` (section 9, "Trusted Types") |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource` |

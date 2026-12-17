@@ -346,6 +346,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `tests/platform.rs`, `tests/platform_review.rs`). `locks` and `storage` are there only in a secure context. Rust takes the origin and the global
   scope of a lock from `page::Core`. A new permission of `navigator.permissions` must be one that Gloria has, with
   the answer that the feature gives.
+- `cookieStore` is done for the documents of a secure context (`js/cookies.rs`, `js/platform.js`; `docs/browser-design.md`,
+  section 9, "The Cookie Store"; tests: `tests/cookie_store.rs`). A new function that changes the cookie jar calls
+  `Core::cookies_changed`, and a script sees only the cookies of `CookieJar::script_cookies` (no `HttpOnly`).
 - `scheduler` (`postTask`, `yield`) and `PerformanceNavigationTiming` are done (`js/platform.js`, `js/common.js`;
   `docs/browser-design.md`, section 9, "The scheduler and the navigation entry"; tests: `tests/platform.rs`). A part of the
   bindings that needs a task of its own calls `S.soon`, not `S.setTimer`: it has no limit of 4 ms.

@@ -1524,6 +1524,9 @@ pub(crate) struct Core {
     pub(crate) history_length: usize,
     /// The cookies of the page. Scripts read them (`document.cookie`, `fetch`), so they are here.
     pub(crate) cookies: crate::net::cookie::CookieJar,
+    /// The documents that get the changes of their cookies, and the changes that wait (`js::cookies`).
+    pub(crate) cookie_watchers: Vec<js::cookies::Watcher>,
+    pub(crate) cookie_notes: Vec<(crate::worker::Home, js::cookies::Note)>,
     pub(crate) settings: crate::navigate::NavSettings,
     /// The requests of scripts (`fetch`, `XMLHttpRequest`). They are not in `loads`: the `load` event does not wait for them.
     pub(crate) fetches: HashMap<RequestId, js::net::FetchLoad>,
@@ -3885,6 +3888,8 @@ impl Page {
             task: None,
             history_length: 0,
             cookies: crate::net::cookie::CookieJar::new(),
+            cookie_watchers: Vec::new(),
+            cookie_notes: Vec::new(),
             settings: crate::navigate::NavSettings::default(),
             fetches: HashMap::new(),
             timings: Default::default(),
@@ -4729,6 +4734,8 @@ impl Page {
         core.clear_databases();
         core.locks.clear();
         core.close_sockets(None);
+        let old = core.home();
+        core.cookie_watchers.retain(|w| !w.is_for(old));
         core.doc_id = core.new_doc_id();
         core.origin = DocOrigin::of_url(base_url, core.doc_id);
         core.origin_source = None;
@@ -5291,6 +5298,7 @@ impl Page {
         // The events of `WebSocket` objects of the documents and of the workers.
         self.give_socket_events();
         self.give_violations();
+        self.give_cookie_events();
         self.run_later();
         self.each_frame(false, |page| {
             page.nav_before_update();
@@ -5354,9 +5362,9 @@ impl Page {
             let actions = (selected || !page.c.actions.is_empty() || !page.c.dynamic_scripts.is_empty()).then(|| page.c.clock_now());
             [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer, scroll_timer, actions].into_iter().flatten().reduce(f64::min)
         });
-        // A message to a window of another origin or to a `BroadcastChannel`, the event of a violation of a policy, the
+        // A message to a window of another origin or to a `BroadcastChannel`, the event of a violation of a policy, the event of a cookie, the
         // rest of a text search, and a navigation to a `javascript:` URL that such a URL started wait for the next call.
-        let next_timer = if self.later.is_empty() && self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && !self.c.locks.has_work() && self.c.violations.is_empty() && !self.c.fullscreen.waits() && !self.find_waits() && !wants_paint { next_timer } else { Some(self.c.clock_now()) };
+        let next_timer = if self.later.is_empty() && self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && !self.c.locks.has_work() && self.c.violations.is_empty() && self.c.cookie_notes.is_empty() && !self.c.fullscreen.waits() && !self.find_waits() && !wants_paint { next_timer } else { Some(self.c.clock_now()) };
         let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer(), self.dnd.as_ref().map(|d| d.next), self.touch_next()].into_iter().flatten().reduce(f64::min);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }

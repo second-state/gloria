@@ -4,7 +4,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { dom, secret, expose, fail, str, num, member, DOMException, handlers, isSignal, isAborted, reasonOf, follow, setTimer } = S;
+  const { dom, secret, expose, fail, str, usv, num, member, seq, eventType, eventInit, DOMException, handlers, isSignal, isAborted, reasonOf, follow, setTimer } = S;
   const EventTarget = win.EventTarget, Event = win.Event;
   const only = (key) => { if (key !== secret) throw new TypeError('Illegal constructor'); };
   const need = (args, count) => { if (args.length < count) throw new TypeError(`The method needs ${count} argument${count === 1 ? '' : 's'}`); };
@@ -63,6 +63,134 @@
   }
   define(Permissions);
   onNavigator('permissions', new Permissions(secret));
+
+  if (dom && $.platformSecure()) {
+    // ---- cookieStore ----
+
+    const isObject = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
+    const SITES = ['strict', 'lax', 'none'];
+    const optional = (o, key, convert) => { const v = member(o, key); return v === undefined ? undefined : convert(v); };
+    const nullable = (convert) => (v) => v === null ? null : convert(v);
+    const finite = (v) => { const n = num(v); if (n - n !== 0) throw new TypeError('The number is not finite'); return n; };
+    // A `long long` of Web IDL.
+    const whole = (v) => { const n = num(v); return n - n !== 0 ? 0 : n; };
+    const site = (v) => { const s = str(v); if (!SITES.includes(s)) throw new TypeError(`'${s}' is not a value of 'sameSite'`); return s; };
+    const needed = (v, name) => { if (v === undefined) throw new TypeError(`The member '${name}' is missing`); return v; };
+    // A `CookieListItem`: the members that are there, in the order of a dictionary.
+    const listItem = (o) => {
+      const item = {};
+      for (const key of ['domain', 'expires', 'name', 'partitioned', 'path', 'sameSite', 'secure', 'value']) {
+        const convert = key === 'domain' ? nullable(usv) : key === 'expires' ? nullable(finite) : key === 'partitioned' || key === 'secure' ? (v) => !!v : key === 'sameSite' ? site : usv;
+        const v = optional(o, key, convert);
+        if (v !== undefined) item[key] = v;
+      }
+      return item;
+    };
+    // The same from Rust (`item` of `cookies.rs`).
+    const fromJar = ([name, value, domain, path, expires, secure, sameSite]) => {
+      const item = { domain };
+      if (expires !== undefined) item.expires = expires;
+      item.name = name; item.partitioned = false; item.path = path;
+      if (sameSite !== undefined) item.sameSite = sameSite;
+      item.secure = secure;
+      if (value !== undefined) item.value = value;
+      return item;
+    };
+
+    class CookieChangeEvent extends Event {
+      #changed; #deleted;
+      constructor(type, init = undefined) {
+        const t = eventType(arguments.length, type), base = eventInit(init);
+        const list = (key) => { const v = member(init, key); return Object.freeze(v === undefined ? [] : seq(v, listItem)); };
+        const changed = list('changed'), deleted = list('deleted');
+        super(t, base);
+        this.#changed = changed; this.#deleted = deleted;
+      }
+      get changed() { return this.#changed; }
+      get deleted() { return this.#deleted; }
+      static make(what, item) {
+        const e = new CookieChangeEvent('change');
+        if (what === 'changed') e.#changed = Object.freeze([item]); else e.#deleted = Object.freeze([item]);
+        return e;
+      }
+    }
+    const makeChange = CookieChangeEvent.make;
+    delete CookieChangeEvent.make;
+    define(CookieChangeEvent);
+
+    // The operations whose promise waits, by number. The result comes in a task, after the events of the operation.
+    const waiting = new Map();
+    let last = 0, store;
+    // `work` gives the result of an operation. An exception rejects the promise.
+    const operation = (work) => {
+      try {
+        const result = work(), id = ++last;
+        return new Promise((resolve) => { waiting.set(id, () => resolve(result)); $.cookieDone(id); });
+      } catch (e) {
+        return Promise.reject(e);
+      }
+    };
+    // `(name)` or `(options)` of `get` and `getAll`.
+    const query = (args) => {
+      const given = args[0];
+      if (given !== undefined && given !== null && !isObject(given)) return [usv(given), undefined];
+      return [optional(given, 'name', usv), optional(given, 'url', usv)];
+    };
+    class CookieStore extends EventTarget {
+      #ok = true;
+      constructor(...args) { only(args[0]); super(); }
+      get(name = undefined) {
+        return operation(() => {
+          this.#ok;
+          const [key, url] = query(arguments);
+          if (key === undefined && url === undefined) throw new TypeError('The method needs a name or a URL');
+          const list = $.cookieList(key, url);
+          return list.length === 0 ? null : fromJar(list[0]);
+        });
+      }
+      getAll(name = undefined) {
+        return operation(() => { this.#ok; const [key, url] = query(arguments); return $.cookieList(key, url).map(fromJar); });
+      }
+      set(name, value = undefined) {
+        return operation(() => {
+          this.#ok;
+          need(arguments, 1);
+          if (arguments.length > 1) { $.cookieSet(usv(name), usv(value), null, '/', null, null, 'strict'); return; }
+          if (name !== undefined && name !== null && !isObject(name)) throw new TypeError('The method needs a name and a value');
+          const o = name, domain = optional(o, 'domain', nullable(usv)), expires = optional(o, 'expires', nullable(finite)), maxAge = optional(o, 'maxAge', nullable(whole));
+          const key = needed(optional(o, 'name', usv), 'name');
+          member(o, 'partitioned');
+          const path = optional(o, 'path', usv), sameSite = optional(o, 'sameSite', site), text = needed(optional(o, 'value', usv), 'value');
+          if ((expires ?? null) !== null && (maxAge ?? null) !== null) throw new TypeError('A cookie cannot have `expires` and `maxAge`');
+          $.cookieSet(key, text, domain ?? null, path ?? '/', expires ?? null, maxAge ?? null, sameSite ?? 'strict');
+        });
+      }
+      delete(name) {
+        return operation(() => {
+          this.#ok;
+          need(arguments, 1);
+          if (name !== undefined && name !== null && !isObject(name)) { $.cookieSet(usv(name), null, null, '/', null, null, 'strict'); return; }
+          const domain = optional(name, 'domain', nullable(usv)), key = needed(optional(name, 'name', usv), 'name');
+          member(name, 'partitioned');
+          $.cookieSet(key, null, domain ?? null, optional(name, 'path', usv) ?? '/', null, null, 'strict');
+        });
+      }
+    }
+    handlers(CookieStore.prototype, ['change']);
+    define(CookieStore);
+    hooks.cookieNote = (what, value) => {
+      if (what !== 'done') { S.dispatch.call(store, makeChange(what, fromJar(value))); return; }
+      const end = waiting.get(value);
+      waiting.delete(value);
+      end();
+    };
+    S.mix(win, {
+      get cookieStore() {
+        if (store === undefined) { store = new CookieStore(secret); $.cookieWatch(); }
+        return store;
+      },
+    });
+  }
 
   if ($.platformSecure()) {
     // ---- navigator.storage ----
