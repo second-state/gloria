@@ -520,6 +520,35 @@ fn a_vertical_cell() {
     }
 }
 
+/// The table has the colors of its collapsed borders, and the layout reads `visibility: collapse`.
+#[test]
+fn a_table_with_collapsed_borders() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>table { border-collapse: collapse } td { border: 1px solid }</style>
+         <table id=t><caption>a</caption><col id=k><tr id=r><td id=c>a<td>b<tr><td>c<td>d</table>",
+    );
+    h.check("the load");
+    for (id, change) in [
+        ("c", "color = 'red'"),
+        ("c", "borderColor = 'blue'"),
+        ("r", "borderBottom = '4px solid lime'"),
+        ("r", "borderBottomColor = 'red'"),
+        ("r", "visibility = 'collapse'"),
+        ("r", "visibility = 'hidden'"),
+        ("r", "visibility = ''"),
+        ("k", "visibility = 'collapse'"),
+        ("k", "visibility = ''"),
+        ("k", "backgroundColor = 'red'"),
+        ("t", "color = 'green'"),
+        ("t", "borderCollapse = 'separate'"),
+        ("c", "borderColor = 'lime'"),
+    ] {
+        h.page.eval(&format!("document.getElementById('{id}').style.{change}")).unwrap();
+        h.settle();
+        h.check(change);
+    }
+}
+
 /// A change of a property that is not inherited gives no new styles to the children, except to a child that reads it.
 #[test]
 fn a_change_for_one_element_does_not_reach_its_children() {

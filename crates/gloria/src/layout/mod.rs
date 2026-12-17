@@ -44,6 +44,16 @@ pub struct Cb {
     pub height: Option<f32>,
 }
 
+/// The base of the percentage heights of some children of a cell. The other children read the height of the cell, which is
+/// definite only in its second layout.
+#[derive(Clone, Copy, Debug, Default)]
+struct CellBase {
+    /// The content-box height that the style gives to the cell: the base for a replaced element.
+    replaced: Option<f32>,
+    /// This is the first layout, and the second one has a definite height: a child that scrolls adds no height.
+    measure: bool,
+}
+
 /// How `layout_box` finds the content-box height of a box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum BoxHeight {
@@ -58,19 +68,22 @@ pub enum BoxHeight {
     /// The content gives it, also if the style has a height, and the limits of the style do not apply: the content size
     /// suggestion of a flex item, and the size that a content keyword of a limit names.
     Content,
+    /// The first layout of a cell, for the height of its content. The cell has a height that is not definite. True: the
+    /// percentages in the content are definite in the second layout (`CellBase`).
+    Measure(f32, bool),
 }
 
 impl BoxHeight {
     /// The height that the caller decided.
     pub fn value(self) -> Option<f32> {
         match self {
-            BoxHeight::Fixed(h) | BoxHeight::Loose(h) => Some(h),
+            BoxHeight::Fixed(h) | BoxHeight::Loose(h) | BoxHeight::Measure(h, _) => Some(h),
             BoxHeight::Style | BoxHeight::Content => None,
         }
     }
     /// The height `h` of the box as the base of the percentages in its content.
     pub fn base(self, h: Option<f32>) -> Option<f32> {
-        h.filter(|_| !matches!(self, BoxHeight::Loose(_)))
+        h.filter(|_| !matches!(self, BoxHeight::Loose(_) | BoxHeight::Measure(..)))
     }
     fn key(self) -> (u8, u32) {
         match self {
@@ -78,6 +91,7 @@ impl BoxHeight {
             BoxHeight::Fixed(h) => (1, h.to_bits()),
             BoxHeight::Loose(h) => (2, h.to_bits()),
             BoxHeight::Content => (3, 0),
+            BoxHeight::Measure(h, sized) => (4 + u8::from(sized), h.to_bits()),
         }
     }
 }
@@ -227,8 +241,12 @@ pub struct LayoutCx<'a> {
     quirks: QuirksMode,
     /// In quirks mode: the base of the percentage heights in the box in work comes from a box around it (`base_through`).
     base_passed: bool,
-    /// In quirks mode: the height of the border box that the content of a cell needs, for the arguments of its layout (`cell_key`).
-    cells: HashMap<CellKey, f32>,
+    /// The box is in a cell, in a flex container, or in a grid, at some depth (`table::outward`).
+    in_item: bool,
+    /// What the children of the cell in work read.
+    cell: CellBase,
+    /// The widths of each table.
+    tables: HashMap<*const LayoutBox, table::Sizes>,
 }
 
 /// Gives the rows of the image with a URL for a threshold (`shape::ImageRows`). `None`: the image is not there, or the document
@@ -241,13 +259,6 @@ const SHAPE_WORK: usize = 1 << 23;
 /// The properties that select a font: the address of the family list, the weight, the style, and the address of the
 /// other font properties.
 type FontKey = (usize, u16, bool, usize);
-
-/// The cell, the bits of its content width, and the height that it got.
-type CellKey = (*const LayoutBox, u32, (u8, u32));
-
-fn cell_key(b: &LayoutBox, content_w: f32, height: BoxHeight) -> CellKey {
-    (b, content_w.to_bits(), height.key())
-}
 
 /// The input of `layout_box`: the box, the content-box width, the containing block, the height, and the mode (a layout that only measures does not record the boxes out of flow, and a layout for an intrinsic
 /// width does not place the floats of inline content), and the number of the tracks that a subgrid got from its
@@ -304,7 +315,9 @@ pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn
         shape_work: SHAPE_WORK,
         quirks,
         base_passed: false,
-        cells: HashMap::new(),
+        in_item: false,
+        cell: CellBase::default(),
+        tables: HashMap::new(),
     };
     // The layout is in the logical space of the principal writing mode: the root box has that mode (`tree::modes`).
     let mode = root.style.space;
@@ -997,13 +1010,22 @@ impl<'a> LayoutCx<'a> {
         if let Some(v) = self.intrinsic.get(&key) {
             return *v;
         }
+        let in_item = self.enter_item(b);
         let mut v = self.compute_intrinsic(b, height);
+        self.in_item = in_item;
         if matches!(b.control, Some(Control::Content | Control::TextInput { cols: None })) {
             // An empty control has room for the caret.
             v = (v.0.max(1.0), v.1.max(1.0));
         }
         self.intrinsic.insert(key, v);
         v
+    }
+
+    /// Sets `in_item` for the content of a box. The result is the old value.
+    fn enter_item(&mut self, b: &LayoutBox) -> bool {
+        let old = self.in_item;
+        self.in_item |= matches!(b.kind, BoxKind::Cell | BoxKind::Flex | BoxKind::Grid);
+        old
     }
 
     fn compute_intrinsic(&mut self, b: &'a LayoutBox, height: Option<f32>) -> (f32, f32) {
@@ -1138,6 +1160,9 @@ impl<'a> LayoutCx<'a> {
     pub(super) fn contributions(&mut self, b: &'a LayoutBox, cb_height: Option<f32>, height: Option<f32>) -> (f32, f32) {
         let style = &b.style;
         let dims = self.dims(style, 0.0);
+        if b.kind == BoxKind::Table {
+            return table::contributions(self, b, &dims);
+        }
         let extra = dims.bp_h() + dims.margin.horizontal();
         // A percentage in a limit of `fit-content()` has no base here: the size is `auto`.
         let limit = |lp: &crate::css::values::LP| (!lp.has_percent()).then(|| Self::inner_width(style, lp.px.max(0.0), &dims));
@@ -1225,6 +1250,9 @@ impl<'a> LayoutCx<'a> {
     /// a positioned box, a table cell content. `available` is the width that the margin box can have.
     pub fn auto_or_specified_width(&mut self, b: &'a LayoutBox, cb: Cb, available: f32, dims: &Dims) -> f32 {
         let style = &b.style;
+        if b.kind == BoxKind::Table {
+            return table::used_width(self, b, Some(cb.width), cb.height, available, dims);
+        }
         if b.kind == BoxKind::Orthogonal && !parallel(b) {
             // The width is the block size of the orthogonal flow: the content gives it.
             let w = match style.width {
@@ -1299,16 +1327,27 @@ impl<'a> LayoutCx<'a> {
     fn layout_box_now(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, height: BoxHeight) -> Fragment {
         // The box makes a formatting context of its own: a box in it is not a spanner of a container around it.
         let spanners = self.spanners.take();
-        let passed = self.base_passed;
+        let (passed, cell) = (self.base_passed, std::mem::take(&mut self.cell));
         // A block container changes the flag for its content (`layout_block_root`).
         self.base_passed = passed && matches!(b.kind, BoxKind::Replaced(_) | BoxKind::Block);
+        let in_item = self.enter_item(b);
         let mut frag = self.layout_box_kind(b, content_w, cb, height);
+        self.in_item = in_item;
         self.spanners = spanners;
-        self.base_passed = passed;
+        (self.base_passed, self.cell) = (passed, cell);
+        // The baselines of a scroll container are in its border box.
+        if b.style.scrolls() {
+            let h = frag.rect.height.max(0.0);
+            if let Some(bf) = frag.as_box_mut() {
+                bf.first_baseline = bf.first_baseline.map(|v| v.clamp(0.0, h));
+                bf.last_baseline = bf.last_baseline.map(|v| v.clamp(0.0, h));
+                bf.end_baseline = bf.end_baseline.map(|v| v.clamp(0.0, h));
+            }
+        }
         // A box with layout containment has no baseline.
         if b.style.containment(false).has(Contain::LAYOUT) {
             if let Some(bf) = frag.as_box_mut() {
-                (bf.first_baseline, bf.last_baseline) = (None, None);
+                (bf.first_baseline, bf.last_baseline, bf.end_baseline) = (None, None, None);
             }
         }
         frag
@@ -1399,7 +1438,7 @@ impl<'a> LayoutCx<'a> {
                     grid::layout(self, b, content_w, cb, height)
                 }
             }
-            BoxKind::Table => table::layout(self, b, content_w, cb),
+            BoxKind::Table => table::layout(self, b, content_w, cb, height),
             _ if b.fieldset == Fieldset::Legend => fieldset::layout(self, b, content_w, cb, height),
             _ if multicol::applies(b) => {
                 let height = self.filled(b, content_w, cb, height, &dims);
@@ -1422,8 +1461,20 @@ impl<'a> LayoutCx<'a> {
         b.style.contains_absolute(root, inline).then(|| b.style.contains_fixed(root, inline))
     }
 
+    /// The containing block of a child of the cell in work (`CellBase`).
+    fn in_cell(&self, b: &LayoutBox, cb: Cb) -> Cb {
+        let style = &b.style;
+        let scrolls = || matches!(style.overflow_y, Overflow::Auto | Overflow::Scroll) && matches!(&style.height, Size::Lp(lp) if lp.has_percent());
+        match b.kind {
+            BoxKind::Replaced(_) => Cb { height: self.cell.replaced.or(cb.height), ..cb },
+            _ if self.cell.measure && scrolls() => Cb { height: Some(0.0), ..cb },
+            _ => cb,
+        }
+    }
+
     /// Lays out a float, an inline-block, or another box whose width shrinks to fit. Returns the fragment at (0, 0).
     pub fn layout_shrink(&mut self, b: &'a LayoutBox, cb: Cb, available: f32) -> Fragment {
+        let cb = self.in_cell(b, cb);
         let w = self.shrink_width(b, cb, available);
         self.layout_box(b, w, cb, None)
     }
@@ -1516,6 +1567,7 @@ impl<'a> LayoutCx<'a> {
             if let Some(bf) = frag.as_box_mut() {
                 bf.first_baseline = None;
                 bf.last_baseline = None;
+                bf.end_baseline = None;
             }
         }
         frag
@@ -1541,6 +1593,7 @@ impl<'a> LayoutCx<'a> {
                 let cb = if no_limit { Cb { width: 1.0e9, ..cb } } else { cb };
                 self.replaced_size(b, r, cb, &dims).width
             }
+            BoxKind::Table if !available.is_finite() => table::used_width(self, b, None, None, available, &dims),
             // CSS Sizing 3, section 5.2.1: for the max-content width of the container, a percentage in `width`
             // is `auto`, and a percentage in `max-width` is `none`.
             _ if !available.is_finite() => {

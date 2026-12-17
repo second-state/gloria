@@ -1,17 +1,16 @@
 viewport <anon> 0,0 400x300
   block <html> 0,0 400x124
     block <body> 0,0 400x124
-      table-wrapper <anon> 0,0 120x64
-        table <figure#f> 0,0 120x40
-          row <anon> 0,0 120x40
-            cell <anon> 0,0 120x40
-              line 0,0 120x40
-                replaced <img#i> 0,0 120x40
+      table <figure#f> 0,0 120x64
         caption <figcaption#c> 0,40 120x24
           line 0,40 120x12
             text "aaaa bbbb cccc dddd eeee" 0,41 120x10
           line 0,52 120x12
             text "ffff" 0,53 20x10
+        row <anon> 0,0 120x40
+          cell <anon> 0,0 120x40
+            line 0,0 120x40
+              replaced <img#i> 0,0 120x40
       block <div> 0,64 400x30
         line 0,64 400x30
           block <span#s> 0,64 90x30

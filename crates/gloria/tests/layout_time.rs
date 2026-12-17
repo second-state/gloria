@@ -123,6 +123,21 @@ fn table() {
     check("<table><tr><td style='height:{h}px'>a b</td><td style='vertical-align:middle'>");
     check("<table style='width:100%;height:100%'><tr><td>a b");
     check("<div style='display:table'>");
+    // The heights that a cell gets: from the table, from a percentage, from the other cells, and from its baseline.
+    check("<table style='height:{h}px'><tr><td style='height:50%'>a<td style='height:100%;vertical-align:bottom'>");
+    check("<table><tbody style='height:{h}px'><tr style='height:30%'><td>a<tr><td rowspan=2 style='vertical-align:baseline'>");
+    check("<table style='height:{h}px'><tr><td><div style='height:100%;position:relative'>");
+    // The widths: percentages, spans, fixed tables, collapsed columns, and captions.
+    check("<table style='width:100%;table-layout:fixed'><tr><td style='width:20%'>a<td colspan=2>");
+    check("<table><col style='visibility:collapse'><tr><td>a<td style='width:90%'>");
+    check("<table style='height:{h}px'><caption>a</caption><tr><td>");
+    check("<table style='border-collapse:collapse;border:2px solid'><tr><td style='border:1px solid;height:50%'>");
+    check("<table><caption>");
+    check("<table><tr><td style='columns:2'>");
+    // A table that stretches, and a table whose height has a caption in the base size of a flex item.
+    check("<div style='display:grid;height:{h}px'><table><tr><td style='height:100%'>");
+    check("<div style='display:flex;flex-direction:column'><table style='height:{h}px;flex:1'><caption>a</caption><tr><td style='height:100%'>");
+    check("<div style='display:inline-flex'><table style='width:50%'><tr><td style='width:50%'>");
 }
 
 #[test]

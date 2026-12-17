@@ -1,0 +1,19 @@
+<!doctype html><link rel=stylesheet href=base.css><style>table,th{font:10px/10px blocks}i{display:block;width:10px;height:10px}</style><body><script src=lib.js></script><script src=quirks.js></script><script>
+test(() => {
+  const C = {a: '<table style="border-spacing:6px;border:4px solid"><tr><td><i></i></td><td><i></i></td></tr><tr><td><i></i></td><td></td></tr></table>',b: '<table style="border-spacing:6px;border:4px solid"><caption style="margin:4px"><i></i></caption><colgroup><col></colgroup><tbody><tr><td><i></i></td><td><i></i></td></tr><tr><td><i></i></td><td></td></tr></tbody></table>',c: '<table style="border-spacing:6px;border:4px solid;background:red"><col style="background:red"><tr style=background:red><td><i></i></td><td><i></i></td></tr><tr style=background:red><td><i></i></td><td></td></tr></table>',d: '<table style="border-collapse:collapse;border:4px solid"><tr><td style=border:solid><i></i></td><td style=border:solid><i></i></td></tr><tr><td style=border:solid><i></i></td><td style=border:solid></td></tr></table>',e: '<table style="border-spacing:6px;empty-cells:hide"><tr style=position:relative><td><i></i></td><td><i></i></td></tr><tr style=position:relative><td><i></i></td><td></td></tr></table>',f: '<table style="border-spacing:6px;pointer-events:none;"><caption><i></i></caption><tr style=pointer-events:auto;><td><i></i></td><td><i></i></td></tr><tr><td><i></i></td><td></td></tr></table>'};
+  for (const k in C) {
+    const box = document.createElement('div');
+    box.innerHTML = C[k];
+    document.body.append(box);
+    const t = box.firstChild.getBoundingClientRect();
+    const r = [];
+    for (let y = 1; y < t.height; y += 3) {
+      let line = '';
+      for (let x = 1; x < t.width; x += 3) { const e = document.elementFromPoint(x, y); line += ({TABLE: 'T', TBODY: 'b', TR: 'r', TD: 'd', I: 'i', COL: 'c', COLGROUP: 'g', CAPTION: 'C', DIV: '.', BODY: '_', HTML: 'h'})[e && e.tagName] || '?'; }
+      r.push(line);
+    }
+    out(k + ' ' + r.join(' '));
+    box.remove();
+  }
+});
+</script>

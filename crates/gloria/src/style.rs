@@ -1486,6 +1486,8 @@ pub struct QuirkBits(u8);
 impl QuirkBits {
     /// The element is the body of the document.
     const BODY: u8 = 1 << 4;
+    /// The element is a cell with the attribute `nowrap`.
+    const NOWRAP: u8 = 1 << 5;
 
     /// The bit of a margin: the top, the right, the bottom, and the left margin have the numbers 0 to 3.
     fn margin_bit(p: Prop) -> Option<u8> {
@@ -1518,10 +1520,18 @@ impl QuirkBits {
         self.0 & Self::BODY != 0
     }
 
+    pub(crate) fn set_nowrap(&mut self) {
+        self.0 |= Self::NOWRAP;
+    }
+
+    pub(crate) fn has_nowrap(self) -> bool {
+        self.0 & Self::NOWRAP != 0
+    }
+
     /// The bits with the margins of the logical sides of `mode` (`crate::writing::logical_style`).
     pub(crate) fn logical(self, mode: crate::writing::Mode) -> QuirkBits {
         let sides = mode.sides_in([0, 1, 2, 3].map(|i| self.0 >> i & 1));
-        QuirkBits(sides.iter().enumerate().fold(self.0 & Self::BODY, |bits, (i, bit)| bits | bit << i))
+        QuirkBits(sides.iter().enumerate().fold(self.0 & (Self::BODY | Self::NOWRAP), |bits, (i, bit)| bits | bit << i))
     }
 }
 
@@ -3114,6 +3124,15 @@ impl ComputedStyle {
         if self.inherited.text.emphasis_style != TextEmphasisStyle::None && self != new {
             return false;
         }
+        // The layout gives the colors of the collapsed borders to the table (`layout::table::Line`).
+        let table_part = |s: &ComputedStyle| s.display.is_table_row_or_group() || matches!(s.display, Display::Table | Display::InlineTable | Display::TableCell | Display::TableColumn | Display::TableColumnGroup);
+        let colors = |s: &ComputedStyle| {
+            let sides = [(s.border_top_style, &s.border_top_color), (s.border_right_style, &s.border_right_color), (s.border_bottom_style, &s.border_bottom_color), (s.border_left_style, &s.border_left_color)];
+            sides.map(|(style, color)| style.is_visible().then(|| color.resolve(s.color)))
+        };
+        if self.border_collapse == BorderCollapse::Collapse && table_part(self) && colors(self) != colors(new) {
+            return false;
+        }
         // The fragments of an inline box with an image have their place in the full box (`Slice`).
         let image = |s: &ComputedStyle| {
             let images = s.background_image.0.iter().chain(s.mask_image.0.iter()).chain([&s.border_image_source]);
@@ -3124,6 +3143,10 @@ impl ComputedStyle {
         }
         // The fragments have the insets of the decorations (`layout::inline::insets`).
         if self.decorations != new.decorations && self.decorations.iter().chain(&*new.decorations).any(Decoration::has_inset) {
+            return false;
+        }
+        // A collapsed row or column takes no space.
+        if table_part(self) && (self.visibility == Visibility::Collapse) != (new.visibility == Visibility::Collapse) {
             return false;
         }
         let mut s = self.clone();

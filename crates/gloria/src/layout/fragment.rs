@@ -90,6 +90,10 @@ pub enum BoxContent {
     BorderGap(Rect),
     /// The gaps of a container whose rules show (`layout::gaps`).
     Gaps(std::rc::Rc<super::gaps::Gaps>),
+    /// A table with captions or with collapsed borders.
+    Table(Box<super::table::TableBox>),
+    /// A box whose border shows as a part of the collapsed borders of its table.
+    Bare,
 }
 
 /// The place of a fragment of an inline box in the full box, for a box with a background image or a border image
@@ -159,6 +163,11 @@ pub struct BoxFrag {
 }
 
 impl BoxFrag {
+    /// True for a row, a row group, a column, or a column group of a table.
+    pub fn is_part(&self) -> bool {
+        matches!(self.role, "row" | "row-group" | "column" | "column-group")
+    }
+
     /// The boxes that the motion path reads.
     pub(crate) fn around(&self) -> Option<&crate::shape::Boxes> {
         self.sticky.around.as_deref()
@@ -221,7 +230,11 @@ impl Fragment {
             + match &self.kind {
                 FragKind::Box(b) => {
                     let slice = b.slice.as_ref().map_or(0, |_| std::mem::size_of::<Slice>() + BLOCK);
-                    let gaps = if let BoxContent::Gaps(gaps) = &b.content { gaps.bytes() } else { 0 };
+                    let gaps = match &b.content {
+                        BoxContent::Gaps(gaps) => gaps.bytes(),
+                        BoxContent::Table(table) => table.bytes() + BLOCK,
+                        _ => 0,
+                    };
                     std::mem::size_of::<BoxFrag>() + BLOCK + slice + gaps + b.sticky.bytes()
                 }
                 FragKind::Line => 0,
@@ -234,6 +247,15 @@ impl Fragment {
         super::meter::sub(self.own_bytes());
         if let Some(b) = self.as_box_mut() {
             b.sticky.anchor = Some(Box::new(data));
+        }
+        super::meter::add(self.own_bytes());
+    }
+
+    /// Gives the fragment of a table its captions and its collapsed borders.
+    pub(super) fn set_table(&mut self, data: super::table::TableBox) {
+        super::meter::sub(self.own_bytes());
+        if let Some(b) = self.as_box_mut() {
+            b.content = BoxContent::Table(Box::new(data));
         }
         super::meter::add(self.own_bytes());
     }
@@ -375,7 +397,7 @@ impl Fragment {
         let area = |r: &Rect| r.width > 0.0 && r.height > 0.0;
         // An inline box, a table row, and a table row group are not containing blocks.
         let cb = match &self.kind {
-            FragKind::Box(b) if !b.inline && !matches!(b.role, "row" | "row-group") => Some((&**b, own)),
+            FragKind::Box(b) if !b.inline && !b.is_part() => Some((&**b, own)),
             _ => cb,
         };
         let line = matches!(self.kind, FragKind::Line);

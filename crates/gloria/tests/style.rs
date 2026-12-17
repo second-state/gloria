@@ -285,7 +285,8 @@ fn presentational_attributes() {
         c.background_color.resolve(Color::BLACK),
         Color::rgb(255, 0, 0)
     );
-    assert_eq!(c.text_align, TextAlign::Right);
+    // The attribute moves the blocks and the tables in the cell too, as in Chrome.
+    assert_eq!(c.text_align, TextAlign::WebkitRight);
     assert_eq!(style(&dom, "i").width, Size::Lp(LP::px(20.0)));
     assert_eq!(style(&dom, "i").height, Size::Lp(LP::px(30.0)));
     assert_eq!(style(&dom, "f").color, Color::rgb(0, 0, 255));

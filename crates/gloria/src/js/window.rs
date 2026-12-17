@@ -378,10 +378,12 @@ pub(super) fn rect_list(vm: &mut Vm, list: Vec<Rect>) -> R {
 }
 
 /// `$.rect(el)`: the box of an element. The result is `[x, y, width, height, pageX, pageY, box, left, top, boundsWidth,
-/// boundsHeight, zoom, barWidth, barHeight, barLeft]`: the bounds of the border boxes of all its fragments in viewport coordinates without the
+/// boundsHeight, zoom, barWidth, barHeight, barLeft, table, borderLeft, borderTop, borderRight, borderBottom]`: the bounds of the border boxes of all its fragments in viewport coordinates without the
 /// transforms, the offset of the first fragment from the page, the kind of the box (0: no box, 1: a box, 2: an
 /// inline box, 3: a `br` element, whose offset and size are zero), the bounds with the transforms, the zoom of the element, and the space of its scroll bars (`crate::bars`: the sum of
 /// the two sides, the height, and the left side). `width`, `height`, and the space have no zoom.
+/// `table` is 1 for a table, plus 2 for a table or a cell with collapsed borders. The last four numbers are the used borders (with the
+/// zoom) of these boxes.
 /// An element without a box gives zeros.
 fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
@@ -403,11 +405,25 @@ fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
                 bars[0] += padding.horizontal() / zoom;
                 bars[2] += padding.left / zoom;
             }
-            [r.x, r.y, r.width / zoom, r.height / zoom, c.page[0].x, c.page[0].y, kind, b.x, b.y, b.width, b.height, zoom, bars[0], bars[1], bars[2]]
+            let (table, e) = with_core(vm, |vm, c| table_border(vm, c, el)).flatten().unwrap_or_default();
+            [r.x, r.y, r.width / zoom, r.height / zoom, c.page[0].x, c.page[0].y, kind, b.x, b.y, b.width, b.height, zoom, bars[0], bars[1], bars[2], table, e.left, e.top, e.right, e.bottom]
         }
-        None => [0.0; 15],
+        None => [0.0; 20],
     };
     Ok(numbers(vm, &v))
+}
+
+/// The kind of a table or of a box with collapsed borders, and its used borders (`rect`).
+fn table_border(vm: &Vm, c: &crate::page::Core, el: NodeId) -> Option<(f32, crate::geom::Edges)> {
+    use crate::style::{BorderCollapse, Display};
+    let style = vm.style(el)?;
+    let table = matches!(style.display, Display::Table | Display::InlineTable);
+    if !table && style.display != Display::TableCell {
+        return None;
+    }
+    let collapse = style.border_collapse == BorderCollapse::Collapse;
+    let border = c.boxes(vm)?.of(el).first()?.border;
+    Some((u8::from(table) as f32 + 2.0 * u8::from(collapse) as f32, border))
 }
 
 /// `$.rects(el)`: the bounds of the border box of each fragment of an element in viewport coordinates, with the

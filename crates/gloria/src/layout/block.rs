@@ -54,6 +54,8 @@ pub struct Flow {
     /// The baselines, relative to the top of the content box.
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
+    /// The baseline of the last row of the last child, if it is not `last_baseline` (`BoxFrag::end_baseline`).
+    pub end_baseline: Option<f32>,
     /// The width of the widest line (inline content only).
     pub max_line_width: f32,
     /// A child without a size has clearance: its place does not change with the margin of the box, so the margins
@@ -378,12 +380,18 @@ impl<'a> LayoutCx<'a> {
             leading = false;
             flow.cleared = false;
             if let Some(bf) = frag.as_box() {
-                // A box that clips its content has no baseline for its parent.
-                if !bf.style.scrolls() {
-                    if flow.first_baseline.is_none() {
-                        flow.first_baseline = bf.first_baseline.map(|v| v + frag.rect.y);
+                if flow.first_baseline.is_none() {
+                    flow.first_baseline = bf.first_baseline.map(|v| v + frag.rect.y);
+                }
+                // A block container that scrolls gives no last baseline to its parent.
+                if bf.style.scrolls() && !matches!(c.kind, BoxKind::Flex | BoxKind::Grid) {
+                    (flow.last_baseline, flow.end_baseline) = (None, None);
+                } else {
+                    if let Some(end) = bf.end_baseline.or(bf.last_baseline) {
+                        flow.end_baseline = Some(end + frag.rect.y);
                     }
-                    if let Some(l) = bf.last_baseline {
+                    // The baseline of an `inline-block` does not read the tables in it.
+                    if let Some(l) = bf.last_baseline.filter(|_| c.kind != BoxKind::Table) {
                         flow.last_baseline = Some(l + frag.rect.y);
                     }
                 }
@@ -486,6 +494,7 @@ impl<'a> LayoutCx<'a> {
         parent: Option<&ComputedStyle>,
     ) -> Placed {
         let style = &c.style;
+        let cb = self.in_cell(c, cb);
         let dims = self.dims(style, cb.width);
         if style.column_span == ColumnSpan::All {
             if let Some(list) = &mut self.spanners {
@@ -531,35 +540,38 @@ impl<'a> LayoutCx<'a> {
 
         // The horizontal margins (CSS 2.2 section 10.3.3).
         let band_w = band.1 - band.0;
-        let border_w = content_w + dims.bp_h();
         let (auto_l, auto_r) = (style.margin_left.is_auto(), style.margin_right.is_auto());
-        let free = band_w - border_w - dims.margin.horizontal();
-        let ml = match (auto_l, auto_r) {
-            (true, true) => (free / 2.0).max(0.0),
-            (true, false) => free.max(0.0),
-            _ => {
-                // `text-align: -webkit-center` (the `center` element) also centers block boxes.
-                let centered = parent.is_some_and(|p| p.text_align == TextAlign::WebkitCenter);
-                let side = parent.map_or(0.0, |p| match p.text_align {
-                    TextAlign::WebkitLeft if p.direction == Direction::Rtl => -free,
-                    TextAlign::WebkitRight if p.direction == Direction::Ltr => free,
-                    _ => 0.0,
-                });
-                // The box is over-constrained: the margin at the end of the containing block takes the free
-                // space. That is the left margin when the containing block is from right to left.
-                let rtl = parent.is_some_and(|p| p.direction == Direction::Rtl);
-                if side != 0.0 && free > 0.0 && !auto_l && !auto_r {
-                    dims.margin.left + side.max(0.0)
-                } else if centered && free > 0.0 {
-                    dims.margin.left + free / 2.0
-                } else if rtl && !auto_l {
-                    dims.margin.left + free
-                } else {
-                    dims.margin.left
+        let place = |border_w: f32| {
+            let free = band_w - border_w - dims.margin.horizontal();
+            let ml = match (auto_l, auto_r) {
+                (true, true) => (free / 2.0).max(0.0),
+                (true, false) => free.max(0.0),
+                _ => {
+                    // `text-align: -webkit-center` (the `center` element) also centers block boxes.
+                    let centered = parent.is_some_and(|p| p.text_align == TextAlign::WebkitCenter);
+                    let side = parent.map_or(0.0, |p| match p.text_align {
+                        TextAlign::WebkitLeft if p.direction == Direction::Rtl => -free,
+                        TextAlign::WebkitRight if p.direction == Direction::Ltr => free,
+                        _ => 0.0,
+                    });
+                    // The box is over-constrained: the margin at the end of the containing block takes the free
+                    // space. That is the left margin when the containing block is from right to left.
+                    let rtl = parent.is_some_and(|p| p.direction == Direction::Rtl);
+                    if side != 0.0 && free > 0.0 && !auto_l && !auto_r {
+                        dims.margin.left + side.max(0.0)
+                    } else if centered && free > 0.0 {
+                        dims.margin.left + free / 2.0
+                    } else if rtl && !auto_l {
+                        dims.margin.left + free
+                    } else {
+                        dims.margin.left
+                    }
                 }
-            }
+            };
+            (free, ml)
         };
-        let x = band.0 + ml;
+        let (mut free, mut ml) = place(content_w + dims.bp_h());
+        let mut x = band.0 + ml;
 
         let mut bottom_margin = self.own_bottom_margin(style, &dims);
         let mut through = false;
@@ -576,8 +588,12 @@ impl<'a> LayoutCx<'a> {
             let base = inner_h.or(cb.height.filter(|_| anonymous)).or_else(|| self.base_through(c, base_cb.height, &dims));
             let passed = self.base_passed;
             self.base_passed = inner_h.is_none() && base.is_some() && !self.fills(c) && (!anonymous || passed);
+            let cell = self.cell;
+            if !anonymous {
+                self.cell = Default::default();
+            }
             let flow = self.layout_contents(c, content_w, base, floats, content_origin, collapse_top, collapse_bottom);
-            self.base_passed = passed;
+            (self.base_passed, self.cell) = (passed, cell);
             // The automatic minimum of a height from `aspect-ratio` is the content, unless the box clips its content.
             let grow = if ratio_h.is_some() && !style.scrolls() && style.min_height.is_auto() { self.contained(c).1.unwrap_or(flow.height) } else { 0.0 };
             let content_h = match inner_h {
@@ -609,6 +625,11 @@ impl<'a> LayoutCx<'a> {
             }
             frag
         };
+        if c.kind == BoxKind::Table && frag.rect.width != content_w + dims.bp_h() {
+            // A table gets its width from its layout: a collapsed column makes it narrower.
+            (free, ml) = place(frag.rect.width);
+            x = band.0 + ml;
+        }
         if let Some(bf) = frag.as_box_mut() {
             // The used values of the `auto` margins.
             (bf.margin.left, bf.margin.right) = match (auto_l, auto_r) {
@@ -644,6 +665,7 @@ impl<'a> LayoutCx<'a> {
         }
         let mut first = flow.first_baseline.map(|v| v + oy);
         let mut last = flow.last_baseline.map(|v| v + oy);
+        let end = flow.end_baseline.map(|v| v + oy);
         if matches!(b.control, Some(Control::TextInput { .. })) {
             let (top, baseline) = self.field_place(&b.style, content);
             (first, last) = (Some(oy + baseline), Some(oy + baseline));
@@ -658,6 +680,7 @@ impl<'a> LayoutCx<'a> {
         if let Some(bf) = frag.as_box_mut() {
             bf.first_baseline = first;
             bf.last_baseline = last;
+            bf.end_baseline = end;
             if matches!(b.control, Some(Control::Select { rows: 1, .. })) {
                 bf.content = BoxContent::SelectArrow;
             }
@@ -755,20 +778,25 @@ impl<'a> LayoutCx<'a> {
         let ratio_h = match height {
             BoxHeight::Style => self.ratio_height(style, content_w, cb.height, &dims),
             BoxHeight::Content => self.ratio(b).map(|r| r.height(content_w, &dims)),
-            BoxHeight::Fixed(_) | BoxHeight::Loose(_) => None,
+            BoxHeight::Fixed(_) | BoxHeight::Loose(_) | BoxHeight::Measure(..) => None,
         };
         let inner_h = self.known_height(style, height, cb.height, &dims).or(ratio_h);
         let mut floats = FloatCtx::new();
         let base = height.base(inner_h).or_else(|| if matches!(height, BoxHeight::Fixed(_)) { None } else { self.base_through(b, cb.height, &dims) });
         let passed = self.base_passed;
         self.base_passed = inner_h.is_none() && base.is_some() && !self.fills(b);
+        if b.kind == BoxKind::Cell {
+            // In quirks mode, the height of a cell has its border and its padding.
+            let own = match &style.height {
+                Size::Lp(lp) if !lp.has_percent() => Some(if self.in_quirks() { lp.px - dims.bp_v() } else { Self::inner_height(style, lp.px, &dims) }),
+                _ => None,
+            };
+            self.cell = super::CellBase { replaced: own.map(|h| h.max(0.0)), measure: matches!(height, BoxHeight::Measure(_, true)) };
+        }
         let mut flow = self.layout_contents(b, content_w, base, &mut floats, Point::default(), false, false);
-        self.base_passed = passed;
+        (self.base_passed, self.cell) = (passed, Default::default());
         if let Some((lines, hides)) = style.clamp() {
             super::clamp::apply(self, b, &mut flow, lines, hides);
-        }
-        if b.kind == BoxKind::Cell && self.in_quirks() {
-            self.cells.insert(super::cell_key(b, content_w, height), flow.height.max(floats.bottom()) + dims.bp_v());
         }
         let content_h = match inner_h {
             Some(h) if height.value().is_some() => h,
@@ -792,13 +820,15 @@ impl<'a> LayoutCx<'a> {
                 self.content_height(b, height, h, cb.height, &dims)
             }
         };
-        let flow_end = flow.height.max(floats.bottom());
+        let cell = b.kind == BoxKind::Cell;
+        let contained = if cell { self.contained(b).1 } else { None };
+        let flow_end = contained.unwrap_or(flow.height.max(floats.bottom()));
         // A line whose end `text-overflow` replaces still has its full width for the scroll range, as in Chrome: scripts
         // compare `scrollWidth` with `clientWidth` to know if the text has an ellipsis.
         let cut = style.text_overflow != TextOverflow::Clip && flow.max_line_width > content_w;
         let line_end = if cut { flow.max_line_width } else { 0.0 };
         let mut frag = self.finish_block(b, flow, GSize::new(content_w, content_h), &dims, mark);
-        if let Some(bf) = frag.as_box_mut().filter(|bf| bf.style.scrolls()) {
+        if let Some(bf) = frag.as_box_mut().filter(|bf| cell || bf.style.scrolls()) {
             bf.flow_end = (line_end, flow_end);
         }
         frag

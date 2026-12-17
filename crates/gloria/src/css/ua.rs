@@ -117,6 +117,7 @@ thead { display: table-header-group; vertical-align: middle; }
 tbody { display: table-row-group; vertical-align: middle; }
 tfoot { display: table-footer-group; vertical-align: middle; }
 tr { display: table-row; vertical-align: inherit; }
+:is(table, thead, tbody, tfoot, tr) > form { display: none !important; }
 td, th { display: table-cell; vertical-align: inherit; padding: 1px; }
 th { font-weight: bold; text-align: -webkit-center; }
 table[border]:not([border="0"]) > :is(thead, tbody, tfoot) > tr > :is(td, th),

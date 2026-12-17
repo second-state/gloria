@@ -1402,7 +1402,6 @@ fn item_width<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, item: &Item<
         // (Level 2, section 9.2).
         _ if item.sub[COL] => (area_w - dims.margin.horizontal() - dims.bp_h()).max(0.0),
         BoxKind::Replaced(r) => replaced_item(cx, container, b, r, cb, dims).width,
-        BoxKind::Table => cx.auto_or_specified_width(b, cb, area_w, dims),
         // A definite height and the ratio give the width.
         _ if s.width.is_auto() && cx.ratio_width(s, cb.height, dims).is_some() => cx.auto_or_specified_width(b, cb, area_w, dims),
         _ if justify_of(container, b) == Align::Stretch && s.width.is_auto() && !auto_h => {
@@ -1420,7 +1419,7 @@ fn layout_item<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, item: &mut 
     let cb = Cb { width: area_w, height: area_h };
     let dims = cx.dims(s, area_w);
     let auto_v = s.margin_top.is_auto() || s.margin_bottom.is_auto();
-    let stretch = align_of(container, b) == Align::Stretch && s.height.is_auto() && !auto_v && b.kind != BoxKind::Table;
+    let stretch = align_of(container, b) == Align::Stretch && s.height.is_auto() && !auto_v;
     let forced = match area_h {
         Some(h) if item.sub[ROW] => Some((h - dims.margin.vertical() - dims.bp_v()).max(0.0)),
         _ if is_replaced(b) => match &b.kind {
@@ -1518,7 +1517,7 @@ fn own_rows<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &mut Grid<'a>, co
             let boxed = frag.and_then(|f| f.as_box());
             match align {
                 Align::Baseline => item.dims.margin.top + boxed.and_then(|bf| bf.first_baseline).unwrap_or(height),
-                _ => item.dims.margin.bottom + height - boxed.and_then(|bf| bf.last_baseline).unwrap_or(height),
+                _ => item.dims.margin.bottom + height - boxed.and_then(|bf| bf.end_baseline.or(bf.last_baseline)).unwrap_or(height),
             }
         };
         let takes_part = |item: &Item| align_of(style, item.b) == align && item.span[ROW].1 - item.span[ROW].0 == 1 && !item.sub[ROW];

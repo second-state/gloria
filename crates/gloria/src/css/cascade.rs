@@ -1750,6 +1750,9 @@ impl<'a> Cx<'a> {
                 style.quirk.set_body();
             }
         }
+        if self.quirks && style.display == Display::TableCell && dom.attr(node, "nowrap").is_some() {
+            style.quirk.set_nowrap();
+        }
         let old = dom.style(node).cloned();
         // A partial pass keeps the object of a style that did not change: the fragment tree has the same object.
         let style = match &old {
@@ -3671,6 +3674,11 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
                     add("height", &v);
                 }
             }
+            ("height", "tr" | "thead" | "tbody" | "tfoot") => {
+                if let Some(v) = dimension("height", value) {
+                    add("height", &v);
+                }
+            }
             ("bgcolor", "body" | "table" | "tr" | "td" | "th" | "thead" | "tbody" | "tfoot") => {
                 add("background-color", &legacy_color(value))
             }
@@ -3709,6 +3717,7 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
                 "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "td" | "th" | "tr"
                 | "thead" | "tbody" | "tfoot",
             ) => match value.to_ascii_lowercase().as_str() {
+                v @ ("left" | "right") if !matches!(name, "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6") => add("text-align", if v == "left" { "-webkit-left" } else { "-webkit-right" }),
                 v @ ("left" | "right" | "justify") => add("text-align", v),
                 "center" | "middle" => add("text-align", "-webkit-center"),
                 _ => {}

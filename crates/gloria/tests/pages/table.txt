@@ -24,6 +24,8 @@ viewport <anon> 0,0 400x300
               line 57.91,37 139.09x12
                 text "eeeeee" 57.91,38 30x10
       table <table#fx> 0,52 200x14
+        column-group <colgroup> 0,52 50x14
+        column <col> 0,52 50x14
         row-group <tbody> 0,52 200x14
           row <tr> 0,52 200x14
             cell <td#f> 0,52 50x14
@@ -36,30 +38,29 @@ viewport <anon> 0,0 400x300
               line 126,53 73x12
                 text "hh" 126,54 10x10
       table <table#bc> 0,66 27x31
-        row-group <tbody> 0,66 27x31
-          row <tr> 0,66 27x16
-            cell <td#i> 0,66 14x16
+        row-group <tbody> 0.5,66.5 26x30
+          row <tr> 0.5,66.5 26x15
+            cell <td#i> 0.5,66.5 13x15
               line 2,68 10x12
                 text "ii" 2,69 10x10
-            cell <td#j> 13,66 14x31
+            cell <td#j> 13.5,66.5 13x30
               line 15,75.5 10x12
                 text "jj" 15,76.5 10x10
-          row <tr> 0,81 27x16
-            cell <td#k> 0,81 14x16
+          row <tr> 0.5,81.5 26x15
+            cell <td#k> 0.5,81.5 13x15
               line 2,83 10x12
                 text "kk" 2,84 10x10
-      table-wrapper <anon> 0,97 16x64
+      table <table#t5> 0,97 16x64
         caption <caption#cap> 0,97 16x12
           line 0,97 16x12
             text "cap" 0.5,98 15x10
-        table <table#t5> 0,109 16x52
-          row-group <thead> 2,111 12x14
-            row <tr> 2,111 12x14
-              cell <th#th> 2,111 12x14
-                line 3,112 10x12
-                  text "hd" 3,113 10x10
-          row-group <tbody> 2,127 12x32
-            row <tr> 2,127 12x32
-              cell <td#m> 2,127 12x32
-                line 3,137 10x12
-                  text "mm" 3,138 10x10
+        row-group <thead> 2,111 12x14
+          row <tr> 2,111 12x14
+            cell <th#th> 2,111 12x14
+              line 3,112 10x12
+                text "hd" 3,113 10x10
+        row-group <tbody> 2,127 12x32
+          row <tr> 2,127 12x32
+            cell <td#m> 2,127 12x32
+              line 3,137 10x12
+                text "mm" 3,138 10x10

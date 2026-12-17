@@ -1095,6 +1095,7 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
             return Some(crate::css::serialize::used_tracks_text(&tracks[axis], zoom));
         }
     }
+    let bare_table = s.border_collapse == crate::style::BorderCollapse::Collapse && matches!(s.display, crate::style::Display::Table | crate::style::Display::InlineTable);
     Some(match name {
         "content" => content_text(vm, of, s),
         "display" if s.display == crate::style::Display::BlockRuby => "block ruby".to_string(),
@@ -1209,8 +1210,9 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         "margin-top" | "margin-right" | "margin-bottom" | "margin-left" if !boxes.is_empty() && !s.display.is_table_row_or_group() => {
             px(side(boxes[0].margin, &name["margin-".len()..]))
         }
-        // The first and the last box of an inline element have its paddings at the sides.
-        "padding-top" | "padding-right" | "padding-bottom" | "padding-left" if !boxes.is_empty() && !s.display.is_table_row_or_group() => {
+        // The first and the last box of an inline element have its paddings at the sides. A table with collapsed borders
+        // does not use its padding.
+        "padding-top" | "padding-right" | "padding-bottom" | "padding-left" if !boxes.is_empty() && !s.display.is_table_row_or_group() && !bare_table => {
             px(boxes.iter().map(|b| side(b.padding, &name["padding-".len()..])).fold(0.0, f32::max))
         }
         // Only for an item of a flex container or of a grid, `auto` can have an effect. The text for another element is
