@@ -176,7 +176,7 @@ const ABSENT: &str = "
     showModalDialog openDatabase
     TouchEvent Touch TouchList ontouchstart document.ontouchstart document.body.ontouchstart
     Audio
-    document.createElement('video').canPlayType document.all
+    document.createElement('video').canPlayType
     SVGAnimationElement.prototype.getStartTime SVGAnimationElement.prototype.getSimpleDuration
     MimeType Plugin SVGSVGElement.prototype.getIntersectionList SVGSVGElement.prototype.checkIntersection
     HTMLMediaElement HTMLMarqueeElement HTMLFrameElement document.createElement('track').track
@@ -234,7 +234,7 @@ fn the_feature_tests_of_pages_get_true_answers() {
     );
     assert_eq!(
         out,
-        r#"[false,true,true,false,true,true,false,true,true,true,true,true,"undefined",true,null,true,true,true,true,true,"CSS1Compat","UTF-8",true,false,true,false,"\\31 a\\.b\\ c",false,false]"#
+        r#"[false,true,true,false,true,true,false,true,true,true,true,true,"undefined",false,null,true,true,true,true,true,"CSS1Compat","UTF-8",true,false,true,false,"\\31 a\\.b\\ c",false,false]"#
     );
 }
 

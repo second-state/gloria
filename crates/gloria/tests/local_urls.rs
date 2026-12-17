@@ -197,3 +197,40 @@ fn the_copies_of_a_blob_for_the_elements_have_a_limit() {
     // Only the URL itself holds memory after the loads.
     assert!(h.page.blob_memory() < 700_000, "{}", h.page.blob_memory());
 }
+
+#[test]
+fn a_data_style_sheet_gives_a_load_event() {
+    let mut h = start("", &[]);
+    eval(
+        &mut h,
+        "said = []; const add = (href) => { const l = document.createElement('link'); l.rel = 'stylesheet'; l.onload = () => said.push('load ' + l.sheet.cssRules.length); l.onerror = () => said.push('error'); l.href = href; document.head.append(l); };
+         add('data:text/css,b{color:red}'); add(blob('i{color:red} b{}', 'text/css')); said.push('sync'); return 1",
+    );
+    h.settle();
+    assert_eq!(eval(&mut h, "return said.sort()"), r#"["load 1","load 2","sync"]"#);
+}
+
+#[test]
+fn the_events_of_a_local_request_come_after_the_script() {
+    let mut h = start("", &[]);
+    eval(
+        &mut h,
+        "said = []; const go = (name, url) => { const x = new XMLHttpRequest(); x.open('GET', url); x.send(); said.push(name + ' ' + x.readyState); x.onload = () => said.push(name + ' load ' + x.responseText); x.onerror = () => said.push(name + ' error'); return x; };
+         go('data', 'data:text/plain,one'); go('blob', blob('two', 'text/plain')); go('none', 'blob:http://a.test/none');
+         const left = go('left', 'data:,three'); left.abort(); Promise.resolve().then(() => said.push('microtask')); return 1",
+    );
+    h.settle();
+    assert_eq!(
+        eval(&mut h, "return said.join(', ')"),
+        r#""data 1, blob 1, none 1, left 1, microtask, data load one, blob load two, none error""#
+    );
+    // A synchronous request has its result after `send()`.
+    assert_eq!(eval(&mut h, "const x = new XMLHttpRequest(); x.open('GET', 'data:,four', false); x.send(); return [x.readyState, x.responseText]"), r#"[4,"four"]"#);
+}
+
+#[test]
+fn the_value_of_an_attribute_has_no_angle_bracket_in_html_text() {
+    let mut h = start("<p id=p></p>", &[]);
+    let out = eval(&mut h, "const p = document.getElementById('p'); p.title = '<b> & \"'; p.textContent = '\"<'; return [p.outerHTML, new XMLSerializer().serializeToString(p).includes('title=\"&lt;b&gt; &amp; &quot;\"')]");
+    assert_eq!(out, r#"["<p id=\"p\" title=\"&lt;b&gt; &amp; &quot;\">\"&lt;</p>",true]"#);
+}

@@ -3,11 +3,12 @@
 //! The layout slot of a node has one rectangle. This list has each fragment of each element, and the page makes it
 //! at the first read after a layout (`page::Core::boxes`).
 
-use super::fragment::{FragKind, Fragment};
+use super::fragment::{FragKind, Fragment, GridTracks};
 use crate::dom::{Dom, DomTree, NodeId, Pseudo};
 use crate::geom::{Edges, Rect};
 use crate::style::{ComputedStyle, Content, Display};
 use std::collections::HashSet;
+use std::rc::Rc;
 
 /// One fragment of the box of an element.
 #[derive(Clone, Copy, Debug)]
@@ -34,6 +35,8 @@ pub struct Boxes {
     texts: Vec<(NodeId, Rect)>,
     /// The fragments of the pseudo-elements, with the address of the style in the slot of the element.
     pseudos: Vec<(*const ComputedStyle, ElementBox)>,
+    /// The tracks of the grids.
+    grids: Vec<(NodeId, Rc<[GridTracks; 2]>)>,
     /// The styles of `::details-content` that the walk found.
     contents: HashSet<*const ComputedStyle>,
     /// True if a block is in an inline element of the document: the block splits the box of that element
@@ -69,6 +72,7 @@ impl Boxes {
                     match b.node {
                         Some(node) => {
                             out.elements.push(made(node));
+                            out.grids.extend(b.tracks.clone().map(|t| (node, t)));
                             out.contents.extend(dom.pseudo_style(node, Pseudo::DetailsContent).map(std::rc::Rc::as_ptr));
                         }
                         None if b.role == "control" || out.contents.contains(&std::rc::Rc::as_ptr(&b.style)) || matches!(b.style.content, Content::Items(_)) => {
@@ -95,11 +99,17 @@ impl Boxes {
         // The sort is stable: the fragments of one node keep their order.
         boxes.elements.sort_by_key(|b| b.node);
         boxes.texts.sort_by_key(|t| t.0);
+        boxes.grids.sort_by_key(|g| g.0);
         boxes.pseudos.sort_by_key(|p| p.0);
         boxes.pseudos.shrink_to_fit();
         boxes.elements.shrink_to_fit();
         boxes.texts.shrink_to_fit();
         boxes
+    }
+
+    /// The columns and the rows of an element that is a grid.
+    pub fn tracks(&self, node: NodeId) -> Option<&[GridTracks; 2]> {
+        self.grids.binary_search_by_key(&node, |g| g.0).ok().map(|i| &*self.grids[i].1)
     }
 
     /// The fragments of one element. An element without a box has none.
@@ -117,11 +127,14 @@ impl Boxes {
 
     /// The rectangles of an element for a script (CSSOM View, `getClientRects`), in the order of the content: its
     /// fragments, and for an inline element also the blocks that split it. Blocks that follow each other are one rectangle,
-    /// because one anonymous box has them. The number is the count of the nodes
+    /// because one anonymous box has them. A `br` element has the place of its line break. The number is the count of the nodes
     /// that the function visited.
     pub fn rects(&self, dom: &Dom, node: NodeId) -> (Vec<Rect>, u64) {
         let mut found: Vec<(u32, Rect, bool)> = self.of(node).iter().map(|b| (b.place, b.rect, false)).collect();
         let mut steps = 0;
+        if found.is_empty() && dom.is_html(node, "br") {
+            return (self.text(node).collect(), 0);
+        }
         if self.split && dom.style(node).is_some_and(|s| s.display.is_inline_box()) {
             let mut work = vec![node];
             while let Some(n) = work.pop() {

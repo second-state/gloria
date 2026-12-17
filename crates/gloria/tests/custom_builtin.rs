@@ -104,7 +104,7 @@ fn the_is_value_does_not_follow_the_attribute() {
              const q = document.createElement('p', { is: 'a\"<&' });
              return [a, c, d, q.outerHTML, errors];"
         ),
-        r#"[[true,"<button is=\"x-btn\"></button>",true],[true,"<button is=\"x-other\"></button>",true,"<button is=\"x-other\"></button>"],[true,"<button is=\"x-btn\" id=\"p\"></button>",true],"<p is=\"a&quot;<&amp;\"></p>",[]]"#
+        r#"[[true,"<button is=\"x-btn\"></button>",true],[true,"<button is=\"x-other\"></button>",true,"<button is=\"x-other\"></button>"],[true,"<button is=\"x-btn\" id=\"p\"></button>",true],"<p is=\"a&quot;&lt;&amp;\"></p>",[]]"#
     );
 }
 

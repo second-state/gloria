@@ -124,7 +124,7 @@ impl Page {
                 }
             }
             self.input.histories.entry(n).or_default().record(before, &buffer.text, input_type);
-            self.dom.set_control_value(n, &buffer.text);
+            self.dom.set_user_value(n, &buffer.text);
         } else if (anchor, focus) != (buffer.anchor, buffer.focus) {
             if let Some(history) = self.input.histories.get_mut(&n) {
                 history.end_group();
@@ -295,7 +295,7 @@ impl Page {
         let (anchor, focus) = self.dom.selection(n);
         let now = history::State { text: self.dom.control_value(n), anchor, focus };
         let Some(state) = self.input.histories.get_mut(&n).and_then(|h| h.step(now, redo)) else { return false };
-        self.dom.set_control_value(n, &state.text);
+        self.dom.set_user_value(n, &state.text);
         self.dom.set_selection(n, state.anchor.min(state.text.len()), state.focus.min(state.text.len()));
         self.input.column = None;
         self.input.reveal_caret = true;

@@ -780,9 +780,13 @@ impl<'a> LayoutCx<'a> {
             }
         };
         let flow_end = flow.height.max(floats.bottom());
+        // A line whose end `text-overflow` replaces still has its full width for the scroll range, as in Chrome: scripts
+        // compare `scrollWidth` with `clientWidth` to know if the text has an ellipsis.
+        let cut = style.text_overflow != TextOverflow::Clip && flow.max_line_width > content_w;
+        let line_end = if cut { flow.max_line_width } else { 0.0 };
         let mut frag = self.finish_block(b, flow, GSize::new(content_w, content_h), &dims, mark);
         if let Some(bf) = frag.as_box_mut().filter(|bf| bf.style.scrolls()) {
-            bf.flow_end = (0.0, flow_end);
+            bf.flow_end = (line_end, flow_end);
         }
         frag
     }

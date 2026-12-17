@@ -9,7 +9,7 @@
 //! columns get their sizes again after the rows (section 11.1, step 3 and 4; `set_area_heights`).
 
 use super::gaps::Gaps;
-use super::fragment::Fragment;
+use super::fragment::{Fragment, GridTracks};
 use super::tree::{BoxKind, LayoutBox, Replaced};
 use super::{AbsPending, BoxHeight, Cb, Dims, LayoutCx};
 use crate::css::grid::{is_subgrid, subgrid_names, subgrid_span, MAX_TRACKS};
@@ -519,6 +519,21 @@ impl Grid<'_> {
                 }
             })
             .collect()
+    }
+
+    /// The names that the template gives a line. The names of the areas come after them in the list of the line.
+    fn template_names(&self, style: &ComputedStyle, axis: usize, line: usize) -> Vec<String> {
+        let mut names = self.line_names(axis, line);
+        let own = line.wrapping_sub(self.offset[axis]);
+        let of_areas: usize = style
+            .grid_template_areas
+            .areas
+            .iter()
+            .map(|a| if axis == COL { a.columns } else { a.rows })
+            .map(|(start, end)| (start == own) as usize + (end == own) as usize)
+            .sum();
+        names.truncate(names.len().saturating_sub(of_areas));
+        names
     }
 
     /// The names of a line. The index counts the implicit tracks before the explicit grid.
@@ -1765,6 +1780,19 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         // The tracks are the content that has the padding at its end, not the items.
         let end = |pos: &[(f32, f32)]| pos.last().map_or(0.0, |p| p.0 + p.1);
         bf.flow_end = (end(col_pos), end(row_pos));
+        if !cx.is_measuring() {
+            let tracks = [(COL, &cols), (ROW, &rows)].map(|(axis, geom)| GridTracks {
+                subgrid: sub[axis].is_some(),
+                sizes: geom.raw.iter().map(|t| t.1).collect(),
+                names: match sub[axis] {
+                    Some(_) => subgrid_names(template(style, axis), grid.count[axis] + 1),
+                    None => (0..=grid.count[axis]).map(|line| grid.template_names(style, axis, line)).collect(),
+                },
+            });
+            let bytes = |t: &GridTracks| t.sizes.len() * 4 + t.names.iter().map(|n| 24 + n.iter().map(|s| 24 + s.len()).sum::<usize>()).sum::<usize>();
+            super::meter::add(tracks.iter().map(bytes).sum());
+            bf.tracks = Some(Rc::new(tracks));
+        }
     }
     frag
 }

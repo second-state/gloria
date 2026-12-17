@@ -627,7 +627,7 @@ fn the_commands_for_links_and_inserted_elements() {
     // makes no element.
     let html = command(&mut h, "abcd", &text(1, 3), "createLink", "javascript:ran = 1");
     assert_eq!(html, r#"a<a href="javascript:ran = 1">bc</a>d"#);
-    assert_eq!(command(&mut h, "abcd", &text(1, 3), "createLink", "\"><img src=x onerror='ran = 2'>"), "a<a href=\"&quot;><img src=x onerror='ran = 2'>\">bc</a>d");
+    assert_eq!(command(&mut h, "abcd", &text(1, 3), "createLink", "\"><img src=x onerror='ran = 2'>"), "a<a href=\"&quot;&gt;&lt;img src=x onerror='ran = 2'&gt;\">bc</a>d");
     assert_eq!(command(&mut h, "abcd", &text(2, 2), "insertImage", "javascript:ran = 3"), r#"ab<img src="javascript:ran = 3">cd"#);
     assert_eq!(command(&mut h, "abcd", &text(1, 3), "insertImage", "\" onerror=\"ran = 4"), "a<img src=\"&quot; onerror=&quot;ran = 4\">d");
     assert_eq!(command(&mut h, "abcd", &text(1, 3), "fontName", "x\" onmouseover=\"ran = 5"), "a<font face=\"x&quot; onmouseover=&quot;ran = 5\">bc</font>d");

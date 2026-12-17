@@ -309,6 +309,23 @@ fn the_placeholder_shows_while_the_value_is_empty() {
 }
 
 #[test]
+fn the_length_limits_are_for_the_edits_of_the_user() {
+    let mut h = harness(&format!("{PLAIN}<input id=a maxlength=2 minlength=2 value=abcd>"));
+    let read = "(() => [a.value, a.validity.tooLong, a.validity.tooShort, a.checkValidity()].join())()";
+    assert_eq!(h.page.eval(read).unwrap(), "abcd,false,false,true");
+    // A script can set a value of each length, as in Chrome.
+    assert_eq!(h.page.eval(&format!("a.value = 'abcde'; {read}")).unwrap(), "abcde,false,false,true");
+    // The user takes one character away: the text is still too long.
+    h.click_id("a");
+    h.steps("End Backspace");
+    assert_eq!(h.page.eval(read).unwrap(), "abcd,true,false,false");
+    h.steps("Backspace Backspace Backspace");
+    assert_eq!(h.page.eval(read).unwrap(), "a,false,true,false");
+    // The same value from a script is a change of the script.
+    assert_eq!(h.page.eval(&format!("a.value = 'a'; {read}")).unwrap(), "a,false,false,true");
+}
+
+#[test]
 fn maxlength_readonly_and_disabled_limit_the_edits() {
     let mut h = harness(&format!(
         "{PLAIN}<input id=m maxlength=3><input id=r readonly value=fixed><input id=d disabled value=off><input id=sp value='a  b'>"

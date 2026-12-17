@@ -1412,7 +1412,7 @@
   // Lists with an index property for each item.
   const values = Array.prototype[Symbol.iterator];
   $.copy(win.HTMLFormControlsCollection.prototype, win.HTMLCollection.prototype, ['namedItem']);
-  for (const C of [MediaList, CSSKeyframesRule, ...['HTMLOptionsCollection', 'HTMLFormControlsCollection', 'RadioNodeList'].map((name) => win[name])]) Object.defineProperty(C.prototype, Symbol.iterator, { value: values, writable: true, configurable: true });
+  for (const C of [MediaList, CSSKeyframesRule, ...['HTMLAllCollection', 'HTMLOptionsCollection', 'HTMLFormControlsCollection', 'RadioNodeList'].map((name) => win[name])]) Object.defineProperty(C.prototype, Symbol.iterator, { value: values, writable: true, configurable: true });
   // The sheets of the `style` elements and of the `link` elements, in the order of the tree.
   const sheetList = S.listClass('StyleSheetList'), sheetLists = new WeakMap();
   for (const name of ['Document', 'ShadowRoot']) {

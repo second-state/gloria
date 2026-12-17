@@ -2050,6 +2050,16 @@ impl Core {
         self.waiting.is_some()
     }
 
+    /// True while a style sheet of the parser that applies to this device has no file: a script of the parser waits for
+    /// it, because the script can read the styles (HTML, "has a style sheet that is blocking scripts").
+    pub(crate) fn sheets_block_scripts(&mut self, dom: &mut Dom) -> bool {
+        if std::mem::take(&mut dom.document_data_mut().parsed_sheets) && self.seen_tree != Some(dom.tree_version()) {
+            self.collect(dom);
+        }
+        let device = self.device();
+        self.loads.values().any(|load| matches!(&load.what, Pending::Sheet { slot, media, .. } if self.slots[*slot].blocking && media.iter().all(|m| m.matches(&device))))
+    }
+
     /// True if no script waits for the end of the parse.
     pub(crate) fn no_script_waits(&self) -> bool {
         self.deferred.is_empty() && self.module_wait.is_none() && self.dynamic_scripts.is_empty()
@@ -2151,6 +2161,9 @@ impl Core {
                 return;
             }
             let css = String::from_utf8_lossy(&bytes).into_owned();
+            if depth == 0 {
+                self.sheet_done.push((slot, true));
+            }
             self.install_sheet(slot, &css, "", media, depth, &layers);
             self.set_file(slot, String::new(), Some(css));
         } else {
@@ -2686,7 +2699,7 @@ impl Core {
                     None => {
                         let media = media_list(&media);
                         let slot = self.new_slot(None);
-                        self.slots[slot].blocking = dom.document_data().ready_state == ReadyState::Loading;
+                        self.slots[slot].blocking = dom.document_data().ready_state == ReadyState::Loading && dom.source_line(n) > 0;
                         match link {
                             Some(l) => self.load_sheet_with(slot, &l.target, media, 0, ImportLayers::default(), l.options),
                             // A sheet that the policies do not permit keeps its empty slot.
@@ -5451,11 +5464,17 @@ impl Page {
         }
     }
 
+    fn sheets_block_scripts(&mut self) -> bool {
+        let blocked = self.c.sheets_block_scripts(&mut self.dom);
+        self.flush_requests();
+        blocked
+    }
+
     /// Continues the load of the document as far as it can go without a network event.
     pub(crate) fn advance(&mut self) {
         loop {
             if let Some(i) = self.c.waiting {
-                if matches!(self.c.scripts[i].state, ScriptState::Loading) {
+                if matches!(self.c.scripts[i].state, ScriptState::Loading) || self.sheets_block_scripts() {
                     return;
                 }
                 self.c.waiting = None;
@@ -5523,7 +5542,7 @@ impl Page {
                     }
                 }
                 Phase::Deferred => match self.c.deferred.front().copied() {
-                    Some(i) if matches!(self.c.scripts[i].state, ScriptState::Loading) => return,
+                    Some(i) if matches!(self.c.scripts[i].state, ScriptState::Loading) || self.sheets_block_scripts() => return,
                     Some(i) => {
                         self.c.deferred.pop_front();
                         self.run_script(i, false);

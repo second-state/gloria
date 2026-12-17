@@ -15,7 +15,7 @@ use crate::canvas::path::{self, Mat, Path};
 use crate::canvas::paint::{COPY_BYTES, ENCODE_WORK, PIXEL_WORK, POINT_WORK, WORK_PER_STEP};
 use crate::budget::much_memory;
 use crate::canvas::bitmap::{Bitmap, Placeholder, Renderer};
-use crate::canvas::{Budget, Charge, Context, Font, GradientObj, GradientShape, Paint, PathObj, PatternObj, Style, Warn, MAX_DASHES, MAX_PIXELS, MAX_TEXT_BYTES};
+use crate::canvas::{Budget, Charge, Context, FileFormat, Font, GradientObj, GradientShape, Paint, PathObj, PatternObj, Style, Warn, MAX_DASHES, MAX_PIXELS, MAX_TEXT_BYTES};
 use crate::css::values::{parse_color, CssColor};
 use crate::dom::{DomTree, NodeId};
 use crate::geom::Color;
@@ -297,17 +297,17 @@ pub(crate) fn held_pixels(vm: &Vm, context: Value) -> Option<(Option<crate::canv
     Some((surface.shown(), surface.clean()))
 }
 
-/// The PNG file of the pixels of a canvas with the context object `context` (or `undefined`) and the size
+/// The file of the pixels of a canvas with the context object `context` (or `undefined`) and the size
 /// `size`. `None`: the canvas has no pixels. A canvas that is not origin-clean gives a `SecurityError`.
-pub(crate) fn png_of(vm: &mut Vm, context: Value, size: (u32, u32)) -> JsResult<Option<Vec<u8>>> {
+pub(crate) fn file_of(vm: &mut Vm, context: Value, size: (u32, u32), format: FileFormat) -> JsResult<Option<Vec<u8>>> {
     if vm.host_data::<Context>(context).is_some() {
         let c = cx(vm, context)?;
         if !c.clean {
             return dom_err(vm, "SecurityError", "The canvas has pixels of an image from another origin");
         }
-        let png = c.png();
+        let file = c.file(format);
         done(vm, context)?;
-        return Ok(png);
+        return Ok(file);
     }
     let held = held_pixels(vm, context);
     if held.as_ref().is_some_and(|h| !h.1) {
@@ -315,7 +315,7 @@ pub(crate) fn png_of(vm: &mut Vm, context: Value, size: (u32, u32)) -> JsResult<
     }
     if let Some((px, w, h)) = held.and_then(|h| h.0) {
         spend(vm, px.len() as u64 * ENCODE_WORK)?;
-        return Ok(crate::canvas::encode_png(&px, w, h));
+        return Ok(format.encode(&px, w, h));
     }
     // A canvas without pixels is transparent black.
     let (w, h) = size;
@@ -323,40 +323,51 @@ pub(crate) fn png_of(vm: &mut Vm, context: Value, size: (u32, u32)) -> JsResult<
         return Ok(None);
     }
     spend(vm, w as u64 * h as u64 * 4 * ENCODE_WORK)?;
-    Ok(crate::canvas::encode_png(&vec![0u8; w as usize * h as usize * 4], w, h))
+    Ok(format.encode(&vec![0u8; w as usize * h as usize * 4], w, h))
 }
 
-/// The PNG file of the bitmap of a `canvas` element.
-fn canvas_png(vm: &mut Vm, this: Value) -> JsResult<Option<Vec<u8>>> {
+/// The format that the arguments `type` and `quality` ask for. A quality that is not a number has no effect.
+fn file_format(vm: &mut Vm, mime_type: Value, quality: Value) -> JsResult<FileFormat> {
+    let mime_type = if mime_type.is_undefined() { String::new() } else { string(vm, mime_type)? };
+    Ok(FileFormat::of(&mime_type, quality.as_num()))
+}
+
+/// The file of the bitmap of a `canvas` element.
+fn canvas_file(vm: &mut Vm, this: Value, format: FileFormat) -> JsResult<Option<Vec<u8>>> {
     let node = this_canvas(vm, this)?;
     let context = slot(vm, this, SLOT_CANVAS);
     let size = crate::canvas::element_size(vm, node);
-    png_of(vm, context, size)
+    file_of(vm, context, size, format)
 }
 
-/// `canvas.toDataURL(type, quality)`. The engine encodes PNG only: each other type gives a PNG file, as the
+/// `canvas.toDataURL(type, quality)`. The engine writes PNG and JPEG: each other type gives a PNG file, as the
 /// standard says for a type that is not supported.
-fn to_data_url(vm: &mut Vm, this: Value, _args: &[Value]) -> R {
-    Ok(match canvas_png(vm, this)? {
-        Some(png) => {
+fn to_data_url(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    this_canvas(vm, this)?;
+    let format = file_format(vm, arg(args, 0), arg(args, 1))?;
+    Ok(match canvas_file(vm, this, format)? {
+        Some(file) => {
             // The text has two bytes for each character.
-            spend(vm, png.len() as u64 * 4)?;
-            vm.heap.str_from(&format!("data:image/png;base64,{}", crate::net::http::base64_encode(&png)))
+            spend(vm, file.len() as u64 * 4)?;
+            vm.heap.str_from(&format!("data:{};base64,{}", format.mime_type(), crate::net::http::base64_encode(&file)))
         }
         None => vm.str("data:,"),
     })
 }
 
-/// `$.canvasPng(canvas)`: the PNG file of a `canvas` element or of an `OffscreenCanvas` as an ArrayBuffer, or `null`.
-fn internal_png(vm: &mut Vm, _: Value, args: &[Value]) -> R {
-    let png = match super::offscreen::facts(vm, arg(args, 0))? {
-        Some((context, size)) => png_of(vm, context, size)?,
-        None => canvas_png(vm, arg(args, 0))?,
+/// `$.canvasFile(canvas, type, quality)`: `[file, type]`, the file of a `canvas` element or of an `OffscreenCanvas` as an
+/// ArrayBuffer and its type, or `null`.
+fn internal_file(vm: &mut Vm, _: Value, args: &[Value]) -> R {
+    let format = file_format(vm, arg(args, 1), arg(args, 2))?;
+    let file = match super::offscreen::facts(vm, arg(args, 0))? {
+        Some((context, size)) => file_of(vm, context, size, format)?,
+        None => canvas_file(vm, arg(args, 0), format)?,
     };
-    match png {
-        Some(png) => {
-            spend(vm, png.len() as u64 / COPY_BYTES)?;
-            vm.new_array_buffer(&png).map(Value::obj)
+    match file {
+        Some(file) => {
+            spend(vm, file.len() as u64 / COPY_BYTES)?;
+            let values = vec![Value::obj(vm.new_array_buffer(&file)?), vm.str(format.mime_type())];
+            Ok(Value::obj(vm.new_array(values)))
         }
         None => Ok(Value::NULL),
     }
@@ -1678,7 +1689,7 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
 
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     let list: &[Method] = &[
-        ("canvasPng", 1, internal_png),
+        ("canvasFile", 3, internal_file),
         ("canvasSize", 1, internal_size),
         ("canvasFixed", 1, internal_fixed),
         ("c2dSetTransform", 7, internal_set_transform),

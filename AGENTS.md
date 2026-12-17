@@ -1048,6 +1048,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (default: `None`, and the text does not show); a wrapper of a `TextHost` must forward it.
   `js::canvas::picture` is the one function that gives the pixels of an image source, with the origin-clean flag:
   a new image source must go through it, and it needs an attack test in `tests/canvas_security.rs`.
+  `canvas::FileFormat` writes the file of a canvas: PNG (`canvas/png.rs`) and JPEG (`canvas/jpeg.rs`, code of this repository).
   A new function that draws must call `done` (it tells the page that the bitmap changed, writes the warnings, and
   gives the work of the draw to the task as steps). A new loop over pixels counts its work in `Context::work`
   (`canvas::paint::Work`; the costs are in the design, "The work of a draw").

@@ -16,6 +16,7 @@ pub(crate) mod cookies;
 pub(crate) mod documents;
 pub(crate) mod editing;
 mod highlight;
+mod inner_text;
 mod xpath;
 pub(crate) mod crypto;
 pub mod digest;
@@ -104,7 +105,7 @@ const WORKER_INTERNAL: &[&str] = &[
     "portPipe", "portRoom", "portHome", "portLeave", "portPost", "portClose", "channelOpen", "channelPost", "channelClose", "socketOpen", "socketSend", "socketClose", "socketBuffered", "eventStream", "eventStreamPush", "codec", "compress", "compressEnd", "decompressPush", "decompressPull", "decompressEnd",
     "trusted", "trustedMake", "trustedKind", "trustedPolicy", "trustedSink", "trustedTable",
     "toStr", "toNum", "member", "callOperation", "sequence", "record",
-    "canvasPng", "c2dSetTransform", "c2dTransform", "c2dMeasure", "c2dGetImageData", "c2dPutImageData", "pathRoundRect", "isPath", "pathAdd", "patternTransform",
+    "canvasFile", "c2dSetTransform", "c2dTransform", "c2dMeasure", "c2dGetImageData", "c2dPutImageData", "pathRoundRect", "isPath", "pathAdd", "patternTransform",
     "isBitmap", "bitmapCreate", "bitmapFromData", "bitmapDecode", "bitmapCheck", "bitmapClone", "bitmapMove", "bitmapBytes", "bitmapMake",
     "isOffscreen", "offscreenCheck", "offscreenMove", "offscreenLeave", "offscreenArrive",
     "idbKey", "idbKeyLike", "idbKeyValue", "idbPathOk", "idbOpen", "idbList", "idbClose", "idbEstimate", "idbTx", "idbState", "idbPause", "idbCommit", "idbAbort",
@@ -271,6 +272,7 @@ const INTERFACES: &[(&str, &str)] = &[
     ("NodeList", ""),
     ("RadioNodeList", "NodeList"),
     ("HTMLCollection", ""),
+    ("HTMLAllCollection", ""),
     ("HTMLFormControlsCollection", "HTMLCollection"),
     ("HTMLOptionsCollection", "HTMLCollection"),
     ("DOMTokenList", ""),

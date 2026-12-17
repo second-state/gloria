@@ -283,7 +283,7 @@ fn xhr_and_send_beacon_without_room_fail_as_a_network_error() {
         0";
     eval(&mut h, code);
     run(&mut h);
-    assert_eq!(eval(&mut h, "log.join()"), "error 2,beacon false,sync throws NetworkError,load 1");
+    assert_eq!(eval(&mut h, "log.join()"), "beacon false,sync throws NetworkError,load 1,error 2");
     assert_eq!(h.page.message_memory(), 0);
     // A beacon has room now.
     assert_eq!(eval(&mut h, "String(navigator.sendBeacon('/up', 'x'.repeat(100)))"), "true");

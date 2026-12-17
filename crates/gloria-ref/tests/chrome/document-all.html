@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<meta charset=utf-8>
+<!-- `document.all`: its type, its members, and its named elements. -->
+<link rel=stylesheet href=base.css>
+<script src=lib.js></script>
+<body>
+<p id=one></p>
+<input name=two><input name=two>
+<b name=three></b>
+<form name=four><input name=five id=six></form>
+<i id=length></i>
+<i id="7"></i>
+<script>
+const all = document.all;
+const name = (v) => v === null ? 'null' : v === undefined ? 'undefined' : v.localName ?? `${Object.prototype.toString.call(v).slice(8, -1)}:${v.length}`;
+test(() => {
+    out('type', typeof all, !all, all == null, all == undefined, all === undefined, all === null, all ?? 'x', all?.length === all.length);
+    out('class', Object.prototype.toString.call(all), all instanceof HTMLAllCollection, String(all), document.all === all);
+    out('branch', all ? 'yes' : 'no', all || 'other', (all && 1) === all);
+    out('read', name(all[0]), name(all.one), name(all.two), name(all.three), name(all.four), name(all.five), name(all.six), all.length === document.getElementsByTagName('*').length);
+    out('item', name(all.item(0)), name(all.item('0')), name(all.item('one')), name(all.item('two')), name(all.item('zz')), name(all.item()), name(all.item(9999)), name(all.item('7')));
+    out('named', name(all.namedItem('one')), name(all.namedItem('two')), name(all.namedItem('0')), name(all.namedItem('')), name(all.namedItem('length')));
+    out('call', name(all(0)), name(all('one')), name(all('two')), name(all()), name(all('zz')), name(all(undefined)));
+    out('in', 'one' in all, 'zz' in all, 0 in all, 9999 in all, 'item' in all);
+    out('loop', [...all].length === all.length, Object.keys(all).length === all.length, Array.from(all)[1].localName);
+    attempt('write', () => { all[0] = 1; return name(all[0]); });
+    attempt('strict', () => { 'use strict'; all[0] = 1; return 'no error'; });
+    attempt('brand', () => HTMLAllCollection.prototype.item.call(document.forms, 0));
+    attempt('new', () => new HTMLAllCollection());
+    attempt('empty', () => new DOMParser().parseFromString('', 'text/html').all.length);
+    const added = document.createElement('u');
+    const before = all.length;
+    added.id = 'late';
+    document.body.append(added);
+    out('live', all.length - before, name(all.late), 'late' in all);
+    added.remove();
+    out('switch', [undefined, null].includes(all), (() => { switch (all) { case undefined: return 1; default: return 2; } })(), JSON.stringify({ a: 1, b: typeof all }));
+});
+</script>

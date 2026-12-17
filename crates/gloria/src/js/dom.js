@@ -619,6 +619,7 @@
   // zoom of the element.
   const offsetOf = (el, i, border) => {
     const r = $.rect(el), p = offsetParent(el, r);
+    if (r[6] === 3) return 0;
     if (p === null) return Math.round(r[i] / (r[11] || 1));
     const q = $.rect(p);
     return Math.round((r[i] - q[i] - px(p, border) * (q[11] || 1)) / r[11]);
@@ -1802,6 +1803,7 @@
     // function of the bindings (`Vm::cross_realm_caller`).
     write() { const text = joined(this, arguments, 'write', ''); written($.docWrite(this, text)); },
     writeln() { const text = joined(this, arguments, 'writeln', '\n'); written($.docWrite(this, text)); },
+    get all() { return sameList(docThis(this), 'all'); },
     get forms() { return sameList(docThis(this), 'forms'); },
     get images() { return sameList(docThis(this), 'images'); },
     get links() { return sameList(docThis(this), 'links'); },

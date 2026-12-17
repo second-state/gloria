@@ -1,7 +1,7 @@
 //! The functions of the window that need the page: timers, the console log, dialogs, values of the layout, the URL,
 //! and the scripts that a script puts into the document. The prelude makes the interfaces from these functions.
 
-use super::{arg, core, node_arg, nv, string, this_el, with_core, R};
+use super::{arg, core, nv, string, this_el, with_core, R};
 use crate::css::sheet::MediaList;
 use crate::dom::{DomTree, NodeId};
 use crate::geom::{Point, Rect};
@@ -380,16 +380,20 @@ pub(super) fn rect_list(vm: &mut Vm, list: Vec<Rect>) -> R {
 /// `$.rect(el)`: the box of an element. The result is `[x, y, width, height, pageX, pageY, box, left, top, boundsWidth,
 /// boundsHeight, zoom, barWidth, barHeight, barLeft]`: the bounds of the border boxes of all its fragments in viewport coordinates without the
 /// transforms, the offset of the first fragment from the page, the kind of the box (0: no box, 1: a box, 2: an
-/// inline box), the bounds with the transforms, the zoom of the element, and the space of its scroll bars (`crate::bars`: the sum of
+/// inline box, 3: a `br` element, whose offset and size are zero), the bounds with the transforms, the zoom of the element, and the space of its scroll bars (`crate::bars`: the sum of
 /// the two sides, the height, and the left side). `width`, `height`, and the space have no zoom.
 /// An element without a box gives zeros.
 fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
     let v = match client_rects(vm, el)? {
         Some(c) => {
-            let r = around(c.page.iter().map(|r| c.scrolled(r)));
+            let mut r = around(c.page.iter().map(|r| c.scrolled(r)));
             let b = around(c.page.iter().map(|r| c.place.bounds(c.scrolled(r))));
-            let kind = if c.drawn { 0.0 } else if c.inline { 2.0 } else { 1.0 };
+            let is_break = vm.is_html(el, "br");
+            if is_break {
+                (r.width, r.height) = (0.0, 0.0);
+            }
+            let kind = if c.drawn { 0.0 } else if is_break { 3.0 } else if c.inline { 2.0 } else { 1.0 };
             let zoom = zoom_of(vm, el);
             let bars = with_core(vm, |_, c| c.bars.space.get(&el).copied()).flatten().unwrap_or_default();
             let bars = [bars.horizontal() / zoom, bars.vertical() / zoom, bars.left / zoom];
@@ -618,138 +622,6 @@ fn origin_url(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     Ok(vm.str(&url))
 }
 
-/// `$.innerText(node)`: the text of a node as the layout shows it (HTML Standard, "rendered text collection
-/// steps"). The steps run on the children of the node in the node tree, with the boxes that the flat tree gives
-/// them:
-///
-/// - A child that has a box gives its text, and a block gives a line break before and after it.
-/// - A child of a shadow host that is in a slot is in the block of that slot: a change of the block between two
-///   children is a line break.
-/// - A child of a shadow host without a slot, and the fallback content of a slot with assigned nodes, have no
-///   box. They give nothing.
-/// - The text of a shadow tree is never in the result: a script must not read a closed shadow tree through its
-///   host.
-/// - An element that the page does not show gives its text content.
-fn inner_text(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    use crate::style::Display;
-    let n = node_arg(vm, arg(args, 0))?;
-    with_core(vm, |vm, c| c.update_layout(vm));
-    let block = |d: Display| !d.is_inline_box() && !matches!(d, Display::InlineBlock | Display::Contents);
-    // The page shows the element if it and each element around it in the flat tree has a box.
-    let mut shown = vm.is_connected(n);
-    let mut at = Some(n);
-    while let Some(e) = at.filter(|_| shown) {
-        shown = vm.style(e).is_some_and(|s| s.display != Display::None);
-        at = match vm.flat_parent(e) {
-            Some(p) if vm.is_element(p) => Some(p),
-            Some(_) => None,
-            None => {
-                shown &= vm.parent(e).is_none_or(|p| !vm.is_element(p));
-                None
-            }
-        };
-    }
-    if !shown {
-        let text = vm.text_content(n);
-        return Ok(vm.str(&text));
-    }
-    // The block of a child of a shadow host: the nearest block around its slot in the shadow tree, or the host.
-    fn block_of(vm: &Vm, host: NodeId, c: NodeId, block: &dyn Fn(Display) -> bool) -> NodeId {
-        let mut at = vm.flat_parent_element(c);
-        while let Some(e) = at.filter(|e| *e != host) {
-            if vm.style(e).is_some_and(|s| block(s.display)) {
-                return e;
-            }
-            at = vm.flat_parent_element(e);
-        }
-        host
-    }
-    fn line_break(out: &mut String) {
-        if !out.is_empty() && !out.ends_with('\n') {
-            while out.ends_with(' ') {
-                out.pop();
-            }
-            out.push('\n');
-        }
-    }
-    // The result is false when the tree is too deep for the stack (`gloria_js::guard`).
-    fn walk(vm: &Vm, n: NodeId, out: &mut String, block: &dyn Fn(Display) -> bool) -> bool {
-        if crate::guard::stack_low() {
-            return false;
-        }
-        if vm.style(n).is_some_and(|s| s.skips_content(s.display.is_inline_box())) {
-            return true;
-        }
-        let host = vm.is_element(n) && vm.shadow_root(n).is_some();
-        let mut last_block = None;
-        // The children that have a box.
-        let children: Vec<NodeId> = vm.children(n).filter(|c| vm.flat_parent(*c).is_some()).collect();
-        for c in children {
-            if host && (vm.text(c).is_some() || vm.style(c).is_some_and(|s| s.display != Display::None)) {
-                let now = Some(block_of(vm, n, c, block));
-                if last_block.is_some() && last_block != now {
-                    line_break(out);
-                }
-                last_block = now;
-            }
-            if let Some(t) = vm.text(c) {
-                let style = vm.flat_parent_element(c).and_then(|p| vm.style(p));
-                let collapse = style.is_none_or(|s| !s.keeps_spaces());
-                let mark = style.and_then(|s| s.inherited.text.security.mark());
-                let t = &*style.filter(|_| mark.is_none()).map_or(t.into(), |s| crate::layout::tree::transformed_part(t, 0..t.len(), s.text_transform));
-                if let Some(mark) = mark.filter(|_| !collapse || !t.trim_ascii().is_empty() || !(out.is_empty() || out.ends_with('\n'))) {
-                    // The text is the text that shows (`-webkit-text-security`).
-                    out.extend(std::iter::repeat_n(mark, t.chars().count()));
-                } else if collapse {
-                    let mut last_space = out.is_empty() || out.ends_with(['\n', ' ']);
-                    for ch in t.chars() {
-                        if ch.is_ascii_whitespace() {
-                            if !last_space {
-                                out.push(' ');
-                            }
-                            last_space = true;
-                        } else {
-                            out.push(ch);
-                            last_space = false;
-                        }
-                    }
-                } else {
-                    out.push_str(t);
-                }
-            } else if vm.is_element(c) {
-                if vm.is_html(c, "br") {
-                    out.push('\n');
-                    continue;
-                }
-                let display = vm.style(c).map(|s| s.display);
-                if matches!(display, None | Some(Display::None)) {
-                    continue;
-                }
-                let is_block = display.is_some_and(block);
-                if is_block {
-                    line_break(out);
-                }
-                if !walk(vm, c, out, block) {
-                    return false;
-                }
-                if is_block && !out.ends_with('\n') {
-                    while out.ends_with(' ') {
-                        out.pop();
-                    }
-                    out.push('\n');
-                }
-            }
-        }
-        true
-    }
-    let mut out = String::new();
-    if !walk(vm, n, &mut out, &block) {
-        return vm.range_err("Maximum call stack size exceeded");
-    }
-    let text = out.trim_end_matches(['\n', ' ']).to_string();
-    Ok(vm.str(&text))
-}
-
 /// The offset in UTF-16 code units of a byte offset of a string.
 fn to_utf16(text: &str, byte: usize) -> usize {
     let mut at = byte.min(text.len());
@@ -929,7 +801,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("lastModified", 0, last_modified),
         ("isHtmlDocument", 1, is_html_document),
         ("originURL", 0, origin_url),
-        ("innerText", 1, inner_text),
+        ("innerText", 1, super::inner_text::inner_text),
         ("page", 1, page),
     ];
     for (name, length, func) in list {

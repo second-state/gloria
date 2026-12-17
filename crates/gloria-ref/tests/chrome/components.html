@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<meta charset=utf-8>
+<!-- The rectangles of the elements of usual components of web pages: bars, cards, dialogs, forms, and lists. -->
+<link rel=stylesheet href=base.css>
+<script src=lib.js></script>
+<style>
+* { box-sizing: border-box }
+ul, p, h3 { margin: 0; padding: 0; list-style: none; font: inherit }
+button, input, select { font: inherit; margin: 0 }
+.case { width: 400px; position: relative; border-bottom: 1px solid; overflow: hidden }
+.clearfix::after { content: ""; display: table; clear: both }
+</style>
+<body>
+<div class=case id=navbar><nav style="display:flex;align-items:center;justify-content:space-between;padding:0 16px;height:48px"><a style="display:flex;align-items:center;gap:8px"><i style="width:24px;height:24px"></i><span>AAAA</span></a><ul style="display:flex;gap:24px"><li><a style="padding:4px 0;border-bottom:2px solid">AAA</a></li><li>AAA</li><li>AAAAA</li></ul><button style="padding:4px 12px;border:1px solid;border-radius:4px">AA</button></nav></div>
+<div class=case id=cards><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:12px;padding:12px"><article style="display:flex;flex-direction:column;border:1px solid"><div style="aspect-ratio:16/9"></div><h3 style="padding:8px">AAA AAA AAA AAA AAA</h3><footer style="margin-top:auto;padding:8px">A</footer></article><article style="display:flex;flex-direction:column;border:1px solid"><div style="aspect-ratio:16/9"></div><h3 style="padding:8px">AAA</h3><footer style="margin-top:auto;padding:8px">A</footer></article><article style="border:1px solid">A</article></div></div>
+<div class=case id=modal style="height:200px"><div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:16px"><div style="width:100%;max-width:300px;max-height:calc(100% - 32px);display:flex;flex-direction:column"><header style="padding:12px;border-bottom:1px solid">AAAAA</header><main style="padding:12px;overflow:auto;flex:1 1 auto;min-height:0"><div style="height:300px"></div></main><footer style="padding:12px;display:flex;justify-content:flex-end;gap:8px"><button style="padding:2px 8px;border:0">AA</button><button style="padding:2px 8px;border:0">AAA</button></footer></div></div></div>
+<div class=case id=media><div style="display:flex;gap:10px;padding:10px"><i style="width:40px;height:40px;flex-shrink:0"></i><div style="flex:1;min-width:0"><p style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA</p><p>A</p></div><time style="white-space:nowrap">AA AAA</time></div></div>
+<div class=case id=floats><div class=clearfix style="padding:5px"><div style="float:left;width:30%;padding:5px">A</div><div style="float:left;width:70%;padding:5px"><p>A</p><p>A</p></div></div><div style="overflow:hidden"><i style="float:right;width:20px;height:20px"></i><p style="overflow:hidden">AAAA</p></div></div>
+<div class=case id=bootstrap><div style="display:flex;flex-wrap:wrap;margin:0 -15px"><div style="flex:0 0 50%;max-width:50%;padding:0 15px"><p>A</p></div><div style="flex:0 0 33.3333%;max-width:33.3333%;padding:0 15px"><p>A</p></div><div style="flex:1 0 0%;padding:0 15px"><p>A</p></div><div style="flex:0 0 100%;max-width:100%;padding:0 15px"><p>A</p></div></div></div>
+<div class=case id=group><div style="display:flex;width:100%"><span style="padding:6px 12px;border:1px solid;border-right:0">AA</span><input style="flex:1 1 auto;width:1%;min-width:0;padding:6px;border:1px solid"><button style="padding:6px 12px;border:1px solid;margin-left:-1px">AA</button></div></div>
+<div class=case id=formrow><label style="display:block;margin-bottom:8px"><span style="display:inline-block;width:80px;text-align:right;padding-right:8px;vertical-align:middle">AA</span><input style="display:inline-block;width:200px;height:32px;vertical-align:middle;padding:4px;border:1px solid"></label><label style="display:inline-flex;align-items:center"><i style="width:14px;height:14px;margin-right:6px"></i>AAAA</label></div>
+<div class=case id=tabs><div style="display:flex;border-bottom:1px solid"><a style="padding:8px 12px;margin-bottom:-1px;border:1px solid;border-bottom-color:#fff">A</a><a style="padding:8px 12px">AA</a></div><div style="padding:8px">A</div></div>
+<div class=case id=vcenter style="height:80px"><div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%)"><p>AAAA</p></div><div style="position:absolute;top:0;bottom:0;right:0;margin:auto;width:20px;height:20px"></div></div>
+<div class=case id=cell><div style="display:table;width:100%;height:50px"><div style="display:table-cell;vertical-align:middle;width:60px">A</div><div style="display:table-cell;vertical-align:middle"><p>A</p><p>A</p></div></div></div>
+<div class=case id=inlineblocks><div style="font-size:0;text-align:center"><i style="display:inline-block;width:50px;height:20px;font-size:10px;vertical-align:top">A</i> <i style="display:inline-block;width:50px;height:30px;font-size:10px;vertical-align:top">A</i></div><div style="text-align:justify;height:20px;line-height:0"><i style="display:inline-block;width:50px;height:20px"></i> <i style="display:inline-block;width:50px;height:20px"></i> <i style="display:inline-block;width:50px;height:20px"></i><b style="display:inline-block;width:100%"></b></div></div>
+<div class=case id=badge><span style="position:relative;display:inline-block;padding:4px">AAAA<sup style="position:absolute;top:0;right:0;transform:translate(50%,-50%);min-width:16px;height:16px;padding:0 4px;line-height:16px;text-align:center;font-size:10px;vertical-align:baseline">A</sup></span></div>
+<div class=case id=steps><ol style="display:flex;margin:0;padding:0;list-style:none"><li style="flex:1;position:relative;text-align:center"><i style="display:block;width:20px;height:20px;margin:0 auto 4px"></i>AAA</li><li style="flex:1;position:relative;text-align:center"><i style="display:block;width:20px;height:20px;margin:0 auto 4px"></i>AAA AAA AAA AAA AAA</li><li style="flex:1;text-align:center"><i style="display:block;width:20px;height:20px;margin:0 auto 4px"></i>A</li></ol></div>
+<div class=case id=holy style="height:120px"><div style="display:grid;grid-template:'h h h' 20px 's m a' 1fr 'f f f' 20px / 60px 1fr 60px;height:100%"><header style="grid-area:h"></header><aside style="grid-area:s"></aside><main style="grid-area:m;overflow:auto"><p style="height:300px"></p></main><aside style="grid-area:a"></aside><footer style="grid-area:f"></footer></div></div>
+<div class=case id=column style="height:120px"><div style="display:flex;flex-direction:column;height:100%"><header style="flex:none">A</header><main style="flex:1;overflow-y:auto"><div style="height:100%"><p style="height:50%">A</p></div></main><footer style="position:sticky;bottom:0">A</footer></div></div>
+<div class=case id=login><form style="width:80%;margin:20px auto;padding:20px;box-shadow:0 0 3px"><p style="margin-bottom:10px"><input style="width:100%;height:40px;padding:0 12px;border:1px solid;display:block"></p><div style="display:flex;gap:8px;margin-bottom:10px"><input style="flex:1;min-width:0;height:40px;border:1px solid"><button style="width:90px;border:0">AAAA</button></div><button style="display:block;width:100%;height:40px;border:0">AAAA AA</button></form></div>
+<div class=case id=tags><div style="display:flex;flex-wrap:wrap;gap:6px 8px;padding:4px"><span style="padding:2px 6px">AAAAAAAA</span><span style="padding:2px 6px">AAAAAAAAAAAA</span><span style="padding:2px 6px">AAAAAAAAAA</span><span style="padding:2px 6px">AAAAAAAAAAAAAA</span></div></div>
+<div class=case id=ratio><div style="position:relative;height:0;padding-bottom:40%"><i style="position:absolute;top:0;left:0;width:100%;height:100%"></i></div></div>
+<div class=case id=marquee><div style="display:flex;width:300%"><section style="width:100%;flex-shrink:0">A</section><section style="flex:0 0 33.33%">A</section></div></div>
+<div class=case id=price><p style="display:flex;align-items:baseline"><small style="font-size:8px;line-height:1">A</small><b style="font-size:30px;line-height:1">A</b><del style="margin-left:4px">A</del></p></div>
+<div class=case id=masonry><div style="columns:3;column-gap:10px"><div style="break-inside:avoid;height:40px;margin-bottom:10px"></div><div style="break-inside:avoid;height:60px;margin-bottom:10px"></div><div style="break-inside:avoid;height:30px;margin-bottom:10px"></div><div style="break-inside:avoid;height:50px;margin-bottom:10px"></div></div></div>
+<div class=case id=equal><div style="display:flex"><div style="flex:1 1 0;min-width:0;padding:5px">AAAAAAAAAAAAAAAAAAAA</div><div style="flex:1 1 0;min-width:0;padding:5px"><img alt="" style="max-width:100%;width:500px;height:20px"></div></div></div>
+<div class=case id=fit><div style="width:fit-content;margin:0 auto;padding:4px 10px">AAA AA</div><div style="width:max-content;max-width:50%">AAAA AAAA AAAA AAAA AAAA AAAA</div><div style="display:inline-block;max-width:100px">AAAA AAAA AAAA AAAA</div></div>
+<div class=case id=tooltip style="height:60px"><span style="position:absolute;bottom:calc(100% - 30px);left:50%;padding:4px;white-space:nowrap;transform:translateX(-50%)">AAAA AAA AAAA</span></div>
+<div class=case id=hr><div style="display:flex;align-items:center;gap:10px"><hr style="flex:1;margin:0;border:0;border-top:1px solid">AA<hr style="flex:1;margin:0;border:0;border-top:1px solid"></div></div>
+<div class=case id=collapse><div><p style="margin:10px 0">A</p><p style="margin:20px 0">A</p></div><div style="padding:1px"><p style="margin:10px 0">A</p></div></div>
+<div class=case id=gridspan><div style="display:grid;grid-template-columns:repeat(12,1fr);gap:10px"><i style="grid-column:span 8">A</i><i style="grid-column:span 4">A</i><i style="grid-column:2/-2">A</i><i style="grid-column:1/-1;justify-self:end">AA</i></div></div>
+<div class=case id=imgrow><img alt="" width=50 height=20 style="vertical-align:middle"> AA <img alt="" width=50 height=40> AA</div>
+<div class=case id=shrink><div style="display:flex"><div style="width:300px">A</div><div style="width:300px">A</div><div style="flex-shrink:0;width:50px">A</div></div></div>
+<div class=case id=logical style="direction:rtl"><div style="display:flex;padding-inline:10px 20px"><i style="margin-inline-end:8px;width:20px"></i><span>AAA</span><b style="margin-inline-start:auto">A</b></div></div>
+<script>
+test(() => document.querySelectorAll('.case').forEach((c) => {
+    out('#' + c.id, rect(c));
+    const base = c.getBoundingClientRect();
+    c.querySelectorAll('*').forEach((e) => {
+        const r = e.getBoundingClientRect();
+        out(' ', e.localName, box(new DOMRect(r.x - base.x, r.y - base.y, r.width, r.height)));
+    });
+}));
+</script>

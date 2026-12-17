@@ -6,7 +6,7 @@
 (function ($, hooks, S) {
   'use strict';
   const win = globalThis;
-  const { dom, secret, expose, fail, DOMException, report, setTimer, clearTimer, dispatch, handlers, isNode, isAborted, reasonOf, isSignal, follow, str, usv, num, member, seq, record, eventType, eventInit, trimHttp } = S;
+  const { dom, secret, expose, fail, DOMException, report, setTimer, soon, clearTimer, dispatch, handlers, isNode, isAborted, reasonOf, isSignal, follow, str, usv, num, member, seq, record, eventType, eventInit, trimHttp } = S;
   const Event = win.Event, EventTarget = win.EventTarget, Promise = win.Promise, U8 = win.Uint8Array, JSON = win.JSON;
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
   const lower = (s) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
@@ -1204,8 +1204,16 @@
     // The record of the fetch for the performance timeline (`resource_timing.rs`), or 0.
     const timing = $.timingStart(req.url, req.initiator === undefined ? 'other' : req.initiator, req.mode === 'cors' ? req.credentials === 'include' : null);
     const ended = (failed) => { if (timing !== 0) $.timingEnd(timing, failed); };
+    // The result of a request that ends before the network gets it. With `req.later`, it comes in a task of its own: a
+    // script can add its listeners after `send()`.
+    let starting = req.later === true;
+    const inTask = (step) => {
+      if (!starting) return false;
+      soon(() => { if (!finished) step(); });
+      return true;
+    };
     const failWith = (message, kind = 'network') => {
-      if (finished) return;
+      if (finished || inTask(() => failWith(message, kind))) return;
       finished = true;
       ended(true);
       stop();
@@ -1272,6 +1280,7 @@
     };
     // A response that the page makes without the network.
     const local = (status, responseHeaders, url, buffer) => {
+      if (inTask(() => local(status, responseHeaders, url, buffer))) return;
       respond('basic', status, responseHeaders, url);
       finish(buffer);
     };
@@ -1410,6 +1419,7 @@
       }, keep, kept(true, unsafe), [policy, 'cors', dest, chain]);
     };
     step(req.url);
+    starting = false;
     return () => {
       if (finished) return;
       finished = true;
@@ -1609,7 +1619,7 @@
         }
         if (type !== null && findHeader(headers, 'content-type') === null) headers.push(['Content-Type', type]);
       }
-      const req = { method: this.#method, url: this.#url, headers, bytes, mode: 'cors', credentials: this.#withCredentials ? 'include' : 'same-origin', redirect: 'follow', referrer: 'client', initiator: 'xmlhttprequest' };
+      const req = { method: this.#method, url: this.#url, headers, bytes, mode: 'cors', credentials: this.#withCredentials ? 'include' : 'same-origin', redirect: 'follow', referrer: 'client', initiator: 'xmlhttprequest', later: this.#async };
       const upload = bytes !== null && bytes.length > 0 ? this.#upload : null;
       const size = bytes === null ? 0 : bytes.length;
       this.#reset();

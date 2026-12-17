@@ -11,6 +11,7 @@
 pub(crate) mod bitmap;
 pub mod paint;
 pub mod path;
+mod jpeg;
 mod png;
 
 use crate::geom::Color;
@@ -866,22 +867,55 @@ impl Context {
         shape.polygons.into_iter().any(|pts| path::contains(&[Sub { pts, closed: true }], ux as f32, uy as f32, false))
     }
 
-    /// The bitmap as a PNG file. `None`: the canvas has no bitmap, or it has no pixels.
-    pub fn png(&mut self) -> Option<Vec<u8>> {
+    /// The bitmap as a file. `None`: the canvas has no bitmap, or it has no pixels.
+    pub fn file(&mut self, format: FileFormat) -> Option<Vec<u8>> {
         if !self.drawable() {
             return None;
         }
         self.work.take(self.width as u64 * self.height as u64 * 4 * paint::ENCODE_WORK);
         match &self.px {
-            Some(px) => encode_png(px, self.width, self.height),
+            Some(px) => format.encode(px, self.width, self.height),
             // No draw made the bitmap: the file has the pixels that the bitmap would have.
             None => {
                 let mut px = vec![0u8; self.width as usize * self.height as usize * 4];
                 if self.opaque {
                     px.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
                 }
-                encode_png(&px, self.width, self.height)
+                format.encode(&px, self.width, self.height)
             }
+        }
+    }
+}
+
+/// The format of the file of a canvas.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FileFormat {
+    Png,
+    /// With the quality, from 0 to 1.
+    Jpeg(f64),
+}
+
+impl FileFormat {
+    /// The format of a MIME type. A type that the page does not write gives PNG, as the HTML Standard says.
+    pub fn of(mime_type: &str, quality: Option<f64>) -> FileFormat {
+        match mime_type.eq_ignore_ascii_case("image/jpeg") {
+            true => FileFormat::Jpeg(quality.unwrap_or(jpeg::DEFAULT_QUALITY)),
+            false => FileFormat::Png,
+        }
+    }
+
+    pub fn mime_type(self) -> &'static str {
+        match self {
+            FileFormat::Png => "image/png",
+            FileFormat::Jpeg(_) => "image/jpeg",
+        }
+    }
+
+    /// Encodes RGBA pixels without premultiplied alpha.
+    pub fn encode(self, rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+        match self {
+            FileFormat::Png => png::encode(rgba, width, height),
+            FileFormat::Jpeg(quality) => jpeg::encode(rgba, width, height, quality),
         }
     }
 }
@@ -943,7 +977,7 @@ mod tests {
         assert!(c.broken && !c.drawable());
         c.fill_segs(&rect(0.0, 0.0, 1.0, 1.0), false, &color_source(Color::BLACK));
         assert_eq!(px(&mut c, 0, 0), [0, 0, 0, 0]);
-        assert!(c.png().is_none());
+        assert!(c.file(FileFormat::Png).is_none());
         assert_eq!(c.warnings.len(), 1);
         let mut c = context(4097, 4097);
         assert!(c.broken);
@@ -1025,7 +1059,7 @@ mod tests {
         let mut c = context(5, 3);
         let data: Vec<u8> = (0..60).map(|i| (i * 4 + 1) as u8).collect();
         c.put_image_data(&data, 5, 3, 0, 0, [0, 0, 5, 3]);
-        let png = c.png().unwrap();
+        let png = c.file(FileFormat::Png).unwrap();
         let image = crate::image::decode(&png).unwrap();
         assert_eq!((image.width, image.height), (5, 3));
         assert_eq!(image.rgba, data);

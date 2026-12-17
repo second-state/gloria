@@ -789,7 +789,7 @@ pub fn problems(dom: &Dom, n: NodeId) -> Vec<(ValidationProblem, String)> {
         }
     }
     // The length limits apply only to a value that the user changed.
-    if dom.has_changed_value(n) && (is_text || ty.is_empty()) {
+    if dom.has_user_value(n) && (is_text || ty.is_empty()) {
         let length = utf16_len(&value);
         let limit = |name: &str| dom.attr(n, name).and_then(crate::microsyntax::parse_non_negative_integer).map(|v| v as usize);
         if let Some(min) = limit("minlength").filter(|min| length < *min) {

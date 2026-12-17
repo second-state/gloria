@@ -104,6 +104,16 @@ pub struct Slice {
     pub padding: Edges,
 }
 
+/// The tracks of a grid on one axis after the layout, with the implicit tracks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridTracks {
+    /// The tracks are the ones of the grid around this one.
+    pub subgrid: bool,
+    pub sizes: Vec<f32>,
+    /// The names of each line: one list more than the tracks.
+    pub names: Vec<Vec<String>>,
+}
+
 #[derive(Clone, Debug)]
 pub struct BoxFrag {
     pub style: Rc<ComputedStyle>,
@@ -127,6 +137,8 @@ pub struct BoxFrag {
     /// For a scroll container: the size of its content in the inline axis and in the block axis from the start of the
     /// content box, with the margin at the end. The box can be smaller. Zero: the children give the size.
     pub flow_end: (f32, f32),
+    /// For a grid: its columns and its rows, for `getComputedStyle`.
+    pub tracks: Option<Rc<[GridTracks; 2]>>,
     /// The scrollable overflow rectangle, relative to the border box of this fragment. For a scroll container it is the
     /// padding box with the content and with the padding at the end of the content.
     pub overflow: Rect,

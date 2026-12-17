@@ -638,21 +638,20 @@
     }
   });
   mix(P('OffscreenCanvas'), {
-    // The engine encodes PNG only, and it does not use the quality.
     convertToBlob(options = undefined) {
       try {
         if (!$.isOffscreen(this)) throw new TypeError('Illegal invocation');
-        const quality = member(options, 'quality');
-        if (quality !== undefined) num(quality);
-        const type = member(options, 'type');
-        if (type !== undefined) str(type);
+        let quality = member(options, 'quality');
+        if (quality !== undefined) quality = num(quality);
+        let type = member(options, 'type');
+        if (type !== undefined) type = str(type);
         // A canvas that is detached or not origin-clean throws here.
-        const png = $.canvasPng(this);
-        if (png === null) fail('IndexSizeError', 'The OffscreenCanvas has no pixels');
+        const file = $.canvasFile(this, type, quality);
+        if (file === null) fail('IndexSizeError', 'The OffscreenCanvas has no pixels');
         return new Promise((resolve, reject) => {
           setTimer(false, () => {
             try {
-              resolve(new win.Blob(one(png), { __proto__: null, type: 'image/png' }));
+              resolve(new win.Blob(one(file[0]), { __proto__: null, type: file[1] }));
             } catch {
               reject(new win.DOMException('The page has no memory for the Blob object', 'EncodingError'));
             }
@@ -678,15 +677,13 @@
   mix(P('HTMLCanvasElement'), {
     toBlob(callback, type = undefined, quality) {
       if (typeof callback !== 'function') throw new TypeError('The callback of toBlob is not a function');
-      // The engine encodes PNG only, and it does not use the quality: it converts the type, as Web IDL says.
-      if (type !== undefined) str(type);
-      // A canvas that is not origin-clean throws here, before the task.
-      const png = $.canvasPng(this);
+      // A canvas that is not origin-clean throws here, before the task. Only a number is a quality.
+      const file = $.canvasFile(this, type === undefined ? undefined : str(type), quality);
       setTimer(false, () => {
         let blob = null;
         // The callback gets `null` if the page has no memory for the Blob object.
         try {
-          if (png !== null) blob = new win.Blob(one(png), { __proto__: null, type: 'image/png' });
+          if (file !== null) blob = new win.Blob(one(file[0]), { __proto__: null, type: file[1] });
         } catch {
           blob = null;
         }

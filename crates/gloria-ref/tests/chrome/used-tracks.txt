@@ -1,0 +1,27 @@
+grid-template-columns:100px 1fr | 100px 200px | 5px 5px | 5px 5px / 100px 1fr
+grid-template-columns:repeat(auto-fill,50px) | 50px 50px 50px 50px 50px 50px | 5px | 5px / repeat(auto-fill, 50px)
+grid-template-columns:repeat(auto-fit,50px) | 50px 50px 50px 0px 0px 0px | 5px | 5px / repeat(auto-fit, 50px)
+grid-template-columns:[a] 10px [b c] 20px [d] | [a] 10px [b c] 20px [d] | 5px 5px | 5px 5px / [a] 10px [b c] 20px [d]
+grid-template-columns:none | 300px | 5px 5px 5px | 5px 5px 5px / 300px
+ | 300px | 5px 5px 5px | 5px 5px 5px / 300px
+grid-template-areas:"x y" "z z" | 150px 150px | 5px 5px | "x y" 5px "z z" 5px / 150px 150px
+grid-template-columns:50% | 150px | 5px 5px 5px | 5px 5px 5px / 50%
+grid-template-rows:10px auto;grid-auto-rows:7px | 300px | 10px 5px 7px | 10px auto / 300px
+grid-template-columns:[a] repeat(auto-fill,[b] 90px [c]) [d] | [a b] 90px [c b] 90px [c b] 90px [c d] | 5px | 5px / [a] repeat(auto-fill, [b] 90px [c]) [d]
+grid-auto-flow:column;grid-auto-columns:30px | 30px 30px 30px | 5px | 5px / 30px 30px 30px
+display:inline-grid;grid-template-columns:auto auto | 0px 0px | 5px 5px | 5px 5px / auto auto
+display:block;grid-template-columns:1fr 50% | 1fr 50% | none | none / 1fr 50%
+display:none;grid-template-columns:1fr 50% | 1fr 50% | none | none / 1fr 50%
+writing-mode:vertical-rl;grid-template-columns:20px 30px;height:100px | 20px 30px | 0px 0px | 0px 0px / 20px 30px
+zoom:2;grid-template-columns:20px 30px | 20px 30px | 5px 5px | 5px 5px / 20px 30px
+grid-template-columns:20px;gap:5px;justify-content:space-between | 20px | 5px 5px 5px | 5px 5px 5px / 20px
+grid-template:"h h" 10px "a b" 20px / 1fr 2fr | 100px 200px | 10px 20px | "h h" 10px "a b" 20px / 1fr 2fr
+120px 120px [a] 10px [b] 20px 30px
+subgrid [z] [] []
+text-overflow:ellipsis true true
+text-overflow:clip true true
+text-overflow:ellipsis;padding:5px true true
+text-overflow:ellipsis;direction:rtl true true
+text-overflow:ellipsis;width:300px true false
+true
+true

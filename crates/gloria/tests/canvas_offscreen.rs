@@ -124,12 +124,12 @@ fn the_memory_of_an_offscreen_canvas_counts_and_comes_back() {
 }
 
 #[test]
-fn convert_to_blob_gives_a_png_file() {
+fn convert_to_blob_gives_a_file() {
     let mut h = page("");
     eval(&mut h, "const o = new OffscreenCanvas(3, 2); const g = o.getContext('2d'); g.fillStyle = '#f00'; g.fillRect(0, 0, 3, 2); keep(o.convertToBlob({ type: 'image/jpeg', quality: 0.5 }).then((b) => b.arrayBuffer().then((data) => [b.type, b.size === data.byteLength, Array.from(new Uint8Array(data, 0, 4)).join()].join(' ')))); return 0");
     assert_eq!(eval(&mut h, "return out"), "waits");
     settle(&mut h);
-    assert_eq!(eval(&mut h, "return out"), "image/png true 137,80,78,71");
+    assert_eq!(eval(&mut h, "return out"), "image/jpeg true 255,216,255,224");
     // The file has the pixels.
     eval(&mut h, "const o = new OffscreenCanvas(3, 2); const g = o.getContext('2d'); g.fillStyle = '#00f'; g.fillRect(0, 0, 3, 2); keep(o.convertToBlob().then((b) => createImageBitmap(b)), (b) => [b.width, b.height, at(b, 2, 1)].join(' ')); return 0");
     settle(&mut h);

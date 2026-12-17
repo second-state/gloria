@@ -69,6 +69,7 @@ pub(super) fn fragment(rect: Rect, style: &Rc<ComputedStyle>, content: BoxConten
             last_baseline: None,
             end_baseline: None,
             flow_end: (0.0, 0.0),
+            tracks: None,
             overflow: Rect::default(),
             sticky: Default::default(),
             flow: Default::default(),

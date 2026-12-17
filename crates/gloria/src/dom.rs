@@ -212,6 +212,8 @@ pub struct ElementData {
     references: Vec<(LocalName, Vec<NodeId>)>,
     /// The value of a text control after a change by the user or by a script. `None` means: the default value.
     value: Option<String>,
+    /// The last change of `value` was by the user: `maxlength` and `minlength` apply only then.
+    user_value: bool,
     /// The checkedness of an `input`, or the selectedness of an `option`, changed after the element was made. Then the
     /// `checked` attribute, or the `selected` attribute, does not set it.
     checked_dirty: bool,
@@ -621,6 +623,8 @@ pub struct DocumentData {
     pub current_script: Option<NodeId>,
     /// The nodes that the HTML parser holds while it is paused for a script. They are roots until the parse ends.
     pub parser_nodes: Vec<NodeId>,
+    /// The parser made a `link` or a `style` element after the last call of `Core::sheets_block_scripts`.
+    pub(crate) parsed_sheets: bool,
     /// The nodes that Rust code of the page holds during a call into the engine. They are roots.
     pub pinned: Vec<NodeId>,
     /// The ArrayBuffers with the files of the form that the page submits now. They are roots.
@@ -1212,6 +1216,7 @@ impl DocumentData {
             copied_link: None,
             current_script: None,
             parser_nodes: Vec::new(),
+            parsed_sheets: false,
             pinned: Vec::new(),
             form_files: Vec::new(),
             changes: None,
@@ -3065,9 +3070,25 @@ pub trait DomTree {
         if let Some(e) = self.element_mut(n) {
             if e.value.as_deref() != Some(value) {
                 e.value = Some(value.to_string());
+                e.user_value = false;
+                note(self.vm_mut(), Change::Value(n));
+            } else if std::mem::take(&mut e.user_value) {
                 note(self.vm_mut(), Change::Value(n));
             }
         }
+    }
+
+    /// Sets the value of a text control for the user.
+    fn set_user_value(&mut self, n: NodeId, value: &str) {
+        self.set_control_value(n, value);
+        if let Some(e) = self.element_mut(n) {
+            e.user_value = true;
+        }
+    }
+
+    /// True if the last change of the value of the text control was by the user.
+    fn has_user_value(&self, n: NodeId) -> bool {
+        self.element(n).is_some_and(|e| e.value.is_some() && e.user_value)
     }
 
     /// The CSS text of a `style` element: its text content, or the rules that a script changed.
@@ -3219,6 +3240,7 @@ pub trait DomTree {
             references: Vec::new(),
             value: None,
             checked_dirty: false,
+            user_value: false,
             selected: false,
             current: None,
             none_chosen: false,

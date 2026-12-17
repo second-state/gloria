@@ -200,7 +200,12 @@ fn write(vm: &mut Vm, document: NodeId, caller: &Caller, text: &str) -> JsResult
         parser.observe(js(vm).observing);
         let script = parser.step_written(vm);
         let changes = parser.take_changes();
-        let waits = script.map(|s| kind_of(vm, s));
+        let mut waits = script.map(|s| kind_of(vm, s));
+        // A script without a file waits for the style sheets of the text too.
+        let inline = script.is_some_and(|s| matches!(waits, Some(Wait::Now)) && vm.is_connected(s) && !vm.has_attr(s, "src"));
+        if inline && with_core(vm, |vm, c| c.sheets_block_scripts(vm)).unwrap_or(false) {
+            waits = Some(Wait::Blocks);
+        }
         // The text of a script that the parser made is in a text that Trusted Types permitted.
         if let Some(s) = script {
             super::trusted::trust_script(vm, s);

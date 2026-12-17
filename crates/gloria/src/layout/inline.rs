@@ -1277,6 +1277,8 @@ pub fn layout_inline<'a>(
                 is_last,
                 container_width: width,
                 cb,
+                empties: (!measuring).then_some(&mut flow.fragments),
+                empty_sides: if para_level % 2 == 1 { (0.0, width - indent) } else { (indent, width) },
             },
         );
         i = end;
@@ -1496,6 +1498,7 @@ fn inline_box(b: &LayoutBox, border: Edges, padding: Edges) -> BoxFrag {
         last_baseline: None,
         end_baseline: None,
         flow_end: (0.0, 0.0),
+        tracks: None,
         overflow: Rect::default(),
         sticky: Default::default(),
         flow: Default::default(),
@@ -1529,6 +1532,10 @@ struct LineInput<'a, 'u> {
     is_last: bool,
     container_width: f32,
     cb: Cb,
+    /// The fragments of the inline boxes of a last line without content. It is `None` while the layout only measures.
+    empties: Option<&'u mut Vec<Fragment>>,
+    /// The sides of a line without content.
+    empty_sides: (f32, f32),
 }
 
 struct Line {
@@ -1612,7 +1619,7 @@ impl Subtrees {
 }
 
 fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Line> {
-    let LineInput { b, on_line, units, runs, boxes, pairs, range, open, strut, strut_lh, mut left, mut right, y, first_line, forced, para_level, is_last, container_width, cb } =
+    let LineInput { b, on_line, units, runs, boxes, pairs, range, open, strut, strut_lh, mut left, mut right, y, first_line, forced, para_level, is_last, container_width, cb, mut empties, empty_sides } =
         input;
     let style = &b.style;
     let font_size = on_line.unwrap_or(style).font_size;
@@ -1901,10 +1908,27 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     let baseline = max_a;
 
     if empty {
-        // A line without content has no height. The open inline boxes stay open; boxes out of flow are recorded.
+        // A line without content has no height. The open inline boxes stay open; boxes out of flow are recorded. An inline
+        // box that has no other line gets an empty fragment, so that a script can read its place.
+        // The place ignores the floats.
+        let (near, far) = empty_sides;
+        let x = match (style.text_align, para_level % 2 == 1) {
+            (TextAlign::Center, _) => (near + far) / 2.0,
+            (TextAlign::Right, _) | (TextAlign::End, false) | (TextAlign::Start | TextAlign::Justify, true) => far,
+            _ => near,
+        };
         for u in units[start..end].iter() {
             match u {
-                Unit::Open(k) => open.push(*k),
+                Unit::Open(k) => {
+                    let ib = &boxes[*k];
+                    if let Some(list) = empties.as_mut().filter(|_| is_last) {
+                        let mut frag = Fragment::new_box(Rect::new(x, y, 0.0, 0.0), BoxFrag { margin: ib.style.margin(cb.width), ..inline_box(ib.b, Edges::default(), Edges::default()) });
+                        let (rx, ry) = relative(cx, &mut frag, &ib.b.style);
+                        frag.rect = frag.rect.translate(rx, ry);
+                        list.push(frag);
+                    }
+                    open.push(*k);
+                }
                 Unit::Close(_) => {
                     open.pop();
                 }

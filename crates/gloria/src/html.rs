@@ -70,7 +70,7 @@ macro_rules! sink {
             document: $document,
             owner: $owner,
             keep: $keep,
-            line: Default::default(),
+            line: std::cell::Cell::new(1),
             limit: Default::default(),
             shadow: $shadow,
             shadow_roots: Default::default(),
@@ -244,6 +244,9 @@ impl<A: Access> TreeSink for Sink<A> {
             if self.keep {
                 // A script and an event handler attribute report their errors with this line.
                 dom.set_source_line(n, self.line.get());
+                if dom.is_html(n, "link") || dom.is_html(n, "style") {
+                    dom.doc_data_mut(self.owner).parsed_sheets = true;
+                }
             }
             if flags.had_duplicate_attributes {
                 dom.set_duplicate_attributes(n);
@@ -716,8 +719,8 @@ pub(crate) fn escape(text: &str, attr: bool, out: &mut String) {
             '&' => out.push_str("&amp;"),
             '\u{a0}' => out.push_str("&nbsp;"),
             '"' if attr => out.push_str("&quot;"),
-            '<' if !attr => out.push_str("&lt;"),
-            '>' if !attr => out.push_str("&gt;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
             c => out.push(c),
         }
     }

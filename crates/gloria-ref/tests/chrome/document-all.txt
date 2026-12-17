@@ -1,0 +1,16 @@
+type undefined true true true false false [object HTMLAllCollection] true
+class [object HTMLAllCollection] true [object HTMLAllCollection] true
+branch no other true
+read html p HTMLCollection:2 undefined form input input true
+item html html p HTMLCollection:2 null null null input
+named p HTMLCollection:2 null null i
+call html p HTMLCollection:2 null null null
+in true false true false true
+loop true true head
+write html
+strict TypeError
+brand TypeError
+new TypeError
+empty 3
+live 1 u true
+switch false 2 {"a":1,"b":"undefined"}

@@ -123,10 +123,36 @@ fn the_png_of_a_canvas_decodes_to_the_same_pixels() {
 }
 
 #[test]
+fn a_canvas_gives_a_jpeg_file_with_a_quality() {
+    let mut h = page();
+    let set = "x.fillStyle = '#c86432'; x.fillRect(0, 0, 999, 999); x.fillStyle = '#fff'; x.fillRect(1, 1, 1, 1);";
+    let got = eval(&mut h, &format!("{set} return c.toDataURL('image/JPEG', 1)"));
+    let file = base64(got.trim_matches('"').strip_prefix("data:image/jpeg;base64,").unwrap());
+    let image = gloria::image::decode(&file).unwrap();
+    let (w, hh) = (image.width, image.height);
+    assert_eq!(eval(&mut h, "return [c.width, c.height]"), format!("[{w},{hh}]"));
+    let last = &image.rgba[image.rgba.len() - 4..];
+    assert!(last.iter().zip([200, 100, 50, 255]).all(|(a, b)| a.abs_diff(b) < 12), "{last:?}");
+    // The quality counts only if it is a number from 0 to 1. The default is 0.92.
+    let out = eval(
+        &mut h,
+        "const d = document.createElement('canvas'); d.width = d.height = 64; const y = d.getContext('2d');
+         for (let i = 0; i < 484; i++) { y.fillStyle = `rgb(${i >> 1} ${i * 37 % 256} ${255 - (i >> 2)})`; y.fillRect(i % 22 * 3, (i / 22 | 0) * 3, 3, 3); }
+         const u = (q) => d.toDataURL('image/jpeg', q), n = u(undefined);
+         return [u(0.1).length < u(0.5).length, u(0.5).length < n.length, n.length < u(1).length, ['0.1', 2, -1, NaN, null, 0.92].every((q) => u(q) === n)]",
+    );
+    assert_eq!(out, "[true,true,true,true]");
+    // `toBlob` gives the type of the file that it made.
+    eval(&mut h, "globalThis.got = []; c.toBlob((b) => got.push(b.type), 'image/jpeg', 0.5); c.toBlob((b) => got.push(b.type), 'image/webp'); new OffscreenCanvas(2, 2).convertToBlob({ type: 'image/jpeg', quality: 0.5 }).catch(() => 0); const o = new OffscreenCanvas(2, 2); o.getContext('2d'); o.convertToBlob({ type: 'image/jpeg', quality: 0.5 }).then((b) => got.push(b.type)); return 1");
+    h.settle();
+    assert_eq!(eval(&mut h, "return got"), r#"["image/jpeg","image/png","image/jpeg"]"#);
+}
+
+#[test]
 fn to_data_url() {
     let mut h = page();
-    // Each type gives a PNG file: the engine has no other encoder.
-    assert_eq!(eval(&mut h, "const a = c.toDataURL(); return [a.startsWith('data:image/png;base64,iVBOR'), c.toDataURL('image/jpeg', 0.5) === a, c.toDataURL('image/webp') === a, c.toDataURL('x') === a, c.toDataURL(undefined) === a]"), "[true,true,true,true,true]");
+    // A type that the page does not write gives a PNG file.
+    assert_eq!(eval(&mut h, "const a = c.toDataURL(); return [a.startsWith('data:image/png;base64,iVBOR'), c.toDataURL('image/jpg', 0.5) === a, c.toDataURL('image/webp') === a, c.toDataURL('x') === a, c.toDataURL(undefined) === a]"), "[true,true,true,true,true]");
     // A canvas without a context is transparent black. A canvas without pixels gives `data:,`.
     assert_eq!(eval(&mut h, "const d = document.createElement('canvas'); d.width = 4; d.height = 3; const z = document.createElement('canvas'); z.width = 0; const y = z.getContext('2d'); return [d.toDataURL() === c.toDataURL(), z.toDataURL(), document.createElement('canvas').toDataURL().length > 100]"), r#"[true,"data:,",true]"#);
     assert_eq!(eval(&mut h, "x.fillRect(0, 0, 1, 1); const a = c.toDataURL(); x.fillRect(1, 0, 1, 1); return a === c.toDataURL()"), "false");
@@ -142,7 +168,7 @@ fn to_blob() {
     // The blob has the pixels of the time of the call.
     assert_eq!(h.page.eval("JSON.stringify([got.length, got[0] instanceof Blob, got[0].type, got[0].size > 50, got[1]])").unwrap(), r#"[2,true,"image/png",true,[137,80,78,71]]"#);
     // A canvas without pixels gives `null`. Another type gives a PNG file.
-    assert_eq!(eval(&mut h, "globalThis.got = []; const z = document.createElement('canvas'); z.height = 0; z.toBlob((b) => got.push(b)); c.toBlob((b) => got.push(b.type), 'image/jpeg', 0.9); return 1"), "1");
+    assert_eq!(eval(&mut h, "globalThis.got = []; const z = document.createElement('canvas'); z.height = 0; z.toBlob((b) => got.push(b)); c.toBlob((b) => got.push(b.type), 'image/avif', 0.9); return 1"), "1");
     h.clock.advance(1.0);
     h.settle();
     assert_eq!(h.page.eval("JSON.stringify(got)").unwrap(), r#"[null,"image/png"]"#);

@@ -236,8 +236,9 @@ Three groups of functions of `DomTree` give the other views:
 | The composed tree: each tree with the shadow trees of its hosts | `composed_parent`, `composed_root`, `composed_contains`, `composed_descendants`, `shadow_root`, `shadow_host` | `isConnected`, `getRootNode({composed})`, the search for style sheets, frames, and custom elements, the reactions, the path of an event |
 | The flat tree: the children of a host are the children of its shadow root, and the children of a slot are its assigned nodes or its fallback content | `flat_children`, `flat_parent`, `flat_parent_element`, `flat_descendants`, `assigned_slot`, `assigned_nodes` | Style inheritance, the box tree, the hit test, the hover chain, the Tab order, `autofocus`, `innerText`, the scroll containers of an element |
 
-`innerText` of a shadow host runs on the children of the host in the node tree, with the boxes that the flat tree
-gives them (`js/window.rs`, `inner_text`). A child in a slot gives its text; a line break is between two children
+`innerText` is the "rendered text collection steps" of the HTML Standard (`js/inner_text.rs`; tests:
+`crates/gloria-ref/tests/chrome/inner-text.html`, 105 cases of Chrome). For a shadow host, it runs on the children of the host in the node tree, with the boxes that the flat tree
+gives them. A child in a slot gives its text; a line break is between two children
 whose slots are in different blocks. A child without a slot has no box and gives nothing. The text of the shadow
 tree, with the fallback content of a slot, is never in the result: a script must not read a closed shadow tree
 through its host. An element that the page does not show gives its text content.
@@ -1583,6 +1584,8 @@ stack.
   the rules that match it, and the inherited values of the element. `width` and `height` are used values if the
   pseudo-element has a box (`Boxes::of_pseudo`). The text of an argument that is not a pseudo-element gives
   empty values, and an argument without a colon gives the style of the element.
+- For a grid, `grid-template-columns` and `grid-template-rows` give the tracks of the layout with the implicit tracks
+  (`BoxFrag::tracks`, `Boxes::tracks`). A shorthand gives the template of the style, if it has one, as in Chrome.
 
 **Time.** The time of the effects is the time of the Clock at the last `Animator::tick`, with the precision of the
 times of scripts (`Core::script_clock`; section 9, "The precision of time"): a script reads the sample through the
@@ -1988,7 +1991,8 @@ A line in a float, a flex container, a table, or another formatting context does
   container is not `visible`, the end of the content goes away and U+2026 comes after it. A text fragment keeps the
   characters that fit, and an atomic inline that does not fit goes away. The first character of the line always
   stays. The ellipsis has the style of the block container. With `text-overflow: "…"` the string of the page (its first 512
-  characters) is in the place of U+2026. The text of a text control has no ellipsis.
+  characters) is in the place of U+2026. The text of a text control has no ellipsis. `scrollWidth` has the full width of
+  the content (`BoxFrag::flow_end`): scripts compare it with `clientWidth` to know if the text has an ellipsis.
   The content of a paragraph from right to left overflows at the left: there the left part of the content goes
   away, and the ellipsis is at the left end of the line. The cut is visual: a text fragment loses the characters
   on the side of the cut, which are its last characters if the fragment and the cut have the same direction, and
@@ -3973,7 +3977,7 @@ The unit of work is about one nanosecond of a release build on the machine of th
 | One pixel of the buffer of `filter`: the conversion, and each function | 16, and 12 for a color function, 96 for `blur()`, 32 for `drop-shadow()` (`filter::*_WORK`) |
 | One point of the lines of a path, and of a stroke | 8; 32 for a stroke with dashes |
 | A copy of bytes (a new bitmap, `getImageData`, `putImageData`, the copy of a bitmap that a pattern holds) | 1 for 16 bytes |
-| One byte of the pixels of a PNG file (`toDataURL`, `toBlob`) | 3 |
+| One byte of the pixels of a PNG or JPEG file (`toDataURL`, `toBlob`) | 3 |
 | One command of the outlines of a text, and one byte of the text | 8 |
 
 The measurement (release build, a bitmap of 4096 by 4096 pixels, time for one step of the work that the call
@@ -4007,6 +4011,12 @@ scripts of six saved pages that read each character of that string used more ste
 The writer gives each row the filter `Up`, and it compresses the rows with the compressor of the page
 (`deflate::compress`; "DEFLATE and the compression streams").
 
+**The JPEG file.** `canvas/jpeg.rs` writes the file for `image/jpeg` (baseline, JFIF), because pages make a photo
+smaller with it before they send the photo. The quality, the default of 0.92, the tables, and the chroma samples are the ones of
+Chrome, so the error of the pixels is the same: 7.05 and 7.12 (mean square) for one test picture of 400 by 300 pixels. The file
+has the Huffman tables of the standard, and Chrome calculates the tables for each picture: the file of Gloria was 9 % larger
+for the default quality, 14 % for 0.8, and 34 % for 0.5 (2026-12-17). A transparent pixel is black.
+
 **`OffscreenCanvas` and `ImageBitmap`.** `canvas/bitmap.rs` has the state, and `js/offscreen.rs` has the
 bindings. A document and a dedicated worker have the same interfaces; a worker has no `canvas` element.
 
@@ -4031,7 +4041,7 @@ bindings. A document and a dedicated worker have the same interfaces; a worker h
   the budget of the bitmap, without a copy, and closes the bitmap. A canvas has one context: `getContext` with the
   type of another context gives `null`. Each other type gives `null`; WebGL is not implemented.
 - `transferToImageBitmap` gives the pixels of the canvas to a new bitmap without a copy, and the canvas is
-  transparent black after the call. `convertToBlob` writes PNG for each type, as `toBlob` does.
+  transparent black after the call. `convertToBlob` writes PNG and JPEG, as `toBlob` does.
 - The limits of the size of a canvas element apply to an `OffscreenCanvas` and to a bitmap. A bitmap for which
   the page has no memory fails with `InvalidStateError`; a canvas without memory draws nothing and tells the
   console log. `close()` and the collector give the memory back. A worker counts for the page; a foreign
@@ -4089,7 +4099,7 @@ of `self.fonts` in a worker ("Web fonts", "The CSS Font Loading API"). The globa
 - `fontKerning`, `fontStretch`, `fontVariantCaps`, `textRendering`, `drawFocusIfNeeded`: not defined.
   `letterSpacing` and `wordSpacing` are implemented. `direction` changes only the meaning of `start` and `end`.
 - `imageSmoothingQuality` keeps its value, and each quality is bilinear.
-- `toDataURL` and `toBlob` write PNG for each type: the standard asks for PNG when a type is not supported.
+- `toDataURL` and `toBlob` write PNG and JPEG. Each other type (WebP) gives PNG: the standard asks for this when a type is not supported.
 - WebGL and `captureStream` are not defined. `getContext` gives `null` for `webgl`, `webgl2`, and `webgpu`.
 - A `video` and an `ImageData` are not image sources of `drawImage` (`TypeError`).
   A `video` and a `VideoFrame` are not sources of `createImageBitmap`.
@@ -7677,6 +7687,10 @@ Implemented:
   such an element) and, for each text node, one rectangle for the part of each fragment that is in the range
   (`editing::geom::Map::text_parts`). A collapsed range in a text gives one rectangle without a width. The tests are
   `crates/gloria/tests/inline_rects.rs`.
+- An inline box in a line without content has an empty rectangle at the place where its text would start: jQuery reads
+  `getClientRects().length` to know if an element shows. A `br` element has the rectangle of its line break, but its
+  offsets and sizes (`offsetTop`, `offsetHeight`) are zero, as in Chrome (tests:
+  `crates/gloria-ref/tests/chrome/empty-inline.html`).
 - **The names of a window** (HTML Standard, "Named access on the Window object"; `js/named.rs`). The prototype of
   `Window.prototype` is the named properties object (`WindowProperties`), and its prototype is
   `EventTarget.prototype`. It is a host object that calculates its properties at each read: the window of the first
@@ -8032,7 +8046,7 @@ members: the results, the errors, and the order of the events.
 | Trusted Types | `trustedTypes`, `TrustedHTML`, `TrustedScript`, `TrustedScriptURL`, `TrustedTypePolicy`, `TrustedTypePolicyFactory` (section 9, "Trusted Types") |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource` |
 | Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix` (in a document also `WebKitCSSMatrix`), `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `DOMRect`, `DOMRectReadOnly`, `DOMQuad`, `OffscreenCanvas` (`getContext`, `convertToBlob`, `transferToImageBitmap`), `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `canvas.transferControlToOffscreen`; in a document and in a worker (section 6, "Canvas") | `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `drawFocusIfNeeded`, the events `contextlost` and `contextrestored` |
-| Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
+| Old browsers | `document.all`, `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false) | `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
 
 Notes on the table:
 
@@ -8041,10 +8055,14 @@ Notes on the table:
 - A `script` element that a script made has the "force async" flag of the standard (`dom::force_async`): `async` is true, and
   the script runs when its file is there. After `script.async = false`, the scripts run in the order in which they came
   into the document (`ScriptMode::InOrder` in `page.rs`; tests: `tests/dom_scripts.rs`).
+- A script of the parser waits for the style sheets before it, because it can read the styles
+  (`Core::sheets_block_scripts`; tests: `tests/script_sheets.rs`). This is true for a script without a file, for a script
+  with a file, for `defer`, for a module, and for a script of `document.write`. The sheet must come from the parser
+  (a `link` or a `style` element with `@import`), and its media queries must match. An `async` script does not wait.
 - The setter of `document.domain` checks the name and changes nothing: each origin of Gloria is origin-keyed, as in
   Chrome.
-- `document.all` is not defined. The engine has the object with the `[[IsHTMLDDA]]` slot for Test262, but a page
-  uses `document.all` only to find a very old browser, and "not defined" gives the same answer to that test.
+- `document.all` is an `HTMLAllCollection` with the `[[IsHTMLDDA]]` slot (`HostObject::html_dda`, `Vm::new_html_dda`): it is
+  false in a condition, and an old page reads `document.all.name` (tests: `crates/gloria-ref/tests/chrome/document-all.html`).
 - `IntersectionObserver` clips a target only with the root, not with the scroll containers between them.
 - `requestIdleCallback` runs its callback in a task of a timer: the page has no idle period of its own.
 - `visualViewport` has the part of the layout viewport that the screen shows (section 7, "The visual viewport"). `height`

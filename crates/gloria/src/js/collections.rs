@@ -43,6 +43,10 @@ pub(crate) enum Kind {
     Options,
     /// `select.selectedOptions`.
     SelectedOptions,
+    /// `document.all`: all elements.
+    All,
+    /// The elements of `document.all` with a name, if there are two or more.
+    AllNamed(String),
     /// `document.anchors`: the `a` elements with a `name` attribute.
     Anchors,
     /// The child elements with one of these names: `table.tBodies`, the `rows` of a table section, `row.cells`.
@@ -143,7 +147,7 @@ impl Cache {
 impl HostObject for Collection {
     fn heap_size(&self) -> usize {
         let kind = match &self.kind {
-            Kind::Tag(a) | Kind::Name(a) | Kind::WindowNames(a) | Kind::Controls(a) => a.len(),
+            Kind::Tag(a) | Kind::Name(a) | Kind::WindowNames(a) | Kind::Controls(a) | Kind::AllNamed(a) => a.len(),
             Kind::Class(names) => names.iter().map(|n| n.len() + std::mem::size_of::<String>()).sum(),
             Kind::TagNs(a, b) => a.len() + b.len(),
             Kind::Static(list) => list.capacity() * std::mem::size_of::<Value>(),
@@ -164,6 +168,9 @@ impl HostObject for Collection {
     }
     fn hooks(&self) -> Option<&'static HostHooks> {
         Some(&HOOKS)
+    }
+    fn html_dda(&self) -> Option<gloria_js::NativeFn> {
+        matches!(self.kind, Kind::All).then_some(all_item)
     }
 }
 
@@ -249,7 +256,8 @@ pub(crate) fn new(vm: &mut Vm, root: Value, kind: Kind) -> Value {
         Kind::Controls(_) => "RadioNodeList",
         Kind::FormElements => "HTMLFormControlsCollection",
         Kind::Options => "HTMLOptionsCollection",
-        Kind::Children | Kind::Tag(_) | Kind::TagNs(..) | Kind::Class(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::Listed | Kind::SelectedOptions | Kind::Anchors | Kind::ChildTags(_) | Kind::TableRows => "HTMLCollection",
+        Kind::All => "HTMLAllCollection",
+        Kind::Children | Kind::Tag(_) | Kind::TagNs(..) | Kind::Class(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::Listed | Kind::SelectedOptions | Kind::AllNamed(_) | Kind::Anchors | Kind::ChildTags(_) | Kind::TableRows => "HTMLCollection",
         Kind::Tokens(_) => "DOMTokenList",
         Kind::Attrs => "NamedNodeMap",
         Kind::Dataset => "DOMStringMap",
@@ -257,7 +265,9 @@ pub(crate) fn new(vm: &mut Vm, root: Value, kind: Kind) -> Value {
         Kind::Style | Kind::RuleStyle(_) | Kind::Computed(_) => "CSSStyleDeclaration",
     };
     let proto = js(vm).proto(name);
-    Value::obj(vm.new_host_object(proto, Box::new(Collection { root, kind, cache: Cache::new(), radios: Vec::new() })))
+    let dda = matches!(kind, Kind::All);
+    let data = Box::new(Collection { root, kind, cache: Cache::new(), radios: Vec::new() });
+    Value::obj(if dda { vm.new_html_dda(proto, data) } else { vm.new_host_object(proto, data) })
 }
 
 /// The collection of a node that is the same object at each read (`childNodes`, `classList`, `style`).
@@ -301,7 +311,7 @@ enum Walk {
 fn walk_of(kind: &Kind) -> Walk {
     match kind {
         Kind::ChildNodes | Kind::Children | Kind::ChildTags(_) => Walk::Children,
-        Kind::Tag(_) | Kind::TagNs(..) | Kind::Class(_) | Kind::Name(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::Options | Kind::Anchors | Kind::Listed => Walk::Descendants,
+        Kind::Tag(_) | Kind::TagNs(..) | Kind::Class(_) | Kind::Name(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::Options | Kind::All | Kind::AllNamed(_) | Kind::Anchors | Kind::Listed => Walk::Descendants,
         _ => Walk::Full,
     }
 }
@@ -310,7 +320,7 @@ fn walk_of(kind: &Kind) -> Walk {
 /// insertion or a removal: an element keeps its name. The other collections read attributes.
 fn cache_version(vm: &Vm, kind: &Kind) -> u64 {
     match kind {
-        Kind::ChildNodes | Kind::Children | Kind::Tag(_) | Kind::TagNs(..) | Kind::Tags(_, false) | Kind::Options | Kind::ChildTags(_) | Kind::TableRows => {
+        Kind::ChildNodes | Kind::Children | Kind::Tag(_) | Kind::TagNs(..) | Kind::Tags(_, false) | Kind::Options | Kind::All | Kind::ChildTags(_) | Kind::TableRows => {
             vm.structure_version()
         }
         _ => vm.version(),
@@ -325,7 +335,8 @@ fn in_collection(vm: &Vm, kind: &Kind, n: NodeId) -> bool {
     }
     let Some(e) = vm.element(n) else { return false };
     match kind {
-        Kind::Children => true,
+        Kind::Children | Kind::All => true,
+        Kind::AllNamed(name) => is_named_in_all(vm, n, name),
         Kind::Tag(name) => {
             // The name of the element is the name of the collection, or that name in lower case.
             let local = &*e.name.local;
@@ -1078,6 +1089,12 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
     };
     let size_of = |el: NodeId| vm.layout_rect(el).map(|r| (r.width / zoom, r.height / zoom));
     let pair = |r: &[crate::css::values::LP; 2]| if r[0] == r[1] { lp_text(&r[0]) } else { format!("{} {}", lp_text(&r[0]), lp_text(&r[1])) };
+    if let (Some(axis), Some(el)) = (["grid-template-columns", "grid-template-rows"].iter().position(|n| *n == name), el) {
+        let tracks = dom::state(vm).page.as_deref().and_then(|core| core.boxes(vm)).and_then(|boxes| boxes.tracks(el));
+        if let Some(tracks) = tracks {
+            return Some(crate::css::serialize::used_tracks_text(&tracks[axis], zoom));
+        }
+    }
     Some(match name {
         "content" => content_text(vm, of, s),
         "display" if s.display == crate::style::Display::BlockRuby => "block ruby".to_string(),
@@ -1431,7 +1448,17 @@ fn computed_value(vm: &mut Vm, el: NodeId, of: StyleOf, name: &str) -> String {
         computed_text(vm, owner, &style, physical.unwrap_or(name)).unwrap_or_default()
     };
     let Some(names) = longhand_names(name) else { return longhand(name) };
-    let mut values: Vec<String> = names.iter().map(|n| longhand(n)).collect();
+    // As in Chrome, a shorthand has the template of the style, and the tracks of the layout only without a template.
+    let template = |name: &str| match name {
+        "grid-template-columns" => Some(&style.grid_template_columns),
+        "grid-template-rows" => Some(&style.grid_template_rows),
+        _ => None,
+    };
+    let value = |name: &&str| match template(name).filter(|t| !t.is_empty()) {
+        Some(t) => crate::css::serialize::tracks_text(t, &lp_text),
+        None => longhand(name),
+    };
+    let mut values: Vec<String> = names.iter().map(value).collect();
     if name == "animation" {
         // The text of the longhand for `auto` is `0s`, and the shorthand has no duration then.
         let text = |v: &f32| if *v == 0.0 && v.is_sign_negative() { "auto".to_string() } else { format!("{}s", number_text(v / 1000.0)) };
@@ -1515,7 +1542,15 @@ fn get_own(vm: &mut Vm, o: ObjId, key: PropKey) -> Option<Prop> {
             read_only(rule)
         }
         (_, PropKey::Index(i)) => read_only(node_at(vm, o, i as usize)?),
-        (Kind::Children | Kind::Tag(_) | Kind::TagNs(..) | Kind::Class(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::FormElements | Kind::Listed | Kind::Options | Kind::SelectedOptions | Kind::Anchors | Kind::ChildTags(_) | Kind::TableRows, PropKey::Atom(_)) => {
+        (Kind::All, PropKey::Atom(_)) => {
+            let name = key_name(vm, key)?;
+            if !named_shows(vm, o, key) {
+                return None;
+            }
+            let found = all_named(vm, o, name)?;
+            Some(Prop::Data { value: found, flags: CONFIGURABLE })
+        }
+        (Kind::Children | Kind::Tag(_) | Kind::TagNs(..) | Kind::Class(_) | Kind::WindowNames(_) | Kind::Tags(..) | Kind::FormElements | Kind::Listed | Kind::Options | Kind::SelectedOptions | Kind::AllNamed(_) | Kind::Anchors | Kind::ChildTags(_) | Kind::TableRows, PropKey::Atom(_)) => {
             let name = key_name(vm, key)?;
             // The check of the prototypes is first: a read of `length` must not search the nodes.
             if !named_shows(vm, o, key) {
@@ -1539,6 +1574,62 @@ fn named_shows(vm: &mut Vm, o: ObjId, key: PropKey) -> bool {
     match vm.heap.proto_of(o).as_obj() {
         Some(proto) => !vm.has_property(proto, key).unwrap_or(true),
         None => true,
+    }
+}
+
+/// The elements whose `name` attribute is a name in `document.all` (HTML Standard, "all"-named elements).
+const NAMED_IN_ALL: &[&str] =
+    &["a", "button", "embed", "form", "frame", "frameset", "iframe", "img", "input", "map", "meta", "object", "select", "textarea"];
+
+fn is_named_in_all(vm: &Vm, n: NodeId, name: &str) -> bool {
+    vm.attr(n, "id") == Some(name) || (vm.attr(n, "name") == Some(name) && NAMED_IN_ALL.iter().any(|t| vm.is_html(n, t)))
+}
+
+/// The element of `document.all` with a name, or a collection if there is more than one.
+fn all_named(vm: &mut Vm, o: ObjId, name: String) -> Option<Value> {
+    if name.is_empty() {
+        return None;
+    }
+    let root = data(vm, o)?.root;
+    let list = new(vm, root, Kind::AllNamed(name));
+    let found = list.as_obj().expect("a collection");
+    match count(vm, found) {
+        0 => None,
+        1 => node_at(vm, found, 0),
+        _ => Some(list),
+    }
+}
+
+/// `document.all.item(nameOrIndex)`, and a call of `document.all`.
+fn all_item(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let o = this_all(vm, this)?;
+    let what = arg(args, 0);
+    if what.is_undefined() {
+        return Ok(Value::NULL);
+    }
+    let key = vm.to_key(what)?;
+    Ok(match key {
+        PropKey::Index(i) => node_at(vm, o, i as usize),
+        PropKey::Atom(a) => {
+            let name = vm.heap.atom_to_rust(a);
+            all_named(vm, o, name)
+        }
+        _ => return vm.type_err("A symbol is not a name"),
+    }
+    .unwrap_or(Value::NULL))
+}
+
+fn all_named_item(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    let o = this_all(vm, this)?;
+    let name = string(vm, arg(args, 0))?;
+    Ok(all_named(vm, o, name).unwrap_or(Value::NULL))
+}
+
+fn this_all(vm: &mut Vm, this: Value) -> JsResult<ObjId> {
+    let o = this_collection(vm, this)?;
+    match data(vm, o) {
+        Some(Collection { kind: Kind::All, .. }) => Ok(o),
+        _ => vm.type_err("Illegal invocation"),
     }
 }
 
@@ -1871,6 +1962,7 @@ fn internal_collection(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         "formElements" => return Ok(cached(vm, arg(args, 0), SLOT_LIST, Kind::FormElements)),
         "options" => return Ok(cached(vm, arg(args, 0), SLOT_LIST, Kind::Options)),
         "selectedOptions" => Kind::SelectedOptions,
+        "all" => Kind::All,
         "forms" => Kind::Tags(&["form"], false),
         "images" => Kind::Tags(&["img"], false),
         "links" => Kind::Tags(&["a", "area"], true),
@@ -2173,10 +2265,11 @@ fn set_named_item(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 }
 
 pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
-    for name in ["NodeList", "HTMLCollection", "DOMTokenList", "NamedNodeMap", "CSSRuleList"] {
+    for name in ["NodeList", "HTMLCollection", "HTMLAllCollection", "DOMTokenList", "NamedNodeMap", "CSSRuleList"] {
         define(vm, protos[name], &[("item", 1, item)], &[("length", length, None)]);
     }
     define(vm, protos["HTMLCollection"], &[("namedItem", 1, named_item)], &[]);
+    define(vm, protos["HTMLAllCollection"], &[("item", 0, all_item), ("namedItem", 1, all_named_item)], &[]);
     define(
         vm,
         protos["NamedNodeMap"],

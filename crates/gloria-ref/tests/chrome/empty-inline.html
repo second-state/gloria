@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<!-- The boxes of inline elements without content, and of `br`: the rectangles that a script reads. -->
+<meta charset=utf-8>
+<link rel=stylesheet href=base.css>
+<script src=lib.js></script>
+<style>
+div { width: 200px; line-height: 20px }
+body { position: relative }
+</style>
+<body>
+<div>A</div>
+<div><span id=a></span></div>
+<div style="text-align:center"><span id=b></span></div>
+<div style="text-align:right"><span id=c></span></div>
+<div style="direction:rtl"><span id=d></span></div>
+<div style="text-indent:30px"><span id=e></span></div>
+<div> <span id=f> <b id=g></b> </span> <i id=h></i> </div>
+<div>AA<br id=i>AA<br id=j></div>
+<div>AA <span id=k></span></div>
+<div>AA <span id=l></span> AA</div>
+<div style="text-align:center"><br id=m></div>
+<div style="font-size:20px"><br id=n><span id=o></span></div>
+<div><span id=p></span><p id=q style="margin:0"></p></div>
+<div><span id=r style="position:relative;left:5px;top:3px"></span></div>
+<div style="margin:10px;padding:5px;border:1px solid"><span id=s></span></div>
+<div><span id=t><i style="position:absolute" id=u>A</i></span></div>
+<div><i style="float:left;width:30px;height:5px"></i><span id=v></span></div>
+<div style="height:30px"><span id=w style="margin:0 0 0 5px"></span></div>
+<div style="display:flex"><span id=y></span></div>
+<div style="writing-mode:vertical-rl;height:20px"><span id=z></span></div>
+<div>A<wbr id=aa>A</div>
+<div style="height:20px"><wbr id=ab></div>
+<script>
+test(() => document.querySelectorAll('[id]').forEach((e) => out(e.id, rect(e), '|', rects(e), '|', [e.offsetLeft, e.offsetTop, e.offsetWidth, e.offsetHeight].join())));
+</script>

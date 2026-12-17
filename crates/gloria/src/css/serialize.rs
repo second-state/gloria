@@ -1643,7 +1643,7 @@ fn track_text<L>(t: &TrackSize<L>, len: &dyn Fn(&L) -> String) -> String {
     }
 }
 
-fn tracks_text<L>(list: &[TrackEntry<L>], len: &dyn Fn(&L) -> String) -> String {
+pub fn tracks_text<L>(list: &[TrackEntry<L>], len: &dyn Fn(&L) -> String) -> String {
     if list.is_empty() {
         return "none".to_string();
     }
@@ -1659,6 +1659,23 @@ fn tracks_text<L>(list: &[TrackEntry<L>], len: &dyn Fn(&L) -> String) -> String 
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The tracks of a grid after the layout. `zoom` is the zoom of the grid.
+pub fn used_tracks_text(t: &crate::layout::fragment::GridTracks, zoom: f32) -> String {
+    let names = |n: &Vec<String>| format!("[{}]", n.iter().map(|n| ident(n)).collect::<Vec<_>>().join(" "));
+    if t.subgrid {
+        return std::iter::once("subgrid".to_string()).chain(t.names.iter().map(names)).collect::<Vec<_>>().join(" ");
+    }
+    if t.sizes.is_empty() {
+        return "none".to_string();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for (i, line) in t.names.iter().enumerate() {
+        out.extend((!line.is_empty()).then(|| names(line)));
+        out.extend(t.sizes.get(i).map(|s| format!("{}px", number(s / zoom))));
+    }
+    out.join(" ")
 }
 
 // ---- Computed values ----
