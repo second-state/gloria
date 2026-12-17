@@ -592,7 +592,8 @@ impl Node {
             Node::Size(f) => s.size.is_some_and(|size| f.eval(s, size)),
             Node::Custom(name, value) => s.custom(name, value.as_ref()),
             Node::Range(cmp, a, b) => match (s.magnitude(a), s.magnitude(b)) {
-                (Some((ta, a)), Some((tb, b))) => ta == tb && cmp.eval(a, b),
+                // A zero without a unit is a number and a length.
+                (Some((ta, a)), Some((tb, b))) => (ta == tb || matches!((ta, tb), ("0", "" | "px") | ("" | "px", "0"))) && cmp.eval(a, b),
                 _ => false,
             },
             Node::Not(n) => !n.eval(s),
@@ -661,10 +662,10 @@ impl Subject<'_> {
         own == wanted.as_deref().map(|v| v.trim_ascii())
     }
 
-    /// The number and the type of a side of a range. A name of a custom property is the value of that property.
+    /// The number and the type of a side of a range. The type of a zero without a unit is "0". A name of a custom property is the value of that property.
     fn magnitude(&self, side: &VarText) -> Option<(&'static str, f32)> {
         thread_local! {
-            static NUMBERS: Option<Syntax> = Syntax::parse("<length> | <number> | <percentage> | <angle> | <time> | <resolution>");
+            static NUMBERS: Option<Syntax> = Syntax::parse("<number> | <length> | <percentage> | <angle> | <time> | <resolution>");
         }
         let text = if side.starts_with("--") {
             // The parser reads the text for each container, as it reads the text of `substitute`.
@@ -674,7 +675,8 @@ impl Subject<'_> {
         } else {
             self.substitute(side)?
         };
-        NUMBERS.with(|s| s.as_ref()?.value(&text, &self.ctx))?.magnitude()
+        let (unit, value) = NUMBERS.with(|s| s.as_ref()?.value(&text, &self.ctx))?.magnitude()?;
+        Some((if unit.is_empty() && value == 0.0 && !text.trim_ascii_end().ends_with(')') { "0" } else { unit }, value))
     }
 }
 

@@ -58,6 +58,18 @@ fn the_nonce_is_hidden() {
     assert_eq!(eval(&mut h, "return document.getElementById('s').getAttribute('nonce')"), r#""secret""#);
 }
 
+/// `attr()` and a condition of `style()` read the attribute as a selector does: they do not get the nonce.
+#[test]
+fn attr_does_not_give_the_nonce() {
+    let style = "<style nonce=secret>@property --r { syntax: '*'; inherits: true } @function --f() { result: attr(nonce) }
+        #s { --a: attr(nonce raw-string); --r: attr(nonce type(*), none); --c: if(style(--a: 'secret'): found; else: no); --b: --f(); transition: --a 1s }
+        #s::before { content: attr(nonce) } #s::after { content: attr(NONCE, 'fallback') }</style>";
+    let mut h = page("style-src 'nonce-secret'; script-src 'unsafe-eval'", &format!("{style}<script id=s nonce=secret></script>"), &[]);
+    let read = "const s = document.getElementById('s'), of = (p) => getComputedStyle(s, p); return [of().getPropertyValue('--a'), of().getPropertyValue('--r'), of().getPropertyValue('--c'), of().getPropertyValue('--b'), of('::before').content, of('::after').content].join('|')";
+    let text = eval(&mut h, read);
+    assert_eq!(text, r#""\"\"||no|\"\"|\"\"|\"\"""#);
+}
+
 #[test]
 fn an_injection_cannot_take_the_nonce_of_the_next_element() {
     // The attacker does not close the tag. The text of the page after the injection becomes attributes.

@@ -431,7 +431,13 @@ impl Param {
         let (ty, syntax) = input.try_parse(|i| css_type(i).ok_or(())).unwrap_or(("*".to_string(), Syntax::ANY));
         let mut default = None;
         if input.try_parse(|i| i.expect_colon()).is_ok() {
-            default = Some(VarText::new(&argument(input)?)?);
+            let text = VarText::new(&argument(input)?)?;
+            // The type of the parameter must accept its default value.
+            if !text.has_references() && !syntax.is_any() {
+                let read = || syntax.value(&text, &Ctx::new(16.0, 16.0, 0.0, 0.0));
+                super::math::with_element("result", Some(Place::default()), read).0?;
+            }
+            default = Some(text);
         }
         let state = input.state();
         let end = matches!(input.next(), Err(_) | Ok(Token::Comma));
@@ -519,11 +525,13 @@ enum Value {
     Busy,
 }
 
-/// A running function. Its names hide the names of the function that called it and the custom properties of the element.
+/// The names of a running function. They hide the names of the function that called it and the custom properties of the
+/// element. A call has two frames: one with the parameters, whose default values do not see the body, and one in it with the body.
 pub(super) struct Frame<'f> {
     body: HashMap<&'f str, &'f VarText>,
     params: HashMap<&'f str, (&'f Param, Option<Rc<str>>)>,
     values: RefCell<HashMap<String, Value>>,
+    /// The frame around this one. For the body, it is the frame of the parameters.
     caller: Option<&'f Frame<'f>>,
 }
 
@@ -547,14 +555,20 @@ impl Frame<'_> {
         }
         env.locals.set(env.locals.get() + 1);
         self.values.borrow_mut().insert(name.to_string(), Value::Busy);
+        let is = |text: &VarText, words: &[&str]| words.iter().any(|w| text.eq_ignore_ascii_case(w));
         let value = match local {
             // A CSS-wide keyword: `initial` is the argument, and `inherit` is the value outside of the function.
-            Some(text) if text.eq_ignore_ascii_case("inherit") => match self.caller {
+            Some(text) if is(text, &["inherit"]) => match self.caller.and_then(|params| params.caller) {
                 Some(c) => c.find(name, env, find),
                 None => find(name),
             },
-            Some(text) if !text.eq_ignore_ascii_case("initial") => env.run(text, find, Some(self)),
-            _ => self.argument(name, env, find),
+            Some(text) if is(text, &["initial"]) => match self.caller.filter(|c| c.params.contains_key(name)) {
+                Some(c) => c.find(name, env, find),
+                None => Found::Value(None),
+            },
+            Some(text) if is(text, &["unset", "revert", "revert-layer"]) => Found::Value(None),
+            Some(text) => env.run(text, find, Some(self)),
+            None => self.argument(name, env, find),
         };
         env.locals.set(env.locals.get() - 1);
         let mut values = self.values.borrow_mut();
@@ -780,7 +794,9 @@ impl Env<'_> {
     pub(super) fn function(&self, name: &str, args: &[VarText], find: &mut dyn FnMut(&str) -> Found, caller: Option<&Frame>) -> Answer {
         let Some(rule) = self.facts.and_then(|f| f.functions.iter().find_map(|set| set.get(name))) else { return Found::Value(None) };
         let (rule, device) = (&rule.1, self.facts.map(|f| f.device).unwrap_or_default());
-        if args.len() > rule.signature.params.len() {
+        // Each parameter without a default value needs an argument.
+        let params = &rule.signature.params;
+        if args.len() > params.len() || params[args.len()..].iter().any(|p| p.default.is_none()) {
             return Found::Value(None);
         }
         self.call(|| {
@@ -798,7 +814,8 @@ impl Env<'_> {
             let Some(&result) = body.get("result") else { return Found::Value(None) };
             let mut given = given.into_iter();
             let params = rule.signature.params.iter().map(|p| (&*p.name, (p, given.next().flatten()))).collect();
-            let frame = Frame { body, params, values: RefCell::new(HashMap::new()), caller };
+            let params = Frame { body: HashMap::new(), params, values: RefCell::new(HashMap::new()), caller };
+            let frame = Frame { body, params: HashMap::new(), values: RefCell::new(HashMap::new()), caller: Some(&params) };
             match self.run(result, find, Some(&frame)) {
                 Found::Value(Some(v)) => Found::Value(self.typed(&rule.signature.syntax, v)),
                 other => other,

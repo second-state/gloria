@@ -1,0 +1,102 @@
+--h(--a: var(--b, 1px)) { --b: 4px; result: var(--a) } --h() 6px
+--k(--p, --q: var(--p)) { --p: 9px; result: var(--q) } --k(3px) 3px
+--k(--q: var(--p, 2px), --p: 5px) { result: var(--q) } --k() 5px
+--k(--q: var(--p, 2px), --p: 5px) { --p: 8px; result: var(--q) } --k() 5px
+--k(--q: var(--q, 2px)) { result: var(--q, 7px) } --k() 7px
+--k(--b: var(--b, 2px)) { result: var(--b, 7px) } --k() 7px
+--k(--b: 2px) { --b: initial; result: var(--b, 7px) } --k(3px) 3px
+--k(--b: 2px) { --b: inherit; result: var(--b, 7px) } --k(3px) 6px
+--k(--b: 2px) { --b: unset; result: var(--b, 7px) } --k(3px) 7px
+--k(--b: 2px) { --b: revert; result: var(--b, 7px) } --k(3px) 7px
+--k(--c) { --c: calc(var(--c) * 2); result: var(--c, 7px) } --k(3px) 7px
+--k(--a: 1px, --c: 5px) { result: calc(var(--a, 10px) + var(--c)) } --k(2px,) 77px
+--k(--a: 1px, --c: 5px) { result: calc(var(--a, 10px) + var(--c)) } --k({},{}) 77px
+--k(--a: 1px, --c: 5px) { result: calc(var(--a, 10px) + var(--c)) } --k(var(--none),7px) 8px
+--k(--a: 1px, --c: 5px) { result: calc(var(--a, 10px) + var(--c)) } --k(var(--none,),7px) 0px
+--k(--a <length>: 1px) { result: var(--a, 10px) } --k(red) 1px
+--k(--a <length>) { result: var(--a, 10px) } --k(red) 10px
+--k(--a <length>) returns <length> { result: var(--a, 10px) } --k(calc(1px + 2px)) 3px
+--k(--a) returns <color> { result: var(--a, 10px) } --k(3px) 0px
+--k(--a) { result: var(--a, 10px) } --k(1px,2px) 0px
+--k(--a, --b) { result: var(--a, 10px) } --k(1px) 0px
+--k(--a: 1px,) { result: var(--a, 10px) } --k() 0px
+--k(--a: 1px, --b) { result: var(--a, 10px) } --k() 0px
+--k(--a: ) { result: var(--a, 10px) } --k() 0px
+--k() { result: 3px; result: bad } --k() 0px
+--k() { result: 3px !important } --k() 0px
+--k() { result: initial } --k() 0px
+--k() { --b: 2px; result: inherit } --k() 0px
+--k() { result: 3px; color: red; foo: bar; result: 4px } --k() 4px
+--k() { @media (width > 1px) { result: 4px } @media (width < 1px) { result: 5px } } --k() 4px
+--k() { @supports (color: red) { result: 4px } } --k() 4px
+--k() { @container (width > 1px) { result: 4px } } --k() 0px
+--k() { result: var(--b); --b: 2em } --k() 20px
+--k(--x <length>) { result: calc(var(--x) * 2) } --k(1em) 20px
+--k(--x <length>+#) { result: var(--x) } --k({1px, 2px}) 0px
+--k(--x type(<length> | auto)) { result: var(--x) } --k(auto) 0px
+--k(--x type(*)) { result: var(--x) } --k(4px) 4px
+--k(--x <percentage>) { result: var(--x) } --k(calc(1% + 5%)) 48px
+--k(--x <length>: 3) { result: var(--x,8px) } --k() 0px
+--f(--a, --b) { result: calc(var(--a) + var(--b)) } --f(max(1px, 2px), min(3px, 4px)) 5px
+--f(--a, --b) { result: calc(var(--a) + var(--b)) } --f({max(1px, 2px)}, var(--b)) 8px
+--f(--a) { result: var(--a, 9px) } --f({3px; 4px}) 77px
+style(0 < progress(5,0,10)) 1px 1px
+style(1 < 2) 1px 1px
+style(calc(1 + 1) = 2) 1px 1px
+style(max(1,3) > 2) 1px 1px
+style(1px < 1em) 1px 1px
+style(--n > 2) 1px 1px
+style(--n: calc(1 + 2)) 2px 2px
+style(2 < --n < 4) 1px 1px
+style(--n > 2%) 2px 2px
+style(--l > 5px) 1px 1px
+style(clamp(1px,--l,4px) < 5px) 2px 2px
+style(--l < 5q) 2px 2px
+style(attr(data-a type(<number>)) > 2) 1px 2px
+style(abs(-3) = 3) 1px 1px
+style(var(--n) > 2) 1px 1px
+style(--u > 1) 2px 2px
+style(not (--n > 2)) 2px 2px
+not style(--n > 5) 1px 1px
+style((--n > 2) and (--l > 5px)) 1px 1px
+style(--l) 1px 1px
+style(--none) 2px 2px
+style(--n: 3) 1px 1px
+style(--e:) 1px 1px
+style(--l > 1s) 2px 2px
+style(5 > 2 > 1) 1px 1px
+style(1 < 2 > 1) 2px 2px
+style(--n >= 3) 1px 1px
+style(--n => 3) 2px 2px
+media(width > 1px) 1px 2px
+supports(color: red) 1px 2px
+supports(foo: red) 2px 2px
+style(1s < 2000ms) 1px 1px
+style(10deg = 10deg) 1px 1px
+style(1dppx = 96dpi) 1px 1px
+style(50% < 60%) 1px 1px
+style(red = red) 2px 2px
+else 1px 2px
+style(0 < --n) 1px 1px
+style(--l > 0) 1px 1px
+style(0 < --l) 1px 1px
+style(--zero = 0) 1px 1px
+style(--zero = 0px) 1px 1px
+style(--zero < 1px) 1px 1px
+style(--zero < 1) 1px 1px
+style(--zero < 10deg) 2px 2px
+style(0 < 1%) 2px 2px
+style(0 = 0px) 1px 1px
+style(0px < 1) 2px 2px
+style(calc(0) < --n) 1px 1px
+3 0
+3px 1
+1em 1
+var(--x) 1
+var(--x, 3) 1
+calc(1px + 2em) 1
+red 0
+inherit 0
+attr(data-a type(<length>)) 1
+random(1px, 2px) 1
+--g() 1
