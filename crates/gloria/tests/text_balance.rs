@@ -34,7 +34,8 @@ fn the_lines_of_a_short_paragraph_have_about_the_same_width() {
     let text = "aaaa bbbb cccc dddd eeee";
     assert_eq!(lines(&format!("<p style='text-wrap:wrap'>{text}</p>")), ["aaaa bbbb cccc dddd", "eeee"]);
     assert_eq!(lines(&format!("<p>{text}</p>")), ["aaaa bbbb cccc", "dddd eeee"]);
-    assert_eq!(lines(&format!("<p style='text-wrap:pretty'>{text}</p>")), ["aaaa bbbb cccc dddd", "eeee"]);
+    // `pretty` changes only a last line with one short word (the results of Chrome).
+    assert_eq!(lines(&format!("<p style='text-wrap:pretty'>{text}</p>")), ["aaaa bbbb cccc", "dddd eeee"]);
     // Three lines stay three lines.
     let three = "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii";
     assert_eq!(lines(&format!("<p style='text-wrap:wrap'>{three}</p>")), ["aaaa bbbb cccc dddd", "eeee ffff gggg hhhh", "iiii"]);
@@ -68,7 +69,8 @@ fn each_paragraph_is_balanced_alone() {
 fn the_content_of_the_lines_can_be_of_each_kind() {
     // Inline boxes with a border, an atomic inline, the indent, a hyphen, and the spaces that hang. The space of
     // `break-spaces` at the end of a line has a width.
-    assert_eq!(lines("<p>aaaa <b style='border:solid;border-width:0 10px'>bbbb cccc</b> dddd eeee</p>"), ["aaaa bbbb cccc", "dddd eeee"]);
+    // The end border of `b` must fit on the line of `cccc` (as in Chrome).
+    assert_eq!(lines("<p>aaaa <b style='border:solid;border-width:0 10px'>bbbb cccc</b> dddd eeee</p>"), ["aaaa bbbb", "cccc dddd eeee"]);
     assert_eq!(lines("<p>aaaa <i style='width:40px'></i> cccc dddd eeee</p>"), ["aaaa  cccc", "dddd eeee"]);
     assert_eq!(lines("<p style='text-indent:50px'>aaaa bbbb cccc dddd</p>"), ["aaaa bbbb", "cccc dddd"]);
     assert_eq!(lines("<p>aaaa bbbb cccc dd&shy;dd eeee</p>"), ["aaaa bbbb cccc", "dddd eeee"]);
@@ -99,8 +101,8 @@ fn some_paragraphs_have_the_lines_of_auto() {
     let count = |style: &str| lines(&format!("<p style='width:300px;{style}'>{ten}</p>")).iter().map(|l| l.len().div_ceil(2)).collect::<Vec<_>>();
     assert_eq!(count("text-wrap-style:auto"), [15, 15, 15, 15, 15, 15, 15, 15, 15, 1]);
     assert_eq!(count(""), [14, 14, 14, 14, 14, 14, 14, 14, 14, 10]);
-    // The end of an inline box that is not in the box for another break: the content does not overflow more.
-    assert_eq!(lines("<p>aaaa bbbb <b style='padding-right:60px'>cccc</b> dddd</p>"), ["aaaa bbbb cccc", "dddd"]);
+    // The end padding of an inline box is on the line of its last word: the lines do not overflow (as in Chrome).
+    assert_eq!(lines("<p>aaaa bbbb <b style='padding-right:60px'>cccc</b> dddd</p>"), ["aaaa bbbb", "cccc dddd"]);
 }
 
 #[test]
@@ -159,8 +161,8 @@ fn the_work_grows_with_the_text_and_not_more() {
 }
 
 #[test]
-fn css_supports_balance() {
+fn css_supports_each_style_of_wrapping() {
     let mut h = page("");
     let value = h.page.eval("['balance', 'pretty', 'stable'].map((v) => CSS.supports('text-wrap-style', v) + ' ' + CSS.supports('text-wrap', v)).join()").unwrap();
-    assert_eq!(value, "true true,false false,false false");
+    assert_eq!(value, "true true,true true,true true");
 }

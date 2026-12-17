@@ -824,10 +824,10 @@ struct Content<'c, 'a> {
 }
 
 /// The number of lines that the paragraph at the start of `units` has in lines with the width `avail`. It breaks
-/// the lines as the loop of `layout_inline` does: change the two together. `None`: more than `BALANCE_LINES`
-/// lines, a float, a part without a break opportunity that is wider than the line, or an inline box whose end is
-/// after `full`, the end of the line box.
-fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32) -> Option<usize> {
+/// the lines as the loop of `layout_inline` does: change the two together. `None`: more than `most` lines, a float,
+/// a part without a break opportunity that is wider than the line, or an inline box whose end is after `full`, the
+/// end of the line box.
+fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32, most: usize) -> Option<usize> {
     let Content { units, runs, boxes, pairs, indents, first } = *content;
     let hung = if first { hanging::start(cx, units, runs, boxes) } else { 0.0 };
     let (mut lines, mut start, mut j, mut w) = (1, 0, 0, indents.0 - hung);
@@ -904,13 +904,16 @@ fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32) -> O
                 if break_before && has_content && hyphen_fits {
                     last_break = Some(place());
                 }
-                if w + width > avail + 0.01 {
+                let edges = closing_edges(units, boxes, j);
+                if w + width + edges > avail + 0.01 {
                     hung = hanging::end(cx, units, runs, boxes, j, true);
-                    if w + width - hung > avail + 0.01 && (!has_content || last_break.is_none()) {
+                    if w + width + edges - hung > avail + 0.01 && (!has_content || last_break.is_none()) {
                         break None;
                     }
                 }
                 (has_content, after_solid, shy_before) = (true, false, shy);
+                // The fit below reads the edges, and the units of the edges add them.
+                hung -= edges;
                 width
             }
         };
@@ -918,7 +921,7 @@ fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32) -> O
         match last_break {
             Some(at) if text && w + width - hung > avail + 0.01 => {
                 lines += 1;
-                if lines > BALANCE_LINES {
+                if lines > most {
                     break None;
                 }
                 (start, j, w, last_break) = (at, at, indents.1, None);
@@ -937,25 +940,198 @@ fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32) -> O
     count
 }
 
+/// The end edges of the inline boxes that close right after the unit `j`: they end on the line of the unit, so they
+/// must fit there too.
+fn closing_edges(units: &[Unit], boxes: &[IBox], j: usize) -> f32 {
+    units[j + 1..].iter().map_while(|u| if let Unit::Close(k) = u { Some(boxes[*k].end_edge()) } else { None }).sum()
+}
+
 /// `text-wrap-style: balance`: the smallest width with which the paragraph at the start of `units` has the number
 /// of lines that it has in the width `avail`. `None`: the paragraph has the lines of `auto`.
 fn balanced_width(cx: &mut LayoutCx, content: &Content, avail: f32) -> Option<f32> {
     if content.boxes.iter().any(IBox::clones) {
         return None;
     }
-    let lines = count_lines(cx, content, avail, avail).filter(|n| *n > 1)?;
+    let lines = count_lines(cx, content, avail, avail, BALANCE_LINES).filter(|n| *n > 1)?;
     let (mut low, mut high) = (0.0, avail);
     for _ in 0..BALANCE_TRIES {
         if high - low <= 0.5 || super::meter::over() {
             break;
         }
         let middle = (low + high) / 2.0;
-        match count_lines(cx, content, middle, avail) {
+        match count_lines(cx, content, middle, avail, BALANCE_LINES) {
             Some(n) if n == lines => high = middle,
             _ => low = middle,
         }
     }
     Some(high)
+}
+
+/// The most lines that `text-wrap-style: pretty` changes: the last lines of a paragraph (`kMaxLinesForOptimal` of Chrome).
+const PRETTY_LINES: usize = 4;
+
+/// What `text-wrap-style: pretty` does with the lines from the line in work to the end of its paragraph.
+enum Pretty {
+    /// The paragraph has more than `PRETTY_LINES` lines from here: ask again at the next line.
+    Later,
+    /// The lines of `auto`.
+    Keep,
+    /// The widths of the lines, the last line first. A line with such a width ends at the break that `pretty` selected.
+    Widths(Vec<f32>),
+}
+
+/// `text-wrap-style: pretty` (CSS Text 4, section 5.2), with the rules of Chrome (`ScoreLineBreaker`). If the last line
+/// of the paragraph has one word and is shorter than a third of its room, the last lines (at most `PRETTY_LINES`) get the
+/// breaks with the lowest score. A line other than the last one scores the square of its free space. Each line costs
+/// `4 * width * font size` (0 for justified text), and a break before the last word costs 10000, and four times that
+/// for the last line. The result must have the number of lines of `auto`. Content that this does not measure in one
+/// line (tabs, soft hyphens, ruby, floats, cloned inline boxes, hanging punctuation, `text-autospace`) keeps its lines.
+fn pretty_widths(cx: &mut LayoutCx, content: &Content, avail: f32, style: &ComputedStyle) -> Pretty {
+    let lines = match count_lines(cx, content, avail, avail, PRETTY_LINES) {
+        None => return Pretty::Later,
+        Some(n) if n < 2 => return Pretty::Keep,
+        Some(n) => n,
+    };
+    let Content { units, runs, boxes, indents, .. } = *content;
+    if runs.iter().any(|r| r.style.inherited.text.hanging != HangingPunctuation::NONE) {
+        return Pretty::Keep;
+    }
+    // The paragraph in one line. A break has the unit that starts its line, the end of the line before it, the end of
+    // the text before it, the place where its line starts, and the place where the text of the line starts. The ends
+    // and the starts of the lines have the edges of the inline boxes there, and the score of Chrome reads the text
+    // only. The first and the last break are the two ends of the paragraph.
+    let mut breaks: Vec<(usize, f32, f32, f32, f32)> = vec![(0, 0.0, 0.0, 0.0, 0.0)];
+    let mut before: Vec<f32> = Vec::new();
+    let (mut w, mut word_end, mut text_end, mut has_content, mut end) = (0.0f32, 0.0f32, 0.0f32, false, units.len());
+    // True after a word and the inline boxes that close after it: their edges are on the line of the word.
+    let mut after_word = false;
+    for (k, unit) in units.iter().enumerate() {
+        before.push(w);
+        let width = match unit {
+            Unit::Newline(..) => {
+                end = k;
+                break;
+            }
+            Unit::Float(_) | Unit::PairOpen(..) | Unit::PairClose(_) | Unit::Gap { .. } | Unit::Soft(_) => return Pretty::Keep,
+            Unit::Space { solid: true, .. } | Unit::Word { shy: true, .. } => return Pretty::Keep,
+            Unit::Space { text, .. } if text == TAB => return Pretty::Keep,
+            Unit::Done | Unit::Raw { .. } | Unit::Abs(_) => 0.0,
+            Unit::Open(b) if boxes[*b].clones() => return Pretty::Keep,
+            Unit::Open(b) => boxes[*b].start_edge(),
+            Unit::Close(b) => {
+                if after_word {
+                    word_end = w + boxes[*b].end_edge();
+                }
+                boxes[*b].end_edge()
+            }
+            Unit::Space { width, collapsible, .. } => {
+                after_word = false;
+                if has_content || !*collapsible {
+                    *width
+                } else {
+                    0.0
+                }
+            }
+            Unit::Word { .. } | Unit::Atomic { .. } => {
+                let (width, break_before) = match unit {
+                    Unit::Word { width, break_before, .. } => (*width, *break_before),
+                    Unit::Atomic { frag, dims, break_before, .. } => (frag.as_ref().map_or(0.0, |f| f.rect.width) + dims.margin.horizontal(), *break_before),
+                    _ => unreachable!(),
+                };
+                if break_before && has_content {
+                    // The inline boxes that open before the word go to the next line.
+                    let place = (0..k).rev().find(|i| !matches!(units[*i], Unit::Open(_))).map_or(0, |i| i + 1);
+                    breaks.push((place, word_end, text_end, before[place], w));
+                }
+                (has_content, after_word) = (true, true);
+                (word_end, text_end) = (w + width, w + width);
+                width
+            }
+        };
+        if matches!(unit, Unit::Open(_)) {
+            after_word = false;
+        }
+        w += width;
+    }
+    crate::work::items(before.len() as u64);
+    breaks.push((end, word_end, text_end, w, w));
+    let m = breaks.len() - 1;
+    let room = |s: usize| avail - if s == 0 { indents.0 } else { indents.1 };
+    let used = |s: usize, e: usize| breaks[e].1 - breaks[s].3;
+    // The lines of `auto`: each line ends at the last break before the first word that does not fit.
+    let mut greedy = Vec::new();
+    let mut s = 0;
+    while s < m {
+        let mut e = s + 1;
+        while e < m && used(s, e + 1) <= room(s) + 0.01 {
+            e += 1;
+        }
+        greedy.push(e);
+        s = e;
+    }
+    let last_start = greedy.len().checked_sub(2).map_or(0, |i| greedy[i]);
+    // Three break opportunities at least, a last line of one word, and a last line shorter than a third of its room.
+    if greedy.len() != lines || m < 4 || last_start + 1 != m || used(last_start, m) * 3.0 >= room(last_start) {
+        return Pretty::Keep;
+    }
+    // The search of Chrome (`ComputeScores`), with its order and its pruning: equal scores select the same breaks.
+    // A score is the lowest sum of the lines up to a break, with the break where its last line starts, and the
+    // number of that line.
+    let zoom = style.used_zoom().max(f32::MIN_POSITIVE);
+    let line_cost = if style.text_align == TextAlign::Justify { 0.0 } else { 4.0 * avail * style.font_size / zoom };
+    let mut penalty = vec![0.0f32; m + 1];
+    penalty[m - 1] = 10000.0 * zoom;
+    // The room of a line, with the epsilon of a layout unit.
+    let fit = |line: usize| avail - if line == 0 { indents.0 } else { indents.1 } + 1.0 / 64.0;
+    let mut best: Vec<(f32, usize, usize)> = vec![(0.0, 0, 0)];
+    let mut active = 0;
+    for e in 1..=m {
+        let (mut low, mut low_start) = (f32::MAX, 0);
+        let mut line = best[active].2;
+        let mut room = fit(line);
+        let mut start_edge = breaks[e].2 - room;
+        let mut hope = 0.0f32;
+        for s in active..e {
+            let (score, _, start_line) = best[s];
+            if start_line != line {
+                line = start_line;
+                if fit(line) != room {
+                    room = fit(line);
+                    start_edge = breaks[e].2 - room;
+                    hope = 0.0;
+                }
+            }
+            if score + hope >= low {
+                continue;
+            }
+            let free = breaks[s].4 - start_edge;
+            let (width_score, extra) = if free < 0.0 {
+                (1e12, 0.0)
+            } else if e == m {
+                (0.0, 4.0 * penalty[s])
+            } else {
+                (free * free / zoom, 0.0)
+            };
+            if free < 0.0 {
+                active = s + 1;
+            } else {
+                hope = width_score;
+            }
+            if score + width_score + extra <= low {
+                (low, low_start) = (score + width_score + extra, s);
+            }
+        }
+        best.push((low + penalty[e] + line_cost, low_start, best[low_start].2 + 1));
+    }
+    let mut ends = vec![m];
+    while let Some(&e) = ends.last().filter(|e| **e > 0) {
+        ends.push(best[e].1);
+    }
+    ends.reverse();
+    if ends.len() != lines + 1 || ends[1..] == greedy[..] {
+        return Pretty::Keep;
+    }
+    Pretty::Widths(ends.windows(2).rev().map(|p| avail - room(p[0]) + used(p[0], p[1])).collect())
 }
 
 /// Lays out the inline-level children of a block container in lines.
@@ -993,6 +1169,9 @@ pub fn layout_inline<'a>(
     let mut open: Vec<usize> = Vec::new();
     let mut first_line = true;
     let balance = style.text_wrap_style == TextWrapStyle::Balance && !measuring;
+    let pretty = style.text_wrap_style == TextWrapStyle::Pretty && !measuring && !annotation;
+    // `pretty`: true until the paragraph has its last lines, and the widths of the next lines, the last line first.
+    let (mut pretty_open, mut pretty_lines) = (false, Vec::new());
     // The largest width of the lines of the paragraph, and true if the next line starts a paragraph.
     let mut limit = f32::INFINITY;
     let mut new_para = true;
@@ -1021,6 +1200,22 @@ pub fn layout_inline<'a>(
             let content = Content { units: &units[i..], runs: &runs, boxes: &boxes, pairs: &pairs, indents: (indent, indent_of(false)), first: first_line };
             let width = if alone { balanced_width(cx, &content, right - left) } else { None };
             limit = width.unwrap_or(f32::INFINITY);
+        }
+        if pretty {
+            // A paragraph whose first line has a `::first-line` style keeps the lines of `auto`.
+            if std::mem::take(&mut new_para) {
+                (pretty_open, pretty_lines) = (on_line.is_none(), Vec::new());
+            }
+            // The lines next to a float can have different widths.
+            if pretty_open && floats.next_bottom(origin.y + y).is_none() {
+                let content = Content { units: &units[i..], runs: &runs, boxes: &boxes, pairs: &pairs, indents: (indent, indent_of(false)), first: first_line };
+                match pretty_widths(cx, &content, right - left, style) {
+                    Pretty::Later => {}
+                    Pretty::Keep => pretty_open = false,
+                    Pretty::Widths(list) => (pretty_open, pretty_lines) = (false, list),
+                }
+            }
+            limit = pretty_lines.pop().unwrap_or(f32::INFINITY);
         }
         let mut w = indent + open.iter().filter(|k| boxes[**k].clones()).map(|k| boxes[*k].open_room()).sum::<f32>();
         if first_line {
@@ -1180,7 +1375,8 @@ pub fn layout_inline<'a>(
                         }
                         last_break = Some(bj);
                     }
-                    if w + uw > avail + 0.01 && w + uw - hanging::end(cx, &units, &runs, &boxes, j, true) > avail + 0.01 {
+                    let edges = closing_edges(&units, &boxes, j);
+                    if w + uw + edges > avail + 0.01 && w + uw + edges - hanging::end(cx, &units, &runs, &boxes, j, true) > avail + 0.01 {
                         if has_content {
                             if let Some(bj) = last_break {
                                 end = bj;
@@ -1188,7 +1384,7 @@ pub fn layout_inline<'a>(
                             }
                         } else if !floats.is_empty() && (left > 0.0 || right < width) && !measuring {
                             // The first unit does not fit next to the floats: the line goes below a float.
-                            if let Some(next) = floats.next_line(origin.y + y, strut_lh, w + uw, origin.x, origin.x + width) {
+                            if let Some(next) = floats.next_line(origin.y + y, strut_lh, w + uw + edges, origin.x, origin.x + width) {
                                 y = next - origin.y;
                                 // The sum has a rounding error: a line above the bottom of the float would stay there for ever.
                                 if origin.y + y < next {
@@ -1198,7 +1394,7 @@ pub fn layout_inline<'a>(
                                 break;
                             }
                         }
-                        if splittable && (!has_content || last_break.is_none()) {
+                        if splittable && (!has_content || last_break.is_none()) && w + uw > avail + 0.01 {
                             // A long word breaks between two characters.
                             let Unit::Word { text, run, break_before, level, src, shy, .. } = &units[j] else { unreachable!() };
                             let (run, break_before, level, src, shy) = (*run, *break_before, *level, *src, *shy);

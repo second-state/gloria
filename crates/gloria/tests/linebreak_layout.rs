@@ -384,11 +384,10 @@ fn css_supports_knows_the_values_of_white_space() {
         ("text-wrap", "balance"),
         ("text-wrap", "nowrap balance"),
         ("text-wrap-style", "balance"),
-    ];
-    // `pretty` and `stable` compute, but the layout is the layout of `auto`.
-    let no = [
         ("text-wrap", "pretty"),
         ("text-wrap-style", "stable"),
+    ];
+    let no = [
         ("white-space-collapse", "discard"),
         ("white-space", "pre wrap"),
     ];
