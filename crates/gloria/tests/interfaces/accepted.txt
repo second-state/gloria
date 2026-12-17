@@ -155,7 +155,7 @@ missing StorageBucket*
 # Interfaces that a page can use later: small, and not done.
 missing URLPattern CookieStore CookieChangeEvent Sanitizer EditContext* TextFormat* TextUpdateEvent CharacterBoundsUpdateEvent IdleDetector
 missing ScrollTimeline ViewTimeline TimelineTrigger* AnimationTrigger SnapEvent ContentVisibilityAutoStateChangeEvent CSSPseudoElement StylePropertyMap* CSSStyleValue CSSImageValue CSSKeywordValue CSSMath* CSSMatrixComponent CSSNumeric* CSSPerspective CSSPositionValue
-missing CSSRotate CSSScale CSSSkew* CSSTransform* CSSTranslate CSSUnitValue CSSUnparsedValue CSSVariableReferenceValue CSSFontFeatureValuesRule CSSFontPaletteValuesRule CSSFunction* CSSPositionTryDescriptors FileReaderSync
+missing CSSRotate CSSScale CSSSkew* CSSTransform* CSSTranslate CSSUnitValue CSSUnparsedValue CSSVariableReferenceValue CSSFontPaletteValuesRule CSSFunctionDescriptors CSSPositionTryDescriptors FileReaderSync
 missing-in-worker UserActivation
 - (global) cookieStore onscrollsnapchange onscrollsnapchanging oncontentvisibilityautostatechange onpointerrawupdate
 - * onscrollsnapchange onscrollsnapchanging oncontentvisibilityautostatechange onpointerrawupdate
