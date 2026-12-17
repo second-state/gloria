@@ -88,3 +88,13 @@ var gf = new WebAssembly.Global({ value: 'anyfunc', mutable: true }, null); gf.v
 var user = instance(`(module (global $g (import "m" "g") (mut funcref)) (table 1 funcref) (func (export "go") (result i32) (table.set (i32.const 0) (global.get $g)) (call_indirect (result i32) (i32.const 0))))`, { m: { g: gf } });
 var tx = new WebAssembly.Table({ element: 'externref', initial: 3 }, 7); tx.set(1, 1.5); tx.set(2, -0);
 [user.go(), error(() => { gf.value = () => 1; }).split(':')[0], tx.get(0), tx.get(1), Object.is(tx.get(2), -0), error(() => tx.get(3)).split(":")[0]].join()
+====
+// 18 a resizable buffer of a memory: a script resizes it only in whole pages, and never to a smaller size
+var rm = new WebAssembly.Memory({ initial: 1, maximum: 4 }); var rb = rm.toResizableBuffer();
+[rb.resizable, rb.maxByteLength, error(() => rb.resize(65536 + 1)).split(':')[0], error(() => rb.resize(0)).split(':')[0], error(() => rb.resize(65536 * 5)).split(':')[0],
+ (rb.resize(65536 * 2), rm.buffer === rb), rm.buffer.byteLength, error(() => rb.transfer()).split(':')[0], (rm.grow(1), rb.byteLength), rm.toFixedLengthBuffer().byteLength, rb.detached].join()
+====
+// 19 a resizable buffer during a call: an import resizes it, and the code reads the new size
+var rm2 = new WebAssembly.Memory({ initial: 1, maximum: 4 });
+var rx = instance(`(module (memory (import "m" "mem") 1 4) (func $h (import "m" "h")) (func (export "f") (result i32) (call $h) (i32.store (i32.const 131068) (i32.const 3)) (memory.size)))`, { m: { mem: rm2, h: () => rm2.toResizableBuffer().resize(65536 * 2) } });
+[rx.f(), new Int32Array(rm2.buffer).at(-1), rm2.buffer.resizable].join()
