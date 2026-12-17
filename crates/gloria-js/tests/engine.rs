@@ -662,3 +662,19 @@ fn a_module_of_start_module_reports_its_errors_through_the_promise() {
     e.run_jobs().unwrap();
     assert_eq!(e.take_output(), ["SyntaxError"]);
 }
+
+#[test]
+fn a_for_in_loop_does_not_call_the_has_trap() {
+    // As in V8: the check of a key after a deletion uses `getOwnPropertyDescriptor`, and then the prototype.
+    let source = "
+        const log = [];
+        const trap = (name) => (t, k) => { log.push(name + ' ' + String(k)); return Reflect[name](t, k); };
+        const p = new Proxy({ a: 1, b: 2, c: 3 }, { has: trap('has') });
+        const seen = [];
+        for (const k in p) { seen.push(k); if (k === 'a') delete p.b; }
+        const child = Object.create(p, { d: { value: 4, enumerable: true } });
+        const below = new Proxy(child, { has: trap('has') });
+        for (const k in below) seen.push(k);
+        seen.join() + ' ' + log.join()";
+    assert_eq!(eval(source), "a,c,d,a,c ");
+}

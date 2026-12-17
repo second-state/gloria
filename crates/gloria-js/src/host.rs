@@ -134,6 +134,12 @@ impl Vm {
         self.heap.alloc_object(Value::obj(proto), ObjectKind::Host(data))
     }
 
+    /// A host object with the `[[IsHTMLDDA]]` slot (`HostObject::html_dda`).
+    pub fn new_html_dda(&mut self, proto: ObjId, data: Box<dyn HostObject>) -> ObjId {
+        self.heap.has_html_dda = true;
+        self.new_host_object(proto, data)
+    }
+
     /// The data of a host object became larger by `bytes` (see `HostObject::heap_size`). The heap counts the
     /// bytes now, and a collection becomes due earlier. Without this call, the heap finds the new size at its
     /// next collection. No call is necessary when the data becomes smaller.

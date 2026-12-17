@@ -860,7 +860,12 @@ impl Vm {
 
     /// Does the value have the `[[IsHTMLDDA]]` slot?
     pub fn is_html_dda(&self, v: Value) -> bool {
-        self.heap.has_html_dda && v.as_obj().is_some_and(|o| matches!(self.heap.obj(o).kind, ObjectKind::HtmlDda))
+        self.heap.has_html_dda
+            && v.as_obj().is_some_and(|o| match &self.heap.obj(o).kind {
+                ObjectKind::HtmlDda => true,
+                ObjectKind::Host(h) => h.html_dda().is_some(),
+                _ => false,
+            })
     }
 
     pub fn to_primitive(&mut self, v: Value, hint: &str) -> JsResult<Value> {

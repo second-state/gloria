@@ -408,6 +408,11 @@ pub trait HostObject: Any {
     fn hooks(&self) -> Option<&'static crate::host::HostHooks> {
         None
     }
+    /// The function of a call of the object, if the object has the `[[IsHTMLDDA]]` slot (`document.all`). The `this` value
+    /// of the call is the object. `Vm::new_html_dda` makes such an object.
+    fn html_dda(&self) -> Option<crate::NativeFn> {
+        None
+    }
     /// The bytes of memory that the object holds outside of the heap of the engine: its own size and the
     /// blocks that it owns. The engine adds them to the bytes of the heap (`Vm::heap_bytes`) when it makes the
     /// object and in each collection. An estimate is sufficient, but it must not be much less than the truth:

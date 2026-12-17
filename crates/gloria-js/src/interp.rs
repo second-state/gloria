@@ -862,7 +862,7 @@ impl Vm {
 
     pub fn is_callable(&self, v: Value) -> bool {
         match v.as_obj() {
-            Some(o) => matches!(self.heap.obj(o).kind, ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. } | ObjectKind::Proxy { callable: true, .. } | ObjectKind::HtmlDda),
+            Some(o) => matches!(self.heap.obj(o).kind, ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Bound { .. } | ObjectKind::Proxy { callable: true, .. }) || self.is_html_dda(v),
             None => false,
         }
     }
@@ -1201,6 +1201,10 @@ impl Vm {
             }
             ObjectKind::Proxy { .. } => crate::builtins::proxy::call(self, o, this, args),
             ObjectKind::HtmlDda => Ok(Value::NULL),
+            ObjectKind::Host(h) if h.html_dda().is_some() => {
+                let func = h.html_dda().expect("a function");
+                self.call_native(func, f, args, Value::UNDEFINED)
+            }
             _ => self.type_err("not a function"),
         }
     }
@@ -2903,7 +2907,11 @@ impl Vm {
                                 self.safe_native = usize::MAX;
                                 reg!(dst) = tri!(r);
                             }
-                            Some((_, ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::Bound { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Proxy { .. } | ObjectKind::HtmlDda, _)) => {
+                            Some((_, ObjectKind::Closure(_) | ObjectKind::Native { .. } | ObjectKind::Bound { .. } | ObjectKind::NativeClosure { .. } | ObjectKind::Proxy { .. }, _)) => {
+                                let args = self.stack[abs..abs + argc].to_vec();
+                                reg!(dst) = tri!(self.call(callee, this, &args));
+                            }
+                            _ if self.is_html_dda(callee) => {
                                 let args = self.stack[abs..abs + argc].to_vec();
                                 reg!(dst) = tri!(self.call(callee, this, &args));
                             }
@@ -3966,10 +3974,24 @@ impl Vm {
             };
             // Do not return a key that was deleted during the iteration.
             let o = self.to_object(object)?;
-            if self.has_property(o, key)? {
+            if self.for_in_has(o, key)? {
                 return Ok(Some(self.heap.key_to_value(key)));
             }
         }
+    }
+
+    /// Does the object of a `for-in` loop still have the key? As in V8, a proxy gets `getOwnPropertyDescriptor`, not `has`:
+    /// the `has` trap of a library can have an effect.
+    fn for_in_has(&mut self, mut o: ObjId, key: PropKey) -> JsResult<bool> {
+        while matches!(self.heap.obj(o).kind, ObjectKind::Proxy { .. }) {
+            self.tick(8)?;
+            if self.get_own_property(o, key)?.is_some() {
+                return Ok(true);
+            }
+            let Some(proto) = self.get_prototype_of(o)?.as_obj() else { return Ok(false) };
+            o = proto;
+        }
+        self.has_property(o, key)
     }
 
     pub fn get_iterator(&mut self, src: Value) -> JsResult<(Value, Value)> {
