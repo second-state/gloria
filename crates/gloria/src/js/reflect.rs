@@ -144,6 +144,8 @@ const TABLE: &[(&str, &[Row])] = &[
         ("srcdoc", "srcdoc", Str), ("sandbox", "sandbox", Tokens("sandbox")), ("allow", "allow", Str), ("allowFullscreen", "allowfullscreen", Bool),
         ("align", "align", Str), ("frameBorder", "frameborder", Str), ("longDesc", "longdesc", Url), ("marginHeight", "marginheight", NullEmpty),
         ("marginWidth", "marginwidth", NullEmpty), ("scrolling", "scrolling", Str),
+        // The values and the default of Chrome. The HTML Standard has no `auto`, and its default is `eager`.
+        ("loading", "loading", Enum(&["auto", "eager", "lazy"], "auto", "auto")),
     ]),
     ("HTMLImageElement", &[
         ("referrerPolicy", "referrerpolicy", REFERRER), ("name", "name", Str), ("src", "src", Url), ("alt", "alt", Str), ("srcset", "srcset", Str), ("sizes", "sizes", Str),

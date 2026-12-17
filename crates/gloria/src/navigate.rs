@@ -1757,7 +1757,7 @@ impl Page {
         let id = self.c.new_request_id();
         pending.id = id;
         // The entry in `loads` makes `is_loading` true. The bytes of the document are in the pending navigation.
-        self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0, status: 0, foreign: false, cors: None, integrity: String::new(), policy: None, site: Relation::SameOrigin, nonce: String::new(), parser_inserted: false, image_set: false, timing: None, copy: None });
+        self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0, status: 0, foreign: false, cors: None, integrity: String::new(), policy: None, site: Relation::SameOrigin, nonce: String::new(), parser_inserted: false, image_set: false, timing: None, copy: None, lazy: false });
         // The partition of the document of the top frame is its own origin. A reload validates the stored
         // response, and a step in the session history takes a stored response also if it is stale.
         let mode = match pending.kind {

@@ -36,6 +36,7 @@ pub mod idb;
 pub mod image;
 pub mod js;
 mod keepalive;
+mod lazy;
 pub mod input;
 mod joint;
 pub mod layout;

@@ -106,8 +106,6 @@ missing IntegrityViolationReportBody CrashReportContext PermissionsPolicy Featur
 - html.script fetchPriority blocking
 - HTMLStyleElement blocking
 - html.style blocking
-- HTMLIFrameElement loading
-- html.iframe loading
 - SVGImageElement decoding decode
 - svg.image decoding
 - SVGScriptElement async

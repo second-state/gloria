@@ -440,7 +440,7 @@ pub(crate) fn changes_resources(change: &Change) -> bool {
         Change::Insert { .. } | Change::Remove { .. } | Change::Text(_) => true,
         // `disabled` on a `link` element takes its sheet away. `content` is the value of `<meta name=color-scheme>`
         // and of `<meta name=viewport>`.
-        Change::Attr { name, .. } => matches!(&**name, "href" | "rel" | "media" | "src" | "type" | "srcset" | "sizes" | "disabled" | "poster" | "content"),
+        Change::Attr { name, .. } => matches!(&**name, "href" | "rel" | "media" | "src" | "type" | "srcset" | "sizes" | "disabled" | "poster" | "content" | "loading"),
         Change::State { .. } | Change::Value(_) | Change::Restyle(_) | Change::Flat(_) | Change::Custom(_) => false,
         Change::Sheets(_) => true,
     }
