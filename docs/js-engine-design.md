@@ -761,6 +761,9 @@ active calls.
   `clippy.toml` of `gloria-js` and of `gloria` forbids the functions of the standard library. The test
   `unicode::tests::case_mappings_match_the_ucd_files` compares each code point with the files of the Unicode
   Character Database. To change the Unicode version, generate all tables of the engine again from one version.
+- `Date.parse` (`builtins/date_parse.rs`) reads the Date Time String Format, and each other text with the rules of V8
+  (`2026/01/02`, `2026-1-2 3:04`, `Jan 2, 2026`): ECMA-262 leaves these texts to the engine, and pages use them. Test262 has
+  no tests for them. `tests/date_parse.rs` has 141 texts with the values of Chrome.
 - Regular expressions: written for the engine, with backtracking (`regexp/`). The matcher does not use the interpreter.
   - The parser compiles the pattern of each literal one time. Thus an invalid literal is an early error.
     The compiled pattern is in the function (`FunctionProto::regexps`). Each evaluation makes a new object that shares it.

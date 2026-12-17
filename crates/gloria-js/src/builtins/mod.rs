@@ -8,6 +8,7 @@ pub(crate) mod atomics;
 pub(crate) mod collections;
 mod dataview;
 mod date;
+mod date_parse;
 pub(crate) mod decorators;
 pub(crate) mod disposable;
 pub mod intl;
