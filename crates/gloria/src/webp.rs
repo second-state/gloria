@@ -1,8 +1,8 @@
 //! WebP images: the RIFF container (WebP Container Specification), the lossy format (`webp/vp8.rs`, RFC 6386), and
 //! the lossless format (`webp/vp8l.rs`, RFC 9649).
 //!
-//! The decoder gives one picture. For an animation it gives the first frame on a transparent canvas. It does not
-//! read the color profile, the Exif data, and the XMP data.
+//! The decoder gives one picture. For an animation it gives the first frame on a transparent canvas; `crate::animated`
+//! reads the other frames. It does not read the color profile, the Exif data, and the XMP data.
 //!
 //! The data is not trusted. The decoder refuses a size that is larger than the limit of `crate::image` before it
 //! allocates. The input bounds each loop and each table. No function calls itself.
@@ -125,22 +125,26 @@ fn first_frame(frame: &[u8], width: usize, height: usize) -> Option<Image> {
     if left + frame_width > width || top + frame_height > height {
         return None;
     }
+    let image = frame_picture(&frame[16..], (frame_width, frame_height))?;
+    if frame_width == width && frame_height == height {
+        return Some(image);
+    }
+    let mut rgba = vec![0u8; width * height * 4];
+    for (row, source) in image.rgba.chunks_exact(frame_width * 4).enumerate() {
+        let at = ((top + row) * width + left) * 4;
+        rgba[at..at + frame_width * 4].copy_from_slice(source);
+    }
+    Some(Image { width: width as u32, height: height as u32, rgba })
+}
+
+/// Decodes the picture of a frame of an animation: the chunks of an `ANMF` chunk after its 16 bytes. The picture must
+/// have the size of the frame (`crate::animated`).
+pub(crate) fn frame_picture(chunks: &[u8], size: (usize, usize)) -> Option<Image> {
     let mut alpha = None;
-    for (name, body) in (Chunks { data: &frame[16..] }) {
+    for (name, body) in (Chunks { data: chunks }) {
         match &name {
             b"ALPH" => alpha = Some(body),
-            b"VP8 " | b"VP8L" => {
-                let image = picture(&name, body, alpha, (frame_width, frame_height))?;
-                if frame_width == width && frame_height == height {
-                    return Some(image);
-                }
-                let mut rgba = vec![0u8; width * height * 4];
-                for (row, source) in image.rgba.chunks_exact(frame_width * 4).enumerate() {
-                    let at = ((top + row) * width + left) * 4;
-                    rgba[at..at + frame_width * 4].copy_from_slice(source);
-                }
-                return Some(Image { width: width as u32, height: height as u32, rgba });
-            }
+            b"VP8 " | b"VP8L" => return picture(&name, body, alpha, size),
             _ => {}
         }
     }

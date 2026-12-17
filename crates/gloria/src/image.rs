@@ -1,5 +1,6 @@
-//! Image decoding: PNG, JPEG, and BMP with the zune crates, the first frame of a GIF with the decoder of this file,
-//! WebP with the decoder of `crate::webp`, and ICO with the decoder of `crate::ico`.
+//! Image decoding: PNG, JPEG, and BMP with the zune crates, GIF with the decoder of `crate::animated`, WebP with the
+//! decoder of `crate::webp`, and ICO with the decoder of `crate::ico`. An animated image gives its first frame here;
+//! `crate::animated` reads the other frames.
 //!
 //! The bytes of the image give its format (`sniff`). The URL and the `Content-Type` header do not.
 //! An SVG image is not in this file: `crate::svg` draws it at the size that the page shows.
@@ -107,10 +108,12 @@ pub(crate) fn header(data: &[u8]) -> Option<Header> {
             Some(Header::new(width, height, full, held))
         }
         Format::Gif => {
-            let frame = gif_frame(data)?;
-            // The compressed data without its block lengths, the indexes, and the picture.
-            let work = data.len() + frame.width * frame.height + frame.count * 4;
-            Some(Header::new(frame.screen.0, frame.screen.1, work, work))
+            let start = crate::animated::gif_start(data)?;
+            let (width, height) = start.screen;
+            let frame = crate::animated::frame(data, start.first, width, height)?;
+            // The work of the first frame, and the picture.
+            let work = frame.work() + width * height * 4;
+            Some(Header::new(width, height, work, work))
         }
         Format::Bmp => {
             let mut decoder = zune_bmp::BmpDecoder::new(ZCursor::new(data));
@@ -142,7 +145,10 @@ pub(crate) fn decode_reduced(data: &[u8], shift: u8) -> Option<Image> {
     match sniff(data)? {
         Format::Png => decode_png_reduced(data, shift),
         Format::Jpeg => decode_jpeg(data, shift),
-        Format::Gif => small(decode_gif(data)?),
+        Format::Gif => {
+            let start = crate::animated::gif_start(data)?;
+            small(crate::animated::first(data, start.first, start.screen.0, start.screen.1)?)
+        }
         Format::Bmp => decode_bmp(data, shift),
         Format::WebP => small(crate::webp::decode(data)?),
         Format::Ico => small(crate::ico::decode(data, None)?),
@@ -181,13 +187,18 @@ pub(crate) fn png_header(data: &[u8]) -> Option<Header> {
     // The decoder has a copy of the compressed data, then the data of the rows and the buffer of the result. The rows
     // have one byte more each. 16-bit samples become 8-bit samples in the buffer of the result.
     let out = count * channels * sample;
-    let held = data.len() + 2 * out + 4 * height;
-    let full = held.max(if channels == 4 { out } else { out + count * 4 });
+    let mut held = data.len() + 2 * out + 4 * height;
+    let mut full = held.max(if channels == 4 { out } else { out + count * 4 });
+    if let Some(start) = crate::animated::png_start(data).filter(|s| s.hidden) {
+        // The first frame on a canvas.
+        let work = count * 4 + crate::animated::frame(data, start.first, width, height)?.work();
+        (held, full) = (held.max(work), full.max(work));
+    }
     Some(Header::new(width, height, full, held))
 }
 
-/// Decodes a PNG image. A palette becomes colors, 16-bit samples become 8-bit samples, and an animated PNG gives
-/// its default image.
+/// Decodes a PNG image. A palette becomes colors, and 16-bit samples become 8-bit samples. An animated PNG gives its
+/// first frame: the default image, or the first frame on a transparent canvas if the default image is not a frame.
 pub(crate) fn decode_png(data: &[u8]) -> Option<Image> {
     decode_png_reduced(data, 0)
 }
@@ -196,6 +207,10 @@ fn decode_png_reduced(data: &[u8], shift: u8) -> Option<Image> {
     let mut decoder = png_decoder(data)?;
     let size = decoder.dimensions()?;
     pixel_count(size.0, size.1)?;
+    if let Some(start) = crate::animated::png_start(data).filter(|s| s.hidden) {
+        drop(decoder);
+        return Some(reduce_image(&crate::animated::first(data, start.first, size.0, size.1)?, shift));
+    }
     let colorspace = decoder.colorspace()?;
     let mut pixels = decoder.decode_raw().ok()?;
     drop(decoder);
@@ -440,195 +455,6 @@ fn orient(image: Image, orientation: u8) -> Image {
     Image { width: out_w as u32, height: out_h as u32, rgba }
 }
 
-/// A reader of the bytes of a GIF file.
-struct Bytes<'a> {
-    data: &'a [u8],
-    at: usize,
-}
-
-impl<'a> Bytes<'a> {
-    fn u8(&mut self) -> Option<u8> {
-        let b = *self.data.get(self.at)?;
-        self.at += 1;
-        Some(b)
-    }
-    fn u16(&mut self) -> Option<u16> {
-        Some(u16::from_le_bytes([self.u8()?, self.u8()?]))
-    }
-    fn take(&mut self, count: usize) -> Option<&'a [u8]> {
-        let part = self.data.get(self.at..self.at.checked_add(count)?)?;
-        self.at += count;
-        Some(part)
-    }
-    /// Reads data sub-blocks up to the block terminator. Data that ends early gives the bytes that are there.
-    fn sub_blocks(&mut self) -> Vec<u8> {
-        let mut out = Vec::new();
-        while let Some(length) = self.u8().filter(|l| *l > 0) {
-            let length = (length as usize).min(self.data.len() - self.at);
-            out.extend_from_slice(&self.data[self.at..self.at + length]);
-            self.at += length;
-        }
-        out
-    }
-}
-
-/// The first frame of a GIF file, from the bytes before its data.
-struct GifFrame {
-    /// The size of the picture, and the number of its pixels.
-    screen: (usize, usize),
-    count: usize,
-    left: usize,
-    top: usize,
-    width: usize,
-    height: usize,
-    interlaced: bool,
-    transparent: Option<u8>,
-    palette: Vec<u8>,
-    /// The place of the data of the frame in the file.
-    data: usize,
-}
-
-/// Reads a GIF file (GIF89a specification) to the data of its first frame. The size of the picture is the size of the
-/// logical screen.
-fn gif_frame(data: &[u8]) -> Option<GifFrame> {
-    let mut bytes = Bytes { data, at: 6 };
-    let (screen_w, screen_h) = (bytes.u16()? as usize, bytes.u16()? as usize);
-    let packed = bytes.u8()?;
-    bytes.take(2)?;
-    let table = |bytes: &mut Bytes<'_>, packed: u8| bytes.take(3 << ((packed & 7) + 1)).map(<[u8]>::to_vec);
-    let global = if packed & 0x80 != 0 { Some(table(&mut bytes, packed)?) } else { None };
-    let mut transparent = None;
-    loop {
-        match bytes.u8()? {
-            // An extension. The graphic control extension has the transparent color of the next frame.
-            0x21 => {
-                let label = bytes.u8()?;
-                let block = bytes.sub_blocks();
-                if label == 0xF9 && block.len() >= 4 {
-                    transparent = (block[0] & 1 != 0).then_some(block[3]);
-                }
-            }
-            0x2C => break,
-            _ => return None,
-        }
-    }
-    let (left, top) = (bytes.u16()? as usize, bytes.u16()? as usize);
-    let (width, height) = (bytes.u16()? as usize, bytes.u16()? as usize);
-    let packed = bytes.u8()?;
-    let local = if packed & 0x80 != 0 { Some(table(&mut bytes, packed)?) } else { None };
-    // A file without a logical screen size has the size of its frame.
-    let screen = if screen_w == 0 || screen_h == 0 { (left + width, top + height) } else { (screen_w, screen_h) };
-    let count = pixel_count(screen.0, screen.1)?;
-    pixel_count(width, height)?;
-    let palette = local.or(global).unwrap_or_default();
-    Some(GifFrame { screen, count, left, top, width, height, interlaced: packed & 0x40 != 0, transparent, palette, data: bytes.at })
-}
-
-/// Decodes the first frame of a GIF image. The pixels that the frame does not cover are transparent.
-fn decode_gif(data: &[u8]) -> Option<Image> {
-    let GifFrame { screen: (width, height), count, left, top, width: frame_w, height: frame_h, interlaced, transparent, palette, data: at } = gif_frame(data)?;
-    let mut bytes = Bytes { data, at };
-    let min_code_size = bytes.u8()?;
-    let indexes = lzw(&bytes.sub_blocks(), min_code_size, frame_w * frame_h)?;
-    // The rows of an interlaced frame come in four passes.
-    let mut rows: Vec<usize> = Vec::with_capacity(frame_h);
-    if interlaced {
-        for (start, step) in [(0, 8), (4, 8), (2, 4), (1, 2)] {
-            rows.extend((start..frame_h).step_by(step));
-        }
-    } else {
-        rows.extend(0..frame_h);
-    }
-    let mut rgba = vec![0u8; count * 4];
-    for (i, index) in indexes.iter().enumerate() {
-        let (x, y) = (left + i % frame_w, top + rows[i / frame_w]);
-        if x >= width || y >= height || Some(*index) == transparent {
-            continue;
-        }
-        if let Some(color) = palette.get(*index as usize * 3..*index as usize * 3 + 3) {
-            rgba[(y * width + x) * 4..][..4].copy_from_slice(&[color[0], color[1], color[2], 255]);
-        }
-    }
-    Some(Image { width: width as u32, height: height as u32, rgba })
-}
-
-/// Decodes the LZW data of a GIF frame to at most `limit` color indexes. Data that ends early gives the indexes
-/// that are there.
-fn lzw(data: &[u8], min_code_size: u8, limit: usize) -> Option<Vec<u8>> {
-    if !(1..=11).contains(&min_code_size) {
-        return None;
-    }
-    let clear = 1usize << min_code_size;
-    let end = clear + 1;
-    // Each code of the table is a code before it and one more index.
-    let mut prefix = vec![0u16; 4096];
-    let mut suffix = vec![0u8; 4096];
-    for (i, s) in suffix.iter_mut().enumerate().take(clear) {
-        *s = i as u8;
-    }
-    let mut out = Vec::with_capacity(limit);
-    let mut stack = Vec::new();
-    let (mut size, mut next, mut previous) = (min_code_size as u32 + 1, end + 1, None::<usize>);
-    let (mut bits, mut bit_count) = (0u32, 0u32);
-    let mut first = 0u8;
-    for byte in data {
-        bits |= (*byte as u32) << bit_count;
-        bit_count += 8;
-        while bit_count >= size {
-            let code = (bits & ((1 << size) - 1)) as usize;
-            bits >>= size;
-            bit_count -= size;
-            if code == clear {
-                (size, next, previous) = (min_code_size as u32 + 1, end + 1, None);
-                continue;
-            }
-            if code == end || out.len() >= limit {
-                return Some(out);
-            }
-            let Some(before) = previous else {
-                // The first code after a clear code is one index.
-                if code >= clear {
-                    return Some(out);
-                }
-                first = code as u8;
-                out.push(first);
-                previous = Some(code);
-                continue;
-            };
-            // A code that is not in the table yet is the code before it and the first index of that code.
-            let mut current = code;
-            if code >= next {
-                if code > next {
-                    return Some(out);
-                }
-                stack.push(first);
-                current = before;
-            }
-            while current >= clear {
-                stack.push(suffix[current]);
-                current = prefix[current] as usize;
-            }
-            first = current as u8;
-            stack.push(first);
-            while let Some(index) = stack.pop() {
-                if out.len() < limit {
-                    out.push(index);
-                }
-            }
-            if next < 4096 {
-                prefix[next] = before as u16;
-                suffix[next] = first;
-                next += 1;
-                if next == 1 << size && size < 12 {
-                    size += 1;
-                }
-            }
-            previous = Some(code);
-        }
-    }
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -830,26 +656,6 @@ mod tests {
         short.truncate(short.len() - 4);
         assert!(decode(&short).is_some());
         assert!(decode(b"GIF89a").is_none());
-    }
-
-    #[test]
-    fn gif_lzw_codes_grow() {
-        // The codes of the string "0 0 0 0 0 0 0" with a table that grows: clear, 0, 6 (= 0 0), 7 (= 0 0 0), 0, end.
-        let codes: [(u32, u32); 6] = [(4, 3), (0, 3), (6, 3), (7, 3), (0, 4), (5, 4)];
-        let (mut bits, mut count, mut data) = (0u32, 0, Vec::new());
-        for (code, size) in codes {
-            bits |= code << count;
-            count += size;
-            while count >= 8 {
-                data.push(bits as u8);
-                bits >>= 8;
-                count -= 8;
-            }
-        }
-        data.push(bits as u8);
-        assert_eq!(lzw(&data, 2, 100), Some(vec![0; 7]));
-        assert_eq!(lzw(&data, 2, 3), Some(vec![0; 3]));
-        assert_eq!(lzw(&data, 0, 3), None);
     }
 
     #[test]

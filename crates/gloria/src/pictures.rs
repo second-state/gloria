@@ -6,7 +6,13 @@
 //!
 //! An id never names other pixels, also after a navigation: a host can keep its own form of an image by the id. A
 //! picture that shows smaller than its pixels gets a second image with fewer pixels, and that image has its own id.
+//!
+//! An animated image (`crate::animated`) has the pixels of the frame that shows. The first frame has the id of the file,
+//! because each play starts with the same pixels. Each other frame gets a new id, and `show` and `tick` put it into the
+//! display list. The page keeps the file and the frame that shows, not all frames, and it decodes the next frame when
+//! its time comes and the image shows.
 
+use crate::animated::{Dispose, Frame};
 use crate::budget::{Budget, Charge};
 use crate::geom::{Point, Rect, Size};
 use crate::image::{decode, decode_reduced, header, reduce_image, sniff, Format, Header, MAX_SHIFT};
@@ -59,7 +65,43 @@ struct File {
     broken: bool,
     /// The number of the last use.
     used: u64,
+    /// The state of an animated image.
+    play: Option<Box<Play>>,
     _charges: [Charge; 2],
+}
+
+/// The state of an animated image.
+struct Play {
+    /// The number of plays. `None`: no end.
+    plays: Option<u32>,
+    /// The place of the first frame in the file.
+    first: usize,
+    /// The frame that shows.
+    frame: Frame,
+    /// The id of the pixels of the frame that shows: the id of the file for the first frame.
+    shows: u32,
+    /// The pixels of the rectangle of the frame that shows from before the frame (`Dispose::Previous`).
+    saved: Option<(Vec<u8>, Charge)>,
+    /// The time of the next frame on the clock of the host. `None`: the frame did not show yet.
+    due: Option<f64>,
+    /// The number of plays that ended.
+    ended: u32,
+    /// The animation is at its end, a frame is not valid, or the page had no room for a frame.
+    stopped: bool,
+}
+
+impl Play {
+    /// Goes back to the first frame.
+    fn restart(&mut self, id: u32, first: Frame) {
+        (self.frame, self.shows, self.saved) = (first, id, None);
+    }
+}
+
+/// The time of the next frame after a frame with this delay. The time does not go back to frames that the page did not
+/// show: after a long pause, the next frame has its full delay.
+fn next_due(due: Option<f64>, now: f64, delay: f64) -> Option<f64> {
+    let at = due.unwrap_or(now) + delay;
+    Some(if at <= now { now + delay } else { at })
 }
 
 struct Pixels {
@@ -81,6 +123,8 @@ pub(crate) struct Pictures {
     pixels: HashMap<u32, Pixels>,
     /// The images that a part of the viewport shows. Their pixels stay until the next display list.
     shown: HashSet<u32>,
+    /// The ids of the files of the animated images that the last display list shows.
+    playing: Vec<u32>,
     clock: u64,
     /// The URLs of the documents that need a `PageEvent::OutOfMemory`.
     pub ends: Vec<String>,
@@ -103,6 +147,7 @@ impl Pictures {
             files: HashMap::new(),
             pixels: HashMap::new(),
             shown: HashSet::new(),
+            playing: Vec::new(),
             clock: 0,
             ends: Vec::new(),
             full: false,
@@ -135,6 +180,7 @@ impl Pictures {
         self.files.clear();
         self.pixels.clear();
         self.shown.clear();
+        self.playing.clear();
         self.ends.clear();
         self.full = false;
     }
@@ -191,7 +237,12 @@ impl Pictures {
             return None;
         };
         let id = self.new_file();
-        self.files.insert(id, File { source: Source::File(data.into_boxed_slice()), header, owner: owner.clone(), small: None, broken: false, used: self.clock, _charges: charges });
+        let (width, height) = (header.width as usize, header.height as usize);
+        let play = crate::animated::animation(&data, width, height).and_then(|a| {
+            let frame = crate::animated::frame(&data, a.first, width, height)?;
+            Some(Box::new(Play { plays: a.plays, first: a.first, frame, shows: id, saved: None, due: None, ended: 0, stopped: false }))
+        });
+        self.files.insert(id, File { source: Source::File(data.into_boxed_slice()), header, owner: owner.clone(), small: None, broken: false, used: self.clock, play, _charges: charges });
         if let Some(image) = first {
             if let Some(charge) = Charge::take(&self.held, image.rgba.len(), owner.foreign) {
                 self.keep(id, Rc::new(image), charge, true);
@@ -206,7 +257,7 @@ impl Pictures {
         let (header, owner) = (file.header, file.owner.clone());
         let charges = self.reserve_file(RECORD, owner.foreign)?;
         let id = self.new_id();
-        self.files.insert(id, File { source: Source::Tint(from, color), header, owner, small: None, broken: false, used: self.clock, _charges: charges });
+        self.files.insert(id, File { source: Source::Tint(from, color), header, owner, small: None, broken: false, used: self.clock, play: None, _charges: charges });
         Some(id)
     }
 
@@ -284,17 +335,26 @@ impl Pictures {
 
     pub fn remove(&mut self, id: u32) {
         self.pixels.remove(&id);
-        if let Some((small, _)) = self.files.remove(&id).and_then(|f| f.small) {
+        let Some(file) = self.files.remove(&id) else { return };
+        if let Some((small, _)) = file.small {
             self.pixels.remove(&small);
+        }
+        if let Some(play) = file.play {
+            self.pixels.remove(&play.shows);
+            self.playing.retain(|p| *p != id);
         }
     }
 
-    /// All pixels of the image of a file, for a canvas or for a drawing of SVG. `None`: the data is not valid, or the page
-    /// has no room.
+    /// All pixels of the image of a file, for a canvas or for a drawing of SVG. An animated image gives the frame that
+    /// shows, as in Chrome. `None`: the data is not valid, or the page has no room.
     pub fn full(&mut self, id: u32) -> Option<Rc<Image>> {
         self.clock += 1;
         if let Some(file) = self.files.get_mut(&id) {
             file.used = self.clock;
+            if let Some(pixels) = file.play.as_ref().filter(|p| p.shows != id).and_then(|p| self.pixels.get_mut(&p.shows)) {
+                pixels.used = self.clock;
+                return Some(pixels.image.clone());
+            }
         }
         if !self.pixels.contains_key(&id) {
             self.decode(id, 0, id);
@@ -348,10 +408,12 @@ impl Pictures {
         self.shown.contains(&id)
     }
 
-    /// Makes the pixels of the images that a part of the viewport shows, and puts the ids of the smaller images into the
-    /// list. `ratio` is the number of device pixels for each CSS pixel of the list.
-    pub fn show(&mut self, list: &mut DisplayList, viewport: Size, ratio: f32) {
+    /// Makes the pixels of the images that a part of the viewport shows, and puts the ids of the smaller images and of the
+    /// frames of animated images into the list. `ratio` is the number of device pixels for each CSS pixel of the list.
+    /// `now` is the time on the clock of the host: an animated image that shows for the first time starts at it.
+    pub fn show(&mut self, list: &mut DisplayList, viewport: Size, ratio: f32, now: f64) {
         self.shown.clear();
+        self.playing.clear();
         if self.files.is_empty() && self.pixels.is_empty() {
             return;
         }
@@ -360,15 +422,33 @@ impl Pictures {
         self.clock += 1;
         // The images that have their pixels are the first ones: they do not make room for another image.
         let mut wanted: Vec<(u32, u8)> = Vec::new();
+        let mut small: HashMap<u32, (u32, u8)> = HashMap::new();
         for id in &uses.order {
             self.shown.insert(*id);
             let Some(file) = self.files.get_mut(id) else { continue };
             file.used = self.clock;
+            if let (Some(play), Source::File(data)) = (file.play.as_mut(), &file.source) {
+                // An animated image shows all pixels of its frame.
+                self.playing.push(*id);
+                if play.shows != *id && !self.pixels.contains_key(&play.shows) {
+                    // The page freed the frame while the image did not show: the animation starts again.
+                    let first = crate::animated::frame(data, play.first, file.header.width as usize, file.header.height as usize);
+                    play.restart(*id, first.unwrap_or(play.frame));
+                    play.stopped |= first.is_none();
+                    play.due = None;
+                }
+                play.due = play.due.or(Some(now + play.frame.delay));
+                if play.shows == *id {
+                    wanted.push((*id, 0));
+                } else {
+                    small.insert(*id, (play.shows, 0));
+                }
+                continue;
+            }
             let shift = if file.header.bytes(0) >= REDUCE_FROM { uses.of[id].shift(&file.header, ratio) } else { 0 };
             self.shown.extend(file.small.map(|s| s.0));
             wanted.push((*id, shift));
         }
-        let mut small: HashMap<u32, (u32, u8)> = HashMap::new();
         wanted.retain(|&(id, shift)| {
             let here = self.files.get(&id).and_then(|f| f.small).filter(|s| s.1 <= shift && shift > 0 && self.pixels.contains_key(&s.0));
             if let Some(s) = here {
@@ -420,6 +500,139 @@ impl Pictures {
     /// The smaller form of an image, if it has pixels now.
     fn small_now(&self, id: u32) -> Option<(u32, u8)> {
         self.files.get(&id)?.small.filter(|s| self.pixels.contains_key(&s.0))
+    }
+
+    /// Shows the next frame of each animated image of the last display list whose time came, and puts the ids of the new
+    /// frames into the list. Returns true if the list changed. The host must show the page: a hidden page does not call
+    /// this.
+    pub fn tick(&mut self, now: f64, list: &mut DisplayList) -> bool {
+        let mut moved: HashMap<u32, (u32, u8)> = HashMap::new();
+        for id in self.playing.clone() {
+            let due = self.files.get(&id).and_then(|f| f.play.as_ref()).filter(|p| !p.stopped).and_then(|p| p.due);
+            if !due.is_some_and(|due| due <= now) {
+                continue;
+            }
+            if let Some((old, new)) = self.advance(id, now).filter(|(old, new)| old != new) {
+                self.shown.remove(&old);
+                self.shown.insert(new);
+                moved.insert(old, (new, 0));
+            }
+        }
+        if moved.is_empty() {
+            return false;
+        }
+        for item in &mut list.items {
+            use_small(item, &moved);
+        }
+        true
+    }
+
+    /// The time of the next frame of an animated image of the last display list.
+    pub fn next_wake(&self) -> Option<f64> {
+        let plays = self.playing.iter().filter_map(|id| self.files.get(id)?.play.as_ref());
+        plays.filter(|p| !p.stopped).filter_map(|p| p.due).reduce(f64::min)
+    }
+
+    /// Makes the next frame of the animated image of the file `id`. Returns the id of the pixels of the frame that showed
+    /// and the id of the new frame.
+    fn advance(&mut self, id: u32, now: f64) -> Option<(u32, u32)> {
+        let file = self.files.get_mut(&id)?;
+        let Source::File(data) = &file.source else { return None };
+        let (width, height) = (file.header.width as usize, file.header.height as usize);
+        let owner = file.owner.clone();
+        let play = file.play.as_mut()?;
+        let old = play.shows;
+        let Some(frame) = crate::animated::frame(data, play.frame.next, width, height) else {
+            // The end of a play.
+            play.ended = play.ended.saturating_add(1);
+            let first = crate::animated::frame(data, play.first, width, height);
+            match first.filter(|_| play.plays.is_none_or(|n| play.ended < n)) {
+                Some(first) => {
+                    play.restart(id, first);
+                    play.due = next_due(play.due, now, first.delay);
+                }
+                None => play.stopped = true,
+            }
+            if play.stopped {
+                return None;
+            }
+            // The first frame is the picture of the file.
+            if old != id {
+                self.pixels.remove(&old);
+            }
+            if !self.pixels.contains_key(&id) && !self.decode(id, 0, id) {
+                self.stop(id);
+            }
+            return Some((old, id));
+        };
+        // The pixels of the frame that shows become the next frame. Another thing can read them now: then the page
+        // copies them.
+        let Some(current) = self.pixels.remove(&old) else {
+            self.stop(id);
+            return None;
+        };
+        let shared = Rc::strong_count(&current.image) > 1;
+        let image = if shared {
+            let copy = (*current.image).clone();
+            self.pixels.insert(old, current);
+            Ok(copy)
+        } else {
+            Err(current)
+        };
+        let saved = if frame.dispose == Dispose::Previous { frame.saved_bytes(width, height) } else { 0 };
+        let need = frame.work() + saved + if shared { width * height * 4 } else { 0 };
+        let Some(working) = self.reserve(need, owner.foreign) else {
+            if let Err(current) = image {
+                self.pixels.insert(old, current);
+            }
+            self.refuse(&owner);
+            self.stop(id);
+            return None;
+        };
+        let (mut canvas, charge) = match image {
+            Ok(copy) => (copy, None),
+            Err(current) => (Rc::try_unwrap(current.image).unwrap_or_else(|i| (*i).clone()), Some(current.charge)),
+        };
+        let file = self.files.get_mut(&id)?;
+        let Source::File(data) = &file.source else { return None };
+        let play = file.play.as_ref()?;
+        let mut kept = None;
+        let drawn = crate::animated::draw(data, &frame, &mut canvas, |canvas| {
+            crate::animated::dispose(canvas, &play.frame, play.saved.as_ref().map(|s| &s.0[..]));
+            if frame.dispose == Dispose::Previous {
+                kept = Some(crate::animated::save(canvas, &frame));
+            }
+        });
+        drop(working);
+        let pixels = (frame.width * frame.height) as u64;
+        self.work += pixels;
+        crate::work::items(pixels);
+        if drawn.is_none() {
+            // The canvas did not change.
+            if let Some(charge) = charge {
+                self.keep(old, Rc::new(canvas), charge, true);
+            }
+            self.stop(id);
+            return None;
+        }
+        let charge = charge.unwrap_or_else(|| Charge::force(&self.held, canvas.rgba.len(), owner.foreign));
+        let saved = kept.map(|s| {
+            let charge = Charge::force(&self.held, s.len(), owner.foreign);
+            (s, charge)
+        });
+        let new = self.new_id();
+        self.keep(new, Rc::new(canvas), charge, true);
+        let play = self.files.get_mut(&id)?.play.as_mut()?;
+        (play.frame, play.shows, play.saved) = (frame, new, saved);
+        play.due = next_due(play.due, now, frame.delay);
+        Some((old, new))
+    }
+
+    /// Stops the animation of the file `id`.
+    fn stop(&mut self, id: u32) {
+        if let Some(play) = self.files.get_mut(&id).and_then(|f| f.play.as_mut()) {
+            play.stopped = true;
+        }
     }
 
     /// Frees the pixels of images that do not show while the images hold more than a part of the limit.
