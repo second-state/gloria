@@ -96,6 +96,7 @@ impl IntlData {
             IntlData::Segments(_) => 64,
             // Many DateTimeFormat objects can share one format.
             IntlData::DateTimeFormat(_) => 512,
+            IntlData::Collator(c) => 512 + c.bytes(),
             _ => 512,
         }
     }

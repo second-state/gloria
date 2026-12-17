@@ -14,14 +14,17 @@ use tables::{COLLATIONS, SHARED};
 
 pub use tables::ROOT;
 
+/// A collation type and its changes to the root order. `None` is the root order.
+type Row = (&'static str, Option<&'static CollationTable>);
+
 /// The collation types of a locale, with `standard` and `search`.
-fn rows(locale: &str) -> impl Iterator<Item = &'static (&'static str, Option<&'static CollationTable>)> {
+fn rows(locale: &str) -> impl Iterator<Item = &'static Row> {
     let own = crate::core::chain(locale).iter().find_map(|name| COLLATIONS.iter().find(|(l, _)| l == name));
     own.map_or(&[][..], |(_, list)| *list).iter().chain(SHARED)
 }
 
 /// The names for the `co` key: the first is not special, and each name is there one time.
-fn names(rows: impl Iterator<Item = &'static (&'static str, Option<&'static CollationTable>)>) -> Vec<String> {
+fn names(rows: impl Iterator<Item = &'static Row>) -> Vec<String> {
     let mut all: Vec<String> = rows.map(|(name, _)| name.to_string()).filter(|n| n != "search" && n != "standard").collect();
     all.sort();
     all.dedup();

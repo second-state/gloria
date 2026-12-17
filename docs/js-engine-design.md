@@ -1154,11 +1154,30 @@ Not now. This section says what the design keeps ready for it.
   `scripts/gen-locale-data.py` generates the tables. The list of locales is in `scripts/locale_data/common.py`.
   A table has the data of a locale only where it is different from the data of its parent locale.
   The options `--locales en,zh --out DIR` write the tables for a list of locales into DIR, for a host that needs
-  a small data crate. The tables of all locales are 5.5 MB of source text. The tables of `en` and `zh` are 0.5 MB.
+  a small data crate. The tables of all locales are 7.2 MB of source text. The tables of `en` and `zh` are 0.9 MB.
+- The collation (`Intl.Collator`, `localeCompare`) is the Unicode Collation Algorithm (UTS 10) with the CLDR root
+  collation and the tailorings of UTS 35, part 5 (`builtins/intl/collator/order.rs`). The data is not in CLDR JSON:
+  `scripts/get-cldr.sh` fetches the files of unicode-org/cldr at `release-48-2`, the last release with the data of
+  Unicode 17.0.0. `scripts/locale_data/collation_rules.py` compiles the rules into tables
+  (`CollationRoot`, `CollationTable` in `data.rs`): the engine has no parser for rules.
+  - The root is in `gloria-locale-data`, not in the engine. It is 72 KB of tables. A device that does not show text of
+    many languages can use the engine without it, and a host without collation data has the order of
+    `collator/simple.rs` (code points of the base letters, then accents, then case) and no tables.
+  - The engine reads the tables in their place. An order (`Order`) has a table of 480 Latin and Cyrillic letters for
+    the fast path (8 KB). The objects with the same settings share it; `IntlState` keeps the last 8, and the heap
+    counts its bytes for each object.
+  - A comparison makes no sort key. A cursor gives the elements of a text one after the other, so the memory does
+    not grow with the length of the text. The work counts as steps (`Vm::tick`).
+  - The small tables (`en`, `zh`) have the root, `zh` with Pinyin, and `eor`. They have no `stroke`, `zhuyin`, and
+    `emoji` (`scripts/gen-locale-data.py`, `--collations`).
+  - `digits-after` of `cs` is not there: Chrome does not have it, and Test262 permits it for no locale.
+  - The tests: the conformance files of CLDR (`crates/gloria-locale-data/tests/collation_conformance.rs`, 206297 and
+    227808 lines), and 302 sorts of lists in 70 locales with the result of Chrome
+    (`tests/collation/cases.js`, `cases.txt`, written by `chrome.py`).
 - Limits:
   - The `best fit` matcher is the `lookup` matcher.
-  - `Intl.Collator` compares with a root order that the engine calculates. It is not the CLDR root order
-    (no DUCET, no tailoring except expansions). The list of differences is at the top of `collator.rs`.
+  - `Intl.Collator`: the differences from ICU are at the top of `collator.rs`. `resolvedOptions().collation` is
+    `default` for the default type of a locale; Chrome gives `pinyin` for `zh` and `stroke` for `zh-Hant`.
   - `Intl.Segmenter` uses the default rules of UAX 29. It has no dictionary for Chinese, Japanese, and Thai.
   - `Intl.DateTimeFormat` selects a pattern with the skeleton matching of UTS 35 (`datetimeformat/pattern.rs`).
     The `basic` format matcher is the `best fit` matcher. The calendars and the time zones are those of Temporal.

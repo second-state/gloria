@@ -10,9 +10,16 @@
 //!   254 digits.
 //! - The accents of Canadian French compare from the end of the full string. ICU does this for each part between two
 //!   U+FFFE characters.
-//! - A sequence of more than 1024 combining marks is not in the canonical order.
+//! - A sequence of more than 1024 combining marks is not in the canonical order. A discontiguous contraction
+//!   examines at most 64 marks after its characters.
+//! - With `ignorePunctuation`, a mark after punctuation has no weight (UTS 10, section 4). ICU gives some spacing marks their
+//!   weight if the texts are the same up to the mark.
+//! - With `numeric`, ICU does not find the start of a number with digits of another script if the locale has a tailoring.
 //!
-//! `resolvedOptions().collation` is `default` when no `co` value is in the request (ECMA-402). Chrome gives the name of the
+//! - `de-u-co-eor` has the rules of CLDR (`draft="provisional"`). Chrome has the `eor` order of the root for it.
+//!
+//! A collator for `usage: "search"` has the `search` order of its locale, so the `co` key has no effect: its
+//! `collation` is `default`. `resolvedOptions().collation` is `default` when no `co` value is in the request (ECMA-402). Chrome gives the name of the
 //! default type for `zh` (`pinyin`).
 
 mod order;
@@ -51,15 +58,23 @@ pub struct Collator {
 pub(crate) struct CollatorCache {
     /// The last orders. An order has a table for its fast path, and the objects with the same settings share it.
     orders: Vec<Rc<Order>>,
-    /// The last collators of `localeCompare` without options, by the text of the locale. `None` is the default locale.
-    collators: Vec<(Option<Rc<[u16]>>, Rc<Collator>)>,
+    /// The last collators of `localeCompare` without options.
+    collators: Vec<Kept>,
     scratch: Scratch,
 }
+
+/// The text of a locale and its collator. `None` is the default locale.
+type Kept = (Option<Rc<[u16]>>, Rc<Collator>);
 
 /// The number of entries of each list of `CollatorCache`.
 const CACHE: usize = 8;
 
 impl Collator {
+    /// The bytes that the collator needs. The collators with the same order share its bytes.
+    pub(super) fn bytes(&self) -> usize {
+        size_of::<Collator>() + self.order.as_ref().map_or(0, |o| o.bytes() / Rc::strong_count(o).max(1))
+    }
+
     /// Compare two strings: -1, 0, or 1.
     pub(crate) fn compare(&self, vm: &mut Vm, a: &[u16], b: &[u16]) -> JsResult<i32> {
         let order = match &self.order {
@@ -133,16 +148,18 @@ fn is_usage_name(v: &str) -> bool {
     matches!(v, "standard" | "search" | "default")
 }
 
-/// The values that a locale supports for an extension key of Collator, the default first.
-fn key_data(host: &dyn LocaleData, locale: &str, key: &str) -> Vec<String> {
+/// The values that a locale supports for an extension key of Collator, the default first. A collator for `search` has one
+/// order for each locale, so the key `co` has no effect on it.
+fn key_data(host: &dyn LocaleData, locale: &str, key: &str, search: bool) -> Vec<String> {
     let list: Vec<&str> = match key {
+        "co" if search => vec!["default"],
         "co" => {
             // Without data, `emoji` and `eor` (European ordering rules) are the calculated order.
             let types = host.collation_types(locale).unwrap_or_else(|| vec!["emoji".to_string(), "eor".to_string()]);
             return ["default".to_string()].into_iter().chain(types).collect();
         }
         "kn" => vec!["false", "true"],
-        _ => match host.collation_table(locale, "standard").and_then(|t| t.case_first) {
+        _ => match host.collation_table(locale, if search { "search" } else { "standard" }).and_then(|t| t.case_first) {
             Some("upper") => vec!["upper", "false", "lower"],
             Some("lower") => vec!["lower", "false", "upper"],
             _ => vec!["false", "lower", "upper"],
@@ -173,11 +190,12 @@ pub(crate) fn new_collator(vm: &mut Vm, locales: Value, options: Value) -> JsRes
         }
     }
     let collation = collation.filter(|c| !is_usage_name(&c.to_ascii_lowercase()));
-    let r = resolve_locale(vm, &requested, &["co", "kn", "kf"], &[("co", collation), ("kn", numeric), ("kf", case_first)], &key_data);
+    let search = usage.as_deref() == Some("search");
+    let values = |host: &dyn LocaleData, locale: &str, key: &str| key_data(host, locale, key, search);
+    let r = resolve_locale(vm, &requested, &["co", "kn", "kf"], &[("co", collation), ("kn", numeric), ("kf", case_first)], &values);
     let sensitivity = string_option(vm, options, "sensitivity", &SENSITIVITIES)?;
     let sensitivity = sensitivity.and_then(|s| SENSITIVITIES.iter().position(|x| *x == s)).unwrap_or(3) as u8;
     let ignore_punctuation = bool_option(vm, options, "ignorePunctuation")?;
-    let search = usage.as_deref() == Some("search");
     let collation = r.get("co").to_string();
     let tailoring = if search {
         "search"
@@ -199,6 +217,7 @@ fn collator_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let nt = vm.new_target;
     let obj = create(vm, nt, PROTO, IntlData::Collator(Rc::default()))?;
     let c = new_collator(vm, arg(args, 0), arg(args, 1))?;
+    vm.heap.charge(c.bytes());
     if let Some(o) = intl_object_mut(vm, obj) {
         o.data = IntlData::Collator(Rc::new(c));
     }

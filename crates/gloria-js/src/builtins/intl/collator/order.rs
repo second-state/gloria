@@ -32,6 +32,10 @@ const KEEP: usize = 16;
 /// The largest number of characters after the current character that a context has.
 const MAX_AFTER: usize = 64;
 
+/// The number of marks after a character that a discontiguous contraction examines. Text of a language has less than 30
+/// (Unicode Standard Annex 15, "Stream-Safe Text Format").
+const MAX_SKIP: usize = 64;
+
 /// The comparison calls `tick` one time for this number of elements.
 const TICK: u64 = 256;
 
@@ -117,7 +121,7 @@ impl CollationTable {
         } else if data >> 31 != 0 {
             (*data as u16).wrapping_add(at as u16)
         } else {
-            self.values.get((data + at) as usize).copied().unwrap_or(0)
+            self.values.get(*data as usize + at as usize).copied().unwrap_or(0)
         }
     }
 
@@ -212,6 +216,8 @@ struct Cursor<'a> {
     in_number: bool,
     /// The weight of the fourth level of the last element.
     fourth: u32,
+    /// The marks that `context` examined since the last call of `tick`.
+    marks: u64,
 }
 
 impl<'a> Cursor<'a> {
@@ -219,7 +225,7 @@ impl<'a> Cursor<'a> {
         let Buffers { cps, ces } = buffers;
         cps.clear();
         ces.clear();
-        Cursor { order, text, pos: start, cps, at: 0, ces, ce_at: 0, after_variable: false, in_number: false, fourth: 0 }
+        Cursor { order, text, pos: start, cps, at: 0, ces, ce_at: 0, after_variable: false, in_number: false, fourth: 0, marks: 0 }
     }
 
     /// Make the code point at `at + n` available, if the text has it. The marks after a code point come with it.
@@ -308,7 +314,7 @@ impl<'a> Cursor<'a> {
             }
             Some(Record::Swap(_, ranges)) => {
                 if let Some(next) = self.get(1) {
-                    if ranges.chunks_exact(2).any(|r| (r[0] as u32..=r[1] as u32).contains(&next)) {
+                    if ranges.as_chunks().0.iter().any(|&[first, last]| (first as u32..=last as u32).contains(&next)) {
                         order.push(next, self.ces);
                         self.at += 1;
                     }
@@ -337,7 +343,7 @@ impl<'a> Cursor<'a> {
         let mut taken = 0;
         while let Some(&mark) = self.cps.get(i) {
             let class = ccc(mark);
-            if class == 0 || i - end > MAX_MARKS {
+            if class == 0 || i - end > MAX_SKIP {
                 break;
             }
             let longer = if class > last {
@@ -364,6 +370,7 @@ impl<'a> Cursor<'a> {
             }
             i += 1;
         }
+        self.marks += (i - end) as u64;
         self.at += after;
         value
     }
@@ -426,6 +433,11 @@ impl Order {
         order
     }
 
+    /// The bytes of the order. The tables of the host are not in it.
+    pub(super) fn bytes(&self) -> usize {
+        size_of::<Order>() + size_of_val(&*self.latin)
+    }
+
     /// True if the order has these tables and settings.
     pub(super) fn is(&self, root: &'static CollationRoot, tailoring: Option<&'static CollationTable>, settings: Settings) -> bool {
         let same = match (self.tailoring, tailoring) {
@@ -457,14 +469,14 @@ impl Order {
 
     /// The element of a code point without data (UTS 10, section 10.1.3).
     fn implicit(&self, c: u32) -> Ce {
-        let mut index = 0;
+        let mut index = 0u32;
         let mut p = ((self.root.unassigned_rank as u32) << 16).wrapping_add(c);
         for &(first, last) in self.root.han {
             if (first..=last).contains(&c) {
-                p = ((self.root.han_rank as u32) << 16).wrapping_add(index + c - first);
+                p = ((self.root.han_rank as u32) << 16).wrapping_add(index).wrapping_add(c - first);
                 break;
             }
-            index += last.saturating_sub(first) + 1;
+            index = index.wrapping_add(last.saturating_sub(first)).wrapping_add(1);
         }
         Ce { p, s: COMMON2, t: COMMON3 }
     }
@@ -682,7 +694,7 @@ impl Order {
         let mut weight = |cursor: &mut Cursor| loop {
             elements += 1;
             if elements % TICK == 0 {
-                tick(TICK)?;
+                tick(TICK + std::mem::take(&mut cursor.marks) / 4)?;
             }
             match cursor.next().map(|ce| key(ce, cursor.fourth)) {
                 Some(0) => {}
@@ -707,7 +719,7 @@ impl Order {
             while let Some(ce) = cursor.next() {
                 elements += 1;
                 if elements % TICK == 0 {
-                    tick(TICK)?;
+                    tick(TICK + std::mem::take(&mut cursor.marks) / 4)?;
                 }
                 if ce.s != 0 {
                     return Ok(Some(ce.s));
@@ -739,5 +751,103 @@ impl Order {
             }
         }
         Ok(order)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SETTINGS: Settings = Settings { strength: 3, case_level: false, case_first: 0, shifted: false, numeric: false };
+
+    fn compare(order: &Order, a: &[u16], b: &[u16]) -> (Ordering, u64) {
+        let mut steps = 0;
+        let mut scratch = Scratch::default();
+        let result = order.compare(a, b, &mut scratch, &mut |n| {
+            steps += n;
+            Ok(())
+        });
+        // The buffers do not grow with the text.
+        for buffers in &scratch.0 {
+            assert!(buffers.cps.capacity() < 4 * MAX_MARKS && buffers.ces.capacity() < 100, "{} {}", buffers.cps.capacity(), buffers.ces.capacity());
+        }
+        (result.unwrap_or_else(|_| panic!("no error")), steps)
+    }
+
+    /// Tables with wrong indexes, wrong counts, and wrong ranges. Each value of 16 bits is the value of a character.
+    static BAD: CollationTable = CollationTable {
+        starts: &[0, 0x300, 0x1000, 0x10_0000],
+        lengths: &[0x300, 0x100, 0xFFFF, 0xFFFF],
+        data: &[0, 0xFFFF_FFFF, 1 << 31, 0xFFFF_FFF0],
+        values: &[0, 0xA000, 0xA001, 0xA002, 0xA003, 0xA004, 0xA005, 0xA006, 0xA007, 0xA008, 0xFFFF, 1, 0xA009],
+        ces32: &[0, 0xFFFF_FFFF],
+        ces64: &[u64::MAX],
+        offsets: &[0, 1, 2, 4, 1000, 7],
+        strings: &[0x0FFF, 0x1FFF, 0x1002, 0xA005, 0xFFFF, 0xA006, 0x300, 0x2FFF, 0xA007, 0, 0xFFFF],
+        base: u32::MAX,
+        unit: u32::MAX,
+        case_first: None,
+        backwards: true,
+        shifted: true,
+        reorder: &[(5, i32::MIN), (u16::MAX, i32::MAX)],
+    };
+    static BAD_ROOT: CollationRoot =
+        CollationRoot { table: &BAD, han: &[(0, u32::MAX), (9, 3), (0x3400, 0x9FFF)], han_rank: u16::MAX, unassigned_rank: u16::MAX, digit_rank: u16::MAX, last_variable_rank: u16::MAX };
+
+    #[test]
+    fn wrong_tables_of_a_host_do_not_panic() {
+        let texts: Vec<Vec<u16>> = (0..400u16).map(|i| (0..9).map(|k| i.wrapping_mul(k * 37 + 1).wrapping_mul(if i % 3 == 0 { 1 } else { 173 })).collect()).collect();
+        for tailoring in [None, Some(&BAD)] {
+            for (strength, case_level, case_first, shifted, numeric) in [(3, false, 0, false, false), (4, false, 1, true, true), (1, true, 2, true, false)] {
+                let order = Order::new(&BAD_ROOT, tailoring, Settings { strength, case_level, case_first, shifted, numeric });
+                for pair in texts.windows(2) {
+                    compare(&order, &pair[0], &pair[1]);
+                }
+            }
+        }
+    }
+
+    /// A root without data: each character has the order of its code point.
+    static EMPTY: CollationTable = CollationTable {
+        starts: &[],
+        lengths: &[],
+        data: &[],
+        values: &[],
+        ces32: &[],
+        ces64: &[],
+        offsets: &[],
+        strings: &[],
+        base: 0,
+        unit: 0,
+        case_first: None,
+        backwards: false,
+        shifted: false,
+        reorder: &[],
+    };
+    static EMPTY_ROOT: CollationRoot = CollationRoot { table: &EMPTY, han: &[(0x4E00, 0x9FFF)], han_rank: 9, unassigned_rank: 10, digit_rank: 8, last_variable_rank: 7 };
+
+    #[test]
+    fn a_root_without_data_has_the_order_of_the_code_points() {
+        let order = Order::new(&EMPTY_ROOT, None, SETTINGS);
+        let text = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        assert_eq!(compare(&order, &text("ab"), &text("b")).0, Ordering::Less);
+        assert_eq!(compare(&order, &text("中"), &text("b")).0, Ordering::Less);
+        assert_eq!(compare(&order, &text("\u{e9}"), &text("e\u{301}")).0, Ordering::Equal);
+        assert_eq!(compare(&order, &text("a"), &text("")).0, Ordering::Greater);
+    }
+
+    #[test]
+    fn the_work_counts_and_the_memory_has_a_limit() {
+        let order = Order::new(&EMPTY_ROOT, None, SETTINGS);
+        for c in [0x61u16, 0x301, 0xE40, 0x4E00, 0xAC00] {
+            let a = vec![c; 100_000];
+            let mut b = a.clone();
+            b[0] = if c == 0x301 { 0x302 } else { 0x62 };
+            b.push(0x20);
+            let (_, steps) = compare(&order, &a, &b);
+            let (_, same) = compare(&order, &a, &a.iter().copied().chain([0x301]).collect::<Vec<_>>());
+            // The first pair has its difference at the start. The other pair is the same for 100000 units.
+            assert!(same >= 1000 || steps >= 1000, "{c:x}: {steps} {same}");
+        }
     }
 }

@@ -5,6 +5,8 @@
 
 use gloria_js::locale_data::{CollationRoot, CollationTable};
 
+use super::Row;
+
 static ROOT_TABLE: CollationTable = CollationTable {
     starts: &[
         0, 198, 208, 215, 230, 240, 247, 272, 294, 305, 319, 329, 338, 358, 383, 477, 484, 497, 540, 564, 913, 945, 1248, 1256,
@@ -2395,13 +2397,13 @@ static ZH_PINYIN: CollationTable = CollationTable {
 
 /// The collation types of a locale. `standard` is the default of the locale. The type `None` has the root order.
 /// A locale that is not here has the types of its parent, or only the types of `SHARED`.
-pub static COLLATIONS: &[(&str, &[(&str, Option<&CollationTable>)])] = &[
+pub static COLLATIONS: &[(&str, &[Row])] = &[
     ("zh", &[("standard", Some(&ZH_PINYIN)), ("search", Some(&ROOT_SEARCH)), ("pinyin", Some(&ZH_PINYIN))]),
 ];
 
 
 /// The types that each locale has.
-pub static SHARED: &[(&str, Option<&CollationTable>)] = &[
+pub static SHARED: &[Row] = &[
     ("search", Some(&ROOT_SEARCH)),
     ("eor", Some(&ROOT_EOR)),
 ];

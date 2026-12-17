@@ -16,7 +16,7 @@ from . import common
 from .collation_rules import COMMON2, COMMON3, SUB2, Root, Tailoring, Unicode
 
 # The names of the types in the `co` key (common/bcp47/collation.xml).
-TYPES = {"phonebook": "phonebk", "traditional": "trad", "dictionary": "dict", "digits-after": "digitaft"}
+TYPES = {"phonebook": "phonebk", "traditional": "trad", "dictionary": "dict"}
 # The first code of a value that is not a simple primary weight. `SPECIAL` of the engine has the same number.
 SPECIAL = 0xA000
 MAX_GAP = 5
@@ -43,7 +43,9 @@ class Source:
                     text = re.sub(r"<!--.*?-->", "", f.read(), flags=re.S)
                 m = re.search(r"<defaultCollation>(.*?)<", text)
                 default = m and m[1].strip()
-                for m in re.finditer(r"<collation\s([^>]*)>(.*?)</collation>", text, re.S):
+                found = list(re.finditer(r"<collation\s([^>]*)>(.*?)</collation\s*>", text, re.S))
+                assert len(found) == len(re.findall(r"<collation\s", text))
+                for m in found:
                     attributes = dict(re.findall(r"(\w+)\s*=\s*[\"']([^\"']*)", m[1]))
                     name = TYPES.get(attributes["type"], attributes["type"])
                     alt = attributes.get("alt")
@@ -65,9 +67,12 @@ class Source:
         return next(d for d in (self.file(name)[0] for name in self.chain(locale)) if d)
 
     def types(self, locale):
-        """The types that a locale has and that the root does not give to each locale."""
+        """The types that a locale has and that the root does not give to each locale.
+
+        `digits-after` (only `cs` has it) is not there: no browser gives it, and Test262 permits it for no locale.
+        """
         names = {t for name in self.chain(locale)[:-1] for t in self.file(name)[1]}
-        return sorted(t for t in names if not t.startswith("private-") and t not in ("standard", "search") and wanted(t))
+        return sorted(t for t in names if not t.startswith("private-") and t not in ("standard", "search", "digits-after") and wanted(t))
 
     def rules(self, locale, name):
         """The rules of a type, and the locale that has them. A locale without the type gets the type of the root."""
@@ -221,7 +226,7 @@ def generate(ctx):
     unicode = Unicode(os.path.join(ctx.root, "vendor", "ucd", "UnicodeData.txt"))
     root = Root(os.path.join(directory, "uca"), unicode)
     source = Source(os.path.join(directory, "collation"))
-    out = ["use gloria_js::locale_data::{CollationRoot, CollationTable};\n"]
+    out = ["use gloria_js::locale_data::{CollationRoot, CollationTable};\n\nuse super::Row;\n"]
     sizes = []
 
     def emit(name, table, values, settings):
@@ -298,8 +303,8 @@ def generate(ctx):
         return ", ".join(f'("{t}", {"None" if n is None else f"Some(&{n})"})' for t, n in pairs)
 
     doc = "The collation types of a locale. `standard` is the default of the locale. The type `None` has the root order.\nA locale that is not here has the types of its parent, or only the types of `SHARED`."
-    out.append(common.table("COLLATIONS", "(&str, &[(&str, Option<&CollationTable>)])", [f'("{l}", &[{items(r)}])' for l, r in rows], doc))
-    out.append(common.table("SHARED", "(&str, Option<&CollationTable>)", [items([s]) for s in shared], "The types that each locale has."))
+    out.append(common.table("COLLATIONS", "(&str, &[Row])", [f'("{l}", &[{items(r)}])' for l, r in rows], doc))
+    out.append(common.table("SHARED", "Row", [items([s]) for s in shared], "The types that each locale has."))
     print("  bytes of the collation tables: " + ", ".join(f"{n} {b}" for n, b in sizes) + f"; total {sum(b for _, b in sizes)}")
     return {"crates/gloria-locale-data/src/tables/collation.rs": "\n".join(out)}
 

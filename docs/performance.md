@@ -708,6 +708,46 @@ One half of the time of the lossy decoder is the boolean decoder of the coeffici
 fifth is the loop filter, and one eighth is the conversion to RGB (from `sample` on a loop of 400 decodes). The
 decoder has no SIMD code.
 
+## The collation
+
+`Intl.Collator` and `localeCompare` (`crates/gloria-js/src/builtins/intl/collator/`). Measured on 2026-12-17 on an
+Apple M2 Ultra, macOS, rustc 1.100.1, release build. The machine ran other programs.
+
+```sh
+cargo run --release -p gloria-locale-data --example collate_time
+```
+
+The program sorts 10000 strings with `Array.prototype.sort` and prints the best time of three. "Before" is the
+calculated order (commit `7d6043c`), which makes two sort keys for each comparison, and a new collator for each
+call of `localeCompare`. "After" is the Unicode Collation Algorithm with the tables of CLDR.
+
+| List | Locale | `compare`, before | `compare`, after | `localeCompare`, before | `localeCompare`, after |
+|---|---|---:|---:|---:|---:|
+| ASCII, 8 letters | `en` | 70.6 ms | 13.9 ms | 1902.3 ms | 18.3 ms |
+| 40 equal letters, then 6 | `en` | 186.5 ms | 14.1 ms | 1869.9 ms | 16.5 ms |
+| 2 accented letters, then 6 | `en` | 143.4 ms | 17.4 ms | 1993.6 ms | 30.7 ms |
+| the same | `de` | 163.8 ms | 18.2 ms | 2947.2 ms | 20.5 ms |
+| 3 ideographs | `zh` | 418.8 ms | 15.9 ms | 2057.7 ms | 19.1 ms |
+| 6 hiragana | `ja` | 820.7 ms | 71.8 ms | 2464.8 ms | 72.4 ms |
+| Thai, a vowel before the consonant | `th` | 751.9 ms | 42.4 ms | 2439.4 ms | 47.4 ms |
+
+The fast path compares the Latin and Cyrillic letters and the ideographs without the decomposition. Hiragana and Thai
+go through the cursors. `localeCompare` with a string as the locale and without options uses a collator that the
+engine keeps.
+
+The size of the program (stripped) is the measure of the tables:
+
+| | Before | After | Difference |
+|---|---:|---:|---:|
+| All locales | 9272920 | 9901848 | 628928 |
+| `--no-default-features` (`en`, `zh`) | 4809736 | 4975512 | 165776 |
+
+The tables of all locales are 602796 bytes: the root 72160, `emoji` 27958, `zh` (pinyin 51994, stroke 64508,
+zhuyin 59360), `ja` 39898, `ko` 178418, and less than 12 KB for each other type. The small set has 130752 bytes.
+
+A comparison of two strings of 1000000 equal units, with the difference at the start: 0.1 s to 0.5 s for most
+characters, 3 s for U+0F71 (a mark that starts contractions). The step limit stops each of them.
+
 ## The start of a page and of a worker
 
 ```sh
