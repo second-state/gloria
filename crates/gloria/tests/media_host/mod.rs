@@ -241,7 +241,7 @@ impl Network for FileNetwork {
         let body = &file.bytes[from.unwrap_or(0)..];
         headers.push(("Content-Length".to_string(), body.len().to_string()));
         if let Some(from) = from {
-            headers.push(("Content-Range".to_string(), format!("bytes {from}-{}/{total}", total - 1)));
+            headers.push(("Content-Range".to_string(), format!("bytes {from}-{}/{total}", total.saturating_sub(1))));
         }
         net.events.push_back((id, NetworkEvent::Response { status: if from.is_some() { 206 } else { 200 }, headers, url }));
         let body = body[..file.hold.unwrap_or(usize::MAX).min(body.len())].to_vec();
