@@ -68,4 +68,11 @@ impl<'a> LayoutCx<'a> {
         };
         (over, under)
     }
+
+    /// `text_edges` from the baseline of the lines of a block container (`metrics_on`).
+    pub(super) fn text_edges_on(&mut self, style: &ComputedStyle, central: bool) -> (f32, f32) {
+        let (over, under) = self.text_edges(style);
+        let to_line = self.metrics(style).ascent - self.metrics_on(style, central).ascent;
+        (over - to_line, under + to_line)
+    }
 }

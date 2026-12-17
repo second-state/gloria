@@ -2166,6 +2166,8 @@ pub struct InheritedStyle {
     /// True if the used color scheme of the element is dark. The cascade calculates it from `color_scheme`, from
     /// the color schemes of the document, and from the preference of the user (`ColorSchemes::is_dark`).
     pub dark: bool,
+    /// The device pixels for each CSS pixel. The cascade gives it to the root element.
+    pub pixels: f32,
     pub image_orientation: ImageOrientation,
     pub text: Shared<TextStyle>,
     pub font: Shared<FontProps>,
@@ -2823,6 +2825,7 @@ impl ComputedStyle {
             image_orientation: ImageOrientation::FromImage,
             color_scheme: ColorSchemes::default(),
             dark: false,
+            pixels: 1.0,
             text: Shared::new(TextStyle::new_initial()),
             font: Shared::new(FontProps::new_initial()),
             fill: SvgValue::default(),
@@ -3220,6 +3223,20 @@ impl ComputedStyle {
             self.margin_bottom.or_zero(cb_width),
             self.margin_left.or_zero(cb_width),
         )
+    }
+
+    /// The metrics of a font for the lines of a text: the ascent, the descent, and the gap are whole device pixels, as
+    /// in Chrome.
+    pub(crate) fn line_metrics(&self, m: crate::host::FontMetrics) -> crate::host::FontMetrics {
+        let whole = |v: f32| (v * self.inherited.pixels).round() / self.inherited.pixels;
+        crate::host::FontMetrics { ascent: whole(m.ascent), descent: whole(m.descent), line_gap: whole(m.line_gap), x_height: m.x_height }
+    }
+
+    /// The space that `line-height` puts above the text of a line. It is a number of whole device pixels, as in Chrome: the
+    /// space below the text has the rest.
+    pub(crate) fn leading_above(&self, m: &crate::host::FontMetrics, line_height: f32) -> f32 {
+        // The small part is for the error of the numbers.
+        ((line_height - m.ascent - m.descent) / 2.0 * self.inherited.pixels + 0.001).floor() / self.inherited.pixels
     }
 
     /// The used line height in pixels. `normal` comes from the font metrics, so the caller gives it.

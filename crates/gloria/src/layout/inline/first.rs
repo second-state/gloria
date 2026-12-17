@@ -44,6 +44,7 @@ pub(super) fn prepare<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, width: f32, c
         boxes: Vec::new(),
         pairs: Vec::new(),
         one_line: usize::from(annotation),
+        central: is_central(&b.style),
         state: SegState { after_space: true, in_word: false, space_wraps: None },
         finder,
         cb,

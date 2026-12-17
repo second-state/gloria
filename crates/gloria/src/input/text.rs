@@ -153,6 +153,8 @@ pub struct TextLayout {
     pub ascent: f32,
     pub descent: f32,
     pub line_height: f32,
+    /// The space above the text of a line (`ComputedStyle::leading_above`).
+    leading: f32,
     /// The range of the composition in the shown text.
     pub preedit: Option<(usize, usize)>,
     multiline: bool,
@@ -163,7 +165,7 @@ impl TextLayout {
     pub fn new(host: &mut dyn TextHost, style: &ComputedStyle, source: &TextSource, width: f32, height: f32) -> TextLayout {
         let font = font_of(host, style);
         let size = style.font_size;
-        let m = host.metrics(font, size);
+        let m = style.line_metrics(host.metrics(font, size));
         let line_height = style.line_height_px(m.ascent + m.descent + m.line_gap).max(1.0);
 
         let mut display = String::with_capacity(source.value.len());
@@ -258,7 +260,7 @@ impl TextLayout {
             runs.push(parts);
         }
         let rtl = base == Some(1);
-        TextLayout { display, bounds, lines, runs, rtl, font, size, ascent: m.ascent, descent: m.descent, line_height, preedit, multiline: source.multiline }
+        TextLayout { display, bounds, lines, runs, rtl, font, size, ascent: m.ascent, descent: m.descent, line_height, leading: style.leading_above(&m, line_height), preedit, multiline: source.multiline }
     }
 
     /// The part of line `index` that has an offset of the shown text: the part that starts at the offset or has
@@ -507,7 +509,7 @@ pub struct TextPaint {
 
 /// Makes the display items of the text. The coordinates are relative to the content box of the control.
 pub fn paint(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, out: &mut Vec<DisplayItem>) {
-    let half_leading = (layout.line_height - layout.ascent - layout.descent) / 2.0;
+    let half_leading = layout.leading;
     let visible = |line: &Line| line.y - p.scroll.y < p.height + layout.line_height && line.y - p.scroll.y + layout.line_height > -layout.line_height;
     if let Some((start, end)) = p.selection.filter(|(s, e)| s < e) {
         for (i, line) in layout.lines.iter().enumerate() {
@@ -630,7 +632,7 @@ pub fn paint(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, out: &
 /// for the active match.
 pub(crate) fn paint_marks(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, marks: &[(usize, usize, bool)], dark: bool, out: &mut Vec<DisplayItem>) {
     let mut work = MAX_MARK_WORK;
-    let top = (layout.line_height - layout.ascent - layout.descent) / 2.0 + layout.ascent;
+    let top = layout.leading + layout.ascent;
     for (i, line) in layout.lines.iter().enumerate() {
         let y = line.y - p.scroll.y;
         if y >= p.height || y + layout.line_height <= 0.0 {

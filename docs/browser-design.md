@@ -1969,6 +1969,15 @@ A line in a float, a flex container, a table, or another formatting context does
   min-content width, it has its min-content width.
   For the max-content width, a percentage in `max-width` of an image is `none` (CSS Sizing 3, section 5.2.1).
 - The height of a line box comes from `line-height` and `vertical-align` (CSS 2.2 section 10.8).
+  The numbers are those of Chrome (the page `line-metrics.html` of `crates/gloria-ref/tests/chrome`):
+  - The ascent, the descent, and the gap of a font are whole device pixels (`ComputedStyle::line_metrics`), and the space
+    that `line-height` puts above the text too (`ComputedStyle::leading_above`). The space below has the rest. A line
+    height is in units of 1/64 pixel (`layout_unit`). The canvas and SVG read the exact metrics.
+  - `sub` goes down by 1/5 of the font size of the parent and one device pixel, and `super` goes up by 1/3 and one.
+  - An inline box with `top`, `bottom`, `text-top`, or `text-bottom` goes to its edge with all its content
+    (`inline::Subtree`). The highest box with `top` or `bottom` makes the line higher, and the others go to the edges after
+    it. A box in such a box goes to an edge of that box, not of the line.
+  - A check box and a radio button have their baseline at the border box, not at the margin box.
 - `text-align`: `left`, `right`, `center`, `justify`, `start`, `end`.
 - `text-overflow: ellipsis`: if the content of a line is wider than the line and `overflow-x` of the block
   container is not `visible`, the end of the content goes away and U+2026 comes after it. A text fragment keeps the
@@ -2345,7 +2354,10 @@ caption, the second box is around the content of the cell, so that the table sti
   without the change (`layout::parallel`), and only the order of its lines and the form of its text change.
 - An inline box with another writing mode than its parent has the computed `display: inline-block`
   (section 3.1). In a horizontal line, the bottom margin edge of a vertical box is on the baseline. In a
-  vertical line, the center of the box is on the center line of the upright text.
+  vertical line, the center of the box is on the baseline, if that is the center line.
+- The baseline of a line of `vertical-rl` and `vertical-lr` is the center line of the text, unless `text-orientation` is
+  `sideways` (`inline::is_central`). Thus an image is in the middle of the column. In a line of `vertical-lr`, the block
+  start is the side under the text (`over_side` of `build_line`).
 - An absolutely positioned box is laid out in the space of the box that has its static position, and the
   result changes to the space of its containing block (`resolve_abs`).
 
@@ -2408,8 +2420,6 @@ The limits:
   and the white space at the ends of the text node is in the cell. The text of a cell does not break.
 - The baseline of the box of an orthogonal flow in a vertical line is its center line, not a baseline of its
   content. A fragment keeps no baseline after the change to the physical space, so a later stage reads none.
-- In `vertical-lr`, an inline box whose left and right borders or paddings are different has a border box that
-  is not at the place of its content by the difference.
 - The available inline size of an orthogonal flow is not limited by the size of a scroll container around it,
   and a multi-column container does not get columns from an orthogonal flow (section 7.3.2, the two last rules).
 - `Selection.modify` with `left` and `right` moves along the line in a vertical line, and with `line` it moves

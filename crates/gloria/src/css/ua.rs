@@ -152,9 +152,9 @@ button:active, input:is([type=button i], [type=submit i], [type=reset i]):active
 input:is([type=checkbox i], [type=radio i]) {
   width: 13px; height: 13px; padding: 0; margin: 3px 3px 3px 4px; border: 1px solid light-dark(#767676, #858585);
   background-color: light-dark(#ffffff, #3b3b3b);
-  cursor: default; box-sizing: border-box; vertical-align: -2px;
+  cursor: default; box-sizing: border-box;
 }
-input[type=radio i] { border-radius: 50%; }
+input[type=radio i] { margin: 3px 3px 0 5px; border-radius: 50%; }
 input:is([type=checkbox i], [type=radio i]):checked { background-color: #0075ff; border-color: #0075ff; }
 input[type=range i], input[type=color i], input[type=file i], input[type=image i] { border: none; padding: 0; }
 input[type=range i] { background-color: transparent; }

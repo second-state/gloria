@@ -2917,6 +2917,9 @@ impl<'a> Cx<'a> {
             }
         }
         ctx.dark = style.inherited.dark;
+        if is_root && style.inherited.pixels != self.rules.device.device_pixel_ratio {
+            style.inherited.pixels = self.rules.device.device_pixel_ratio;
+        }
         // The flow-relative longhands, for the writing mode and the direction of the element.
         let mode = crate::writing::Mode::of(style.writing_mode);
         ctx.vertical = mode.is_vertical();

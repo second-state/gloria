@@ -4,14 +4,14 @@ use super::block::Flow;
 use super::float::{FloatCtx, FloatRun};
 use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment, Slice, TextFrag};
 use super::linebreak::{cluster_start, is_wide, pieces, segments, Finder, SegKind, SegState, SpaceMode, Tailor, FINDER_BYTES_PER_CHAR, TAB};
-use super::tree::{BoxKind, LayoutBox, LineText};
-use super::{AbsPending, Cb, Dims, LayoutCx};
+use super::tree::{BoxKind, LayoutBox, LineText, Replaced};
+use super::{layout_unit, AbsPending, Cb, Dims, LayoutCx};
 use crate::dom::NodeId;
 use crate::geom::{Edges, Point, Rect};
 use crate::bidi::{self, Bracket, Class};
 use crate::host::{FontId, FontMetrics};
 use crate::style::*;
-use crate::writing::TextFlow;
+use crate::writing::{Mode, TextFlow};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
@@ -32,6 +32,8 @@ struct Run {
     node: Option<NodeId>,
     font: FontId,
     metrics: FontMetrics,
+    /// The distance from the top of the text to its alphabetic baseline.
+    ascent: f32,
     /// The lines of the text can wrap.
     wrap: bool,
     /// A soft hyphen shows a hyphen at the end of a line.
@@ -148,6 +150,8 @@ struct Collector<'a, 'c> {
     pairs: Vec<Pair<'a>>,
     /// Not zero in a ruby base and in an annotation: a forced line break does nothing there.
     one_line: usize,
+    /// The baseline of the lines is the center line of the text (`is_central`).
+    central: bool,
     state: SegState,
     /// The characters of the content, for the break opportunities.
     finder: Finder,
@@ -242,7 +246,8 @@ impl<'a> Collector<'a, '_> {
                             style: c.style.clone(),
                             node: c.node,
                             font: self.cx.font(&c.style),
-                            metrics: self.cx.metrics(&c.style),
+                            metrics: self.cx.metrics_on(&c.style, self.central),
+                            ascent: self.cx.metrics(&c.style).ascent,
                             wrap: false,
                             hyphens: false,
                             break_anywhere: false,
@@ -270,7 +275,7 @@ impl<'a> Collector<'a, '_> {
                 BoxKind::Inline => {
                     let k = self.boxes.len();
                     let dims = self.cx.dims(style, self.cb.width);
-                    let metrics = self.cx.metrics(style);
+                    let metrics = self.cx.metrics_on(style, self.central);
                     let line_height = self.cx.line_height(style);
                     self.boxes.push(IBox { b: c, style, dims, metrics, line_height, pair: None });
                     self.push(Unit::Open(k));
@@ -359,7 +364,8 @@ impl<'a> Collector<'a, '_> {
                         style: style.clone(),
                         node: c.node,
                         font: self.cx.font(style),
-                        metrics: self.cx.metrics(style),
+                        metrics: self.cx.metrics_on(style, self.central),
+                        ascent: self.cx.metrics(style).ascent,
                         wrap: mode.wrap,
                         hyphens: style.hyphens != Hyphens::None,
                         break_anywhere: mode.wrap
@@ -706,20 +712,34 @@ fn src_at(src: (u32, u32), len: usize, at: usize) -> u32 {
 }
 
 /// The ascent and the descent of an inline box with the half-leading (CSS 2.2 section 10.8.1).
-fn leaded(m: &FontMetrics, line_height: f32) -> (f32, f32) {
-    let half = (line_height - (m.ascent + m.descent)) / 2.0;
-    (m.ascent + half, m.descent + half)
+fn leaded(style: &ComputedStyle, m: &FontMetrics, line_height: f32) -> (f32, f32) {
+    let above = m.ascent + style.leading_above(m, line_height);
+    (above, line_height - above)
+}
+
+/// True if the baseline of the lines of a block container is the center line of the text (CSS Writing Modes 4, section 4.2):
+/// vertical text that is not sideways.
+pub(super) fn is_central(style: &ComputedStyle) -> bool {
+    matches!(style.space, Mode::Vrl | Mode::Vlr) && style.writing_mode != WritingMode::SidewaysRl && style.text_orientation != TextOrientation::Sideways
+}
+
+/// How far `sub` goes below the baseline of the parent, and `super` above it. The numbers are those of Chrome.
+fn script_shift(align: &VerticalAlign, style: &ComputedStyle, parent_size: f32) -> f32 {
+    let pixel = 1.0 / style.inherited.pixels;
+    if *align == VerticalAlign::Sub { -(layout_unit(parent_size / 5.0) + pixel) } else { layout_unit(parent_size / 3.0) + pixel }
 }
 
 /// How far the baseline of a box is above the baseline of its parent.
 fn baseline_shift(style: &ComputedStyle, own: &FontMetrics, own_lh: f32, parent: &FontMetrics, parent_size: f32) -> f32 {
     match &style.vertical_align {
         VerticalAlign::Baseline | VerticalAlign::Top | VerticalAlign::Bottom => 0.0,
-        VerticalAlign::Sub => -0.2 * parent_size,
-        VerticalAlign::Super => 0.34 * parent_size,
-        VerticalAlign::Middle => parent.x_height / 2.0 - (own.ascent - own.descent) / 2.0,
-        VerticalAlign::TextTop => parent.ascent - leaded(own, own_lh).0,
-        VerticalAlign::TextBottom => leaded(own, own_lh).1 - parent.descent,
+        align @ (VerticalAlign::Sub | VerticalAlign::Super) => script_shift(align, style, parent_size),
+        VerticalAlign::Middle => {
+            let (a, d) = leaded(style, own, own_lh);
+            parent.x_height / 2.0 - (a - d) / 2.0
+        }
+        VerticalAlign::TextTop => parent.ascent - leaded(style, own, own_lh).0,
+        VerticalAlign::TextBottom => leaded(style, own, own_lh).1 - parent.descent,
         VerticalAlign::Length(lp) => lp.resolve(own_lh),
     }
 }
@@ -950,7 +970,8 @@ pub fn layout_inline<'a>(
     let mut para = 0usize;
 
     let style = &b.style;
-    let mut strut = cx.metrics(on_line.unwrap_or(style));
+    let central = is_central(style);
+    let mut strut = cx.metrics_on(on_line.unwrap_or(style), central);
     let mut strut_lh = cx.line_height(on_line.unwrap_or(style));
     let trim = cx.trim_of(b);
     // The place of the baseline of the last line, and its bottom.
@@ -1256,21 +1277,23 @@ pub fn layout_inline<'a>(
             flow.max_line_width = flow.max_line_width.max(line.content_width + indent + beside.width());
             // After a forced line break, the next line can be below the floats.
             beside = FloatRun::default();
-            if flow.first_baseline.is_none() {
-                flow.first_baseline = Some(y + line.baseline);
-            }
-            flow.last_baseline = Some(y + line.baseline);
             let height = line.fragment.rect.height;
+            // The distance from the block start of the line.
+            let from_start = if style.space == Mode::Vlr { height - line.baseline } else { line.baseline };
+            if flow.first_baseline.is_none() {
+                flow.first_baseline = Some(y + from_start);
+            }
+            flow.last_baseline = Some(y + from_start);
             flow.fragments.push(line.fragment);
             if trim.any() {
-                let (over, under) = cx.text_edges(on_line.unwrap_or(style));
+                let (over, under) = cx.text_edges_on(on_line.unwrap_or(style), central);
                 if trim.start && first_line {
                     // The line, its floats, and its positioned boxes move up. The floats keep their place for the lines.
                     let up = over - line.baseline;
                     flow.fragments.iter_mut().for_each(|f| f.rect.y += up);
                     cx.shift_abs(abs_mark, 0.0, up);
                     y += up;
-                    (flow.first_baseline, flow.last_baseline) = (Some(y + line.baseline), Some(y + line.baseline));
+                    (flow.first_baseline, flow.last_baseline) = (Some(y + from_start), Some(y + from_start));
                 }
                 last_line = Some((y + line.baseline, y + height, under));
             }
@@ -1282,7 +1305,7 @@ pub fn layout_inline<'a>(
                 let next = first::resume(cx, b, width, cb, old, i);
                 i = next.1;
                 Prepared { units, runs, boxes, pairs, bytes: unit_bytes, levels: para_levels, texts, .. } = next.0;
-                strut = cx.metrics(style);
+                strut = cx.metrics_on(style, central);
                 strut_lh = cx.line_height(style);
             }
         }
@@ -1510,6 +1533,70 @@ struct AtomV {
     above: Option<f32>,
     height: f32,
     align: VerticalAlign,
+    /// The number of the subtree around it (`Subtree`), or 0.
+    subtree: usize,
+}
+
+/// An inline box with `vertical-align: top`, `bottom`, `text-top`, or `text-bottom`, and its content: one thing that goes to
+/// an edge of the line, or of the text of the parent (the "aligned subtree" of CSS 2.2, section 10.8.1). A subtree in a
+/// subtree goes to an edge of that one, as in Chrome.
+struct Subtree {
+    align: VerticalAlign,
+    /// The number of the subtree around it, or 0.
+    parent: usize,
+    /// The extent from the baseline of the box.
+    a: f32,
+    d: f32,
+    /// How far the baseline of the box is above the baseline of the line. In the first pass over a line: above the baseline
+    /// of the subtree around it.
+    shift: f32,
+}
+
+fn to_edge(style: &ComputedStyle) -> bool {
+    use VerticalAlign::{Bottom, TextBottom, TextTop, Top};
+    matches!(style.vertical_align, Top | Bottom | TextTop | TextBottom)
+}
+
+/// The subtrees of a line while the first pass runs.
+#[derive(Default)]
+struct Subtrees {
+    list: Vec<Subtree>,
+    /// The index of the subtree of each box.
+    of: HashMap<usize, usize>,
+    /// The open subtrees, with the extent of the content before them.
+    open: Vec<(usize, f32, f32)>,
+}
+
+impl Subtrees {
+    /// The number of the innermost open subtree, or 0.
+    fn current(&self) -> usize {
+        self.open.last().map_or(0, |t| t.0 + 1)
+    }
+
+    /// Puts the atoms and the subtrees with `top` and `bottom` of the subtree `number` (0: of the line) to the edges of its
+    /// extent. The highest one can make the extent larger, as in Chrome.
+    fn to_edges(&mut self, number: usize, atoms: &mut [AtomV], a: &mut f32, d: &mut f32) {
+        let atom = |v: &AtomV| v.subtree == number && v.above.is_none();
+        let tree = |t: &Subtree| t.parent == number && matches!(t.align, VerticalAlign::Top | VerticalAlign::Bottom);
+        let own = atoms.iter().filter(|v| atom(v)).map(|v| (v.height, &v.align));
+        let mut highest = (*a + *d, None);
+        for (height, align) in own.chain(self.list.iter().filter(|t| tree(t)).map(|t| (t.a + t.d, &t.align))) {
+            if height > highest.0 {
+                highest = (height, Some(align));
+            }
+        }
+        match highest {
+            (height, Some(VerticalAlign::Bottom)) => *a = height - *d,
+            (height, Some(_)) => *d = height - *a,
+            _ => {}
+        }
+        for v in atoms.iter_mut().filter(|v| atom(v)) {
+            v.above = Some(if v.align == VerticalAlign::Bottom { v.height - *d } else { *a });
+        }
+        for t in self.list.iter_mut().filter(|t| tree(t)) {
+            t.shift = if t.align == VerticalAlign::Bottom { t.d - *d } else { *a - t.a };
+        }
+    }
 }
 
 fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Line> {
@@ -1517,6 +1604,14 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         input;
     let style = &b.style;
     let font_size = on_line.unwrap_or(style).font_size;
+    let central = is_central(style);
+    // In a line of `vertical-lr`, the block start is the side under the text, not the side over it.
+    let mirrored = style.space == Mode::Vlr;
+    let over_side = |e: &Edges| if mirrored { e.bottom } else { e.top };
+    let relative = |cx: &mut LayoutCx, frag: &mut Fragment, own: &ComputedStyle| {
+        let (x, y) = cx.relative(frag, own, cb, style.direction == Direction::Rtl);
+        (x, if mirrored { -y } else { y })
+    };
     let (start, end) = range;
 
     // The line ends after a soft hyphen: the word shows a hyphen (CSS Text 3, section 6.1).
@@ -1579,7 +1674,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     }
 
     // Pass 1: the height of the line. Positions are distances above the baseline of the line.
-    let (strut_a, strut_d) = leaded(strut, strut_lh);
+    let (strut_a, strut_d) = leaded(on_line.unwrap_or(style), strut, strut_lh);
     let mut max_a = strut_a;
     let mut max_d = strut_d;
     // The stack of open inline boxes: the box, and the shift of its baseline.
@@ -1590,18 +1685,46 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             None => (*strut, font_size, 0.0),
         }
     };
-    let enter = |k: usize, stack: &mut Vec<(usize, f32)>, max_a: &mut f32, max_d: &mut f32| {
+    // `max_a` and `max_d` are the extent of the innermost open subtree, or of the line.
+    let mut trees = Subtrees::default();
+    let enter = |k: usize, stack: &mut Vec<(usize, f32)>, max_a: &mut f32, max_d: &mut f32, trees: &mut Subtrees| {
         let (pm, psize, pshift) = parent_of(stack);
         let ib = &boxes[k];
-        let shift = pshift + baseline_shift(ib.style, &ib.metrics, ib.line_height, &pm, psize);
-        let (a, d) = leaded(&ib.metrics, ib.line_height);
+        let mut shift = pshift + baseline_shift(ib.style, &ib.metrics, ib.line_height, &pm, psize);
+        if to_edge(ib.style) {
+            shift = 0.0;
+            let (index, parent) = (trees.list.len(), trees.current());
+            trees.of.insert(k, index);
+            trees.open.push((index, *max_a, *max_d));
+            trees.list.push(Subtree { align: ib.style.vertical_align.clone(), parent, a: 0.0, d: 0.0, shift: 0.0 });
+            (*max_a, *max_d) = (f32::MIN, f32::MIN);
+        }
+        let (a, d) = leaded(ib.style, &ib.metrics, ib.line_height);
         *max_a = max_a.max(shift + a);
         *max_d = max_d.max(d - shift);
         stack.push((k, shift));
     };
+    // `stack` has no longer the box of the subtree.
+    let leave = |stack: &Vec<(usize, f32)>, trees: &mut Subtrees, atoms: &mut [AtomV], max_a: &mut f32, max_d: &mut f32| {
+        let Some((i, a, d)) = trees.open.pop() else { return };
+        let (mut own_a, mut own_d) = (std::mem::replace(max_a, a), std::mem::replace(max_d, d));
+        trees.to_edges(i + 1, atoms, &mut own_a, &mut own_d);
+        let (pm, _, pshift) = parent_of(stack);
+        let t = &mut trees.list[i];
+        (t.a, t.d) = (own_a, own_d);
+        t.shift = match t.align {
+            VerticalAlign::TextTop => pshift + pm.ascent - own_a,
+            VerticalAlign::TextBottom => pshift - pm.descent + own_d,
+            _ => return,
+        };
+        *max_a = max_a.max(own_a + t.shift);
+        *max_d = max_d.max(own_d - t.shift);
+    };
     for k in open.iter() {
-        enter(*k, &mut stack, &mut max_a, &mut max_d);
+        enter(*k, &mut stack, &mut max_a, &mut max_d, &mut trees);
     }
+    // The outermost ruby pairs in a subtree.
+    let mut moved_pairs: Vec<(usize, usize)> = Vec::new();
     let mut atoms: Vec<AtomV> = Vec::new();
     // The ruby pairs that are open, with the content that they have: the base and its annotations.
     let mut open_pairs: Vec<Extent> = Vec::new();
@@ -1613,7 +1736,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     let room_of = |stack: &Vec<(usize, f32)>| -> (f32, f32) {
         match stack.last() {
             Some((k, shift)) => {
-                let (a, d) = leaded(&boxes[*k].metrics, boxes[*k].line_height);
+                let (a, d) = leaded(boxes[*k].style, &boxes[*k].metrics, boxes[*k].line_height);
                 (a + shift, d - shift)
             }
             None => (strut_a, strut_d),
@@ -1634,6 +1757,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 }
                 outer_pair = None;
                 extents.insert(*k, extent);
+                moved_pairs.push((*k, trees.current()));
                 let (over, under) = std::mem::take(&mut pair_marks);
                 let (a, d) = room_of(&stack);
                 let (a, d) = Extent { top: extent.top + over, bottom: extent.bottom + under }.room(a, d);
@@ -1655,14 +1779,16 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 max_d = max_d.max(d);
             }
             Unit::Open(k) => {
-                enter(*k, &mut stack, &mut max_a, &mut max_d);
+                enter(*k, &mut stack, &mut max_a, &mut max_d, &mut trees);
                 if let (Some(pair), Some((_, shift))) = (open_pairs.last_mut(), stack.last()) {
                     let (m, d) = (&boxes[*k].metrics, &boxes[*k].dims);
-                    pair.add(Extent { top: m.ascent + shift + d.padding.top + d.border.top, bottom: m.descent - shift + d.padding.bottom + d.border.bottom });
+                    pair.add(Extent { top: m.ascent + shift + over_side(&d.padding) + over_side(&d.border), bottom: m.descent - shift + d.bp_v() - over_side(&d.padding) - over_side(&d.border) });
                 }
             }
             Unit::Close(_) => {
-                stack.pop();
+                if stack.pop().is_some_and(|(k, _)| to_edge(boxes[k].style)) {
+                    leave(&stack, &mut trees, &mut atoms, &mut max_a, &mut max_d);
+                }
             }
             Unit::Atomic { b: ab, frag: Some(frag), dims, .. } => {
                 let (pm, psize, pshift) = parent_of(&stack);
@@ -1678,13 +1804,17 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                         BaselineSource::First => bf.first_baseline,
                         BaselineSource::Last => bf.end_baseline.or(bf.last_baseline),
                     })
-                    .map(|v| v + dims.margin.top)
-                    .unwrap_or(h);
+                    .map(|v| if mirrored { frag.rect.height - v } else { v } + over_side(&dims.margin))
+                    .unwrap_or_else(|| match &ab.kind {
+                        // The baseline of a check mark comes from its border box, not from its margin box.
+                        BoxKind::Replaced(Replaced::Check { .. }) if ab.style.appearance != Appearance::None => over_side(&dims.margin) + if central { frag.rect.height / 2.0 } else { frag.rect.height },
+                        _ if central => h / 2.0,
+                        _ => h,
+                    });
                 let align = &ab.style.vertical_align;
                 let above = match align {
                     VerticalAlign::Baseline => Some(pshift + own_baseline),
-                    VerticalAlign::Sub => Some(pshift - 0.2 * psize + own_baseline),
-                    VerticalAlign::Super => Some(pshift + 0.34 * psize + own_baseline),
+                    VerticalAlign::Sub | VerticalAlign::Super => Some(pshift + script_shift(align, style, psize) + own_baseline),
                     VerticalAlign::Length(lp) => Some(pshift + lp.resolve(cx.line_height(&ab.style)) + own_baseline),
                     VerticalAlign::Middle => Some(pshift + pm.x_height / 2.0 + h / 2.0),
                     VerticalAlign::TextTop => Some(pshift + pm.ascent),
@@ -1710,18 +1840,35 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     }
                     Box::new((mark, Extent { top: pm.ascent + pshift, bottom: pm.descent - pshift }, outer_pair))
                 });
-                atoms.push(AtomV { mark, above, height: h, align: align.clone() });
+                atoms.push(AtomV { mark, above, height: h, align: align.clone(), subtree: trees.current() });
             }
             _ => {}
         }
     }
-    for a in &atoms {
-        if a.above.is_none() && a.height > max_a + max_d {
-            if a.align == VerticalAlign::Bottom {
-                max_a = a.height - max_d;
-            } else {
-                max_d = a.height - max_a;
-            }
+    while let Some((k, _)) = stack.pop() {
+        if to_edge(boxes[k].style) {
+            leave(&stack, &mut trees, &mut atoms, &mut max_a, &mut max_d);
+        }
+    }
+    trees.to_edges(0, &mut atoms, &mut max_a, &mut max_d);
+    // A subtree is in the list after the subtree around it.
+    for i in 0..trees.list.len() {
+        if let Some(parent) = trees.list[i].parent.checked_sub(1) {
+            trees.list[i].shift += trees.list[parent].shift;
+        }
+    }
+    let shift_of = |number: usize| number.checked_sub(1).map_or(0.0, |i| trees.list[i].shift);
+    for a in atoms.iter_mut().filter(|a| a.subtree > 0) {
+        let shift = shift_of(a.subtree);
+        a.above = a.above.map(|v| v + shift);
+        if let Some(mark) = &mut a.mark {
+            mark.1.shift(shift);
+        }
+    }
+    for (k, number) in moved_pairs {
+        pairs[k].annotations.iter_mut().for_each(|a| a.above += shift_of(number));
+        if let Some(extent) = extents.get_mut(&k) {
+            extent.shift(shift_of(number));
         }
     }
     let line_height = max_a + max_d;
@@ -1887,7 +2034,10 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             None => (*strut, font_size, 0.0),
         };
         let ib = &boxes[k];
-        let shift = pshift + baseline_shift(ib.style, &ib.metrics, ib.line_height, &pm, psize);
+        let shift = match trees.of.get(&k) {
+            Some(i) => trees.list[*i].shift,
+            None => pshift + baseline_shift(ib.style, &ib.metrics, ib.line_height, &pm, psize),
+        };
         lines.insert(k, BoxLine { parent, starts, ends: false, first: usize::MAX, last: 0, shift, in_frame: false });
         stack.push(k);
     };
@@ -2102,7 +2252,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     style: run.style.clone(),
                     node: run.node,
                     font: run.font,
-                    ascent: run.metrics.ascent,
+                    ascent: run.ascent,
                     justify: p.justify.0,
                     spread: p.justify.1,
                     rtl,
@@ -2162,11 +2312,11 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         let (mut above, mut below) = (ib.metrics.ascent, ib.metrics.descent);
         let trim = ib.style.text_box_trim;
         if trim != TextBoxTrim::None {
-            let (over, under) = cx.text_edges(ib.style);
+            let (over, under) = cx.text_edges_on(ib.style, central);
             above = if trim.start() { over } else { above };
             below = if trim.end() { under } else { below };
         }
-        let top = baseline - frame.shift - above - d.padding.top - d.border.top;
+        let top = baseline - frame.shift - above - over_side(&d.padding) - over_side(&d.border);
         let height = above + below + d.bp_v();
         let rect = Rect::new(frame.x, top, *x - frame.x, height);
         let mut border = d.border;
@@ -2180,7 +2330,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             padding.right = 0.0;
         }
         let mut frag = Fragment::new_box(rect, BoxFrag { margin: d.margin, style: ib.style.clone(), ..inline_box(ib.b, border, padding) });
-        let (rx, ry) = cx.relative(&mut frag, &ib.b.style, cb, style.direction == Direction::Rtl);
+        let (rx, ry) = relative(cx, &mut frag, &ib.b.style);
         frag.rect = rect.translate(rx, ry);
         for mut c in frame.children {
             c.rect.x -= rect.x;
@@ -2201,7 +2351,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         for a in &mut pairs[pair].annotations {
             let Some(mut frag) = a.frag.take() else { continue };
             frag.rect.x = left + a.x + a.dims.margin.left;
-            frag.rect.y = baseline - a.above + a.dims.margin.top;
+            frag.rect.y = baseline - a.above + over_side(&a.dims.margin);
             let (s, e) = a.abs;
             let e = e.min(cx.abs.len());
             for entry in &mut cx.abs[s.min(e)..e] {
@@ -2303,14 +2453,10 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             LeafKind::Atom { b: ab, frag, dims, abs, v } => {
                 flush(&mut pending, &mut frames, &mut line_children, cx);
                 let mut frag = std::mem::replace(frag, Fragment::new(Rect::default(), FragKind::Line, Vec::new()));
-                let top = match v.above {
-                    Some(a) => baseline - a,
-                    None if v.align == VerticalAlign::Bottom => line_height - v.height,
-                    None => 0.0,
-                };
-                let (rx, ry) = cx.relative(&mut frag, &ab.style, cb, style.direction == Direction::Rtl);
+                let top = baseline - v.above.unwrap_or(0.0);
+                let (rx, ry) = relative(cx, &mut frag, &ab.style);
                 frag.rect.x = x + dims.margin.left + rx;
-                frag.rect.y = top + dims.margin.top + ry;
+                frag.rect.y = top + over_side(&dims.margin) + ry;
                 let mark = v.mark.take().map(|mark| {
                     let (mark, own, pair) = *mark;
                     let extent = pair.and_then(|k| extents.get(&k)).copied().unwrap_or(own);
@@ -2404,7 +2550,7 @@ pub(super) fn put_ellipsis(cx: &mut LayoutCx, style: &Rc<ComputedStyle>, line: &
     }
     let style = &first_line_style(&line.children).unwrap_or_else(|| style.clone());
     let m = cx.metrics(style);
-    let baseline = found.unwrap_or((line.rect.height - m.ascent - m.descent) / 2.0 + m.ascent);
+    let baseline = found.unwrap_or(style.leading_above(&m, line.rect.height) + m.ascent);
     let rtl = style.direction == Direction::Rtl;
     let width = cx.measure(style, ELLIPSIS);
     // Content that is not at the start of the line moves, if the ellipsis needs the room.

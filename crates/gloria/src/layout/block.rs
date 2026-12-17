@@ -614,12 +614,13 @@ impl<'a> LayoutCx<'a> {
             }
         }
         if let Some(LayoutBox { kind: BoxKind::Marker(marker), style, .. }) = b.children.first() {
-            let m = self.metrics(style);
+            let m = self.metrics_on(style, inline::is_central(&b.style));
+            let ascent = self.metrics(style).ascent;
             let baseline = match first {
                 Some(v) => v,
                 None => {
                     let lh = self.line_height(style);
-                    oy + (lh - m.ascent - m.descent) / 2.0 + m.ascent
+                    oy + style.leading_above(&m, lh) + m.ascent
                 }
             };
             // The marker is outside the start side of the content box: at the right in a list item from right
@@ -647,7 +648,7 @@ impl<'a> LayoutCx<'a> {
                                 style: style.clone(),
                                 node: None,
                                 font,
-                                ascent: m.ascent,
+                                ascent,
                                 justify: 0.0,
                                 spread: 0.0,
                                 rtl: run_rtl,

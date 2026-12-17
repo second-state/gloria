@@ -343,6 +343,12 @@ pub(super) fn parallel(b: &LayoutBox) -> bool {
     b.children.first().is_some_and(|inner| inner.style.space.is_vertical() == b.style.space.is_vertical())
 }
 
+/// Chrome keeps a length of the layout in units of 1/64 pixel. A line height has many lines in a long document, and without
+/// this the difference adds up.
+pub(super) fn layout_unit(v: f32) -> f32 {
+    (v * 64.0 + 0.01).floor() / 64.0
+}
+
 impl<'a> LayoutCx<'a> {
     pub fn font(&mut self, style: &ComputedStyle) -> FontId {
         let italic = style.font_style.is_slanted();
@@ -368,9 +374,19 @@ impl<'a> LayoutCx<'a> {
         if let Some(m) = self.metrics.get(&key) {
             return *m;
         }
-        let m = self.text.metrics(font, style.font_size);
+        let m = style.line_metrics(self.text.metrics(font, style.font_size));
         self.metrics.insert(key, m);
         m
+    }
+
+    /// The metrics of a font on the lines of a block container. `central`: the baseline of the lines is the center line of
+    /// the text (`inline::is_central`).
+    pub fn metrics_on(&mut self, style: &ComputedStyle, central: bool) -> FontMetrics {
+        let m = self.metrics(style);
+        let height = m.ascent + m.descent;
+        // The side under the text has the smaller number of whole pixels.
+        let under = (height / 2.0 * style.inherited.pixels + 0.001).floor() / style.inherited.pixels;
+        if central { FontMetrics { ascent: height - under, descent: under, ..m } } else { m }
     }
 
     /// The used line height of a box with this style.
@@ -380,7 +396,7 @@ impl<'a> LayoutCx<'a> {
                 let m = self.metrics(style);
                 m.ascent + m.descent + m.line_gap
             }
-            _ => style.line_height_px(0.0),
+            _ => layout_unit(style.line_height_px(0.0)),
         }
     }
 
@@ -1429,12 +1445,10 @@ impl<'a> LayoutCx<'a> {
             bf.margin = b.style.margin(cb.width);
         }
         if to.is_vertical() {
-            // In a vertical line, the center of the box is on the center line of the upright text around it.
-            let m = self.metrics(&b.style);
-            let baseline = (frag.rect.height + m.ascent - m.descent) / 2.0;
+            // The lines of the box give no baseline to a vertical line.
             if let Some(bf) = frag.as_box_mut() {
-                bf.first_baseline = Some(baseline);
-                bf.last_baseline = Some(baseline);
+                bf.first_baseline = None;
+                bf.last_baseline = None;
             }
         }
         frag

@@ -385,6 +385,12 @@ impl Extent {
         self.bottom = self.bottom.max(o.bottom);
     }
 
+    /// The same extent after a move up.
+    pub fn shift(&mut self, up: f32) {
+        self.top += up;
+        self.bottom -= up;
+    }
+
     /// The ascent and the descent that a box needs on its line. `(a, d)` is the room that `line-height` gives.
     /// The annotations do not change it, unless it has less room than the content needs: then the box gets the
     /// missing room, first at the top (CSS Ruby 1, section 3.4). Thus equal lines do not overlap.
