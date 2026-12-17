@@ -322,7 +322,7 @@ fn an_observer_gets_the_new_entries_and_the_buffer() {
         make(0).observe({ entryTypes: ['resource'] }); make(1).observe({ type: 'resource', buffered: true });
         await (await fetch('/b')).text(); for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r));
         return got.map((g) => g.join('')).join() + ' ' + PerformanceObserver.supportedEntryTypes");
-    assert_eq!(out, "b,ab mark,measure,navigation,resource");
+    assert_eq!(out, "b,ab event,first-input,largest-contentful-paint,layout-shift,mark,measure,navigation,paint,resource");
 }
 
 #[test]
