@@ -11,7 +11,7 @@ use super::registered::{Registry, Syntax};
 use super::serialize::{len_text, number};
 use super::sheet::{parse_cmp, Cmp};
 use super::values::{parse_len, parse_number, Ctx, Len};
-use super::functions::{without_marks, Env, Facts};
+use super::functions::{without_marks, Env, Facts, Texts};
 use super::vars::{substitute_for_parser, CustomMap, VarText};
 use crate::dom::{Dom, DomTree, NodeId};
 use crate::geom::Size;
@@ -114,8 +114,9 @@ impl StyleQuery {
     }
 
     /// The answer for an element with these custom properties.
-    pub(super) fn matches(&self, custom: &CustomMap, env: &Env) -> bool {
-        self.0.eval(&Subject { size: None, vertical: false, custom, parent: Some(env.parent), ctx: *env.ctx, registry: env.registry, facts: env.facts })
+    /// The caller gives the values of the texts with references.
+    pub(super) fn matches(&self, custom: &CustomMap, env: &Env, texts: &Texts) -> bool {
+        self.0.eval(&Subject { size: None, vertical: false, custom, parent: Some(env.parent), ctx: *env.ctx, registry: env.registry, facts: env.facts, texts: Some(texts) })
     }
 
     /// The texts in the query.
@@ -178,6 +179,8 @@ pub(crate) struct Subject<'a> {
     pub registry: &'a Registry,
     /// What the functions in the values of a query read.
     pub facts: Option<&'a Facts<'a>>,
+    /// The values of the texts with references, if the caller has them.
+    pub texts: Option<&'a Texts>,
 }
 
 /// What the parser of a condition finds in parentheses.
@@ -623,8 +626,11 @@ impl Feature {
 impl Subject<'_> {
     /// The value of a text in a query: the text with the values of its `var()`.
     fn substitute(&self, text: &VarText) -> Option<Rc<str>> {
+        if let Some(value) = self.texts.and_then(|t| t.get(&std::ptr::from_ref(text))) {
+            return value.clone();
+        }
         let none = CustomMap::new();
-        let env = Env { facts: self.facts, registry: self.registry, ctx: &self.ctx, parent: self.parent.unwrap_or(&none), units: true, calls: Cell::new(0) };
+        let env = Env { facts: self.facts, registry: self.registry, ctx: &self.ctx, parent: self.parent.unwrap_or(&none), units: true, calls: Cell::new(0), locals: Cell::new(0) };
         substitute_for_parser(text, self.custom, &env)
     }
 

@@ -2259,6 +2259,7 @@ impl<'a> Cx<'a> {
                 let before = super::container::take_read();
                 let subject = super::container::Subject {
                     facts: None,
+                    texts: None,
                     size: self.containers.size(level.node),
                     vertical: ctx.vertical,
                     custom: &level.style.custom,
@@ -2808,7 +2809,7 @@ impl<'a> Cx<'a> {
         let mut longhands: Vec<Longhand> = Vec::with_capacity(decls.len());
         // The font size of the element is not known here: a typed value keeps its relative units.
         let env_ctx = Ctx { em: parent.font_size, lh: line_height(parent), dark: parent.inherited.dark, ..self.ctx };
-        let env = Env { facts: self.facts(), registry: &self.rules.registry, ctx: &env_ctx, parent: &parent.custom, units: false, calls: Cell::new(0) };
+        let env = Env { facts: self.facts(), registry: &self.rules.registry, ctx: &env_ctx, parent: &parent.custom, units: false, calls: Cell::new(0), locals: Cell::new(0) };
         let place = env.facts.map(|f| f.place).unwrap_or_default();
         let mut alls: Vec<AllAt> = Vec::new();
         for (i, d) in decls.iter().enumerate() {

@@ -127,7 +127,7 @@ impl<'a> Customs<'a> {
         let frame = |name: &'a str, text: &'a VarText| Frame { name, text, work: Substitution::default(), low: usize::MAX };
         let mut stack = vec![frame(name, text)];
         let mut places: HashMap<&'a str, usize> = HashMap::from([(name, 0)]);
-        let env = Env { facts: self.facts, registry: self.registry, ctx: &self.ctx, parent: self.parent, units: self.units, calls: Cell::new(0) };
+        let env = Env { facts: self.facts, registry: self.registry, ctx: &self.ctx, parent: self.parent, units: self.units, calls: Cell::new(0), locals: Cell::new(0) };
         while let Some(at) = stack.len().checked_sub(1) {
             let top = &mut stack[at];
             let mut next = None;

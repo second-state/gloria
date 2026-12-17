@@ -11,6 +11,7 @@
 use super::values::{Cq, Ctx, FontUnit, Len, LP, PR};
 use cssparser::{Parser, Token};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// The step of `round()`, `mod()`, and `rem()`.
@@ -147,8 +148,8 @@ pub(crate) struct Place {
 struct Owner {
     property: String,
     place: Option<Place>,
-    /// The places of the `random()` functions that the parser read. The parser can read one function more than one time.
-    randoms: Vec<usize>,
+    /// The places of the `random()` functions that the parser read, with the number of each function from 1. The parser can read one function more than one time.
+    randoms: HashMap<usize, usize>,
     /// The declaration has one of the functions.
     found: bool,
 }
@@ -178,7 +179,9 @@ pub(crate) fn has_sibling_functions() -> bool {
 /// Runs a parser of the value of `property`, in which the functions are valid. The second result is true if the value has
 /// one of them.
 pub(crate) fn with_element<T>(property: &str, place: Option<Place>, f: impl FnOnce() -> T) -> (T, bool) {
-    let outer = OWNER.replace(Some(Owner { property: property.to_string(), place, randoms: Vec::new(), found: false }));
+    // Each `random()` copies the name: a very long name of a custom property becomes a number.
+    let property = if property.len() > 256 { format!("{:x}", super::functions::hash(property)) } else { property.to_string() };
+    let outer = OWNER.replace(Some(Owner { property, place, randoms: HashMap::new(), found: false }));
     let out = f();
     (out, OWNER.replace(outer).is_some_and(|o| o.found))
 }
@@ -826,11 +829,8 @@ impl Reader {
         }
         let start = input.position().byte_index();
         let (property, number) = OWNER.with_borrow_mut(|o| o.as_mut().map(|o| {
-            let at = o.randoms.iter().position(|p| *p == start).unwrap_or_else(|| {
-                o.randoms.push(start);
-                o.randoms.len() - 1
-            });
-            (o.property.clone(), at + 1)
+            let next = o.randoms.len() + 1;
+            (o.property.clone(), *o.randoms.entry(start).or_insert(next))
         })).ok_or(())?;
         let whole = format!("element-scoped ua-{property}-{number}");
         let words = input.try_parse(|i| {
