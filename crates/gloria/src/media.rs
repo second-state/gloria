@@ -429,8 +429,9 @@ pub(crate) struct Media {
     next: u64,
     next_promise: u32,
     gone: Rc<RefCell<Gone>>,
-    /// The files of text tracks from `data:` and `blob:` URLs: the number of the track, the document, and the bytes.
-    pub(crate) tracks: Vec<(u32, u64, Vec<u8>)>,
+    /// The files of text tracks from `data:` and `blob:` URLs: the number of the track, the document, and the bytes. The
+    /// bytes are in the Blob budget.
+    pub(crate) tracks: Vec<(u32, u64, crate::download::FileData)>,
 }
 
 impl Default for Media {
@@ -572,6 +573,13 @@ pub(crate) fn child_went(vm: &mut Dom, parent: NodeId) {
 
 /// A media element left its document, or another document owns it now.
 pub(crate) fn moved(vm: &mut Dom, n: NodeId, adopted: bool) {
+    // No `flush` sees an element in a document that no page shows: it stops now, and its player closes.
+    if adopted && !dom::is_shown(vm, n) {
+        if dom::media(vm, n).is_some() {
+            reset(vm, n);
+        }
+        return;
+    }
     if adopted || dom::media(vm, n).is_some() {
         note(vm, n, if adopted { noted::ADOPTED } else { noted::REMOVED });
     }

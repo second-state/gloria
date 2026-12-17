@@ -5655,7 +5655,15 @@ impl Page {
                 self.icon_done(&load.url, size, ok.then_some(&load.data[..]));
             }
             Pending::Media { player, .. } => self.media_load_ended(player, ok),
-            Pending::Track(number) => self.track_loaded(number, ok.then_some(load.data)),
+            Pending::Track(number) => {
+                // A host can follow a redirect itself: the request had the mode `same-origin`, so the file of another
+                // origin needs CORS.
+                let foreign = load.foreign && load.cors.is_none();
+                if foreign {
+                    self.c.log(LogLevel::Error, format!("The page did not load {}: a text track of another origin needs the `crossorigin` attribute of the media element.", load.url));
+                }
+                self.track_loaded(number, (ok && !foreign).then_some(&load.data[..]))
+            }
             Pending::Sheet { .. } | Pending::Image | Pending::Font(_) => self.c.finish(load, ok),
         }
     }

@@ -5,10 +5,14 @@
 //! the budget of the media files (`Page::set_media_limit`).
 
 use crate::budget::{Budget, Charge};
+use std::ops::Range;
 use std::rc::Rc;
 
 /// The largest number of bytes of one part. An eviction removes whole parts.
 const PART_BYTES: usize = 256 * 1024;
+/// A file has no bytes at this place or after it: a read there gives `MediaRead::End`. A host can read at each place
+/// that a file names, and the sums of the places must not overflow.
+pub(crate) const MAX_PLACE: u64 = 1 << 53;
 
 /// The result of `MediaFile::read`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +22,7 @@ pub enum MediaRead {
     Bytes(usize),
     /// The page does not have the bytes yet. It asks the server for them. Read again in a later `MediaHost::poll`.
     Wait,
-    /// The place is at the end of the file or after it.
+    /// The place is at the end of the file or after it, or it is not less than 2^53.
     End,
 }
 
@@ -32,6 +36,11 @@ struct Part {
 impl Part {
     fn end(&self) -> u64 {
         self.start + self.data.len() as u64
+    }
+
+    /// True if the part has a byte of the range.
+    fn meets(&self, range: &Range<u64>) -> bool {
+        self.start < range.end && range.start < self.end()
     }
 }
 
@@ -65,7 +74,7 @@ impl MediaFile {
 
     /// Copies the bytes at `offset` into `to`.
     pub fn read(&mut self, offset: u64, to: &mut [u8]) -> MediaRead {
-        if self.size.is_some_and(|s| offset >= s) {
+        if offset >= MAX_PLACE || self.size.is_some_and(|s| offset >= s) {
             return MediaRead::End;
         }
         if to.is_empty() {
@@ -167,19 +176,19 @@ impl MediaFile {
     }
 
     /// Removes the part that is farthest before the places that the host needs, if it is more than `keep` bytes before
-    /// them. The result is false if there is no such part.
-    pub(crate) fn forget_before(&mut self, keep: u64) -> bool {
+    /// them. A part with a byte of `spare` stays. The result is false if there is no such part.
+    pub(crate) fn forget_before(&mut self, keep: u64, spare: &Range<u64>) -> bool {
         let limit = self.needs().0.min(self.low).saturating_sub(keep);
-        let first = self.parts.first().is_some_and(|p| p.end() <= limit);
+        let first = self.parts.first().is_some_and(|p| p.end() <= limit && !p.meets(spare));
         if first {
             self.parts.remove(0);
         }
         first
     }
 
-    /// Removes the last part of the file, if it starts after `at`.
-    pub(crate) fn forget_after(&mut self, at: u64) -> bool {
-        let last = self.parts.last().is_some_and(|p| p.start > at);
+    /// Removes the last part of the file, if it starts after `at`. A part with a byte of `spare` stays.
+    pub(crate) fn forget_after(&mut self, at: u64, spare: &Range<u64>) -> bool {
+        let last = self.parts.last().is_some_and(|p| p.start > at && !p.meets(spare));
         if last {
             self.parts.pop();
         }
@@ -240,10 +249,12 @@ mod tests {
         f.begin_poll();
         f.read(10, &mut b);
         f.read(600, &mut b);
-        assert!(!f.forget_before(0));
+        assert!(!f.forget_before(0, &(0..0)));
         f.begin_poll();
         f.read(600, &mut b);
-        assert!(f.forget_before(0));
+        // The part with the bytes that the page puts now stays.
+        assert!(!f.forget_before(0, &(299..300)));
+        assert!(f.forget_before(0, &(0..0)));
         assert_eq!(f.ranges(), [(500, 800)]);
     }
 

@@ -33,6 +33,10 @@ const KEY_SECONDS: f64 = 5.0;
 const KEY_VOLUME: f64 = 0.1;
 /// The largest number of lines of the cues.
 const MAX_LINES: usize = 64;
+/// The largest number of characters of a line of a cue that the page paints.
+const MAX_LINE_CHARS: usize = 1000;
+/// The page reads this number of bytes of the text of a cue: the rest does not show.
+const MAX_TEXT_BYTES: usize = MAX_LINES * MAX_LINE_CHARS * 4;
 
 /// The text of a cue that shows, with its place (WebVTT, section 3).
 #[derive(Clone, Debug, PartialEq)]
@@ -50,6 +54,18 @@ pub(crate) struct CueText {
 impl CueText {
     pub(crate) fn bytes(&self) -> usize {
         std::mem::size_of::<CueText>() + self.text.capacity()
+    }
+
+    /// The text that shows for the text of a cue: without the tags, and with the lines that the page can paint. A
+    /// script gives each text, so the work and the copy have a limit.
+    pub(crate) fn shown(text: &str) -> String {
+        let mut end = text.len().min(MAX_TEXT_BYTES);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let plain = crate::media::webvtt::plain_text(&text[..end]);
+        let lines: Vec<String> = plain.split('\n').take(MAX_LINES).map(|l| l.chars().take(MAX_LINE_CHARS).collect()).collect();
+        lines.join("\n")
     }
 }
 
@@ -243,6 +259,9 @@ impl Page {
         let mut bottom = height;
         let mut left = MAX_LINES;
         for cue in cues {
+            if left == 0 {
+                break;
+            }
             let region = width * (cue.size as f32 / 100.0).clamp(0.0, 1.0);
             let position = cue.position.unwrap_or(match cue.align {
                 Align::Start | Align::Left => 0.0,
@@ -431,19 +450,22 @@ impl Page {
 /// Breaks the text of a cue into lines that are not wider than `width`.
 fn wrap(text: &str, tailor: &Tailor, width: f32, limit: usize, measure: &mut dyn FnMut(&str) -> f32) -> Vec<String> {
     let mut out = Vec::new();
-    for line in text.split('\n') {
-        // Each measure reads the line from its start: a longer line of a file does not show its end.
-        let line: String = line.chars().take(1000).collect();
+    for line in text.split('\n').take(limit) {
+        let line: String = line.chars().take(MAX_LINE_CHARS).collect();
         let breaks = plain_breaks(&line, tailor);
-        let (mut start, mut last) = (0, 0);
+        // `run` is the width of the text from `start` to `last`: each piece is measured one time, so the work is linear.
+        let (mut start, mut last, mut run) = (0, 0, 0.0);
         for ((i, _), b) in line.char_indices().zip(breaks).chain([((line.len(), ' '), Break::Allowed)]) {
             if b == Break::No || i == 0 {
                 continue;
             }
-            if last > start && measure(line[start..i].trim_ascii_end()) > width {
+            let piece = &line[last..i];
+            if last > start && run + measure(piece.trim_ascii_end()) > width {
                 out.push(line[start..last].trim_ascii_end().to_string());
                 start = last;
+                run = 0.0;
             }
+            run += measure(piece);
             last = i;
         }
         if start < line.len() {

@@ -1,8 +1,9 @@
 //! The work of `Page::pump` for the media elements: the tasks in their order, the requests for the bytes, the events of
 //! the players, and the time of the next wake.
 
-use super::file::MediaFile;
+use super::file::{MediaFile, MAX_PLACE};
 use super::*;
+use crate::download::FileData;
 use crate::host::{CanPlay, MediaEvent};
 use crate::paint::Image;
 use crate::js;
@@ -139,13 +140,13 @@ pub(super) fn start_fetch(vm: &mut Dom, core: &mut Core, n: NodeId, found: Found
     let mut file = MediaFile::default();
     let mut mime_type = found.mime_type.clone();
     let mut clean = false;
-    let local = match local_file(core, &found.url) {
+    let local = match local_file(core, &found.url, foreign) {
         Ok(local) => local,
         Err(()) => return source_failed(vm, core, n, found.source, "MEDIA_ELEMENT_ERROR: Media load rejected by URL safety check".to_string()),
     };
     if let Some((bytes, content_type)) = local {
-        let size = bytes.len() as u64;
-        if !file.put(0, &bytes, &core.media.held, foreign) {
+        let size = bytes.bytes().len() as u64;
+        if !file.put(0, bytes.bytes(), &core.media.held, foreign) {
             return source_failed(vm, core, n, found.source, "MEDIA_ELEMENT_ERROR: The file needs more memory than the limit of the page".to_string());
         }
         file.set_size(Some(size));
@@ -165,17 +166,22 @@ pub(super) fn start_fetch(vm: &mut Dom, core: &mut Core, n: NodeId, found: Found
     }
 }
 
-pub(crate) type Local = Option<(Vec<u8>, String)>;
+pub(crate) type Local = Option<(FileData, String)>;
 
 /// The bytes and the type of a `data:` URL or of a `blob:` URL. `Ok(None)`: another URL. `Err`: the policies or the origin
-/// do not permit the URL, or the URL has no bytes.
-pub(crate) fn local_file(core: &mut Core, url: &str) -> Result<Local, ()> {
+/// do not permit the URL, the URL has no bytes, or the Blob budget has no room for them. The bytes are in the Blob budget:
+/// the bytes of a `blob:` URL are the bytes of its Blob, and a `data:` URL takes a part. `foreign`: the document is a
+/// foreign document.
+pub(crate) fn local_file(core: &mut Core, url: &str, foreign: bool) -> Result<Local, ()> {
     let Ok(parsed) = Url::parse(url, None) else { return Err(()) };
     let found = match parsed.scheme() {
-        "data" => crate::net::http::process_data_url(&parsed).map(|d| (d.body, d.mime_type.serialize())),
+        "data" => crate::net::http::process_data_url(&parsed).and_then(|d| {
+            let charge = crate::budget::Charge::take(&core.blob_held, d.body.len(), foreign)?;
+            Some((FileData::new(d.body, Some(charge)), d.mime_type.serialize()))
+        }),
         "blob" => {
             let key = url.split('#').next().unwrap_or(url);
-            core.blobs.get(key).filter(|b| b.origin.same(&core.origin)).map(|b| (b.data.bytes().to_vec(), b.content_type.clone()))
+            core.blobs.get(key).filter(|b| b.origin.same(&core.origin)).map(|b| (b.data.clone(), b.content_type.clone()))
         }
         "javascript" | "about" => None,
         _ => return Ok(None),
@@ -214,17 +220,17 @@ fn drive(vm: &mut Dom, core: &mut Core, n: NodeId, id: PlayerId) {
     let goal = goal(vm, n);
     let network = state(vm, n).network;
     let Some(p) = core.media.players.get_mut(&id) else { return };
-    while p.file.held() > KEEP_BYTES && p.file.forget_before(KEEP_BEHIND) {}
+    while p.file.held() > KEEP_BYTES && p.file.forget_before(KEEP_BEHIND, &(0..0)) {}
     let (at, waits) = p.file.needs();
     let gap = p.file.gap(at);
-    let complete = p.file.size().is_some_and(|s| gap >= s);
+    let complete = gap >= MAX_PLACE || p.file.size().is_some_and(|s| gap >= s);
     let ahead = gap - at;
     let mut stop = None;
     let mut start = None;
     if p.load.local || p.load.failure.is_some() {
     } else if let Some(request) = p.load.request {
         let next = p.load.next;
-        if p.load.started && !complete && p.load.ranges && (gap < next || gap > next + SKIP_BYTES) {
+        if p.load.started && !complete && p.load.ranges && (gap < next || gap > next.saturating_add(SKIP_BYTES)) {
             (stop, start) = (Some(request), Some(gap));
         } else if p.load.started && !complete && !p.load.ranges && gap < next {
             (stop, start) = (Some(request), Some(0));
@@ -331,15 +337,17 @@ impl Page {
         let held = self.c.media.held.clone();
         let Some(p) = self.c.media.players.get_mut(&id) else { return self.c.end_media_request(request) };
         let mut no_room = false;
+        // A part with these bytes stays: else the loop could forget and put the same bytes without an end.
+        let spare = p.load.next..p.load.next.saturating_add(bytes.len() as u64);
         while !p.file.put(p.load.next, bytes, &held, p.foreign) {
             // The bytes that the host read go first, then the bytes that it reads last.
-            if p.file.forget_before(0) {
+            if p.file.forget_before(0, &spare) {
                 continue;
             }
             let (at, _) = p.file.needs();
             let gap = p.file.gap(at);
             if p.load.ranges && gap > at {
-                if p.file.forget_after(gap) {
+                if p.file.forget_after(gap, &spare) {
                     continue;
                 }
                 // The file has bytes for now: the page asks for the next ones when the host read a half of them.
@@ -347,12 +355,12 @@ impl Page {
                 no_room = true;
                 break;
             }
-            if !p.file.forget_after(at) {
+            if !p.file.forget_after(at, &spare) {
                 p.load.failure = Some((ERR_NETWORK, "The file needs more memory than the limit of the page".to_string()));
                 break;
             }
         }
-        p.load.next += bytes.len() as u64;
+        p.load.next = p.load.next.saturating_add(bytes.len() as u64);
         (p.load.came, p.load.stalled, p.load.data_at) = (true, false, now);
         let n = p.node;
         // Enough bytes for now: the rest of the response does not come into the memory.
@@ -421,7 +429,7 @@ impl Page {
         self.c.sweep_media();
         for (number, doc, bytes) in std::mem::take(&mut self.c.media.tracks) {
             if doc == self.c.doc_id {
-                self.track_loaded(number, Some(bytes));
+                self.track_loaded(number, Some(bytes.bytes()));
             } else {
                 // The stage of the frame that shows the document takes it.
                 self.c.media.tracks.push((number, doc, bytes));
@@ -837,7 +845,8 @@ fn busy(dom: &mut Dom, core: &Core, n: NodeId) -> (bool, f64) {
             if seen || e.wants_frame {
                 wake = wake.min(e.frame.as_ref().map_or(f64::INFINITY, |f| at(f.until)).max(now + FRAME_MS));
             }
-            wake = wake.min(at(e.next_cue)).min(if e.duration.is_finite() { at(e.duration).max(now + FRAME_MS) } else { f64::INFINITY });
+            // A host whose position does not move must not make the page run without a rest.
+            wake = wake.min(at(e.next_cue).max(now + FRAME_MS)).min(if e.duration.is_finite() { at(e.duration).max(now + FRAME_MS) } else { f64::INFINITY });
         }
     }
     (loads || e.seeking || e.host_ready < 4 || !e.paused, wake)

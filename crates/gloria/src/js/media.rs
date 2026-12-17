@@ -169,7 +169,7 @@ fn media_show(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         let align = string(vm, arg(&parts, 5))?;
         let number = |i: usize| arg(&parts, i).as_num();
         list.push(webvtt::Shown {
-            text: webvtt::plain_text(&text),
+            text: webvtt::Shown::shown(&text),
             line: number(1),
             snap: arg(&parts, 2) == Value::TRUE,
             position: number(3),
@@ -220,7 +220,12 @@ fn track_load(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         let base = crate::net::url::Url::parse(&core.base_url, None).ok();
         let url = crate::net::url::Url::parse(&src, base.as_ref()).ok().filter(|_| !src.is_empty())?.href();
         let cors = crate::page::cors_mode(vm, n);
-        if let Some((bytes, _)) = media::local_file(core, &url).ok()? {
+        let foreign = crate::frames::foreign_core(vm, core);
+        if let Some((bytes, _)) = media::local_file(core, &url, foreign).ok()? {
+            // The limit of a file of the network.
+            if bytes.bytes().len() > webvtt::MAX_FILE_BYTES {
+                return None;
+            }
             core.media.tracks.push((number, core.doc_id, bytes));
             return Some(());
         }
@@ -244,8 +249,8 @@ fn track_cancel(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 
 impl Page {
     /// The file of a text track came, or it did not load (`None`).
-    pub(crate) fn track_loaded(&mut self, number: u32, file: Option<Vec<u8>>) {
-        let cues = file.and_then(|f| webvtt::parse(&f));
+    pub(crate) fn track_loaded(&mut self, number: u32, file: Option<&[u8]>) {
+        let cues = file.and_then(webvtt::parse);
         self.task(move |vm| {
             let file = match cues {
                 None => Value::NULL,
