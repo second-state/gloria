@@ -134,11 +134,6 @@ pub(crate) fn find_header(headers: &[(String, String)], name: &str) -> Option<St
     }
 }
 
-/// The parts of a list of the CORS headers (`splitList` of `net.js`).
-fn split_list(value: Option<String>) -> Vec<String> {
-    value.map(|v| v.split(',').map(|p| crate::ascii::trim_http_tab_space(p).to_string()).filter(|p| !p.is_empty()).collect()).unwrap_or_default()
-}
-
 impl KeptFetch {
     fn include(&self) -> bool {
         self.credentials == Credentials::Include
@@ -162,28 +157,12 @@ impl KeptFetch {
 
     /// The CORS check of a response (`corsCheck` of `net.js`).
     fn cors_check(&self, headers: &[(String, String)]) -> bool {
-        let Some(allowed) = find_header(headers, "access-control-allow-origin") else { return false };
-        if !self.include() && allowed == "*" {
-            return true;
-        }
-        if allowed != self.request_origin() {
-            return false;
-        }
-        !self.include() || find_header(headers, "access-control-allow-credentials").as_deref() == Some("true")
+        crate::preflight::cors_ok(headers, self.request_origin(), self.include())
     }
 
     /// The checks of the response of the preflight. True if the request can go.
     fn preflight_ok(&self) -> bool {
-        if !self.cors_check(&self.response_headers) || !(200..=299).contains(&self.status) {
-            return false;
-        }
-        let methods = split_list(find_header(&self.response_headers, "access-control-allow-methods"));
-        let names: Vec<String> = split_list(find_header(&self.response_headers, "access-control-allow-headers")).iter().map(|n| n.to_ascii_lowercase()).collect();
-        let star = |list: &[String]| list.iter().any(|m| m == "*") && !self.include();
-        if !methods.contains(&self.method) && !http::is_cors_safelisted_method(&self.method) && !star(&methods) {
-            return false;
-        }
-        self.unsafe_names.iter().all(|name| names.contains(name) || (star(&names) && name != "authorization"))
+        crate::preflight::check(self.status, &self.response_headers, self.request_origin(), self.include(), &self.method, &self.unsafe_names).is_some()
     }
 
     /// The response of the request (not the preflight): `onResponse` of `net.js`.

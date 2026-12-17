@@ -7809,6 +7809,38 @@ Blob objects"): the cache lives longer than a page, and more than one page uses 
 - The frame origin in the key.
 - The Cache API of service workers (`caches`) is another thing. It is not defined.
 
+### The CORS-preflight cache
+
+The code is `crates/gloria/src/preflight.rs`. The tests are `crates/gloria/tests/net_preflight_cache.rs` and the
+unit tests of the module. The rules are those of the Fetch Standard, section 4.9, with the limits of Chrome.
+
+- A page has one cache (`Core::preflights`). The documents, the frames, and the workers of the page share it. It
+  stays when the page navigates. It is in memory, and the host does not see it.
+- The key of an entry is (the partition, the origin of the document, the URL, the credentials mode), and an entry
+  has one method or one header name. The partition is the partition of the HTTP cache: the origin of the document
+  of the top frame (`cache::partition_of`). Rust makes the key from `Core` (`Core::preflight_key`). A script does
+  not name a part of it.
+- Only Rust adds an entry. `fetching` of `net.js` marks the exchange of a preflight for `$.netStart`. Rust makes
+  the key when the preflight starts, checks the response itself (`preflight::check`: the CORS check, the status,
+  the methods, and the header names), and adds the methods and the header names of
+  `Access-Control-Allow-Methods` and `Access-Control-Allow-Headers`. The response of a request that is not a
+  preflight adds nothing. Thus a script of one origin cannot make a request of another origin skip its preflight.
+- Before a preflight, `net.js` asks `$.preflightCached`. The request goes without a preflight if an entry permits
+  its method (or the method is CORS-safelisted) and an entry permits each CORS-unsafe header name. An entry with
+  credentials permits a request without credentials too. `*` is a wildcard only without credentials, so a
+  response with credentials adds no `*` entry.
+- A network error of a CORS request with a preflight removes the entries of its URL (`$.preflightClear`, "clear
+  cache entries"): a preflight that fails, and a request that fails after a preflight or after an entry.
+- The max-age is the value of `Access-Control-Max-Age` in seconds, at most 7200 (2 hours, as Chrome). Without the
+  header, or with a value that is not one delta-seconds value, it is 5 seconds. The max-age 0 adds no entry. An
+  entry expires with the Clock of the host.
+- The cache has at most 256 entries (`MAX_ENTRIES`). When the cache is full, a new entry removes the expired
+  entries, and then the oldest entry. Thus one response with many header names cannot make the cache large. The page keeps no entry for a URL of
+  more than 2048 bytes or for a name of more than 256 bytes.
+- The page keeps no entry for an opaque origin or for a request whose `Origin` is `null` after a redirect across
+  two origins: all such origins have the same serialization.
+- A `keepalive` request whose document went away does not use the cache (`crate::keepalive`).
+
 ## 10. The reference backend
 
 - `gloria_ref::CosmicText` implements `TextHost` with a cosmic-text `FontSystem` and the fonts of the system.
@@ -8089,8 +8121,9 @@ Implemented:
   - `fetch`, `Request`, `Response`, `Headers`, the body functions (`text`, `json`, `arrayBuffer`, `bytes`, `blob`,
     `formData`), `body` as a `ReadableStream`, a `ReadableStream` as the body of a new `Response`, an `AbortSignal`, the redirect modes, the credentials modes with the cookie jar of the page,
     `Referer` and `Origin`, `data:` and `blob:` URLs.
-  - The CORS protocol of the Fetch Standard: the CORS check, the preflight, the exposed response headers, the
-    opaque response of the mode `no-cors`, and the `null` origin after a redirect across two origins.
+  - The CORS protocol of the Fetch Standard: the CORS check, the preflight, the CORS-preflight cache (section 9,
+    "The CORS-preflight cache"), the exposed response headers, the opaque response of the mode `no-cors`, and the
+    `null` origin after a redirect across two origins.
   - `XMLHttpRequest`: asynchronous and synchronous, the events, `timeout`, `withCredentials`, `upload` (the
     events only), and the response types `text`, `json`, `arraybuffer`, `blob`.
   - `navigator.sendBeacon`, `onLine`, `language`, `languages`, `cookieEnabled`; `document.cookie`.
@@ -8192,7 +8225,7 @@ Not implemented:
 
 - In the network interfaces: a way to stop the network while a script does not read the body of a response
   (the host interface has none); a stream as the body of a request; `integrity` of an import map; the cookies of the response of a `keepalive` request whose document went away;
-  the preflight cache (each request that needs a preflight sends one); the `Referrer-Policy` header
+  the `Referrer-Policy` header
   of a redirect; `statusText` of a network response (the host interface has no status text).
 - The names in the column "absent on purpose" of the table below.
 - Documents of a script: an XML document has no `CDATASection` nodes (a CDATA section is a text node), and no

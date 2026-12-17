@@ -59,6 +59,20 @@ pub(crate) struct FetchLoad {
     worker: Option<u32>,
     /// The record of the fetch for the performance timeline (`Core::timings`). A preflight has none.
     timing: Option<u32>,
+    /// `Some` for a CORS preflight whose response can add entries to the CORS-preflight cache.
+    preflight: Option<Box<PreflightLoad>>,
+}
+
+/// A CORS preflight of a script, for the CORS-preflight cache (`crate::preflight`). Rust makes the key from `Core`
+/// when the preflight starts: a response comes when another document can be the current one.
+struct PreflightLoad {
+    key: crate::preflight::Key,
+    include: bool,
+    /// The method and the CORS-unsafe header names (lower case) that the preflight asks for.
+    method: String,
+    names: Vec<String>,
+    status: u16,
+    headers: Vec<(String, String)>,
 }
 
 /// True if a request of a script is not complete. The connection of an `EventSource` does not count: it stays open.
@@ -90,6 +104,10 @@ impl Core {
                 if let Some(fetch) = load.fetch.as_mut().filter(|f| f.preflight) {
                     fetch.status = status;
                     fetch.response_headers = headers.clone();
+                }
+                if let Some(p) = load.preflight.as_mut() {
+                    p.status = status;
+                    p.headers = headers.clone();
                 }
                 let url = if url.is_empty() { load.url.clone() } else { url };
                 let (credentials, no_cors, worker, timing) = (load.credentials, load.no_cors, load.worker, load.timing);
@@ -143,6 +161,13 @@ impl Core {
                 if let Some(t) = self.timings.open(load.timing) {
                     t.finish(now);
                 }
+                // Rust checks the response of a preflight itself before it adds entries to the cache.
+                if let Some(p) = load.preflight {
+                    if let Some(allowed) = crate::preflight::check(p.status, &p.headers, &p.key.origin, p.include, &p.method, &p.names) {
+                        let now = self.hosts.clock.now();
+                        self.preflights.store(&p.key, p.include, &allowed, now);
+                    }
+                }
                 Some(FetchOut::Done(load.data))
             }
             NetworkEvent::Error(message) => {
@@ -150,6 +175,14 @@ impl Core {
                 Some(FetchOut::Error(message))
             }
         }
+    }
+
+    /// The key of the CORS-preflight cache for a request of the current global scope to a URL. `origin` is the
+    /// `Origin` header of the request. `None`: the page keeps no entry, because the origin is opaque or the request
+    /// has another origin than its global scope (`null` after a redirect).
+    fn preflight_key(&self, url: &str, origin: &str) -> Option<crate::preflight::Key> {
+        let DocOrigin::Tuple(own) = &self.origin else { return None };
+        (own == origin).then(|| crate::preflight::Key { partition: crate::net::cache::partition_of(&self.top_url), origin: own.clone(), url: url.to_string() })
     }
 
     /// The requests of scripts that are not complete.
@@ -328,6 +361,8 @@ fn net_check(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
 /// not permit the request (`$.netCheck`). The connection of an `EventSource` (the sixth item of `more` is true)
 /// also gives -4 (the page has too many connections). Such a request never uses the HTTP cache.
 /// The seventh item of `more` is the id of the worker whose script the request loads.
+/// The ninth item of `more` is `preflight` or `preflight-include` for a CORS preflight: Rust checks its response and
+/// adds what it permits to the CORS-preflight cache (`crate::preflight`).
 /// `headers` is the list of the script. The page adds `Accept`, `Accept-Language`, and `User-Agent` if the list
 /// does not have them, `Referer` (`referrer` is `client` for the URL of the document, a URL of the origin of the
 /// document, or empty for none; `more` is `[policy, mode, destination, chain]`: the referrer policy of the
@@ -396,6 +431,8 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let event_source = vm.to_boolean(arg(&more, 5));
     let worker = arg(&more, 6).as_num().filter(|_| dest == "worker").map(|n| n as u32);
     let timing = arg(&more, 7).as_num().map(|n| n as u32).filter(|n| *n != 0);
+    // The ninth item is `preflight` or `preflight-include` for a CORS preflight.
+    let preflight_mark = string(vm, arg(&more, 8))?;
     let in_worker = core(vm).is_none_or(|c| c.worker_id != 0);
     let meta = if in_worker { None } else { crate::page::meta_policy(vm) };
     let Some(c) = core(vm) else { return Ok(Value::int(0)) };
@@ -474,8 +511,19 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         let site = chain.iter().filter_map(|u| Url::parse(u, None).ok()).map(|u| c.site_of(&u)).chain([c.site_of(&parsed)]).max().unwrap_or_default();
         add_fetch_metadata(&mut headers, &parsed, site, mode, dest, false);
     }
+    let preflight = match preflight_mark.as_str() {
+        "preflight" | "preflight-include" if method == "OPTIONS" => {
+            let header = |name: &str| crate::keepalive::find_header(&headers, name).unwrap_or_default();
+            c.preflight_key(&target, &header("origin")).map(|key| {
+                let names = header("access-control-request-headers").split(',').filter(|n| !n.is_empty()).map(|n| n.to_ascii_lowercase()).collect();
+                let method = header("access-control-request-method");
+                Box::new(PreflightLoad { key, include: preflight_mark == "preflight-include", method, names, status: 0, headers: Vec::new() })
+            })
+        }
+        _ => None,
+    };
     let id = c.new_request_id();
-    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive, fetch, body: charge, _kept: kept_charge, want: false, parts: false, held: None, foreign, stream, no_cors: mode == "no-cors", worker, timing });
+    c.fetches.insert(id, FetchLoad { url: target.clone(), credentials, data: Vec::new(), keepalive, fetch, body: charge, _kept: kept_charge, want: false, parts: false, held: None, foreign, stream, no_cors: mode == "no-cors", worker, timing, preflight });
     let now = c.script_clock();
     if let Some(t) = c.timings.open(timing) {
         t.request(&target, !chain.is_empty(), now);
@@ -483,6 +531,35 @@ fn net_start(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let how = if event_source { CacheUse { partition: None, mode: CacheMode::NoStore, foreign } } else { c.cache_use(cache_mode, foreign) };
     c.hosts.network.start(id, Request { url: target, method, headers, body, kind: ResourceKind::Other }, how);
     Ok(Value::num(id.0 as f64))
+}
+
+/// `$.preflightCached(url, origin, method, names, include)`: true if the CORS-preflight cache permits a CORS request
+/// of the current global scope without a preflight. `origin` is the `Origin` header of the request, `names` are its
+/// CORS-unsafe header names, and `include` is true for the credentials mode `include`. The key comes from `Core`.
+fn preflight_cached(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let (url, origin, method) = (string(vm, arg(args, 0))?, string(vm, arg(args, 1))?, string(vm, arg(args, 2))?);
+    let mut names = Vec::new();
+    for name in list(vm, arg(args, 3))? {
+        names.push(string(vm, name)?);
+    }
+    let include = vm.to_boolean(arg(args, 4));
+    let Some(c) = core(vm) else { return Ok(Value::FALSE) };
+    let Some(key) = c.preflight_key(&url, &origin) else { return Ok(Value::FALSE) };
+    let now = c.hosts.clock.now();
+    Ok(Value::bool(c.preflights.covers(&key, include, &method, &names, now)))
+}
+
+/// `$.preflightClear(url, origin)`: removes the entries of the CORS-preflight cache for a URL after a network error of
+/// a CORS request with a preflight (Fetch Standard, "clear cache entries"). It removes only entries of the key of the
+/// current global scope.
+fn preflight_clear(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let (url, origin) = (string(vm, arg(args, 0))?, string(vm, arg(args, 1))?);
+    if let Some(c) = core(vm) {
+        if let Some(key) = c.preflight_key(&url, &origin) {
+            c.preflights.clear(&key);
+        }
+    }
+    Ok(Value::UNDEFINED)
 }
 
 /// `$.netPull(id)`: the bytes of the body of a response that the network sent and that the script did not take,
@@ -1318,6 +1395,8 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("netCancel", 1, net_cancel),
         ("netPull", 1, net_pull),
         ("netSync", 10, net_sync),
+        ("preflightCached", 5, preflight_cached),
+        ("preflightClear", 2, preflight_clear),
         ("urlParse", 2, url_parse),
         ("urlSet", 3, url_set),
         ("urlPattern", 3, super::url_pattern::make),

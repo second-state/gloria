@@ -99,7 +99,7 @@ const WORKER_INTERFACES: &[(&str, &str)] = &[
 /// The internal functions that the bindings of a worker get. The functions for a document, for its cookies, and for
 /// the page are not in the list.
 const WORKER_INTERNAL: &[&str] = &[
-    "mix", "replaceable", "handlers", "handler", "setHandler", "fields", "dispatch", "setEvent", "setTimer", "clearTimer", "now", "timeOrigin", "log", "url", "documentURL", "originURL", "netCheck", "netStart", "netCancel", "netPull", "netSync",
+    "mix", "replaceable", "handlers", "handler", "setHandler", "fields", "dispatch", "setEvent", "setTimer", "clearTimer", "now", "timeOrigin", "log", "url", "documentURL", "originURL", "netCheck", "netStart", "netCancel", "netPull", "netSync", "preflightCached", "preflightClear",
     "urlParse", "urlSet", "urlPattern", "urlPatternExec", "formDecode", "formEncode", "dataUrl", "utf8Encode", "encodingName", "decoderName", "textDecode", "textDecoder", "textDecoderRun", "integrity", "http", "mime",
     "multipartEncode", "multipartDecode", "blob", "blobHold", "realmBlob", "env", "sameSite", "moduleResolve", "scriptError", "errorSite", "stackNow", "randomBytes", "digest",
     "keyImport", "keyGenerate", "keyInfo", "keyCheck", "keyExport", "keyClone", "keyPack", "keyUnpack", "cipher", "sign", "verify", "derive", "deriveStep",
