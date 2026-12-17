@@ -121,6 +121,10 @@ if (!window.__ready) {
             if (error.name !== 'InvalidStateError') throw error;
         }
         break;
+    case 15:
+        document.body.setAttribute('style', pick(['', 'color:green', 'height:50%', 'margin:0', 'display:flex', 'float:left', 'color:navy;padding:5px',
+            'position:absolute', 'overflow:auto', 'min-height:200px', 'writing-mode:vertical-rl'], c));
+        break;
     }
 })"#;
 
@@ -443,6 +447,15 @@ fn quirks_mode() {
     for round in 0..rounds() {
         let mut h = common::harness(QUIRKS);
         h.mutate("quirks mode", 7 + round as u64, 40);
+    }
+    // The margins, the heights, and the tables read the mode. The body gets new styles (the change 15).
+    const OPS: [u32; 15] = [0, 0, 2, 3, 4, 4, 5, 6, 7, 8, 9, 10, 15, 15, 15];
+    const LOGIN: &str = "<style>.a { height: 50% } .b { margin: 10px } .on { color: red } .hl { line-height: 30px }</style><body text=blue>
+        <center class=on><table height='100%' border=1><tr><td height=60><p>Log in</p><form class=a><input name=u><input type=password></form><ul><li>a</ul>
+        <td class=hl><div class=a><img src=no.png width=20 height=10></div><table><tr><td>x<pre>y</pre></table></table></center><p class=b>text</p>";
+    for round in 0..3 * rounds() {
+        let mut h = common::harness(LOGIN);
+        h.mutate_with("a login page in quirks mode", 700 + round as u64, 60, MUTATE, &OPS);
     }
 }
 

@@ -42,7 +42,8 @@ fn change(input: &mut Parser, text: &str, name: &str, out: &mut String, copied: 
         let Ok(token) = input.next().cloned() else { return };
         if matches!(&token, Token::Function(f) if name == "clip" && f.eq_ignore_ascii_case("rect")) {
             let _ = input.parse_nested_block(|i| {
-                change(i, text, name, out, copied);
+                // Without the name, a `rect()` in it is not read: the function does not recurse deeper.
+                change(i, text, "", out, copied);
                 Ok::<(), cssparser::ParseError<()>>(())
             });
             continue;
@@ -84,6 +85,7 @@ mod tests {
             ("margin", "1 -2 3em 0", "1px -2px 3em 0"),
             ("margin", "1e3/* */ +4", "1e3px/* */ +4px"),
             ("clip", "rect(1, auto, 3px, 4)", "rect(1px, auto, 3px, 4px)"),
+            ("clip", "rect(rect(1), 2)", "rect(rect(1), 2px)"),
             ("width", "calc(7)", "calc(7)"),
             ("flex-basis", "30", "30"),
             ("border", "3 solid", "3 solid"),

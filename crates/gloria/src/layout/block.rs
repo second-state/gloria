@@ -787,7 +787,7 @@ impl<'a> LayoutCx<'a> {
             super::clamp::apply(self, b, &mut flow, lines, hides);
         }
         if b.kind == BoxKind::Cell && self.in_quirks() {
-            self.cells.insert((b, content_w.to_bits()), flow.height.max(floats.bottom()) + dims.bp_v());
+            self.cells.insert(super::cell_key(b, content_w, height), flow.height.max(floats.bottom()) + dims.bp_v());
         }
         let content_h = match inner_h {
             Some(h) if height.value().is_some() => h,

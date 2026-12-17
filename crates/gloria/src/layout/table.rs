@@ -2,7 +2,7 @@
 
 use super::fragment::{BoxContent, BoxFrag, Fragment};
 use super::tree::{BoxKind, LayoutBox};
-use super::{AbsPending, Cb, LayoutCx};
+use super::{AbsPending, BoxHeight, Cb, LayoutCx};
 use crate::geom::{Edges, Rect, Size as GSize};
 use crate::style::*;
 use std::rc::Rc;
@@ -393,6 +393,8 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
         abs: Vec<AbsPending<'a>>,
         /// The content-box width, and the height that the cell needs.
         size: GSize,
+        /// The height that the layout of the cell got.
+        height: BoxHeight,
     }
     let cell_cb = Cb { width: content_w, height: None };
     let mut done: Vec<Done<'a>> = Vec::new();
@@ -414,7 +416,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
             let abs = cx.abs.drain(mark..).collect();
             let mut h = frag.rect.height;
             if cx.in_quirks() {
-                h = h.max(cx.cells.get(&(cell.b as *const LayoutBox, inner.to_bits())).copied().unwrap_or(0.0));
+                h = h.max(cx.cells.get(&super::cell_key(cell.b, inner, forced.into())).copied().unwrap_or(0.0));
             } else if let Some(spec) = spec {
                 let spec = if cell.b.style.box_sizing == BoxSizing::ContentBox { spec + cdims.bp_v() } else { spec };
                 h = h.max(spec);
@@ -422,7 +424,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
             if cell.rowspan == 1 {
                 row_h[ri] = row_h[ri].max(h);
             }
-            done.push(Done { row: ri, cell: ci, frag, abs, size: GSize::new(inner, h) });
+            done.push(Done { row: ri, cell: ci, frag, abs, size: GSize::new(inner, h), height: forced.into() });
         }
     }
     // A cell that spans rows makes its last row higher if it needs more.
@@ -473,12 +475,13 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
         let cell = &grid.rows[d.row].cells[d.cell];
         let last = d.row + cell.rowspan - 1;
         let height = row_y[last] + row_h[last] - row_y[d.row];
-        let (mut f, mut abs) = (d.frag, d.abs);
+        let (mut f, mut abs, mut given) = (d.frag, d.abs, d.height);
         // In quirks mode, the percentages in a cell read its used height if the table, the row, or the cell has a height.
         let sized = || [&style.height, &grid.rows[d.row].b.style.height, &cell.b.style.height].iter().any(|h| !h.is_auto());
         if cx.in_quirks() && sized() && (height - f.rect.height).abs() > 0.01 && cx.reads_height(cell.b) {
             let mark = cx.abs.len();
-            f = cx.layout_box(cell.b, d.size.width, cell_cb, Some((height - cx.dims(&cell.b.style, content_w).bp_v()).max(0.0)));
+            given = BoxHeight::Fixed((height - cx.dims(&cell.b.style, content_w).bp_v()).max(0.0));
+            f = cx.layout_box(cell.b, d.size.width, cell_cb, given);
             abs = cx.abs.drain(mark..).collect();
         }
         // The height of the content of the cell: a cell with a `height` is higher than its content.
@@ -487,7 +490,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
             Some(bf) if !f.children.is_empty() => content_bottom + bf.border.bottom + bf.padding.bottom,
             _ => f.rect.height,
         };
-        let natural = match cx.cells.get(&(cell.b as *const LayoutBox, d.size.width.to_bits())) {
+        let natural = match cx.cells.get(&super::cell_key(cell.b, d.size.width, given)) {
             Some(h) if cx.in_quirks() => *h,
             _ => natural,
         };

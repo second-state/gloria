@@ -219,8 +219,8 @@ pub struct LayoutCx<'a> {
     quirks: QuirksMode,
     /// In quirks mode: the base of the percentage heights in the box in work comes from a box around it (`base_through`).
     base_passed: bool,
-    /// In quirks mode: the height of the border box that the content of a cell needs, for the cell and the bits of its content width.
-    cells: HashMap<(*const LayoutBox, u32), f32>,
+    /// In quirks mode: the height of the border box that the content of a cell needs, for the arguments of its layout (`cell_key`).
+    cells: HashMap<CellKey, f32>,
 }
 
 /// Gives the rows of the image with a URL for a threshold (`shape::ImageRows`). `None`: the image is not there, or the document
@@ -233,6 +233,13 @@ const SHAPE_WORK: usize = 1 << 23;
 /// The properties that select a font: the address of the family list, the weight, the style, and the address of the
 /// other font properties.
 type FontKey = (usize, u16, bool, usize);
+
+/// The cell, the bits of its content width, and the height that it got.
+type CellKey = (*const LayoutBox, u32, (u8, u32));
+
+fn cell_key(b: &LayoutBox, content_w: f32, height: BoxHeight) -> CellKey {
+    (b, content_w.to_bits(), height.key())
+}
 
 /// The input of `layout_box`: the box, the content-box width, the containing block, the height, and the mode (a layout that only measures does not record the boxes out of flow, and a layout for an intrinsic
 /// width does not place the floats of inline content), and the number of the tracks that a subgrid got from its
@@ -1244,7 +1251,7 @@ impl<'a> LayoutCx<'a> {
             cb.width.to_bits(),
             cb.height.map(f32::to_bits),
             height.key(),
-            (self.measuring > 0) as u8 + (self.sizing > 0) as u8,
+            (self.measuring > 0) as u8 + (self.sizing > 0) as u8 + 4 * u8::from(self.base_passed),
             match b.kind {
                 BoxKind::Grid => self.subgrids.get(&(b as *const LayoutBox)).map_or(0, |e| e.0),
                 _ => self.trim_of(b).bits(),
@@ -1272,7 +1279,7 @@ impl<'a> LayoutCx<'a> {
         // The box makes a formatting context of its own: a box in it is not a spanner of a container around it.
         let spanners = self.spanners.take();
         let passed = self.base_passed;
-        // A block container says in `layout_contents_in` where its base comes from.
+        // A block container changes the flag for its content (`layout_block_root`).
         self.base_passed = passed && matches!(b.kind, BoxKind::Replaced(_) | BoxKind::Block);
         let mut frag = self.layout_box_kind(b, content_w, cb, height);
         self.spanners = spanners;
