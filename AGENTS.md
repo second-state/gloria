@@ -743,6 +743,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - `initial-letter`, `text-autospace`, `baseline-source`, `ruby-overhang`, `text-decoration-inset`, and `@font-feature-values` are done
   (`InitialBox` in `style/text.rs`, `layout/inline/autospace.rs`, `insets.rs`, `css/feature_values.rs`; `docs/browser-design.md`, section 6; tests:
   `crates/gloria/tests/text_lines.rs`, `tests/font_props.rs`). A layout mode writes the last baseline of its box into `BoxFrag::end_baseline`.
+- `caret-shape`, `caret-animation`, `reading-flow`, `overlay`, `color-interpolation`, and `-webkit-user-modify` are done (`docs/browser-design.md`,
+  section 5, "Small properties"; tests: `crates/gloria/tests/small_props.rs`). A dialog or a popover that closes can stay in the top layer with the
+  state `LEAVING`: code that closes one calls `toplayer::leave`, and code that reads `MODAL` or `POPOVER_OPEN` decides what this state means.
 - The math functions of CSS Values 4 are done (`crates/gloria/src/css/math.rs`; `docs/browser-design.md`, section 5,
   "The math functions", has the rules and the limits; tests: `crates/gloria/tests/css_math.rs`). A new value parser
   reads a number, an integer, a percentage, a time, or an angle with the functions of `values.rs` (`parse_number_in`,

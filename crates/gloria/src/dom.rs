@@ -90,9 +90,12 @@ impl ElementState {
     pub const FULLSCREEN: ElementState = ElementState(2048);
     pub const FULLSCREEN_LAYER: ElementState = ElementState(2048 | 4096);
     /// Each state of an element that `crate::toplayer` has.
-    pub const IN_TOP: ElementState = ElementState(256 | 512 | 2048 | 4096);
+    pub const IN_TOP: ElementState = ElementState(256 | 512 | 2048 | 4096 | 32768);
+    /// The modal dialog or the popover closed, and a transition of `overlay` can keep it in the top layer
+    /// (`crate::toplayer::leave`). It keeps the state `MODAL` or `POPOVER_OPEN` too.
+    pub const LEAVING: ElementState = ElementState(32768);
     /// The number of the states.
-    pub const COUNT: usize = 15;
+    pub const COUNT: usize = 16;
     /// The `indeterminate` property of a check box is true (`:indeterminate`).
     pub const INDETERMINATE: ElementState = ElementState(8192);
     /// The user changed the control, or tried to submit its form (`:user-valid` and `:user-invalid`; HTML Standard,

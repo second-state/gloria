@@ -1,11 +1,13 @@
 //! The gaps of a grid, a flex container, and a multi-column container, for the rules in them (CSS Gap Decorations 1).
 //!
 //! A container whose rules show gets one more child: a fragment with the role `gaps`, which has the geometry of the gaps
-//! (`BoxContent::Gaps`). `paint::gaps` makes the rules from it. A container without rules does no work here.
+//! (`BoxContent::Gaps`). `paint::gaps` makes the rules from it. A container without rules does no work here. A container
+//! with `reading-flow` gets the fragment too, for the order of its items.
 
 use super::LayoutCx;
 use super::fragment::{BoxContent, BoxFrag, Fragment};
 use super::meter;
+use crate::dom::NodeId;
 use crate::geom::{Edges, Rect};
 use crate::style::{ComputedStyle, PointerEvents};
 use std::rc::Rc;
@@ -53,11 +55,14 @@ pub struct Gaps {
     pub multicol: bool,
     /// The width of the content box if the first column is at the right.
     pub mirror: Option<f32>,
+    /// The items of the container in the order in which they show, if `reading-flow` asks for it (`input::focus`).
+    pub reading: Vec<NodeId>,
 }
 
 impl Gaps {
     pub(super) fn bytes(&self) -> usize {
-        (self.axes[0].capacity() + self.axes[1].capacity()) * std::mem::size_of::<Gap>() + self.pieces.capacity() * std::mem::size_of::<Piece>() + 4 * meter::BLOCK
+        (self.axes[0].capacity() + self.axes[1].capacity()) * std::mem::size_of::<Gap>() + self.pieces.capacity() * std::mem::size_of::<Piece>()
+            + self.reading.capacity() * std::mem::size_of::<NodeId>() + 5 * meter::BLOCK
     }
 
     /// Adds a gap with the pieces from `pieces`.
@@ -189,7 +194,7 @@ impl Gaps {
 
     /// The fragment for a container whose content box starts at (`x`, `y`) in its border box.
     pub(super) fn fragment(self, cx: &mut LayoutCx, x: f32, y: f32) -> Option<Fragment> {
-        if self.axes.iter().all(Vec::is_empty) {
+        if self.axes.iter().all(Vec::is_empty) && self.reading.is_empty() {
             return None;
         }
         Some(Fragment::new_box(

@@ -129,7 +129,7 @@ fn ready(dom: &Dom, c: &Core, n: NodeId) -> bool {
     let Some(e) = dom.element(n) else { return false };
     let name = &*e.name.local;
     let kind = e.name.ns == html5ever::ns!(html) && name != "dialog" || e.name.ns == html5ever::ns!(svg) && name == "svg" || e.name.ns == html5ever::ns!(mathml) && name == "math";
-    kind && dom.is_connected(n) && dom.document_of(n) == dom.document() && !dom.state(n).contains(ElementState::POPOVER_OPEN) && enabled(dom, c)
+    kind && dom.is_connected(n) && dom.document_of(n) == dom.document() && (!dom.state(n).contains(ElementState::POPOVER_OPEN) || dom.state(n).contains(ElementState::LEAVING)) && enabled(dom, c)
 }
 
 /// The topmost element of the document `document` on the full screen.

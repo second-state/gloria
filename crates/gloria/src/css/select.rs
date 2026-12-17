@@ -156,6 +156,10 @@ pub enum PseudoClass {
     Modal,
     /// `:popover-open`: a popover that shows.
     PopoverOpen,
+    /// An element that is in the top layer as a modal dialog or as a popover, also while it leaves. Only the style sheet
+    /// of the engine has these two (`for_engine`).
+    InternalModalLayer,
+    InternalPopoverLayer,
     /// `:open`: a `details` element or a `dialog` element that is open, and a `select` whose list shows.
     Open,
     /// `:fullscreen`: an element on the full screen.
@@ -316,6 +320,19 @@ const NEVER: [&str; 18] = [
     "volume-locked", "current", "past", "future", "active-view-transition", "interest-source", "interest-target", "xr-overlay",
 ];
 
+thread_local! {
+    /// The parser reads the style sheet of the engine.
+    static ENGINE_SHEET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs the parser for the style sheet of the engine. Its selectors can have the internal pseudo-classes.
+pub(crate) fn for_engine<T>(f: impl FnOnce() -> T) -> T {
+    ENGINE_SHEET.set(true);
+    let out = f();
+    ENGINE_SHEET.set(false);
+    out
+}
+
 /// The parser of the selectors. `&` parses in each selector: outside of a style rule it is `:scope`.
 pub struct SelectorParser {
     /// The list that `nested_list` puts into a selector.
@@ -388,6 +405,8 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
             "out-of-range" => PseudoClass::OutOfRange,
             "modal" => PseudoClass::Modal,
             "popover-open" => PseudoClass::PopoverOpen,
+            "-internal-modal-layer" if ENGINE_SHEET.get() => PseudoClass::InternalModalLayer,
+            "-internal-popover-layer" if ENGINE_SHEET.get() => PseudoClass::InternalPopoverLayer,
             "open" => PseudoClass::Open,
             "fullscreen" | "-webkit-full-screen" => PseudoClass::Fullscreen,
             "autofill" | "-webkit-autofill" => PseudoClass::Autofill,
@@ -896,8 +915,10 @@ impl<'a> selectors::Element for El<'a> {
                 state.contains(ElementState::CUSTOM_DEFINED)
                     || !(self.is_html() && (self.dom.local_name(self.id).is_some_and(|n| n.contains('-')) || crate::dom::is_value(self.dom, self.id).is_some()))
             }
-            PseudoClass::Modal => state.contains(ElementState::MODAL),
-            PseudoClass::PopoverOpen => state.contains(ElementState::POPOVER_OPEN),
+            PseudoClass::Modal => state.contains(ElementState::MODAL) && !state.contains(ElementState::LEAVING),
+            PseudoClass::PopoverOpen => state.contains(ElementState::POPOVER_OPEN) && !state.contains(ElementState::LEAVING),
+            PseudoClass::InternalModalLayer => state.contains(ElementState::MODAL),
+            PseudoClass::InternalPopoverLayer => state.contains(ElementState::POPOVER_OPEN),
             PseudoClass::Open => {
                 (self.name_is(&["details", "dialog"]) && attr("open")) || (self.name_is(&["select"]) && state.contains(ElementState::PICKER_OPEN))
             }

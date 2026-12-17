@@ -984,6 +984,24 @@ More properties, which the survey of CSS found: `animation-composition`, `backgr
 (`cx`, `cy`, `x`, `y`, `r`, `rx`, `ry`, `d`; `svg::inline::fill_geometry` gives them the attributes of the element).
 `properties::WEBKIT_ALIASES` has the names with the prefix `-webkit-`: the ones of Chrome.
 
+Small properties (tests: `crates/gloria/tests/small_props.rs`, and `small-props.html` of `crates/gloria-ref/tests/chrome`):
+
+- `caret-shape`: `block` and `underscore` have the width of the next character, or of a space after the last one. The block is
+  below the text. In text from right to left, the block covers the next character; in Chrome it is at the right of the
+  caret. `caret-animation: manual` stops the blink (`Page::caret_stays`).
+- `reading-flow` and `reading-order` change only the order of the Tab key. The layout of a flex container and of a grid
+  writes its items in their order into `Gaps::reading`, and only if the property asks for it. `input::focus::focus_order` sorts the children
+  of such a container. A positive `tabindex` has no effect in it. `sequential_focus_order` is for hosts: it does not
+  know the layout, and it gives the order without these properties.
+- `overlay` (section 12, "The top layer").
+- `color-interpolation` has an effect on the gradients of SVG: `linearRGB` mixes the stops in linear light.
+- `-webkit-user-modify` makes an element editable without `contenteditable` (`editing::editable_state`). The attribute is a
+  presentational hint for the property: a hint has a value that a page cannot write (`UserModify`), because `isContentEditable`
+  follows only the attribute.
+- The parts of `transform-origin` and `perspective-origin` with the prefix `-webkit-` (`Prop::is_part`) change one value of the
+  other property. They have no computed value, no transition, and no animation, as in Chrome.
+- `border-spacing` is a shorthand of `-webkit-border-horizontal-spacing` and `-webkit-border-vertical-spacing`.
+
 A border or an outline that is not zero has at least one device pixel, and its other widths are rounded down to device pixels
 (CSS Values 4, "snap a length as a border width").
 
@@ -1019,10 +1037,7 @@ its line names: `[a]` lists and `repeat()` with a number or with `auto-fill`. `g
   between the text font and the emoji font for one character: the host selects the fallback font. `text-spacing-trim` needs to
   know if the font has the features `halt` and `chws`: without them, Chrome trims nothing, and the page cannot ask the host.
 - With an effect, and the layout does not have it: `text-fit`. It needs a second layout of the lines with another font size.
-- With an effect: `-webkit-user-modify`, `color-interpolation`, `reading-flow`, `reading-order`,
-  `caret-animation`, `caret-shape`, `overlay`, `flex-line-count`,
-  `frame-sizing`, `scroll-axis-lock`, `-webkit-text-combine`, `-webkit-border-horizontal-spacing`,
-  `-webkit-border-vertical-spacing`, and the parts of `-webkit-transform-origin-*` and `-webkit-perspective-origin-*`.
+- With an effect: `flex-line-count`, `frame-sizing`, `scroll-axis-lock`, and `-webkit-text-combine`.
 
 **The survey.** `crates/gloria-ref/tests/chrome/survey/values.js` has sample values for each property of Chrome, and samples of
 selectors, at-rules, and media queries. `css_survey.rs` compares the text of each specified value, each computed value, and each
@@ -1480,7 +1495,7 @@ keeps its box until the end, and an element that changes from `none` gets its bo
   `animation-name`.
 - A change of `display` by an effect has the damage `Inherit`: the descendants of a box without `display` have
   no styles, so the cascade runs for them when the box comes or goes.
-- `overlay` is not a property of the engine.
+- `overlay` keeps an element that closed in the top layer (section 12, "The top layer").
 
 **The starting style** (`@starting-style`; CSS Transitions 2, section 3.3). An element that has no style before a
 change (its first style, or the style after a time without a box) starts no transition, because it has no value
@@ -1662,7 +1677,7 @@ defined); effects on the pseudo-elements other than `::before`, `::after`, and `
 `getKeyframes` of an animation of CSS gives only the keyframes of the rule, without the keyframes that the
 specification adds at 0% and at 100%. The API is not in the global scope of a worker.
 
-Not implemented: `overlay`; the special steps of `content-visibility` (it changes as the other discrete properties);
+Not implemented: the special steps of `content-visibility` (it changes as the other discrete properties);
 `display` in a keyframe; `animation-composition` and `animation-timeline`;
 interpolation of gradients, `background-position`, `background-size`, `z-index`, and `font-weight`
 (they change at the middle of an animation, and they have a transition only with `allow-discrete`). A length in `em` in a keyframe uses the font
@@ -3151,7 +3166,7 @@ interfaces did not change: the host draws an `Image` item.
    `stroke-opacity`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `stroke-dasharray`,
    `stroke-dashoffset`, `fill-rule`, `clip-rule`, `stop-color`, `stop-opacity`, `text-anchor`, `dominant-baseline`,
    `alignment-baseline`, `baseline-shift`, `marker-start`, `marker-mid`, `marker-end`, `paint-order`,
-   `vector-effect`, `shape-rendering`, `mask-type`, `transform-box`, `color-interpolation-filters`, `flood-color`, `flood-opacity`, and
+   `vector-effect`, `shape-rendering`, `mask-type`, `transform-box`, `color-interpolation`, `color-interpolation-filters`, `flood-color`, `flood-opacity`, and
    `lighting-color`. A computed style keeps the text of their values. The font properties,
    `letter-spacing`, `word-spacing`, `direction`, and `text-transform` are the ones of CSS; a number without a unit
    is a number of pixels in their attributes. `clip-path`, `mask`, and `filter` are the properties of CSS. Of `clip-path` and
@@ -7235,7 +7250,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   gradient with a size of zero shows a very small shape, not the special pictures of CSS for a zero width or height.
   The `-webkit-` forms: only `-webkit-linear-gradient()` parses.
 - `border-collapse: collapse` is an approximation: the cells overlap by the width of their border, and no conflict resolution is done.
-- `caret-shape` and `resize` of an `iframe`.
+- `resize` of an `iframe`.
   `caret-color` and `scrollbar-color` have no transition.
 - The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
   viewport scrolls in each case. Only the scroll bars of the viewport read it.
@@ -7737,8 +7752,15 @@ without a `type` does nothing, as in Chrome.
 **The implicit anchor.** The element that opened a popover (the button, or `source` of `showPopover`) is the implicit
 anchor of the popover (section 6, "Anchor positioning").
 
-Not implemented: the property `overlay` (a popover leaves the top layer at once, also with a transition of `display`),
-the attribute `anchor`, and the interest invokers (`interestfor`). `:autofill` parses and matches nothing. `:lang()` does not read `<meta http-equiv=content-language>`.
+**The end of a dialog or of a popover** (CSS Positioned Layout 4, section 3.3). An element that closes keeps its place in the top
+layer while a transition of `overlay` with `allow-discrete` runs. It has the state `LEAVING` in this time (`toplayer::leave`): `:modal` and
+`:popover-open` do not match, the element is inert, and the pointer does not hit it or its backdrop. The rules of the engine for the layer use
+the pseudo-classes `:-internal-modal-layer` and `:-internal-popover-layer`, which a page cannot write. After each cascade
+pass, `toplayer::settle` takes out the elements whose style has `overlay: none`. A page cannot set `overlay`: the value is
+`auto` only in the top layer. An element leaves at once if no style of the thread has `allow-discrete`
+(`properties::has_discrete_transitions`), and an element leaves the full screen at once.
+
+Not implemented: the attribute `anchor`, and the interest invokers (`interestfor`). `:autofill` parses and matches nothing. `:lang()` does not read `<meta http-equiv=content-language>`.
 
 ### The Fullscreen API
 

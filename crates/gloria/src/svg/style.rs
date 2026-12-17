@@ -266,6 +266,8 @@ pub struct Spec {
     pub crisp: Option<bool>,
     /// True for `color-interpolation-filters: linearRGB`.
     pub linear_filters: Option<bool>,
+    /// True for `color-interpolation: linearRGB`. Only the gradients read it.
+    pub linear_gradients: Option<bool>,
     // Properties that are not inherited.
     /// True for `overflow: visible`.
     pub overflow: Option<bool>,
@@ -369,6 +371,7 @@ pub const PRESENTATION: &[&str] = &[
     "vector-effect",
     "shape-rendering",
     "mask-type",
+    "color-interpolation",
     "color-interpolation-filters",
     "flood-color",
     "flood-opacity",
@@ -653,6 +656,13 @@ impl Spec {
                     "luminance" => Some(false),
                     "alpha" => Some(true),
                     _ => self.alpha_mask,
+                }
+            }
+            "color-interpolation" => {
+                self.linear_gradients = match lower.as_str() {
+                    "linearrgb" => Some(true),
+                    "auto" | "srgb" => Some(false),
+                    _ => self.linear_gradients,
                 }
             }
             "color-interpolation-filters" => {

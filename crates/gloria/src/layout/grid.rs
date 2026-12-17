@@ -14,6 +14,7 @@ use super::tree::{BoxKind, LayoutBox, Replaced};
 use super::{AbsPending, BoxHeight, Cb, Dims, LayoutCx};
 use crate::css::grid::{is_subgrid, subgrid_names, subgrid_span, MAX_TRACKS};
 use crate::css::values::LP;
+use crate::dom::NodeId;
 use crate::geom::{Edges, Point, Rect, Size as GSize};
 use crate::style::*;
 use std::collections::HashMap;
@@ -1546,6 +1547,22 @@ fn own_rows<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &mut Grid<'a>, co
     (AxisGeom::own(positions(&rows, content_h, row_distribution, style.align_content.safe == Some(true)), row_gap), content_h)
 }
 
+/// The items in the order of `reading-flow`.
+fn reading_order(b: &LayoutBox, grid: &Grid) -> Vec<NodeId> {
+    let place: HashMap<*const LayoutBox, usize> = b.children.iter().enumerate().map(|(i, c)| (std::ptr::from_ref(c), i)).collect();
+    let mut items: Vec<&Item> = grid.items.iter().collect();
+    items.sort_by_key(|i| {
+        let (column, row) = (i.span[COL].0, i.span[ROW].0);
+        let cell = match b.style.reading_flow {
+            ReadingFlow::GridRows => (row, column),
+            ReadingFlow::GridColumns => (column, row),
+            _ => (0, 0),
+        };
+        (cell, i.b.style.order, place.get(&std::ptr::from_ref(i.b)).copied())
+    });
+    items.into_iter().filter_map(|i| i.b.item_node()).collect()
+}
+
 pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: Cb, height: BoxHeight) -> Fragment {
     let style = &b.style;
     let dims = cx.dims(style, cb.width);
@@ -1652,10 +1669,14 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     let mut end_baseline: Option<((usize, usize), f32)> = None;
     // The column lines of a grid from right to left go from the right edge of the content box.
     let rtl = style.direction == Direction::Rtl;
-    if style.rules.shows() {
+    let reading = matches!(style.reading_flow, ReadingFlow::GridRows | ReadingFlow::GridColumns | ReadingFlow::GridOrder);
+    if style.rules.shows() || reading {
         let items: Vec<_> = grid.items.iter().map(|i| [i.span[COL], i.span[ROW]]).collect();
-        let mut gaps = Gaps::grid([col_pos, row_pos], &items);
+        let mut gaps = if style.rules.shows() { Gaps::grid([col_pos, row_pos], &items) } else { Gaps::default() };
         gaps.mirror = rtl.then_some(content_w);
+        if reading {
+            gaps.reading = reading_order(b, &grid);
+        }
         frag.children.extend(gaps.fragment(cx, ox, oy));
     }
     for mut item in std::mem::take(&mut grid.items) {

@@ -292,6 +292,11 @@ keywords!(Appearance {
     Radio = "radio", Searchfield = "searchfield", Textarea = "textarea",
 });
 keywords!(UserSelect { Auto = "auto", Text = "text", None = "none", All = "all", Contain = "contain" });
+keywords!(Overlay { None = "none", Auto = "auto" });
+keywords!(ReadingFlow {
+    Normal = "normal", SourceOrder = "source-order", FlexVisual = "flex-visual", FlexFlow = "flex-flow",
+    GridRows = "grid-rows", GridColumns = "grid-columns", GridOrder = "grid-order",
+});
 keywords!(TouchCallout { Default = "default", None = "none" });
 keywords!(PointerEvents {
     Auto = "auto", VisiblePainted = "visiblepainted", VisibleFill = "visiblefill", VisibleStroke = "visiblestroke", Visible = "visible",
@@ -2105,6 +2110,7 @@ pub struct SvgInherited {
     pub marker_end: SvgValue,
     pub paint_order: SvgValue,
     pub color_interpolation_filters: SvgValue,
+    pub color_interpolation: SvgValue,
     pub shape_rendering: SvgValue,
 }
 
@@ -2363,6 +2369,11 @@ pub struct RarerStyle {
     pub text_decoration_thickness: DecorThickness,
     pub text_decoration_inset: DecorInset,
     pub baseline_source: BaselineSource,
+    /// `auto` for an element of the top layer. The cascade sets it.
+    pub overlay: Overlay,
+    /// The order in which the Tab key visits the children (`input::focus`).
+    pub reading_flow: ReadingFlow,
+    pub reading_order: i32,
     pub initial_letter: InitialLetter,
     /// For a `::first-letter` with `initial-letter`: the sizes of its box.
     pub initial_box: Option<InitialBox>,
@@ -2732,6 +2743,9 @@ impl ComputedStyle {
             text_decoration_thickness: DecorThickness::Auto,
             text_decoration_inset: DecorInset::Sides(LP::ZERO, LP::ZERO),
             baseline_source: BaselineSource::Auto,
+            overlay: Overlay::None,
+            reading_flow: ReadingFlow::Normal,
+            reading_order: 0,
             initial_letter: InitialLetter::NORMAL,
             initial_box: None,
             line_clamp: LineClamp(0),
@@ -3005,6 +3019,10 @@ impl ComputedStyle {
             LetterSpacing letter_spacing, WordSpacing word_spacing, Direction direction, WhiteSpaceCollapse white_space_collapse,
             FontStretch inherited.font,
         );
+        // The two properties have one bit.
+        if self.inherited.svg.color_interpolation != other.inherited.svg.color_interpolation {
+            same &= !Prop::ColorInterpolation.drawing_bit();
+        }
         same
     }
 
@@ -3078,7 +3096,7 @@ impl ComputedStyle {
                 animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
                 animation_direction animation_fill_mode animation_play_state stop_color stop_opacity svg motion edge
                 perspective_origin backface_visibility in_space scroll_behavior overscroll_behavior_x overscroll_behavior_y
-                overflow_clip_margin
+                overflow_clip_margin reading_order overlay
                 container_name
                 text_decoration_style text_decoration_thickness resize scrollbar_gutter object_position
             );

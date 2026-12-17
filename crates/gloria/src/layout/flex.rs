@@ -819,9 +819,23 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     let content = if row { GSize::new(content_w, cross_size) } else { GSize::new(content_w, main_size) };
     let mut frag = cx.make_box(b, content, &dims, "flex");
     let (ox, oy) = (dims.content_x(), dims.content_y());
-    if ruled {
-        let mut gaps = Gaps::flex(&ruled_lines, usize::from(!row), main_size);
+    let reading = matches!(style.reading_flow, ReadingFlow::FlexVisual | ReadingFlow::FlexFlow);
+    if ruled || reading {
+        let mut gaps = if ruled { Gaps::flex(&ruled_lines, usize::from(!row), main_size) } else { Gaps::default() };
         gaps.mirror = (style.direction == Direction::Rtl).then_some(content_w);
+        if reading {
+            // The visual order follows the reversed directions, and it does not follow `direction`, as in Chrome.
+            let visual = style.reading_flow == ReadingFlow::FlexVisual;
+            let backward = visual && matches!(style.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse);
+            let mut order: Vec<&(usize, usize)> = lines.iter().collect();
+            if visual && wrap_reverse {
+                order.reverse();
+            }
+            for &(s, e) in order {
+                let line = items[s..e].iter().filter_map(|i| i.b.item_node());
+                if backward { gaps.reading.extend(line.rev()) } else { gaps.reading.extend(line) }
+            }
+        }
         frag.children.extend(gaps.fragment(cx, ox, oy));
     }
     // The static position of a box out of flow is the place that it has as the only item (section 4.1).

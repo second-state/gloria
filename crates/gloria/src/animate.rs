@@ -517,14 +517,14 @@ fn svg_value(p: Prop, s: &ComputedStyle, v: Value) -> Value {
 }
 
 macro_rules! animatable {
-    ($($prop:ident => $($field:ident).+,)*) => {
+    ($($prop:ident => $($field:ident).+ $([$part:literal])?,)*) => {
         /// The properties that have a `Value`. A transition is possible only for them.
         pub(crate) const ANIMATABLE: &[Prop] = &[$(Prop::$prop),*];
 
         /// The value of a property in a style, or `None` for a property that is not in `ANIMATABLE`.
         pub(crate) fn get(p: Prop, s: &ComputedStyle) -> Option<Value> {
             let v = match p {
-                $(Prop::$prop => s.$($field).+.value(s),)*
+                $(Prop::$prop => s.$($field).+ $([$part])?.value(s),)*
                 _ => return None,
             };
             Some(svg_value(p, s, keyword_size(p, s, v)))
@@ -532,7 +532,7 @@ macro_rules! animatable {
 
         fn set_field(p: Prop, s: &mut ComputedStyle, v: &Value) {
             match p {
-                $(Prop::$prop => if let Some(x) = Animate::from_value(v) { s.$($field).+ = x; },)*
+                $(Prop::$prop => if let Some(x) = Animate::from_value(v) { s.$($field).+ $([$part])? = x; },)*
                 _ => {}
             }
         }
@@ -584,6 +584,7 @@ animatable! {
     GridAutoRows => grid_auto_rows,
     Order => order,
     ZIndex => z_index,
+    ReadingOrder => reading_order,
     CaretColor => inherited.text.caret_color,
     AccentColor => inherited.accent_color,
     FontWeight => font_weight,
@@ -662,7 +663,8 @@ animatable! {
     TextIndent => inherited.text.indent.length,
     TextDecorationThickness => text_decoration_thickness,
     TextUnderlineOffset => inherited.text.underline_offset,
-    BorderSpacing => border_spacing,
+    BorderSpacingX => border_spacing[0],
+    BorderSpacingY => border_spacing[1],
     Visibility => visibility,
     Fill => inherited.fill,
     Stroke => inherited.stroke,
@@ -812,6 +814,7 @@ fn hides(p: Prop, s: &ComputedStyle) -> bool {
     match p {
         Prop::Display => s.display == Display::None,
         Prop::ContentVisibility => s.content_visibility == ContentVisibility::Hidden,
+        Prop::Overlay => s.overlay == Overlay::None,
         _ => false,
     }
 }
@@ -2048,12 +2051,12 @@ fn can_transition(a: &Value, b: &Value, discrete: bool) -> bool {
 
 /// True for a property that can have a transition. The properties of the effects have none.
 fn transitionable(p: Prop) -> bool {
-    !p.name().starts_with("animation-") && !p.name().starts_with("transition-") && !matches!(p, Prop::ContainerType | Prop::ContainerName)
+    !p.name().starts_with("animation-") && !p.name().starts_with("transition-") && !matches!(p, Prop::ContainerType | Prop::ContainerName) && !p.is_part()
 }
 
 /// `display` and the properties of the effects are not animated.
 fn animated(p: Prop) -> bool {
-    !matches!(p, Prop::Display | Prop::Position | Prop::Float | Prop::ContainerType | Prop::ContainerName) && !p.name().starts_with("animation-") && !p.name().starts_with("transition-")
+    !matches!(p, Prop::Display | Prop::Position | Prop::Float | Prop::ContainerType | Prop::ContainerName) && !p.is_part() && !p.name().starts_with("animation-") && !p.name().starts_with("transition-")
 }
 
 /// The properties that the declarations of the keyframes of a script name.

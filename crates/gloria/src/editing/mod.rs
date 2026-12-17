@@ -14,7 +14,7 @@ pub(crate) mod format;
 pub(crate) mod geom;
 
 use crate::dom::{Dom, DomTree, NodeId, NodeKind, Pos};
-use crate::style::{Display, UserSelect};
+use crate::style::{Display, UserModify, UserSelect};
 use std::cmp::Ordering;
 
 /// The nodes from the root to `n`. A shadow root is below its host.
@@ -181,8 +181,23 @@ pub(crate) fn editable_attr(dom: &Dom, n: NodeId) -> Option<Editable> {
     }
 }
 
-/// The state of the nearest element with a state, from `n` up. Without one, the document decides (`designMode`).
+/// The state of a node. A style of the page decides first (`-webkit-user-modify`), and then the attributes.
 fn editable_state(dom: &Dom, n: NodeId) -> Editable {
+    match element_of(dom, n).and_then(|e| dom.style(e)).map(|s| s.inherited.text.user_modify) {
+        Some(UserModify::ReadOnly) => Editable::False,
+        Some(UserModify::ReadWrite) => Editable::True,
+        Some(UserModify::Plain) => Editable::PlaintextOnly,
+        _ => attr_state(dom, n),
+    }
+}
+
+/// True if the attributes make the node editable (`isContentEditable`, which does not read the style, as in Chrome).
+pub(crate) fn is_attr_editable(dom: &Dom, n: NodeId) -> bool {
+    attr_state(dom, n) != Editable::False
+}
+
+/// The state of the nearest element with a state, from `n` up. Without one, the document decides (`designMode`).
+fn attr_state(dom: &Dom, n: NodeId) -> Editable {
     let mut cur = element_of(dom, n);
     while let Some(e) = cur {
         if let Some(state) = editable_attr(dom, e) {

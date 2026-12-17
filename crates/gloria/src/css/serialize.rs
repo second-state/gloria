@@ -86,7 +86,8 @@ fn syntax_rules(syn: Syn) -> Rules {
         | Syn::OffsetPosition
         | Syn::BgSize
         | Syn::Radius
-        | Syn::BorderSpacing
+        | Syn::Spacing1
+        | Syn::OriginAxis(_)
         | Syn::ScrollPadding
         | Syn::IntrinsicSize
         | Syn::ClipMargin
@@ -495,6 +496,12 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
             Sv::Easing(e) => e.text(),
             _ => text,
         },
+        Syn::OriginAxis(_) => match text.as_str() {
+            "left" | "top" => "0%".to_string(),
+            "center" => "50%".to_string(),
+            "right" | "bottom" => "100%".to_string(),
+            _ => text,
+        },
         Syn::SizeAdjust => text.trim_start_matches("ex-height ").to_string(),
         Syn::Shadows | Syn::TextShadows => items(&text).into_iter().map(shadow_words).collect::<Vec<_>>().join(", "),
         Syn::Alpha => match (value, text.strip_suffix('%')) {
@@ -576,7 +583,7 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
         Syn::BgSize | Syn::Layers(LayerSyn::Size) => items(&text).into_iter().map(size_words).collect::<Vec<_>>().join(", "),
         Syn::OffsetAnchor | Syn::OffsetPosition if text == "auto" || text == "normal" => text,
         Syn::Position2 | Syn::OffsetAnchor | Syn::OffsetPosition | Syn::Layers(LayerSyn::Position) => items(&text).into_iter().map(position_words).collect::<Vec<_>>().join(", "),
-        Syn::Radius | Syn::BorderSpacing | Syn::SnapAlign => match components(&text)[..] {
+        Syn::Radius | Syn::SnapAlign => match components(&text)[..] {
             [a, b] if a == b => a.to_string(),
             _ => text,
         },
@@ -968,7 +975,7 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
         }
         "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "inset-inline" | "inset-block" | "border-inline-width"
         | "border-inline-style" | "border-inline-color" | "border-block-width" | "border-block-style" | "border-block-color" | "gap"
-        | "overflow" | "overscroll-behavior" | "contain-intrinsic-size" | "scroll-margin-inline" | "scroll-margin-block" | "scroll-padding-inline" | "scroll-padding-block" | "place-items" | "place-self" | "place-content" => pair(v[0], v[1]),
+        | "border-spacing" | "overflow" | "overscroll-behavior" | "contain-intrinsic-size" | "scroll-margin-inline" | "scroll-margin-block" | "scroll-padding-inline" | "scroll-padding-block" | "place-items" | "place-self" | "place-content" => pair(v[0], v[1]),
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-inline" | "border-block" | "border-inline-start"
         | "border-inline-end" | "border-block-start" | "border-block-end" | "outline" => {
             // `border` sets the border image to its initial value, so it cannot represent another one.
@@ -1923,6 +1930,7 @@ impl Computed<'_> {
                 Prop::MaskType => "luminance",
                 Prop::TransformBox => "view-box",
                 Prop::ColorInterpolationFilters => "linearrgb",
+                Prop::ColorInterpolation => "srgb",
                 Prop::StrokeWidth => "1px",
                 Prop::StrokeLinecap => "butt",
                 Prop::StrokeLinejoin => "miter",
@@ -2147,6 +2155,14 @@ impl Computed<'_> {
             P::TextDecorationStyle => kw(&s.text_decoration_style),
             P::InitialLetter => s.initial_letter.text(),
             P::BaselineSource => kw(&s.baseline_source),
+            P::CaretAnimation => kw(&s.inherited.text.caret_animation),
+            P::CaretShape => kw(&s.inherited.text.caret_shape),
+            P::UserModify => s.inherited.text.user_modify.text().to_string(),
+            P::Overlay => kw(&s.overlay),
+            P::ReadingFlow => kw(&s.reading_flow),
+            P::ReadingOrder => s.reading_order.to_string(),
+            P::BorderSpacingX => px(s.border_spacing[0]),
+            P::BorderSpacingY => px(s.border_spacing[1]),
             P::RubyOverhang => kw(&s.inherited.text.ruby_overhang),
             P::TextAutospace => kw(&s.inherited.text.autospace),
             P::TextDecorationInset => match &s.text_decoration_inset {
@@ -2231,6 +2247,7 @@ impl Computed<'_> {
             P::MarkerEnd => self.svg(prop, &s.inherited.svg.marker_end),
             P::PaintOrder => self.svg(prop, &s.inherited.svg.paint_order),
             P::ColorInterpolationFilters => self.svg(prop, &s.inherited.svg.color_interpolation_filters),
+            P::ColorInterpolation => self.svg(prop, &s.inherited.svg.color_interpolation),
             P::ShapeRendering => self.svg(prop, &s.inherited.svg.shape_rendering),
             P::VectorEffect => self.svg(prop, &s.rarer.svg.vector_effect),
             P::MaskType => self.svg(prop, &s.rarer.svg.mask_type),

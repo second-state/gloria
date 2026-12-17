@@ -1627,6 +1627,12 @@ impl<'a> Cx<'a> {
                 s.note_parent(parent);
             }
             s.fix_overflow();
+            // Only the page sets `overlay` (CSS Positioned Layout 4, section 3.3). An element that leaves has `none`:
+            // a transition keeps it in the top layer.
+            let overlay = if top && !dom.state(node).contains(ElementState::LEAVING) { Overlay::Auto } else { Overlay::None };
+            if s.overlay != overlay {
+                s.overlay = overlay;
+            }
             // A `textarea` is always a scroll container, as in Chrome.
             if s.overflow_x == Overflow::Visible && s.overflow_y == Overflow::Visible && dom.is_html(node, "textarea") {
                 (s.overflow_x, s.overflow_y) = (Overflow::Auto, Overflow::Auto);
@@ -1674,6 +1680,10 @@ impl<'a> Cx<'a> {
                 };
                 let important = important(&decls, &style);
                 style = animator.restyle(who, style, slot, starting, parent, &*self, &again, important);
+                // An animation does not put an element into the top layer.
+                if !top && style.overlay == Overlay::Auto {
+                    style.overlay = Overlay::None;
+                }
             }
             self.animator = Some(animator);
             if is_root {
@@ -1808,6 +1818,9 @@ impl<'a> Cx<'a> {
                         Pseudo::Backdrop => {
                             top_position(&mut ps);
                             fix_display(&mut ps, false, None);
+                            if dom.state(node).contains(ElementState::LEAVING) {
+                                ps.pointer_events = PointerEvents::None;
+                            }
                             slot = Some(Rc::new(ps));
                         }
                         Pseudo::FileButton => {
@@ -3460,6 +3473,7 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
             }
         }
     }
+    let editable = crate::editing::editable_attr(dom, node);
     // The presentational hints of HTML are attributes without a namespace.
     for a in el.attrs.iter().filter(|a| a.name.ns.is_empty()) {
         let value = a.value.as_str();
@@ -3570,6 +3584,15 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
             }
             p = dom.parent_element(n);
         }
+    }
+    if let Some(state) = editable {
+        // The value is not one that a page can write (`UserModify`).
+        let value = match state {
+            crate::editing::Editable::True => "attr true",
+            crate::editing::Editable::PlaintextOnly => "attr plaintext-only",
+            crate::editing::Editable::False => "attr none",
+        };
+        out.push(Declaration { decl: Decl::Longhand(Prop::UserModify, PValue::Value(Sv::Kw(value.to_string()))), important: false, logical: false });
     }
     out
 }

@@ -1039,7 +1039,9 @@ impl<'a> Renderer<'a> {
         if let Some(t) = attr("gradientTransform") {
             to_pixels = to_pixels.then(&parse_transform(t));
         }
-        Some(Paint::Gradient(Box::new(Gradient::new(kind, spread, &stops, to_pixels.invert()?))))
+        let linear = self.nearest(server, |s| s.linear_gradients) == Some(true);
+        let make = if linear { Gradient::in_linear_rgb } else { Gradient::new };
+        Some(Paint::Gradient(Box::new(make(kind, spread, &stops, to_pixels.invert()?))))
     }
 
     /// The transform from the content of a `clipPath` or a `mask` element to pixels. With the units

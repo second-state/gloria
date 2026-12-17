@@ -741,3 +741,26 @@ fn a_reference_stays_in_its_tree() {
     // The style of the page makes its own `svg` element a block, and the one in the shadow tree is inline: it comes last.
     assert_eq!(shown, [20, 9]);
 }
+
+/// `color-interpolation: linearRGB` on the gradient element mixes the stops in linear light.
+#[test]
+fn a_gradient_mixes_the_colors_in_linear_light() {
+    let stops = "<stop stop-color='red'/><stop offset='1' stop-color='lime'/>";
+    let rect = "<rect width='100' height='100' fill='url(#g)'/>";
+    let linear = [[224, 138, 0], [187, 189, 0], [136, 225, 0]];
+    let plain = [[191, 64, 0], [127, 128, 0], [63, 192, 0]];
+    for (content, expected) in [
+        (format!("<linearGradient id='g' color-interpolation='linearRGB'>{stops}</linearGradient>{rect}"), linear),
+        (format!("<linearGradient id='g' style='color-interpolation:linearRGB'>{stops}</linearGradient>{rect}"), linear),
+        (format!("<g color-interpolation='linearRGB'><linearGradient id='g'>{stops}</linearGradient></g>{rect}"), linear),
+        (format!("<linearGradient id='g'>{stops}</linearGradient>{rect}"), plain),
+        // The shape has no effect.
+        (format!("<linearGradient id='g'>{stops}</linearGradient><g color-interpolation='linearRGB'>{rect}</g>"), plain),
+        (format!("<linearGradient id='g' color-interpolation='none'>{stops}</linearGradient>{rect}"), plain),
+    ] {
+        for found in pixels(&content, &[(25, 50), (50, 50), (75, 50)]) {
+            let near = found.iter().zip(expected).all(|(f, e)| f.iter().zip(e).all(|(a, b)| a.abs_diff(b) <= 2));
+            assert!(near, "{content}: {found:?}");
+        }
+    }
+}

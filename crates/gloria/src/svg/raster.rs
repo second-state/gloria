@@ -201,6 +201,20 @@ impl Gradient {
         Gradient { inverse, kind, spread, table }
     }
 
+    /// A gradient with the colors between the stops in linear light (`color-interpolation: linearRGB`).
+    pub fn in_linear_rgb(kind: GradientKind, spread: Spread, stops: &[(f32, [f32; 4])], inverse: Tf) -> Gradient {
+        use crate::css::color::{linear_to_srgb, srgb_to_linear};
+        let of = |c: [f32; 4], f: fn(f64) -> f64| [f(c[0] as f64) as f32, f(c[1] as f64) as f32, f(c[2] as f64) as f32, c[3]];
+        let stops: Vec<(f32, [f32; 4])> = stops.iter().map(|(at, c)| (*at, of(*c, srgb_to_linear))).collect();
+        let mut gradient = Gradient::new(kind, spread, &stops, inverse);
+        for c in gradient.table.iter_mut().filter(|c| c[3] > 0.0) {
+            let a = c[3];
+            let [r, g, b, _] = of([c[0] / a, c[1] / a, c[2] / a, a], linear_to_srgb);
+            *c = [r * a, g * a, b * a, a];
+        }
+        gradient
+    }
+
     /// The color at a point in pixel coordinates, with premultiplied alpha.
     pub fn at(&self, x: f32, y: f32) -> [f32; 4] {
         let (gx, gy) = self.inverse.apply(x, y);

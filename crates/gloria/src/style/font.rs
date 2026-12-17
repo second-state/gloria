@@ -201,13 +201,16 @@ impl Alternate {
 /// The functions of `font-variant-alternates` with their names. `historical-forms` has no names.
 pub type AlternateNames = [(Alternate, Vec<Rc<str>>)];
 
+/// The tag and the value of each feature of a font.
+pub type FeatureValues = [([u8; 4], u32)];
+
 /// `font-variant-alternates`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Alternates {
     /// `None` is `normal`.
     pub names: Option<Rc<AlternateNames>>,
     /// The features that the `@font-feature-values` rules give to the names. The cascade finds them.
-    pub features: Option<Rc<[([u8; 4], u32)]>>,
+    pub features: Option<Rc<FeatureValues>>,
 }
 
 impl Alternates {

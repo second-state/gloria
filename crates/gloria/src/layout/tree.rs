@@ -309,6 +309,11 @@ impl LayoutBox {
         b
     }
 
+    /// The element of an item of a flex container or of a grid. A box with another writing mode has a box around it.
+    pub(super) fn item_node(&self) -> Option<NodeId> {
+        self.node.or_else(|| self.children.iter().next().filter(|_| matches!(self.kind, BoxKind::Orthogonal))?.node)
+    }
+
     /// The same box with another style. `None`: the children are not in a form that two boxes can have.
     pub(super) fn with_style(&self, style: Rc<ComputedStyle>, children: Option<Kids>) -> Option<LayoutBox> {
         let children = match (children, &self.children) {

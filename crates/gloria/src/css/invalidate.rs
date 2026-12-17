@@ -206,9 +206,17 @@ impl Features {
             P::FocusWithin => self.focus_within = true,
             P::Target => self.state(ElementState::TARGET, reach),
             P::Defined => self.state(ElementState::CUSTOM_DEFINED, reach),
-            P::Modal => self.state(ElementState::MODAL, reach),
+            P::InternalModalLayer => self.state(ElementState::MODAL, reach),
+            P::InternalPopoverLayer => self.state(ElementState::POPOVER_OPEN, reach),
+            P::Modal => {
+                self.state(ElementState::MODAL, reach);
+                self.state(ElementState::LEAVING, reach);
+            }
             P::Fullscreen => self.state(ElementState::FULLSCREEN, reach),
-            P::PopoverOpen => self.state(ElementState::POPOVER_OPEN, reach),
+            P::PopoverOpen => {
+                self.state(ElementState::POPOVER_OPEN, reach);
+                self.state(ElementState::LEAVING, reach);
+            }
             P::Open => {
                 self.state(ElementState::PICKER_OPEN, reach);
                 self.attr("open", reach);
@@ -274,7 +282,7 @@ fn hint_reach(name: &str) -> Reach {
     match name {
         // The `cellpadding` of a table sets the padding of its cells.
         "cellpadding" => Reach::Subtree,
-        "width" | "height" | "bgcolor" | "text" | "color" | "face" | "size" | "align" | "valign" | "nowrap" | "border" | "cellspacing"
+        "width" | "height" | "bgcolor" | "text" | "color" | "face" | "size" | "align" | "valign" | "nowrap" | "border" | "contenteditable" | "cellspacing"
         | "hspace" | "vspace" | "clear" | "frameborder" | "transform" => Reach::Element,
         // The presentation attributes of an SVG element.
         _ if crate::svg::style::PRESENTATION.contains(&name) => Reach::Element,
@@ -518,6 +526,10 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                     // The element came into the top layer or went out of it: its box has a different place, and
                     // the cascade changes its `position` and its `::backdrop`.
                     out.layout = true;
+                    out.roots.push((*node, false));
+                }
+                if bits & ElementState::LEAVING.0 != 0 {
+                    // The cascade changes the `overlay` of the element.
                     out.roots.push((*node, false));
                 }
                 out.paint |= bits & !(ElementState::HOVER.0 | ElementState::ACTIVE.0) != 0;

@@ -86,7 +86,7 @@ pub struct SelectionPaint {
     /// The selected elements that are one piece (an image, for example): the color above the box.
     pub pieces: HashMap<NodeId, Color>,
     /// The caret in a box without text: the element, and the rectangle relative to its border box.
-    pub caret: Option<(NodeId, Rect, Color)>,
+    pub caret: Option<(NodeId, Rect, Color, CaretShape)>,
 }
 
 /// The selected part of one text fragment, and the caret in it.
@@ -95,8 +95,9 @@ pub struct TextMark {
     /// The distances from the left end of the fragment to the two ends of the selected part, the color behind
     /// the text, and the color of the selected text if it is not the color of the text.
     pub range: Option<(f32, f32, Color, Option<Color>)>,
-    /// The distance from the left end of the fragment to the caret, and the color of the caret.
-    pub caret: Option<(f32, Color)>,
+    /// The distance from the left end of the fragment to the caret, the advance of the character after it, the color, and
+    /// the shape.
+    pub caret: Option<(f32, f32, Color, CaretShape)>,
     /// The text of a composition of the input method: the distances from the left end of the fragment to the
     /// two ends of the line under the text, and the color of the line.
     pub underline: Option<(f32, f32, Color)>,
@@ -1618,9 +1619,15 @@ impl<'a> Builder<'a> {
         if let Some((rect, background, _)) = selected {
             self.items.push(DisplayItem::Rect { rect, color: background, radii: Radii::ZERO });
         }
-        if let Some((x, color)) = mark.and_then(|m| m.caret) {
-            let at = part(x, x);
-            let rect = if t.flow.is_vertical() { Rect::new(at.x, at.y.round(), w, 1.0) } else { Rect::new(at.x.round(), at.y, 1.0, h) };
+        if let Some((x, advance, color, shape)) = mark.and_then(|m| m.caret) {
+            let at = part(x, x + if matches!(shape, CaretShape::Block | CaretShape::Underscore) { advance } else { 0.0 });
+            let rect = match shape {
+                CaretShape::Block => at,
+                CaretShape::Underscore if t.flow.is_vertical() => Rect::new(at.x, at.y, 1.0, at.height),
+                CaretShape::Underscore => Rect::new(at.x, at.bottom() - 1.0, at.width, 1.0),
+                _ if t.flow.is_vertical() => Rect::new(at.x, at.y.round(), w, 1.0),
+                _ => Rect::new(at.x.round(), at.y, 1.0, h),
+            };
             self.items.push(DisplayItem::Rect { rect, color, radii: Radii::ZERO });
         }
         if t.text.is_empty() {
@@ -1894,8 +1901,12 @@ impl<'a> Builder<'a> {
         if let Some(color) = self.input.selection.pieces.get(&n) {
             self.items.push(DisplayItem::Rect { rect, color: *color, radii: Radii::ZERO });
         }
-        if let Some((_, caret, color)) = self.input.selection.caret.filter(|c| c.0 == n) {
-            self.items.push(DisplayItem::Rect { rect: Rect::new((pos.x + caret.x).round(), pos.y + caret.y, caret.width, caret.height), color, radii: Radii::ZERO });
+        if let Some((_, caret, color, shape)) = self.input.selection.caret.filter(|c| c.0 == n) {
+            let mut rect = Rect::new((pos.x + caret.x).round(), pos.y + caret.y, caret.width, caret.height);
+            if shape == CaretShape::Underscore {
+                (rect.y, rect.height) = (rect.bottom() - 1.0, 1.0);
+            }
+            self.items.push(DisplayItem::Rect { rect, color, radii: Radii::ZERO });
         }
     }
 

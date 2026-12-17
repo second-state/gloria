@@ -351,7 +351,10 @@ pub enum Syn {
     /// `border-image-repeat`: one or two keywords.
     BorderRepeat,
     Radius,
-    BorderSpacing,
+    /// One length of `border-spacing`.
+    Spacing1,
+    /// One axis of `transform-origin` or of `perspective-origin`. True for the vertical one.
+    OriginAxis(bool),
     Shadows,
     /// `text-shadow`: shadows without a spread and without `inset`.
     TextShadows,
@@ -480,7 +483,8 @@ macro_rules! kw {
 }
 
 macro_rules! properties {
-    ($( $var:ident, $name:literal, $($field:ident).+, $inh:literal, $syn:expr; )*) => {
+    // `field[0]` is one part of a value that another longhand has in full.
+    ($( $var:ident, $name:literal, $($field:ident).+ $([$part:literal])?, $inh:literal, $syn:expr; )*) => {
         /// A longhand property.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Prop { $($var),* }
@@ -539,20 +543,20 @@ macro_rules! properties {
             }
             /// True if the two styles have the same value of this property.
             pub fn same(self, a: &ComputedStyle, b: &ComputedStyle) -> bool {
-                match self { $(Prop::$var => a.$($field).+ == b.$($field).+,)* }
+                match self { $(Prop::$var => a.$($field).+ $([$part])? == b.$($field).+ $([$part])?,)* }
             }
             /// Copies the value of this property from one style to another. A style keeps its shared groups
             /// (`crate::style::Shared`) if it has the value.
             #[allow(clippy::clone_on_copy)]
             pub fn copy(self, to: &mut ComputedStyle, from: &ComputedStyle) {
-                match self { $(Prop::$var => if to.$($field).+ != from.$($field).+ { to.$($field).+ = from.$($field).+.clone(); },)* }
+                match self { $(Prop::$var => if to.$($field).+ $([$part])? != from.$($field).+ $([$part])? { to.$($field).+ $([$part])? = from.$($field).+ $([$part])?.clone(); },)* }
             }
             /// Computes the value and puts it into the style. A value of the wrong type changes nothing.
             /// A shorthand sets most of its longhands to their initial values: the style keeps its shared groups
             /// (`crate::style::Shared`) if it has the value.
             pub fn apply(self, style: &mut ComputedStyle, sv: &Sv, ctx: &Ctx) {
                 match self {
-                    $(Prop::$var => if let Some(v) = FromSv::from_sv(sv, ctx) { if style.$($field).+ != v { style.$($field).+ = v; } },)*
+                    $(Prop::$var => if let Some(v) = FromSv::from_sv(sv, ctx) { if style.$($field).+ $([$part])? != v { style.$($field).+ $([$part])? = v; } },)*
                 }
             }
         }
@@ -560,6 +564,11 @@ macro_rules! properties {
 }
 
 impl Prop {
+    /// True for a name that sets one part of another property. A computed style does not have it, and it has no effects.
+    pub(crate) fn is_part(self) -> bool {
+        matches!(self, Prop::TransformOriginX | Prop::TransformOriginY | Prop::TransformOriginZ | Prop::PerspectiveOriginX | Prop::PerspectiveOriginY)
+    }
+
     /// The bit of an inherited property of a drawing in `ComputedStyle::declared`. The font properties of the group
     /// `inherited.font` have one bit, and the properties of no drawing have 0.
     #[rustfmt::skip]
@@ -571,7 +580,7 @@ impl Prop {
             Prop::StrokeDashoffset => 1 << 9, Prop::FillRule => 1 << 10, Prop::ClipRule => 1 << 11,
             Prop::TextAnchor => 1 << 12, Prop::DominantBaseline => 1 << 13, Prop::MarkerStart => 1 << 14,
             Prop::MarkerMid => 1 << 15, Prop::MarkerEnd => 1 << 16, Prop::PaintOrder => 1 << 17,
-            Prop::ColorInterpolationFilters => 1 << 18, Prop::ShapeRendering => 1 << 19, Prop::Color => 1 << 20,
+            Prop::ColorInterpolationFilters | Prop::ColorInterpolation => 1 << 18, Prop::ShapeRendering => 1 << 19, Prop::Color => 1 << 20,
             Prop::Visibility => 1 << 21, Prop::PointerEvents => 1 << 22, Prop::FontSize => 1 << 23,
             Prop::FontFamily => 1 << 24, Prop::FontWeight => 1 << 25, Prop::FontStyle => 1 << 26,
             Prop::LetterSpacing => 1 << 27, Prop::WordSpacing => 1 << 28, Prop::Direction => 1 << 29,
@@ -676,6 +685,10 @@ properties! {
     ScrollbarColor, "scrollbar-color", inherited.text.scrollbar_color, true, Syn::TwoColors;
     TouchCallout, "-webkit-touch-callout", inherited.text.touch_callout, true, kw!(TouchCallout);
     CaretColor, "caret-color", inherited.text.caret_color, true, Syn::AutoColor;
+    CaretAnimation, "caret-animation", inherited.text.caret_animation, true, kw!(CaretAnimation);
+    CaretShape, "caret-shape", inherited.text.caret_shape, true, kw!(CaretShape);
+    UserModify, "-webkit-user-modify", inherited.text.user_modify, true, Syn::Kw(|s| !s.contains(' ') && UserModify::from_kw(s).is_some());
+    Overlay, "overlay", overlay, false, kw!(Overlay);
     Resize, "resize", resize, false, kw!(Resize);
     FieldSizing, "field-sizing", field_sizing, false, kw!(FieldSizing);
     FlexDirection, "flex-direction", flex_direction, false, kw!(FlexDirection);
@@ -727,6 +740,8 @@ properties! {
     Orphans, "orphans", inherited.text.orphans, true, Syn::Lines;
     Widows, "widows", inherited.text.widows, true, Syn::Lines;
     Order, "order", order, false, Syn::Int;
+    ReadingFlow, "reading-flow", reading_flow, false, kw!(ReadingFlow);
+    ReadingOrder, "reading-order", reading_order, false, Syn::Int;
     JustifyItems, "justify-items", justify_items, false, Syn::Align(AlignUse::Items { inline: true });
     JustifySelf, "justify-self", justify_self, false, Syn::Align(AlignUse::Own { inline: true });
     GridTemplateColumns, "grid-template-columns", grid_template_columns, false, Syn::Tracks;
@@ -758,11 +773,16 @@ properties! {
     InterpolateSize, "interpolate-size", interpolate_size, true, kw!(InterpolateSize);
     Transform, "transform", transform, false, Syn::Transform;
     TransformOrigin, "transform-origin", transform_origin, false, Syn::Origin;
+    TransformOriginX, "-webkit-transform-origin-x", transform_origin[0], false, Syn::OriginAxis(false);
+    TransformOriginY, "-webkit-transform-origin-y", transform_origin[1], false, Syn::OriginAxis(true);
+    TransformOriginZ, "-webkit-transform-origin-z", transform_origin[2], false, Syn::Len;
     Translate, "translate", translate, false, Syn::Translate;
     Rotate, "rotate", rotate, false, Syn::Rotate;
     Scale, "scale", scale, false, Syn::Scale;
     Perspective, "perspective", perspective, false, Syn::Perspective;
     PerspectiveOrigin, "perspective-origin", perspective_origin, false, Syn::Position2;
+    PerspectiveOriginX, "-webkit-perspective-origin-x", perspective_origin[0], false, Syn::OriginAxis(false);
+    PerspectiveOriginY, "-webkit-perspective-origin-y", perspective_origin[1], false, Syn::OriginAxis(true);
     OffsetPath, "offset-path", motion.path, false, Syn::OffsetPath;
     OffsetDistance, "offset-distance", motion.distance, false, Syn::Lp;
     OffsetRotate, "offset-rotate", motion.rotate, false, Syn::OffsetRotate;
@@ -799,7 +819,7 @@ properties! {
     TransitionDuration, "transition-duration", transition_duration, false, Syn::Items(ItemSyn::TimeNN);
     TransitionDelay, "transition-delay", transition_delay, false, Syn::Items(ItemSyn::Time);
     TransitionTimingFunction, "transition-timing-function", transition_timing_function, false, Syn::Items(ItemSyn::Easing);
-    TransitionBehavior, "transition-behavior", transition_behavior, false, Syn::Items(ItemSyn::Kw(|s| TransitionBehavior::from_kw(s).is_some()));
+    TransitionBehavior, "transition-behavior", transition_behavior, false, Syn::Items(ItemSyn::Kw(behavior));
     AnimationName, "animation-name", animation_name, false, Syn::Items(ItemSyn::AnimationName);
     AnimationDuration, "animation-duration", animation_duration, false, Syn::Items(ItemSyn::Duration);
     AnimationDelay, "animation-delay", animation_delay, false, Syn::Items(ItemSyn::Time);
@@ -871,7 +891,8 @@ properties! {
     Visibility, "visibility", visibility, true, kw!(Visibility);
     EmptyCells, "empty-cells", inherited.text.empty_cells, true, kw!(EmptyCells);
     BorderCollapse, "border-collapse", border_collapse, true, kw!(BorderCollapse);
-    BorderSpacing, "border-spacing", border_spacing, true, Syn::BorderSpacing;
+    BorderSpacingX, "-webkit-border-horizontal-spacing", border_spacing[0], true, Syn::Spacing1;
+    BorderSpacingY, "-webkit-border-vertical-spacing", border_spacing[1], true, Syn::Spacing1;
     CaptionSide, "caption-side", caption_side, true, kw!(CaptionSide);
     WordBreak, "word-break", word_break, true, kw!(WordBreak);
     OverflowWrap, "overflow-wrap", overflow_wrap, true, kw!(OverflowWrap);
@@ -925,6 +946,7 @@ properties! {
     MarkerEnd, "marker-end", inherited.svg.marker_end, true, Syn::Svg("marker-end");
     PaintOrder, "paint-order", inherited.svg.paint_order, true, Syn::Svg("paint-order");
     ColorInterpolationFilters, "color-interpolation-filters", inherited.svg.color_interpolation_filters, true, Syn::Svg("color-interpolation-filters");
+    ColorInterpolation, "color-interpolation", inherited.svg.color_interpolation, true, Syn::Svg("color-interpolation");
     ShapeRendering, "shape-rendering", inherited.svg.shape_rendering, true, Syn::Svg("shape-rendering");
     VectorEffect, "vector-effect", rarer.svg.vector_effect, false, Syn::Svg("vector-effect");
     MaskType, "mask-type", rarer.svg.mask_type, false, Syn::Svg("mask-type");
@@ -1035,6 +1057,7 @@ pub fn shorthand(name: &str) -> Option<Vec<Prop>> {
         "scroll-margin" => SCROLL_MARGIN.to_vec(),
         "scroll-margin-inline" => vec![P::ScrollMarginLeft, P::ScrollMarginRight],
         "scroll-margin-block" => vec![P::ScrollMarginTop, P::ScrollMarginBottom],
+        "border-spacing" => vec![P::BorderSpacingX, P::BorderSpacingY],
         "overscroll-behavior" => vec![P::OverscrollBehaviorX, P::OverscrollBehaviorY],
         "contain-intrinsic-size" => vec![P::ContainIntrinsicWidth, P::ContainIntrinsicHeight],
         "border-width" => BORDER_WIDTH.to_vec(),
@@ -1150,11 +1173,11 @@ const NUMERIC: &[&[&str]] =
     &[&["lining-nums", "oldstyle-nums"], &["proportional-nums", "tabular-nums"], &["diagonal-fractions", "stacked-fractions"], &["ordinal"], &["slashed-zero"]];
 const EAST_ASIAN: &[&[&str]] = &[&["jis78", "jis83", "jis90", "jis04", "simplified", "traditional"], &["full-width", "proportional-width"], &["ruby"]];
 
-pub const SHORTHANDS: [&str; 106] = [
+pub const SHORTHANDS: [&str; 107] = [
     "-webkit-mask-box-image", "-webkit-text-stroke", "animation", "background", "background-position", "border", "border-block", "border-block-color",
     "border-block-end", "border-block-start", "border-block-style", "border-block-width", "border-bottom", "border-color", "border-image",
     "border-inline", "border-inline-color", "border-inline-end", "border-inline-start", "border-inline-style", "border-inline-width", "border-left",
-    "border-radius", "border-right", "border-style", "border-top", "border-width", "column-rule", "column-rule-inset", "column-rule-inset-cap",
+    "border-radius", "border-right", "border-spacing", "border-style", "border-top", "border-width", "column-rule", "column-rule-inset", "column-rule-inset-cap",
     "column-rule-inset-end", "column-rule-inset-junction", "column-rule-inset-start", "columns", "contain-intrinsic-size", "container",
     "corner-block-end-shape", "corner-block-start-shape", "corner-bottom-shape", "corner-inline-end-shape", "corner-inline-start-shape",
     "corner-left-shape", "corner-right-shape", "corner-shape", "corner-top-shape", "flex", "flex-flow", "font", "font-synthesis", "font-variant",
@@ -1236,6 +1259,24 @@ pub(super) fn group_of(prop: Prop) -> Option<&'static [Prop]> {
 pub fn logical_group(name: &str) -> Option<usize> {
     let prop = Prop::from_name(canonical_name(name))?;
     LOGICAL_GROUPS.iter().position(|g| g.contains(&prop))
+}
+
+thread_local! {
+    /// The parser found `allow-discrete` in a style of the thread.
+    static DISCRETE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// False if no style of the thread has a transition of a property without values between two values: then no element
+/// stays in the top layer after it closed (`crate::toplayer::leave`).
+pub(crate) fn has_discrete_transitions() -> bool {
+    DISCRETE.get()
+}
+
+/// True for a value of `transition-behavior`.
+fn behavior(s: &str) -> bool {
+    let value = TransitionBehavior::from_kw(s);
+    DISCRETE.set(DISCRETE.get() || value == Some(TransitionBehavior::AllowDiscrete));
+    value.is_some()
 }
 
 thread_local! {
@@ -1756,18 +1797,17 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 .unwrap_or(a.clone());
             Ok(Sv::Pair(a, b))
         }
-        Syn::BorderSpacing => {
-            let a = parse_len_nonneg(input, false).or_else(|_| {
-                if quirk {
-                    parse_len(input, false, true)
-                } else {
-                    Err(())
-                }
-            })?;
-            let b = input
-                .try_parse(|i| parse_len_nonneg(i, false))
-                .unwrap_or(a.clone());
-            Ok(Sv::Pair(a, b))
+        Syn::OriginAxis(vertical) => {
+            let ends = if vertical { ["top", "bottom"] } else { ["left", "right"] };
+            Ok(Sv::Len(match ident_in(input, |s| s == "center" || ends.contains(&s)) {
+                Ok(word) if word == "center" => Len::Pct(0.5),
+                Ok(word) => Len::Pct(if word == ends[0] { 0.0 } else { 1.0 }),
+                Err(()) => parse_len(input, true, false)?,
+            }))
+        }
+        Syn::Spacing1 => {
+            let number = |i: &mut Parser| if quirk { parse_len(i, false, true) } else { Err(()) };
+            parse_len_nonneg(input, false).or_else(|_| number(input)).map(Sv::Len)
         }
         Syn::Shadows => {
             if ident_in(input, |s| s == "none").is_ok() {
@@ -3653,7 +3693,7 @@ fn parse_transition(input: &mut Parser, out: &mut Out) -> PR<()> {
             }
             // The behavior comes before the property: `normal` and `allow-discrete` are not names of properties.
             if item[4].is_none() {
-                if let Ok(b) = input.try_parse(|i| ident_in(i, |s| TransitionBehavior::from_kw(s).is_some())) {
+                if let Ok(b) = input.try_parse(|i| ident_in(i, behavior)) {
                     item[4] = Some(Sv::Kw(b));
                     found = true;
                     continue;
@@ -3944,7 +3984,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         // A value with one length and a value with two lengths: `auto` belongs to the length after it.
         "contain-intrinsic-size" => two(input, P::ContainIntrinsicWidth, P::ContainIntrinsicHeight, out),
         "corner-top-shape" | "corner-right-shape" | "corner-bottom-shape" | "corner-left-shape" | "corner-block-start-shape" | "corner-block-end-shape"
-        | "corner-inline-start-shape" | "corner-inline-end-shape" | "overscroll-behavior" | "scroll-padding-inline" | "scroll-padding-block" | "scroll-margin-inline" | "scroll-margin-block" => {
+        | "corner-inline-start-shape" | "corner-inline-end-shape" | "border-spacing" | "overscroll-behavior" | "scroll-padding-inline" | "scroll-padding-block" | "scroll-margin-inline" | "scroll-margin-block" => {
             let props = shorthand(name).ok_or(())?;
             two(input, props[0], props[1], out)
         }

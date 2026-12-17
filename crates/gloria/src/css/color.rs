@@ -134,7 +134,7 @@ fn mul(m: &M3, v: [f64; 3]) -> [f64; 3] {
 }
 
 /// The transfer function of sRGB, from the encoded value to the linear value. A negative value keeps its sign.
-fn srgb_to_linear(v: f64) -> f64 {
+pub(crate) fn srgb_to_linear(v: f64) -> f64 {
     let a = v.abs();
     if a <= 0.04045 {
         v / 12.92
@@ -143,7 +143,7 @@ fn srgb_to_linear(v: f64) -> f64 {
     }
 }
 
-fn linear_to_srgb(v: f64) -> f64 {
+pub(crate) fn linear_to_srgb(v: f64) -> f64 {
     let a = v.abs();
     if a > 0.0031308 {
         v.signum() * (1.055 * a.powf(1.0 / 2.4) - 0.055)

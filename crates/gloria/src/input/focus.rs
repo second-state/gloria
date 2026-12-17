@@ -8,9 +8,10 @@ use crate::forms;
 use crate::geom::Rect;
 use crate::navigate::PageEvent;
 use crate::page::Page;
-use crate::style::Visibility;
+use crate::layout::fragment::{BoxContent, Fragment};
+use crate::style::{Display, ReadingFlow, Visibility};
 use crate::svg::inline::Copies;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// The value of the `tabindex` attribute, if the rules for parsing integers give a number in the range of `i32`.
 fn tab_index(dom: &Dom, n: NodeId) -> Option<i32> {
@@ -55,16 +56,84 @@ fn is_focusable_with(dom: &Dom, n: NodeId, copies: &mut Copies) -> bool {
     (native || tab_index(dom, n).is_some() || crate::editing::editing_host(dom, n) == Some(n)) && (dom.layout_rect(n).is_some() || crate::svg::inline::rendered(dom, n))
 }
 
+/// The order in which the containers with `reading-flow` show their items: the place of each item, and of each element
+/// with `display: contents` around an item, in its container.
+type Reading = HashMap<NodeId, usize>;
+
+/// The reading order of the items that the layout found (CSS Display 4, section 3). `None`: no element has `reading-flow`.
+fn reading(dom: &Dom, fragment: Option<&Fragment>) -> Option<Reading> {
+    if !dom.flat_descendants(dom.document()).into_iter().any(|n| dom.style(n).is_some_and(|s| s.reading_flow != ReadingFlow::Normal)) {
+        return None;
+    }
+    let mut out = Reading::new();
+    let mut todo: Vec<&Fragment> = fragment.into_iter().collect();
+    while let Some(f) = todo.pop() {
+        if let Some(BoxContent::Gaps(gaps)) = f.as_box().map(|b| &b.content) {
+            for (i, item) in gaps.reading.iter().enumerate() {
+                // The first item in an element with `display: contents` gives the place of the element.
+                let mut at = Some(*item);
+                while let Some(n) = at {
+                    if n != *item && dom.style(n).is_none_or(|s| s.display != Display::Contents) || out.contains_key(&n) {
+                        break;
+                    }
+                    out.insert(n, i);
+                    at = dom.flat_parent_element(n);
+                }
+            }
+        }
+        todo.extend(&f.children);
+    }
+    Some(out)
+}
+
+/// The elements of the document in the order of the flat tree, with the children of each container with `reading-flow` in
+/// its order. The second part of an item is true in such a container: a positive `tabindex` has no effect there.
+fn reading_descendants(dom: &Dom, reading: &Reading) -> Vec<(NodeId, bool)> {
+    let mut out = Vec::new();
+    // Each node with two facts about the container that orders it: there is one, and it orders its children.
+    let mut todo = vec![(dom.document(), false, false)];
+    while let Some((n, inside, ordered)) = todo.pop() {
+        if n != dom.document() {
+            out.push((n, inside));
+        }
+        let style = dom.style(n);
+        let orders = style.is_some_and(|s| match s.display {
+            // The element has no box: its children are the items of the container.
+            Display::Contents => ordered,
+            Display::Flex | Display::InlineFlex => matches!(s.reading_flow, ReadingFlow::SourceOrder | ReadingFlow::FlexVisual | ReadingFlow::FlexFlow),
+            Display::Grid | Display::InlineGrid => {
+                matches!(s.reading_flow, ReadingFlow::SourceOrder | ReadingFlow::GridRows | ReadingFlow::GridColumns | ReadingFlow::GridOrder)
+            }
+            _ => s.reading_flow == ReadingFlow::SourceOrder,
+        });
+        let mut children: Vec<NodeId> = dom.flat_children(n).collect();
+        if orders {
+            children.sort_by_key(|c| (dom.style(*c).map_or(0, |s| s.reading_order), reading.get(c).copied().unwrap_or(usize::MAX)));
+        }
+        todo.extend(children.into_iter().rev().map(|c| (c, inside || orders, orders)));
+    }
+    out
+}
+
 /// The elements that the Tab key visits, in order: first the elements with a positive `tabindex` in the order of
 /// the numbers, then the other focusable elements in tree order. An element with a negative `tabindex` is not in
 /// the list. Of the radio buttons of one group, only the checked one is in the list, or the first one.
-/// The elements of a popover that a button opened come after that button.
+/// The elements of a popover that a button opened come after that button. The function does not know the layout, so it does
+/// not follow `reading-flow`: the Tab key does.
 pub fn sequential_focus_order(dom: &Dom) -> Vec<NodeId> {
+    focus_order(dom, None)
+}
+
+fn focus_order(dom: &Dom, fragment: Option<&Fragment>) -> Vec<NodeId> {
     let mut positive: Vec<(i32, NodeId)> = Vec::new();
     let mut rest = Vec::new();
     // The order of the flat tree: the elements of a shadow tree are at the place of their host.
     let mut copies = Copies::many();
-    for n in dom.flat_descendants(dom.document()) {
+    let all = match fragment.and_then(|f| reading(dom, Some(f))) {
+        Some(reading) => reading_descendants(dom, &reading),
+        None => dom.flat_descendants(dom.document()).into_iter().map(|n| (n, false)).collect(),
+    };
+    for (n, inside) in all {
         if !is_focusable_with(dom, n, &mut copies) {
             continue;
         }
@@ -76,7 +145,7 @@ pub fn sequential_focus_order(dom: &Dom) -> Vec<NodeId> {
         }
         match tab_index(dom, n) {
             Some(i) if i < 0 => {}
-            Some(i) if i > 0 => positive.push((i, n)),
+            Some(i) if i > 0 && !inside => positive.push((i, n)),
             _ => rest.push(n),
         }
     }
@@ -231,7 +300,7 @@ impl Page {
 
     /// `tries` counts the frames without an element for the focus that this call went through.
     fn focus_next_step(&mut self, backward: bool, tries: u32) -> bool {
-        let order = sequential_focus_order(&self.dom);
+        let order = focus_order(&self.dom, self.c.fragment.as_ref());
         let at = self.dom.document_data().focus.and_then(|f| order.iter().position(|n| *n == f));
         // In the document of a frame, the step after the last element goes back to the document around the frame.
         let leaves = match (at, backward) {

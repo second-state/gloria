@@ -25,6 +25,9 @@ pub struct TextStyle {
     pub emphasis_color: CssColor,
     /// `caret-color`. `auto` is `None`.
     pub caret_color: Option<CssColor>,
+    pub caret_animation: CaretAnimation,
+    pub caret_shape: CaretShape,
+    pub user_modify: UserModify,
     pub scrollbar_color: ScrollbarColor,
     /// `orphans` and `widows`: the smallest number of lines of a block before a break and after it.
     pub orphans: Lines,
@@ -55,6 +58,9 @@ impl TextStyle {
             emphasis_style: TextEmphasisStyle::None,
             emphasis_color: CssColor::Current,
             caret_color: None,
+            caret_animation: CaretAnimation::Auto,
+            caret_shape: CaretShape::Auto,
+            user_modify: UserModify::None,
             scrollbar_color: ScrollbarColor(None),
             orphans: Lines(2),
             widows: Lines(2),
@@ -86,6 +92,9 @@ impl TextStyle {
         s.skip_ink = new.skip_ink;
         s.emphasis_color = new.emphasis_color.clone();
         s.caret_color = new.caret_color.clone();
+        s.caret_animation = new.caret_animation;
+        s.caret_shape = new.caret_shape;
+        s.user_modify = new.user_modify;
         s.scrollbar_color = new.scrollbar_color.clone();
         s.touch_callout = new.touch_callout;
         s.empty_cells = new.empty_cells;
@@ -102,6 +111,26 @@ keywords!(TextJustify { Auto = "auto", None = "none", InterWord = "inter-word", 
 keywords!(TextAutospace { NoAutospace = "no-autospace", Normal = "normal" });
 // `none` is an old name of `spaces`, as in Chrome.
 keywords!(RubyOverhang { Auto = "auto", Spaces = "spaces" | "none" });
+// `auto` is a bar, as in Chrome.
+keywords!(CaretShape { Auto = "auto", Bar = "bar", Block = "block", Underscore = "underscore" });
+keywords!(CaretAnimation { Auto = "auto", Manual = "manual" });
+// A page cannot write the names with a space: they are the values that the attribute `contenteditable` gives, and the
+// initial value. Then the attribute decides (`editing::is_editable`).
+keywords!(UserModify {
+    ReadOnly = "read-only", ReadWrite = "read-write", Plain = "read-write-plaintext-only",
+    None = "attr none", AttrReadWrite = "attr true", AttrPlain = "attr plaintext-only",
+});
+
+impl UserModify {
+    pub(crate) fn text(self) -> &'static str {
+        match self {
+            UserModify::ReadOnly | UserModify::None => "read-only",
+            UserModify::ReadWrite | UserModify::AttrReadWrite => "read-write",
+            UserModify::Plain | UserModify::AttrPlain => "read-write-plaintext-only",
+        }
+    }
+}
+
 keywords!(BaselineSource { Auto = "auto", First = "first", Last = "last" });
 keywords!(SkipInk { Auto = "auto", None = "none", All = "all" });
 keywords!(DecorStyle { Solid = "solid", Double = "double", Dotted = "dotted", Dashed = "dashed", Wavy = "wavy" });

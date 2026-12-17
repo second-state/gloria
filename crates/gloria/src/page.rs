@@ -2840,6 +2840,11 @@ impl Core {
     fn update_passes(&mut self, dom: &mut Dom) {
         self.update_pass(dom);
         self.animator.end_update();
+        // A dialog that closed and has no transition of `overlay` goes out of the top layer.
+        if !self.layout_refused && crate::toplayer::settle(dom) {
+            self.update_pass(dom);
+            self.animator.end_update();
+        }
         for _ in 0..2 {
             let moved = self.animator.take_stale();
             if moved.is_empty() {

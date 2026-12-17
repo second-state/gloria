@@ -1,0 +1,163 @@
+caret-animation: auto => caret-animation: auto; | caret-animation | auto
+caret-animation: manual => caret-animation: manual; | caret-animation | manual
+caret-animation: none =>  |  | auto
+caret-shape: auto => caret-shape: auto; | caret-shape | auto
+caret-shape: bar => caret-shape: bar; | caret-shape | bar
+caret-shape: block => caret-shape: block; | caret-shape | block
+caret-shape: underscore => caret-shape: underscore; | caret-shape | underscore
+caret-shape: box =>  |  | auto
+overlay: auto => overlay: auto; | overlay | none
+overlay: none => overlay: none; | overlay | none
+overlay: top =>  |  | none
+reading-flow: normal => reading-flow: normal; | reading-flow | normal
+reading-flow: source-order => reading-flow: source-order; | reading-flow | source-order
+reading-flow: flex-visual => reading-flow: flex-visual; | reading-flow | flex-visual
+reading-flow: flex-flow => reading-flow: flex-flow; | reading-flow | flex-flow
+reading-flow: grid-rows => reading-flow: grid-rows; | reading-flow | grid-rows
+reading-flow: grid-columns => reading-flow: grid-columns; | reading-flow | grid-columns
+reading-flow: grid-order => reading-flow: grid-order; | reading-flow | grid-order
+reading-flow: auto =>  |  | normal
+reading-order: 1 => reading-order: 1; | reading-order | 1
+reading-order: -3 => reading-order: -3; | reading-order | -3
+reading-order: 1.5 =>  |  | 0
+reading-order: auto =>  |  | 0
+color-interpolation: auto => color-interpolation: auto; | color-interpolation | auto
+color-interpolation: sRGB => color-interpolation: srgb; | color-interpolation | srgb
+color-interpolation: linearRGB => color-interpolation: linearrgb; | color-interpolation | linearrgb
+color-interpolation: none =>  |  | srgb
+-webkit-user-modify: read-only => -webkit-user-modify: read-only; | -webkit-user-modify | read-only
+-webkit-user-modify: read-write => -webkit-user-modify: read-write; | -webkit-user-modify | read-write
+-webkit-user-modify: read-write-plaintext-only => -webkit-user-modify: read-write-plaintext-only; | -webkit-user-modify | read-write-plaintext-only
+-webkit-user-modify: none =>  |  | read-only
+-webkit-user-modify: attr\ true =>  |  | read-only
+-webkit-transform-origin-x: left => -webkit-transform-origin-x: 0%; | -webkit-transform-origin-x | 0px 20px ; 50px 20px ; 
+-webkit-transform-origin-x: right => -webkit-transform-origin-x: 100%; | -webkit-transform-origin-x | 100px 20px ; 50px 20px ; 
+-webkit-transform-origin-x: top =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-x: bottom =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-x: center => -webkit-transform-origin-x: 50%; | -webkit-transform-origin-x | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-x: 5px => -webkit-transform-origin-x: 5px; | -webkit-transform-origin-x | 5px 20px ; 50px 20px ; 
+-webkit-transform-origin-x: -5% => -webkit-transform-origin-x: -5%; | -webkit-transform-origin-x | -5px 20px ; 50px 20px ; 
+-webkit-transform-origin-x: 0 => -webkit-transform-origin-x: 0px; | -webkit-transform-origin-x | 0px 20px ; 50px 20px ; 
+-webkit-transform-origin-x: 1px 2px =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-x: auto =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-x: inherit => -webkit-transform-origin-x: inherit; | -webkit-transform-origin-x | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-x: calc(1px + 10%) => -webkit-transform-origin-x: calc(10% + 1px); | -webkit-transform-origin-x | 11px 20px ; 50px 20px ; 
+-webkit-transform-origin-y: left =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-y: right =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-y: top => -webkit-transform-origin-y: 0%; | -webkit-transform-origin-y | 50px 0px ; 50px 20px ; 
+-webkit-transform-origin-y: bottom => -webkit-transform-origin-y: 100%; | -webkit-transform-origin-y | 50px 40px ; 50px 20px ; 
+-webkit-transform-origin-y: center => -webkit-transform-origin-y: 50%; | -webkit-transform-origin-y | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-y: 5px => -webkit-transform-origin-y: 5px; | -webkit-transform-origin-y | 50px 5px ; 50px 20px ; 
+-webkit-transform-origin-y: -5% => -webkit-transform-origin-y: -5%; | -webkit-transform-origin-y | 50px -2px ; 50px 20px ; 
+-webkit-transform-origin-y: 0 => -webkit-transform-origin-y: 0px; | -webkit-transform-origin-y | 50px 0px ; 50px 20px ; 
+-webkit-transform-origin-y: 1px 2px =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-y: auto =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-y: inherit => -webkit-transform-origin-y: inherit; | -webkit-transform-origin-y | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-y: calc(1px + 10%) => -webkit-transform-origin-y: calc(10% + 1px); | -webkit-transform-origin-y | 50px 5px ; 50px 20px ; 
+-webkit-transform-origin-z: left =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-z: right =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-z: top =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-z: bottom =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-z: center =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-z: 5px => -webkit-transform-origin-z: 5px; | -webkit-transform-origin-z | 50px 20px 5px ; 50px 20px ; 
+-webkit-transform-origin-z: -5% =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-z: 0 => -webkit-transform-origin-z: 0px; | -webkit-transform-origin-z | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-z: 1px 2px =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-z: auto =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-z: inherit => -webkit-transform-origin-z: inherit; | -webkit-transform-origin-z | 50px 20px ; 50px 20px ; 
+-webkit-transform-origin-z: calc(1px + 10%) =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-perspective-origin-x: left => -webkit-perspective-origin-x: 0%; | -webkit-perspective-origin-x | 50px 20px ; 0px 20px ; 
+-webkit-perspective-origin-x: right => -webkit-perspective-origin-x: 100%; | -webkit-perspective-origin-x | 50px 20px ; 100px 20px ; 
+-webkit-perspective-origin-x: top =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-perspective-origin-x: bottom =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-perspective-origin-x: center => -webkit-perspective-origin-x: 50%; | -webkit-perspective-origin-x | 50px 20px ; 50px 20px ; 
+-webkit-perspective-origin-x: 5px => -webkit-perspective-origin-x: 5px; | -webkit-perspective-origin-x | 50px 20px ; 5px 20px ; 
+-webkit-perspective-origin-x: -5% => -webkit-perspective-origin-x: -5%; | -webkit-perspective-origin-x | 50px 20px ; -5px 20px ; 
+-webkit-perspective-origin-x: 0 => -webkit-perspective-origin-x: 0px; | -webkit-perspective-origin-x | 50px 20px ; 0px 20px ; 
+-webkit-perspective-origin-x: 1px 2px =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-perspective-origin-x: auto =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-perspective-origin-x: inherit => -webkit-perspective-origin-x: inherit; | -webkit-perspective-origin-x | 50px 20px ; 50px 20px ; 
+-webkit-perspective-origin-x: calc(1px + 10%) => -webkit-perspective-origin-x: calc(10% + 1px); | -webkit-perspective-origin-x | 50px 20px ; 11px 20px ; 
+-webkit-perspective-origin-y: left =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-perspective-origin-y: right =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-perspective-origin-y: top => -webkit-perspective-origin-y: 0%; | -webkit-perspective-origin-y | 50px 20px ; 50px 0px ; 
+-webkit-perspective-origin-y: bottom => -webkit-perspective-origin-y: 100%; | -webkit-perspective-origin-y | 50px 20px ; 50px 40px ; 
+-webkit-perspective-origin-y: center => -webkit-perspective-origin-y: 50%; | -webkit-perspective-origin-y | 50px 20px ; 50px 20px ; 
+-webkit-perspective-origin-y: 5px => -webkit-perspective-origin-y: 5px; | -webkit-perspective-origin-y | 50px 20px ; 50px 5px ; 
+-webkit-perspective-origin-y: -5% => -webkit-perspective-origin-y: -5%; | -webkit-perspective-origin-y | 50px 20px ; 50px -2px ; 
+-webkit-perspective-origin-y: 0 => -webkit-perspective-origin-y: 0px; | -webkit-perspective-origin-y | 50px 20px ; 50px 0px ; 
+-webkit-perspective-origin-y: 1px 2px =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-perspective-origin-y: auto =>  |  | 50px 20px ; 50px 20px ; 
+-webkit-perspective-origin-y: inherit => -webkit-perspective-origin-y: inherit; | -webkit-perspective-origin-y | 50px 20px ; 50px 20px ; 
+-webkit-perspective-origin-y: calc(1px + 10%) => -webkit-perspective-origin-y: calc(10% + 1px); | -webkit-perspective-origin-y | 50px 20px ; 50px 5px ; 
+-webkit-transform-origin-x: 25%; transform-origin: 1px 2px => -webkit-transform-origin-x: 25%; transform-origin: 1px 2px; | -webkit-transform-origin-x,transform-origin | 1px 2px
+transform-origin: 1px 2px 3px; -webkit-transform-origin-x: 25% => transform-origin: 1px 2px 3px; -webkit-transform-origin-x: 25%; | transform-origin,-webkit-transform-origin-x | 25px 2px 3px
+border-spacing: 3px => border-spacing: 3px; | -webkit-border-horizontal-spacing,-webkit-border-vertical-spacing | 3px ; 3px ; 3px
+border-spacing: 3px 4px => border-spacing: 3px 4px; | -webkit-border-horizontal-spacing,-webkit-border-vertical-spacing | 3px 4px ; 3px ; 4px
+-webkit-border-horizontal-spacing: 7px => -webkit-border-horizontal-spacing: 7px; | -webkit-border-horizontal-spacing | 7px 0px ; 7px ; 0px
+-webkit-border-horizontal-spacing: 1em; -webkit-border-vertical-spacing: 1em => border-spacing: 1em; | -webkit-border-horizontal-spacing,-webkit-border-vertical-spacing | 20px ; 20px ; 20px
+border-spacing: inherit => border-spacing: inherit; | -webkit-border-horizontal-spacing,-webkit-border-vertical-spacing | 0px ; 0px ; 0px
+border-spacing: 1px; -webkit-border-vertical-spacing: inherit => -webkit-border-horizontal-spacing: 1px; -webkit-border-vertical-spacing: inherit; | -webkit-border-horizontal-spacing,-webkit-border-vertical-spacing | 1px 0px ; 1px ; 0px
+border-spacing: var(--x, 9px) => border-spacing: var(--x, 9px); | -webkit-border-horizontal-spacing,-webkit-border-vertical-spacing | 9px ; 9px ; 9px
+border-spacing: -1px =>  |  | 0px ; 0px ; 0px
+border-spacing: 1px 2px 3px =>  |  | 0px ; 0px ; 0px
+-webkit-border-horizontal-spacing: 5% =>  |  | 0px ; 0px ; 0px
+-webkit-border-horizontal-spacing: 3 =>  |  | 0px ; 0px ; 0px
+background-origin caret-animation caret-color caret-shape color-interpolation color-interpolation-filters mask-origin overlay perspective-origin reading-flow reading-order transform-origin -webkit-border-horizontal-spacing -webkit-border-vertical-spacing -webkit-user-modify
+2px 2,42,22,32
+10px 2px 10,42,22,32
+[{"borderSpacing":"0px"},{"borderSpacing":"10px 20px"}] 5px 10px
+[{"webkitTransformOriginX":"0px"},{"webkitTransformOriginX":"10px"}] 50px 20px
+[{"caretShape":"bar"},{"caretShape":"block"}] block
+[{"readingOrder":1},{"readingOrder":5}] 3
+[{"overlay":"auto"},{"overlay":"none"}] none
+dialog  before: none,none,absolute,0,0,0,0,false,false,block
+dialog  open: auto,block,fixed,5,5,100,40,true,false,block
+dialog  closed: none,none,absolute,0,0,0,0,false,false,block
+dialog  end: none,none,absolute,0,0,0,0,false,false,block
+dialog exit before: none,none,absolute,0,0,0,0,false,false,block
+dialog exit open: auto,block,fixed,5,5,100,40,true,false,block
+dialog exit closed: auto,block,fixed,5,5,100,40,false,false,block
+dialog exit end: none,none,absolute,0,0,0,0,false,false,block
+dialog display before: none,none,absolute,0,0,0,0,false,false,block
+dialog display open: auto,block,fixed,5,5,100,40,true,false,block
+dialog display closed: none,block,absolute,5,81,100,40,false,false,block
+dialog display end: none,none,absolute,0,0,0,0,false,false,block
+dialog overlay before: none,none,absolute,0,0,0,0,false,false,block
+dialog overlay open: auto,block,fixed,5,5,100,40,true,false,block
+dialog overlay closed: none,none,absolute,0,0,0,0,false,false,block
+dialog overlay end: none,none,absolute,0,0,0,0,false,false,block
+dialog all before: none,none,absolute,0,0,0,0,false,false,block
+dialog all open: auto,block,fixed,5,5,100,40,true,false,block
+dialog all closed: auto,block,fixed,5,5,100,40,false,false,block
+dialog all end: none,none,absolute,0,0,0,0,false,false,block
+dialog smooth before: none,none,absolute,0,0,0,0,false,false,block
+dialog smooth open: auto,block,fixed,5,5,100,40,true,false,block
+dialog smooth closed: none,none,absolute,0,0,0,0,false,false,block
+dialog smooth end: none,none,absolute,0,0,0,0,false,false,block
+dialog exit open: auto,block,fixed,5,5,100,40,true,false,block
+dialog exit closed: auto,block,fixed,5,5,100,40,false,false,block
+dialog exit open again: auto,block,fixed,5,5,100,40,true,false,block
+dialog exit closed: auto,block,fixed,5,5,100,40,false,false,block
+dialog exit no transition: none,none,absolute,0,0,0,0,false,false,block
+popover  open: auto,block,fixed,5,5,100,40,false,true,block
+popover  closed: none,none,fixed,0,0,0,0,false,false,block
+popover  end: none,none,fixed,0,0,0,0,false,false,block
+popover exit open: auto,block,fixed,5,5,100,40,false,true,block
+popover exit closed: auto,block,fixed,5,5,100,40,false,false,block
+popover exit end: none,none,fixed,0,0,0,0,false,false,block
+a read-write false inherit a
+b read-write false inherit 
+c read-only false inherit 
+u read-only false false 
+p read-write-plaintext-only false inherit p
+e read-write true true e
+f read-only true inherit 
+g read-write-plaintext-only true plaintext-only g
+a true ABAAA
+c false A
+u false A
+p true AB
+e true ABA
+f false A
+g true AB

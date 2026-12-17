@@ -9,6 +9,7 @@ use crate::forms;
 use crate::geom::Rect;
 use crate::page::{Key, Modifiers, Page};
 use crate::paint::DisplayItem;
+use crate::style::CaretShape;
 use std::collections::HashMap;
 
 /// The shown text of a composition. A password field shows a bullet for each character.
@@ -703,6 +704,7 @@ impl Page {
                         selection: None,
                         caret: None,
                         caret_color: style.caret_color(),
+                        caret_shape: CaretShape::Auto,
                         focused: false,
                         selection_background: None,
                         selection_color: None,
@@ -736,6 +738,7 @@ impl Page {
                 selection: (has_selection && focused).then(|| (layout.to_display(start), layout.to_display(end))),
                 caret: (focused && editable && !has_selection && self.input.caret_on).then_some(caret),
                 caret_color: style.caret_color(),
+                caret_shape: style.inherited.text.caret_shape,
                 focused,
                 scroll,
                 width: content.width,

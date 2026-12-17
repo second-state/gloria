@@ -1289,7 +1289,7 @@ fn computed_names(c: &Collection) -> &'static [&'static str] {
     }
     static NAMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
     NAMES.get_or_init(|| {
-        let mut names: Vec<&str> = CssProp::ALL.iter().map(|p| p.name()).chain(LOGICAL_LONGHANDS).collect();
+        let mut names: Vec<&str> = CssProp::ALL.iter().filter(|p| !p.is_part()).map(|p| p.name()).chain(LOGICAL_LONGHANDS).collect();
         // Each browser has the names with a prefix at the end.
         names.sort_unstable_by_key(|name| (name.starts_with('-'), *name));
         names

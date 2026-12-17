@@ -188,6 +188,8 @@ impl Random {
 }
 
 const RULES: &[&str] = &[
+    "dialog, [popover] { transition: all 1s allow-discrete; overlay: none }", "::backdrop { transition: overlay 1s allow-discrete; overlay: auto }", ".a { display: flex; flex-flow: row-reverse wrap; reading-flow: flex-visual; reading-order: 2 }",
+    ".b { display: grid; reading-flow: grid-columns; border-spacing: var(--x) 1px }", "p { -webkit-user-modify: read-write; caret-shape: block; caret-animation: manual; -webkit-transform-origin-x: var(--x) }",
     "@function --f(--a) { --l: calc(var(--a) * 2); result: var(--l); @media (width > 400px) { result: attr(data-x px, 3px) } }",
     ".a { width: --f(4px); margin-left: calc(sibling-index() * 1px); --y: sibling-count() }", "p { padding: attr(data-x px); min-height: calc-size(min-content, size + 2px); --x: attr(data-x type(<length>)) }",
     ".b { height: if(style(--y: 4): attr(data-x px, 9px); media(width > 400px): 8px; else: --f(var(--x))) }", ".c { margin-top: random(--k element-scoped, 0px, 9px); &::before { content: attr(data-x) } }",
