@@ -727,37 +727,21 @@ pub(crate) fn patch_styles(root: &mut Fragment, derived: &mut [Derived], pairs: 
         d.from = from;
         map.insert(Rc::as_ptr(&old), ((old, style), true));
     }
-    fn walk(f: &mut Fragment, map: &mut HashMap<*const ComputedStyle, (Patch, bool)>) -> bool {
+    fn walk(f: &mut Fragment, map: &mut HashMap<*const ComputedStyle, (Patch, bool)>) {
         if crate::guard::stack_low() {
-            return false;
+            return;
         }
-        // The style of the wrapper box of a table with a caption comes from the style of the table (`layout::table`).
-        let wrapper = matches!(&f.kind, FragKind::Box(b) if b.role == "table-wrapper");
-        let mut table = None;
         for c in &mut f.children {
-            if walk(c, map) && wrapper {
-                if let FragKind::Box(b) = &c.kind {
-                    if matches!(b.style.display, Display::Table | Display::InlineTable) {
-                        table = Some(b.style.clone());
-                    }
-                }
-            }
+            walk(c, map);
         }
         let style = match &mut f.kind {
             FragKind::Box(b) => &mut b.style,
             FragKind::Text(t) => &mut t.style,
-            FragKind::Line => return false,
+            FragKind::Line => return,
         };
-        if let Some(table) = table {
-            *style = Rc::new(ComputedStyle::anonymous(&table, Display::Block));
-        }
-        match map.get_mut(&Rc::as_ptr(style)) {
-            Some((pair, found)) => {
-                *style = pair.1.clone();
-                *found = true;
-                true
-            }
-            None => false,
+        if let Some((pair, found)) = map.get_mut(&Rc::as_ptr(style)) {
+            *style = pair.1.clone();
+            *found = true;
         }
     }
     walk(root, &mut map);

@@ -1486,6 +1486,8 @@ pub struct QuirkBits(u8);
 impl QuirkBits {
     /// The element is the body of the document.
     const BODY: u8 = 1 << 4;
+    /// The element is a cell with the attribute `nowrap`.
+    const NOWRAP: u8 = 1 << 5;
 
     /// The bit of a margin: the top, the right, the bottom, and the left margin have the numbers 0 to 3.
     fn margin_bit(p: Prop) -> Option<u8> {
@@ -1518,10 +1520,18 @@ impl QuirkBits {
         self.0 & Self::BODY != 0
     }
 
+    pub(crate) fn set_nowrap(&mut self) {
+        self.0 |= Self::NOWRAP;
+    }
+
+    pub(crate) fn has_nowrap(self) -> bool {
+        self.0 & Self::NOWRAP != 0
+    }
+
     /// The bits with the margins of the logical sides of `mode` (`crate::writing::logical_style`).
     pub(crate) fn logical(self, mode: crate::writing::Mode) -> QuirkBits {
         let sides = mode.sides_in([0, 1, 2, 3].map(|i| self.0 >> i & 1));
-        QuirkBits(sides.iter().enumerate().fold(self.0 & Self::BODY, |bits, (i, bit)| bits | bit << i))
+        QuirkBits(sides.iter().enumerate().fold(self.0 & (Self::BODY | Self::NOWRAP), |bits, (i, bit)| bits | bit << i))
     }
 }
 

@@ -486,6 +486,7 @@ impl<'a> LayoutCx<'a> {
         parent: Option<&ComputedStyle>,
     ) -> Placed {
         let style = &c.style;
+        let cb = self.in_cell(c, cb);
         let dims = self.dims(style, cb.width);
         if style.column_span == ColumnSpan::All {
             if let Some(list) = &mut self.spanners {
@@ -576,8 +577,12 @@ impl<'a> LayoutCx<'a> {
             let base = inner_h.or(cb.height.filter(|_| anonymous)).or_else(|| self.base_through(c, base_cb.height, &dims));
             let passed = self.base_passed;
             self.base_passed = inner_h.is_none() && base.is_some() && !self.fills(c) && (!anonymous || passed);
+            let cell = self.cell;
+            if !anonymous {
+                self.cell = Default::default();
+            }
             let flow = self.layout_contents(c, content_w, base, floats, content_origin, collapse_top, collapse_bottom);
-            self.base_passed = passed;
+            (self.base_passed, self.cell) = (passed, cell);
             // The height from `aspect-ratio` is not less than the content, unless the box clips its content.
             let grow = if ratio_h.is_some() && !style.scrolls() { self.contained(c).1.unwrap_or(flow.height) } else { 0.0 };
             let content_h = match inner_h {
@@ -746,20 +751,25 @@ impl<'a> LayoutCx<'a> {
         let ratio_h = match height {
             BoxHeight::Style => self.ratio_height(style, content_w, cb.height, &dims),
             BoxHeight::Content => self.ratio(b).map(|r| r.height(content_w, &dims)),
-            BoxHeight::Fixed(_) | BoxHeight::Loose(_) => None,
+            BoxHeight::Fixed(_) | BoxHeight::Loose(_) | BoxHeight::Measure(..) => None,
         };
         let inner_h = self.known_height(style, height, cb.height, &dims).or(ratio_h);
         let mut floats = FloatCtx::new();
         let base = height.base(inner_h).or_else(|| if matches!(height, BoxHeight::Fixed(_)) { None } else { self.base_through(b, cb.height, &dims) });
         let passed = self.base_passed;
         self.base_passed = inner_h.is_none() && base.is_some() && !self.fills(b);
+        if b.kind == BoxKind::Cell {
+            // In quirks mode, the height of a cell has its border and its padding.
+            let own = match &style.height {
+                Size::Lp(lp) if !lp.has_percent() => Some(if self.in_quirks() { lp.px - dims.bp_v() } else { Self::inner_height(style, lp.px, &dims) }),
+                _ => None,
+            };
+            self.cell = super::CellBase { replaced: own.map(|h| h.max(0.0)), measure: matches!(height, BoxHeight::Measure(_, true)) };
+        }
         let mut flow = self.layout_contents(b, content_w, base, &mut floats, Point::default(), false, false);
-        self.base_passed = passed;
+        (self.base_passed, self.cell) = (passed, Default::default());
         if let Some((lines, hides)) = style.clamp() {
             super::clamp::apply(self, b, &mut flow, lines, hides);
-        }
-        if b.kind == BoxKind::Cell && self.in_quirks() {
-            self.cells.insert(super::cell_key(b, content_w, height), flow.height.max(floats.bottom()) + dims.bp_v());
         }
         let content_h = match inner_h {
             Some(h) if height.value().is_some() => h,
@@ -779,9 +789,11 @@ impl<'a> LayoutCx<'a> {
                 self.content_height(b, height, h, cb.height, &dims)
             }
         };
-        let flow_end = flow.height.max(floats.bottom());
+        let cell = b.kind == BoxKind::Cell;
+        let contained = if cell { self.contained(b).1 } else { None };
+        let flow_end = contained.unwrap_or(flow.height.max(floats.bottom()));
         let mut frag = self.finish_block(b, flow, GSize::new(content_w, content_h), &dims, mark);
-        if let Some(bf) = frag.as_box_mut().filter(|bf| bf.style.scrolls()) {
+        if let Some(bf) = frag.as_box_mut().filter(|bf| cell || bf.style.scrolls()) {
             bf.flow_end = (0.0, flow_end);
         }
         frag

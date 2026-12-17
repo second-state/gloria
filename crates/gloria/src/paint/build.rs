@@ -1540,6 +1540,30 @@ impl<'a> Builder<'a> {
         if clip.is_some() {
             self.pop_clip();
         }
+        if phase == Phase::Block {
+            if let Some(BoxContent::Table(table)) = f.as_box().filter(|b| b.style.visibility == Visibility::Visible).map(|b| &b.content) {
+                self.table_lines(table, pos);
+            }
+        }
+    }
+
+    /// Paints the collapsed borders of a table. They are above the backgrounds of the cells and below the text.
+    fn table_lines(&mut self, table: &crate::layout::table::TableBox, pos: Point) {
+        for line in table.lines.iter().flatten().filter(|_| self.hit.is_none()) {
+            let r = line.rect.translate(pos.x, pos.y);
+            // The two sides of a line have one look: `inset` is a ridge, and `outset` is a groove.
+            let style = match line.style {
+                BorderStyle::Inset => BorderStyle::Ridge,
+                BorderStyle::Outset => BorderStyle::Groove,
+                style => style,
+            };
+            let (widths, styles) = if line.vertical {
+                (Edges { left: r.width, ..Edges::default() }, [BorderStyle::None, BorderStyle::None, BorderStyle::None, style])
+            } else {
+                (Edges { top: r.height, ..Edges::default() }, [style, BorderStyle::None, BorderStyle::None, BorderStyle::None])
+            };
+            self.items.push(DisplayItem::Border { rect: r, widths, colors: [line.color; 4], styles, radii: Radii::ZERO });
+        }
     }
 
     /// Paints children of a box for one phase. `off` is the page position of the origin of the box.
@@ -1942,7 +1966,7 @@ impl<'a> Builder<'a> {
         let style = &b.style;
         let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
         let radii = border_radii(style, &rect);
-        let edge = Edge::of(b, rect, radii);
+        let edge = Edge::of(b, rect, radii).filter(|_| b.content != BoxContent::Bare);
         if self.hit.is_some() {
             self.region(f, rect, radii, edge.as_deref(), style);
             return;
@@ -1966,6 +1990,13 @@ impl<'a> Builder<'a> {
                 self.text.fieldset = Some(self.text_shape(f, pos));
             }
             return self.box_decorations(&own, Point::new(pos.x + at.x, pos.y + at.y));
+        }
+        if let BoxContent::Table(table) = &b.content {
+            // The captions are outside of the box that has the border and the background.
+            let (grid, own) = (table.grid, if table.lines.is_some() { BoxContent::Bare } else { BoxContent::None });
+            let border = Edges { top: b.border.top - grid.y, bottom: b.border.bottom - (rect.height - grid.bottom()), left: b.border.left - grid.x, right: b.border.right - (rect.width - grid.right()) };
+            let own = Fragment::new_box(grid, BoxFrag { border, content: own, ..b.clone() });
+            return self.box_decorations(&own, Point::new(pos.x + grid.x, pos.y + grid.y));
         }
         if let Some(edge) = edge {
             return self.edge_decorations(f, b, rect, &edge);
@@ -1996,8 +2027,9 @@ impl<'a> Builder<'a> {
                 inset: true,
             });
         }
-        let image = self.border_image(b, BoxImageRef::border(&b.style), rect);
-        if !border.is_zero() || image.is_some() {
+        let bare = b.content == BoxContent::Bare;
+        let image = if bare { None } else { self.border_image(b, BoxImageRef::border(&b.style), rect) };
+        if !(border.is_zero() || bare) || image.is_some() {
             let gap = match b.content {
                 BoxContent::BorderGap(gap) => Some(gap.translate(pos.x, pos.y)),
                 _ => None,
@@ -2095,7 +2127,7 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
-            BoxContent::Fieldset(_) | BoxContent::BorderGap(_) | BoxContent::Gaps(_) => {}
+            BoxContent::Fieldset(_) | BoxContent::BorderGap(_) | BoxContent::Gaps(_) | BoxContent::Table(_) | BoxContent::Bare => {}
             BoxContent::SelectArrow if style.appearance == Appearance::None => {}
             BoxContent::SelectArrow => {
                 // A small arrow at the right side of the padding box.

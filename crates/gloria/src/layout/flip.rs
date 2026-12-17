@@ -38,8 +38,17 @@ fn step(root: &mut Fragment, mode: Mode, out: bool, outer: Option<Size>) {
         let over_right = in_line(f);
         match &mut f.kind {
             FragKind::Box(b) => {
-                if let BoxContent::Fieldset(legend) = &mut b.content {
-                    *legend = if out { mode.rect_out(*legend, size, false) } else { mode.rect_in(*legend, size, false) };
+                let turn = |r: &mut crate::geom::Rect| *r = if out { mode.rect_out(*r, size, false) } else { mode.rect_in(*r, size, false) };
+                match &mut b.content {
+                    BoxContent::Fieldset(legend) => turn(legend),
+                    BoxContent::Table(table) => {
+                        turn(&mut table.grid);
+                        for line in table.lines.iter_mut().flatten() {
+                            turn(&mut line.rect);
+                            line.vertical = !line.vertical;
+                        }
+                    }
+                    _ => {}
                 }
                 if out {
                     b.border = mode.edges_out(b.border);
