@@ -1323,6 +1323,14 @@ impl<'a> LayoutCx<'a> {
         let mut frag = self.layout_box_kind(b, content_w, cb, height);
         self.spanners = spanners;
         (self.base_passed, self.cell) = (passed, cell);
+        // The baselines of a scroll container are in its border box.
+        if b.style.scrolls() {
+            let h = frag.rect.height.max(0.0);
+            if let Some(bf) = frag.as_box_mut() {
+                bf.first_baseline = bf.first_baseline.map(|v| v.clamp(0.0, h));
+                bf.last_baseline = bf.last_baseline.map(|v| v.clamp(0.0, h));
+            }
+        }
         // A box with layout containment has no baseline.
         if b.style.containment(false).has(Contain::LAYOUT) {
             if let Some(bf) = frag.as_box_mut() {

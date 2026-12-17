@@ -244,7 +244,7 @@ fn cell_need<'a>(cx: &mut LayoutCx<'a>, cell: &Cell<'a>, fixed_layout: bool) -> 
     let extra = cell.dims(cx, 0.0).bp_h();
     let outer = |v: f32| outer_size(style, v, extra);
     let (width, percent) = given(&style.width);
-    let (least, most) = (given(&style.min_width).0.map(outer), given(&style.max_width).0.map(outer));
+    let (least, most) = (given(&style.min_width).0.filter(|_| !fixed_layout).map(outer), given(&style.max_width).0.map(outer));
     let (mut min, content) = if fixed_layout {
         (0.0, 0.0)
     } else {
@@ -264,7 +264,12 @@ fn cell_need<'a>(cx: &mut LayoutCx<'a>, cell: &Cell<'a>, fixed_layout: bool) -> 
     if fixed_layout && width.is_some() {
         min = max;
     }
-    Need { min, max: max.max(min), percent, fixed: width.is_some() }
+    if fixed_layout && percent.is_some() {
+        // The percentage gives the width of the content box, and the limits of the width have no effect.
+        let extra = if style.box_sizing == BoxSizing::ContentBox && cell.colspan == 1 { extra } else { 0.0 };
+        return Need { percent, extra, ..Need::default() };
+    }
+    Need { min, max: max.max(min), percent, extra: 0.0, fixed: width.is_some() }
 }
 
 impl<'a> Table<'a> {
@@ -296,8 +301,10 @@ impl<'a> Table<'a> {
             } else if c.cols.is_empty() {
                 continue;
             }
-            let min = given(&s.min_width).0.unwrap_or(0.0);
-            let mut column = Column::of(min, width.or(group_width.filter(|_| !c.group)), percent, width.is_some(), s.visibility == Visibility::Collapse);
+            let width = width.or(group_width.filter(|_| !c.group));
+            // In a fixed table, the width of a column is a minimum too.
+            let min = given(&s.min_width).0.unwrap_or(0.0).max(width.filter(|_| fixed_layout).unwrap_or(0.0));
+            let mut column = Column::of(min, width, percent, width.is_some(), s.visibility == Visibility::Collapse);
             column.redundant &= !fixed_layout;
             columns.list.resize(c.cols.end, column);
         }
@@ -335,6 +342,7 @@ impl<'a> Table<'a> {
                         _ => n.max.max(need.max),
                     },
                     percent: larger(n.percent, need.percent),
+                    extra: 0.0,
                     fixed: n.fixed || need.fixed,
                 },
             });
@@ -561,8 +569,10 @@ impl<'a> Done<'a> {
         self.frag.as_box().map_or(0.0, |b| b.flow_end.1) + self.dims.bp_v()
     }
 
+    /// The baseline of the cell. A cell with content and without a line has the bottom of its content.
     fn baseline(&self) -> Option<f32> {
-        self.frag.as_box().and_then(|b| b.first_baseline)
+        let bottom = || (!self.frag.children.is_empty()).then(|| self.natural() - self.dims.border.bottom - self.dims.padding.bottom);
+        self.frag.as_box().and_then(|b| b.first_baseline).or_else(bottom)
     }
 }
 
@@ -586,15 +596,14 @@ impl Lines {
         let mut y = 0.0;
         for g in groups {
             let list = &rows[g.start..g.end];
-            let shows = list.iter().any(|r| !r.collapsed);
-            if shows {
+            if !list.is_empty() {
                 y += gap;
             }
             // A row group without rows has the height of its style.
             let (mut at, mut end) = (0.0, if list.is_empty() { g.height } else { 0.0 });
             for r in list {
                 if r.collapsed {
-                    lines.rows.push((at, -1.0));
+                    lines.rows.push((end, -1.0));
                     continue;
                 }
                 lines.rows.push((at, r.height));
@@ -608,8 +617,11 @@ impl Lines {
         lines
     }
 
-    /// The height of a cell from the row `from` to the row before `to`.
+    /// The height of a cell from the row `from` to the row before `to`. A cell that starts in a collapsed row has none.
     fn span(&self, from: usize, to: usize) -> f32 {
+        if self.rows[from].1 < 0.0 {
+            return 0.0;
+        }
         self.rows[from..to].iter().rev().find(|r| r.1 >= 0.0).map_or(0.0, |r| (r.0 + r.1 - self.rows[from].0).max(0.0))
     }
 }
@@ -736,13 +748,13 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
         }
         (_, h) => h.unwrap_or(natural),
     };
-    if wanted > natural && !sections.is_empty() {
+    if height.value().is_some() || given_h.is_some() || wanted > natural {
         let spaces = gap * (sections.len() + 1) as f32;
         rows::grow_sections(&mut sections, &mut rows, wanted - used.bp_v() - spaces, gap);
     }
     let lines = Lines::new(&rows, &sections, gap, ncols == 0);
-    let hidden: f32 = rows.iter().filter(|r| r.collapsed).map(|r| r.height).sum();
-    let grid_h = (lines.height + used.bp_v()).max(if hidden > 0.0 { 0.0 } else { wanted });
+    let hides = rows.iter().any(|r| r.collapsed);
+    let grid_h = (lines.height + used.bp_v()).max(if hides { 0.0 } else { wanted });
 
     // The columns with `visibility: collapse` make the table narrower.
     let narrow = t.columns.list.iter().any(|c| c.collapsed).then(|| Places::new(&t.columns.list, &widths, start, t.gap.0, true));
@@ -756,7 +768,9 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
     // The fragments. The positions in a row are relative to the row, and the ones of a row to its row group.
     let (ox, oy) = (used.content_x(), top + used.content_y());
     let group_x = x_of(start, places.total);
-    let bounds = (lines.groups.first().map_or(0.0, |g| g.0), lines.groups.last().map_or(0.0, |g| g.0 + g.1));
+    // The columns are as high as the row groups. A row group without rows and without a height does not count.
+    let shown = || sections.iter().zip(&lines.groups).filter(|(s, g)| s.end > s.start || g.1 > 0.0).map(|(_, g)| *g);
+    let bounds = (shown().next().map_or(0.0, |g| g.0), shown().next_back().map_or(0.0, |g| g.0 + g.1));
     let last_col = t.columns.list.iter().rposition(|c| !c.redundant).map_or(0, |i| i + 1);
     let mut group: (Range<usize>, Rect) = (0..0, Rect::default());
     for c in &t.grid.cols {
@@ -766,7 +780,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
             let (first, last) = (places.at[c.cols.start], places.at[c.cols.end.min(last_col) - 1]);
             let w = last.0 + last.1 - first.0;
             rect.x = ox + x_of(first.0, w);
-            if w > 0.0 {
+            if w > 0.01 {
                 rect = Rect::new(rect.x, oy + bounds.0, w, bounds.1 - bounds.0);
             }
         }

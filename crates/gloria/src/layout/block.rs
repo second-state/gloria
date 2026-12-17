@@ -378,14 +378,14 @@ impl<'a> LayoutCx<'a> {
             leading = false;
             flow.cleared = false;
             if let Some(bf) = frag.as_box() {
-                // A box that clips its content has no baseline for its parent.
-                if !bf.style.scrolls() {
-                    if flow.first_baseline.is_none() {
-                        flow.first_baseline = bf.first_baseline.map(|v| v + frag.rect.y);
-                    }
-                    if let Some(l) = bf.last_baseline {
-                        flow.last_baseline = Some(l + frag.rect.y);
-                    }
+                if flow.first_baseline.is_none() {
+                    flow.first_baseline = bf.first_baseline.map(|v| v + frag.rect.y);
+                }
+                // A block container that scrolls gives no last baseline to its parent.
+                if bf.style.scrolls() && !matches!(c.kind, BoxKind::Flex | BoxKind::Grid) {
+                    flow.last_baseline = None;
+                } else if let Some(l) = bf.last_baseline {
+                    flow.last_baseline = Some(l + frag.rect.y);
                 }
             }
             // The relative offset moves the fragment. It does not move the flow.

@@ -10,6 +10,8 @@ pub(super) struct Need {
     pub min: f32,
     pub max: f32,
     pub percent: Option<f32>,
+    /// The border and the padding that come with the percentage, for `table-layout: fixed`.
+    pub extra: f32,
     /// The cell has a width that is a length.
     pub fixed: bool,
 }
@@ -29,6 +31,8 @@ pub(super) struct Column {
     min: Option<f32>,
     max: Option<f32>,
     percent: Option<f32>,
+    /// See `Need::extra`.
+    extra: f32,
     fixed: bool,
     /// `visibility: collapse`: the column has no width after the layout of the rows.
     pub collapsed: bool,
@@ -39,18 +43,18 @@ pub(super) struct Column {
 impl Column {
     /// A column that no `col` element describes.
     pub fn plain(redundant: bool) -> Column {
-        Column { min: None, max: None, percent: None, fixed: false, collapsed: false, redundant }
+        Column { min: None, max: None, percent: None, extra: 0.0, fixed: false, collapsed: false, redundant }
     }
 
     /// The column of a `col` element with the minimum width `min` and the width `width`.
     pub fn of(min: f32, width: Option<f32>, percent: Option<f32>, fixed: bool, collapsed: bool) -> Column {
         let percent = percent.filter(|p| *p != 0.0);
-        Column { min: Some(min), max: width.map(|w| w.max(min)), percent, fixed, collapsed, redundant: width.unwrap_or(0.0) == 0.0 && percent.is_none() }
+        Column { min: Some(min), max: width.map(|w| w.max(min)), percent, extra: 0.0, fixed, collapsed, redundant: width.unwrap_or(0.0) == 0.0 && percent.is_none() }
     }
 
     /// The column gets the needs of a cell. `first`: the first size wins (`table-layout: fixed`).
     fn add(&mut self, need: &Need, first: bool) {
-        if first && self.fixed {
+        if first && (self.fixed || (self.percent.is_some() && need.percent.is_none())) {
             return;
         }
         self.redundant = false;
@@ -61,8 +65,8 @@ impl Column {
             Some(max) => max.max(need.max),
             None => need.max,
         });
-        if let Some(p) = need.percent {
-            self.percent = Some(self.percent.map_or(p, |v| v.max(p)));
+        if let Some(p) = need.percent.filter(|p| self.percent.is_none_or(|v| v < *p)) {
+            (self.percent, self.extra) = (Some(p), need.extra);
         }
         self.fixed |= need.fixed;
     }
@@ -77,7 +81,7 @@ impl Column {
 
     /// The width of a column with a percentage in a table whose columns have the width `total`.
     fn share(&self, percent: f32, total: f32) -> f32 {
-        (percent * total).max(self.least())
+        (percent * total).max(self.least()) + self.extra
     }
 }
 
@@ -140,7 +144,11 @@ impl Columns {
     pub fn sums(&self, percentages: bool) -> (f32, f32) {
         let (mut min, mut max, mut rest, mut percent, mut by_percent) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
         for c in &self.list {
+            // The minimum of a column without cells counts, and its maximum does not.
             min += c.least();
+            if c.redundant {
+                continue;
+            }
             max += c.most();
             match c.percent {
                 Some(p) => {
@@ -217,7 +225,7 @@ fn spread_fixed(columns: &mut [Column], need: &Need, gap: f32) {
     for c in columns {
         c.redundant = false;
         if c.min.is_none() || (!c.fixed && c.percent.is_none()) {
-            c.min = Some(if need.fixed { min } else { 0.0 });
+            c.min = Some(if need.fixed { min } else { 0.0 }.max(c.least()));
             c.max = Some(max);
             c.percent = need.percent.map(|p| p / count);
             c.fixed = need.fixed;
