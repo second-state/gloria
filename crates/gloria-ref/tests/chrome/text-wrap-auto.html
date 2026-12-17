@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<link rel=stylesheet href=base.css>
+<style>p { margin: 0 } b { padding: 0 3px; border: 2px solid }</style>
+<body><div id=host></div>
+<script src=lib.js></script>
+<script>
+// Random paragraphs with `text-wrap: auto`: the number of words on each line. The end edge of an inline box must fit on the
+// line of the word before it.
+let seed = 7;
+const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+const host = document.getElementById('host');
+const lineCounts = (p) => {
+    const ys = [];
+    const walk = (n) => {
+        if (n.nodeType === 3) {
+            let at = 0;
+            for (const word of n.data.split(' ')) {
+                if (word) {
+                    const r = document.createRange();
+                    r.setStart(n, at);
+                    r.setEnd(n, at + word.length);
+                    ys.push(Math.round(r.getBoundingClientRect().y));
+                }
+                at += word.length + 1;
+            }
+        } else n.childNodes.forEach(walk);
+    };
+    walk(p);
+    const counts = [];
+    let last = null;
+    for (const y of ys) {
+        if (y !== last) { counts.push(0); last = y; }
+        counts[counts.length - 1]++;
+    }
+    return counts.join('.');
+};
+const cases = [];
+for (let c = 0; c < 400; c++) {
+    const n = 2 + rnd(40), words = [];
+    for (let k = 0; k < n; k++) words.push('A'.repeat(1 + rnd(9)));
+    cases.push([60 + rnd(300), words, c % 4]);
+}
+test(() => {
+    for (const [w, words, kind] of cases) {
+        const p = document.createElement('p');
+        p.style.width = w + 'px';
+        p.style.textWrap = 'auto';
+        // Kind 1: an indent. Kind 2: justified text. Kind 3: an inline box with borders around some words.
+        if (kind === 1) p.style.textIndent = '17px';
+        if (kind === 2) p.style.textAlign = 'justify';
+        if (kind === 3 && words.length > 4) {
+            const at = words.length - 4;
+            p.append(words.slice(0, at).join(' ') + ' ');
+            const b = document.createElement('b');
+            b.textContent = words.slice(at, at + 2).join(' ');
+            p.append(b, ' ' + words.slice(at + 2).join(' '));
+        } else p.textContent = words.join(' ');
+        host.replaceChildren(p);
+        out(w, kind, words.map((x) => x.length).join(''), lineCounts(p));
+    }
+    // Content that keeps the lines of `auto`, and a paragraph after a forced break.
+    host.innerHTML = '<p id=br style="width: 200px; text-wrap: pretty">AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA A<br>AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA A</p>'
+        + '<p id=tab style="width: 200px; text-wrap: pretty; white-space: pre-wrap">AAAA AAAA AAAA\tAAAA AAAA AAAA AAAA AAAA A</p>'
+        + '<p id=one style="width: 200px; text-wrap: pretty">AAAA AAAA AAAA A</p>'
+        + '<p id=long style="width: 100px; text-wrap: pretty">AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA A</p>';
+    for (const id of ['br', 'tab', 'one', 'long']) out(id, lineCounts(document.getElementById(id)));
+});
+</script>

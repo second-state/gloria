@@ -1175,7 +1175,7 @@ The tests are `crates/gloria/tests/zoom.rs`.
 `css::sheet::supports_declaration` gives the answer for one declaration. It is true only if the parser accepts the
 declaration and layout or paint reads the value. The parser accepts some values that the engine does not implement, so
 that the other declarations of a fallback stay: `css::properties::has_effect` has the list of these values, and
-`supports` is false for them. The list now: `hyphens: auto`, the values of `text-wrap-style` that the layout takes as `auto` (`stable`, `pretty`),
+`supports` is false for them. The list now: `hyphens: auto`,
 a gradient in `list-style-image`, a list of `filter` or `backdrop-filter` with `url()`, and the values of `break-before`,
 `break-after`, and `break-inside` that are not for columns (the values for pages and regions).
 `text-combine-upright: digits` does not parse.
@@ -1867,7 +1867,24 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   - The lines are the lines of `auto` also if a float is next to the paragraph, below its first line, or in it, and
     if a word is wider than the line. The min-content and the max-content widths do not read the property. The
     lines of a text control are not balanced.
-- `text-wrap-style: pretty` and `stable` compute, but they lay out as `auto`, and `CSS.supports` is false for them.
+- `text-wrap-style: pretty` (CSS Text 4, section 5.2; `pretty_widths` in `layout/inline.rs`; tests:
+  `text-wrap-pretty.html` of `crates/gloria-ref/tests/chrome`, with 400 random paragraphs) has the rules of Chrome
+  (`ScoreLineBreaker` of Blink), so a page has the lines that it has in Chrome:
+  - Only the last lines of a paragraph change: the first line from which the paragraph ends in at most 4 lines starts
+    them. They change only if the last line of `auto` has one word and is shorter than a third of its room, and if
+    these lines have three break opportunities at least.
+  - The breaks have the lowest score. A line other than the last one scores the square of its free space. Each line
+    costs `4 * width * font size` (zero for justified text), and the break before the last word costs 10000, and
+    four times that for the last line. The search is the one of Chrome, with its order, its pruning, and `f32`
+    numbers, so equal scores select the same breaks. The score reads the text only: the edges of the inline boxes at
+    the start and at the end of a line do not count. The result must have the number of lines of `auto`.
+  - The layout gives each changed line the width of its content as a limit, so the loop of `layout_inline` breaks it
+    at the selected place. The box and the alignment keep the full width.
+  - The lines are the lines of `auto` next to a float, with a `::first-line` style, and with a tab, a soft hyphen, a
+    ruby, a cloned inline box, hanging punctuation, `text-autospace`, or `break-spaces` in the last lines.
+- `text-wrap-style: stable` is the layout of `auto`: the page does not keep the lines before a caret.
+- The end edges of the inline boxes that close right after a word are on the line of the word, so they must fit there
+  (`closing_edges`; tests: `text-wrap-auto.html` of `crates/gloria-ref/tests/chrome`).
 - Break opportunities come from the Unicode Line Breaking Algorithm: `crate::linebreak` is UAX 14 of Unicode 17.0.0
   with the rules LB2 to LB31. The tailorable rules have their default behavior: the rules for numbers (LB25), for
   the clusters of the Brahmic scripts (LB28a), for emoji and regional indicators (LB30a, LB30b), and for quotation
@@ -1913,7 +1930,7 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 - `overflow-wrap: anywhere` and `break-word` permit a break between two typographic character units when a word is
   longer than the line and the line has no other place to end. A combining mark, an emoji modifier, and the two sides
   of U+200D do not separate. `anywhere` gives these breaks to the min-content width, and `break-word` does not.
-- Not done: `white-space-trim`, `word-break: auto-phrase`, and the layout of `text-wrap-style: pretty` and `stable` (they are `auto`).
+- Not done: `white-space-trim`, `word-break: auto-phrase`, and the hyphens of `text-wrap-style: pretty` (Gloria has no `hyphens: auto`).
 - A `textarea` breaks its lines at the same opportunities (`layout::linebreak::plain_breaks`, `input::text::wrap`):
   each paragraph of its value goes through the algorithm with the tailoring of `word-break`, `line-break`, and
   `hyphens` of the control. The white space is preserved, and the spaces at the end of a line stay on that line and hang.

@@ -4642,10 +4642,8 @@ pub fn has_effect(decls: &[Declaration]) -> bool {
         Decl::Longhand(P::ListStyleImage, PValue::Value(Sv::Image(BgImage::Gradient(_)))) => false,
         Decl::Longhand(p, PValue::Value(Sv::Kw(k))) => !matches!(
             (p, k.as_str()),
-                // The layout of each value of `text-wrap-style` is the layout of `auto`.
-                (P::TextWrapStyle, "stable" | "pretty")
                 // There is no dictionary for hyphenation.
-                | (P::Hyphens, "auto")
+                (P::Hyphens, "auto")
                 // The breaks have an effect only for columns.
                 | (
                     P::BreakBefore | P::BreakAfter,
