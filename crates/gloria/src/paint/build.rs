@@ -234,12 +234,40 @@ struct HitState<'a> {
     owners: Option<HashMap<*const Fragment, NodeId>>,
     /// The search for a scroll bar or for a resize handle. `None`: the hit test does not look for them.
     parts: Option<parts::PartSearch>,
+    /// The last polygon of a box clip at each depth of `clips`, with the point and the answer: each entry in a box has the
+    /// clip of the box.
+    last_clips: Vec<Option<(Rc<Polygon>, Point, bool)>>,
 }
 
 impl<'a> HitState<'a> {
+    fn add_clip(&mut self, inside: bool) {
+        self.clips.push(inside);
+        self.outside += usize::from(!inside);
+    }
+
+    /// True if the polygon of a box clip contains the point.
+    fn clip_has(&mut self, polygon: &Rc<Polygon>, p: Point) -> bool {
+        let depth = self.clips.len();
+        if self.last_clips.len() <= depth {
+            self.last_clips.resize(depth + 1, None);
+        }
+        if let Some((_, _, inside)) = self.last_clips[depth].as_ref().filter(|(of, at, _)| Rc::ptr_eq(of, polygon) && *at == p) {
+            return *inside;
+        }
+        let inside = self.polygon_has(polygon, p);
+        self.last_clips[depth] = Some((polygon.clone(), p, inside));
+        inside
+    }
+
+    /// The same for each polygon. Its points are work of the hit test.
+    fn polygon_has(&self, (points, even_odd): &Polygon, p: Point) -> bool {
+        self.visited.set(self.visited.get() + points.len() as u64 / 8);
+        polygon_contains(points, *even_odd, p)
+    }
+
     fn new(root: &'a Fragment, input: &PaintInput, x: f32, y: f32) -> HitState<'a> {
         let root = crate::toplayer::can_have_inert(input.dom).then_some(root);
-        HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: Vec::new(), all: false, visited: Cell::new(0), root, inert: Default::default(), owners: None, parts: None }
+        HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: Vec::new(), all: false, visited: Cell::new(0), root, inert: Default::default(), owners: None, parts: None, last_clips: Vec::new() }
     }
 
     /// Records the results for what paints now.
@@ -972,8 +1000,7 @@ impl<'a> Builder<'a> {
     fn push_clip(&mut self, rect: Rect, radii: Radii) {
         if let Some(h) = &mut self.hit {
             let inside = h.points.last().copied().flatten().is_some_and(|p| rounded_contains(&rect, &radii, p));
-            h.clips.push(inside);
-            h.outside += usize::from(!inside);
+            h.add_clip(inside);
             return;
         }
         self.items.push(DisplayItem::PushClip { rect, radii });
@@ -982,16 +1009,21 @@ impl<'a> Builder<'a> {
     fn push_box_clip(&mut self, clip: &BoxClip) {
         match &clip.polygon {
             None => self.push_clip(clip.rect, clip.radii),
-            Some(polygon) => self.push_polygon(polygon.as_ref().clone()),
+            Some(polygon) => match &mut self.hit {
+                None => self.push_polygon(polygon.as_ref().clone()),
+                Some(h) => {
+                    let inside = h.points.last().copied().flatten().is_some_and(|p| h.clip_has(polygon, p));
+                    h.add_clip(inside);
+                }
+            },
         }
     }
 
     fn push_polygon(&mut self, (points, even_odd): Polygon) {
         match &mut self.hit {
             Some(h) => {
-                let inside = h.points.last().copied().flatten().is_some_and(|p| polygon_contains(&points, even_odd, p));
-                h.clips.push(inside);
-                h.outside += usize::from(!inside);
+                let inside = h.points.last().copied().flatten().is_some_and(|p| h.polygon_has(&(points, even_odd), p));
+                h.add_clip(inside);
             }
             None => self.items.push(DisplayItem::PushClipPolygon { points, even_odd }),
         }

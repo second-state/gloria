@@ -294,6 +294,23 @@ fn many_hit_tests_of_shaped_boxes_take_little_time() {
     }
 }
 
+/// Each positioned child has the clips of the boxes around it, and each element can have a polygon of its own.
+#[test]
+fn a_hit_test_of_many_children_in_a_shaped_clip_takes_little_time() {
+    let points = list(10_000, ",", |i| format!("{}% {}%", i % 100, i * 7 % 97));
+    for (outer, inner) in [(format!("border-shape: polygon({points})"), String::new()), (String::new(), format!("clip-path: polygon({points})"))] {
+        let mut h = harness(&format!(
+            "<!DOCTYPE html><style>div {{ {outer}; overflow: hidden; position: relative; width: 300px; height: 300px }}
+            i {{ {inner}; position: absolute; z-index: 1; top: 0; left: 0; width: 200px; height: 200px }}</style><div><div>{}",
+            "<i></i>".repeat(3000)
+        ));
+        h.settle();
+        let t = Instant::now();
+        let _ = h.page.eval("for (let i = 0; i < 3000; i++) document.elementFromPoint(150 + i % 9, 150); 0");
+        assert!(t.elapsed() < limit(20), "{:?}", t.elapsed());
+    }
+}
+
 /// Each shadow and each image of a shaped box has a copy of the polygon.
 #[test]
 fn many_shadows_of_a_shaped_box_stay_in_the_limit() {
