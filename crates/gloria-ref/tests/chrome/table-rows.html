@@ -227,6 +227,26 @@ const T = (h, s) => `<table style="height:${h}px">${s}</table>`;
     b3_k: '<div style="display:flex;align-items:baseline;font:10px/10px blocks"><div style="padding-top:40px"><u style="display:inline-block;width:5px;height:8px"></u></div><div style="overflow:auto;height:5px"><div style="height:20px"></div><u style="display:inline-block;width:5px;height:8px"></u></div></div>',
     b3_l: '<div style="font:10px/10px blocks"><u style="display:inline-block;width:4px;height:40px"></u><div style="display:inline-block;display:inline-flex"><div style="overflow:auto;height:30px"><u style="display:inline-block;width:5px;height:8px"></u><br><u style="display:inline-block;width:5px;height:8px"></u></div></div></div>',
     b3_m: '<div style="font:10px/10px blocks"><u style="display:inline-block;width:4px;height:40px"></u><div style="display:inline-block;"><div style="display:flex;overflow:auto;height:30px"><u style="display:inline-block;width:5px;height:8px"></u><br><u style="display:inline-block;width:5px;height:8px"></u></div></div></div>',
+    // The height of a cell and of a row is a minimum: the content can make the row higher.
+    hmin_td: '<table><tr><td style="height:10px">A<br>B<br>A</td></tr></table>',
+    hmin_tdAttr: '<table><tr><td height=10>A<br>B<br>A</td></tr></table>',
+    hmin_tr: '<table><tr style="height:10px"><td>A<br>B<br>A</td></tr></table>',
+    hmin_trAttr: '<table><tr height=5><td>A<br>B<br>A<td>B</td></tr></table>',
+    hmin_pad: '<table><tr><td style="height:10px;padding:6px">A<br>B<br>A</td></tr></table>',
+    hmin_bb: '<table><tr><td style="height:10px;padding:6px;box-sizing:border-box">A<br>B<br>A</td></tr></table>',
+    hmin_two: '<table><tr><td style="height:10px">A<br>B<br>A</td><td style="height:15px">B</td></tr></table>',
+    hmin_block: '<table><tr><td style="height:10px"><i style="height:45px"></i></td></tr></table>',
+    hmin_ovf: '<table><tr><td style="height:10px;overflow:hidden">A<br>B<br>A</td></tr></table>',
+    hmin_max: '<table><tr><td style="max-height:10px">A<br>B<br>A</td></tr></table>',
+    hmin_span: '<table><tr><td rowspan=2 style="height:10px">A<br>B<br>A<br>B</td><td>A</td></tr><tr><td>B</td></tr></table>',
+    hmin_coll: '<table style="border-collapse:collapse"><tr><td style="height:10px;border:3px solid">A<br>B<br>A</td></tr></table>',
+    hmin_tbl: '<table style="height:10px"><tr><td>A<br>B<br>A</td></tr></table>',
+    hmin_group: '<table><tbody style="height:10px"><tr><td>A<br>B<br>A</td></tr></tbody></table>',
+    hmin_fixed: '<table style="table-layout:fixed;width:100px"><tr><td style="height:10px">A<br>B<br>A</td></tr></table>',
+    hmin_valign: '<table><tr><td style="height:10px;vertical-align:bottom">A<br>B<br>A</td><td style="vertical-align:middle">B</td></tr></table>',
+    hmin_pct: '<div style="height:200px"><table style="height:100%"><tr><td style="height:5%">A<br>B<br>A</td></tr><tr><td>B</td></tr></table></div>',
+    hmin_disp: '<div style="display:table"><div style="display:table-row"><div style="display:table-cell;height:10px">A<br>B<br>A</div></div></div>',
+    hmin_flex: '<table><tr><td style="height:10px"><div style="display:flex;flex-direction:column"><i></i><i></i><i></i></div></td></tr></table>',
   });
 }
 });
