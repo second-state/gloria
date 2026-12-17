@@ -323,3 +323,17 @@ fn a_line_below_a_float_ends_for_each_place() {
     h.settle();
     assert_eq!(js(&mut h, "Math.round(document.querySelector('b').getBoundingClientRect().left)"), "0");
 }
+
+/// A limit with a content keyword needs one more layout of a container. The time does not double with each level.
+#[test]
+fn nested_limits_with_the_height_of_the_content_take_little_time() {
+    for css in ["display:flex", "display:grid", "display:flex;flex-direction:column", "display:flex;align-items:center", "columns:2", "display:flow-root", "aspect-ratio:1;display:flex", "position:absolute;inset:0"] {
+        for limits in ["max-height:min-content", "height:100px;max-height:min-content;min-height:calc-size(max-content, size / 2)", "height:100%;min-height:max-content"] {
+            let levels = 30;
+            let mut h = harness(&format!("<!DOCTYPE html><style>div{{{css};{limits}}}</style><body>{}a{}", "<div>".repeat(levels), "</div>".repeat(levels)));
+            let start = Instant::now();
+            h.settle();
+            assert!(start.elapsed() < limit(5), "{css}; {limits}: {:?}", start.elapsed());
+        }
+    }
+}

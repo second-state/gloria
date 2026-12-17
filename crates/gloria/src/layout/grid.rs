@@ -1309,7 +1309,8 @@ fn set_area_heights<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, grid: 
         if (ratio && (percent || stretches)) || ((percent || stretches) && cx.reads_height(item.b)) {
             let (_, h) = area(rows, item.span[ROW]);
             let dims = cx.dims(s, 0.0);
-            let inner = cx.clamp_height(s, (h - dims.margin.vertical() - dims.bp_v()).max(0.0), Some(h), &dims);
+            let width = item.frag.as_ref().map_or(0.0, |f| f.rect.width - dims.bp_h());
+            let inner = cx.clamp_forced(item.b, (h - dims.margin.vertical() - dims.bp_v()).max(0.0), width, Cb { width, height: Some(h) }, &dims);
             item.area_h = Some((h, stretches.then_some(inner)));
             any = true;
         }
@@ -1407,7 +1408,10 @@ fn layout_item<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, item: &mut 
             BoxKind::Replaced(r) => Some(replaced_item(cx, container, b, r, cb, &dims).height),
             _ => None,
         },
-        Some(h) if stretch => Some(cx.clamp_height(s, (h - dims.margin.vertical() - dims.bp_v()).max(0.0), cb.height, &dims)),
+        Some(h) if stretch => {
+            let width = if super::reads_content(s) { item_width(cx, container, item, cb, &dims) } else { 0.0 };
+            Some(cx.clamp_forced(b, (h - dims.margin.vertical() - dims.bp_v()).max(0.0), width, cb, &dims))
+        }
         _ => None,
     };
     let width = match (forced, cx.ratio(b)) {

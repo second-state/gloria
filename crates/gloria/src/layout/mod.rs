@@ -51,7 +51,8 @@ pub enum BoxHeight {
     /// The same, but it is not definite: the caller found it from content. A percentage in the content is `auto`
     /// (CSS Flexbox 1, section 9.8).
     Loose(f32),
-    /// The content gives it, also if the style has a height: the content size suggestion of a flex item.
+    /// The content gives it, also if the style has a height, and the limits of the style do not apply: the content size
+    /// suggestion of a flex item, and the size that a content keyword of a limit names.
     Content,
 }
 
@@ -81,6 +82,11 @@ impl From<Option<f32>> for BoxHeight {
     fn from(h: Option<f32>) -> BoxHeight {
         h.map_or(BoxHeight::Style, BoxHeight::Fixed)
     }
+}
+
+/// True if a limit of the height names the height of the content.
+pub(super) fn reads_content(style: &ComputedStyle) -> bool {
+    [&style.min_height, &style.max_height].into_iter().any(|s| s.of_content().is_some_and(|c| c.basis != SizeBasis::Auto))
 }
 
 /// The used border, padding, and margin of a box. An `auto` margin is zero here.
@@ -587,7 +593,8 @@ impl<'a> LayoutCx<'a> {
         } else {
             0.0
         };
-        Some(self.clamp_height(style, h.max(content), cb.height, dims))
+        // The size that the ratio gives is the size that a content keyword names.
+        Some(if height == BoxHeight::Content { h.max(content) } else { Self::clamp_height_in(style, h.max(content), Some(h), cb.height, dims) })
     }
 
     /// True if the layout of the content of a box is different when the height of the box is definite: a
@@ -713,10 +720,7 @@ impl<'a> LayoutCx<'a> {
     /// `auto_height` for a box that `layout_box` lays out with `height`.
     pub(super) fn content_height(&self, b: &LayoutBox, height: BoxHeight, content: f32, cb_height: Option<f32>, dims: &Dims) -> f32 {
         match height {
-            BoxHeight::Content => {
-                let content = self.contained(b).1.unwrap_or(content);
-                Self::clamp_height_in(&b.style, content, Some(content), cb_height, dims)
-            }
+            BoxHeight::Content => self.contained(b).1.unwrap_or(content),
             _ => self.auto_height(b, content, cb_height, dims),
         }
     }
@@ -724,6 +728,18 @@ impl<'a> LayoutCx<'a> {
     /// Applies `min-height` and `max-height` to a content-box height.
     pub fn clamp_height(&self, style: &ComputedStyle, h: f32, cb_height: Option<f32>, dims: &Dims) -> f32 {
         Self::clamp_height_in(style, h, None, cb_height, dims)
+    }
+
+    /// `clamp_height` for a height that the box around `b` decided, as the stretch. A limit with a content keyword needs the
+    /// height of the content at the content-box width `width`.
+    pub(super) fn clamp_forced(&mut self, b: &'a LayoutBox, h: f32, width: f32, cb: Cb, dims: &Dims) -> f32 {
+        let content = reads_content(&b.style).then(|| {
+            self.begin_measure();
+            let content = self.layout_box(b, width, cb, BoxHeight::Content).rect.height - dims.bp_v();
+            self.end_measure();
+            content
+        });
+        Self::clamp_height_in(&b.style, h, content, cb.height, dims)
     }
 
     /// `clamp_height` for a box whose content has the height `content`: the limits with a content keyword read it.
@@ -854,9 +870,16 @@ impl<'a> LayoutCx<'a> {
         let (iw, ih) = self.replaced_intrinsic(b, r);
         let ratio = self.replaced_ratio(b, r);
         let of_width = |size| Self::width_of(style, size, cb.width, dims).filter(|_| limits.0);
-        let of_height = |size| Self::height_of(style, size, cb.height, dims).filter(|_| limits.1);
         let min_w = of_width(&style.min_width).unwrap_or(0.0);
         let max_w = of_width(&style.max_width).unwrap_or(f32::INFINITY).max(min_w);
+        // The height that a content keyword of a limit names: the height without a height property and without limits.
+        let auto_w = if self.ratio_only(b, content) { fill } else { iw };
+        let natural = ratio.map_or(ih, |r| r.height(spec.0.unwrap_or(auto_w).clamp(min_w, max_w), dims));
+        let of_height = |size: &Size| match size.of_content().filter(|c| c.basis != SizeBasis::Auto) {
+            Some(c) => Some(c.used(natural, cb.height, dims.bp_v(), style.box_sizing)),
+            None => Self::height_of(style, size, cb.height, dims),
+        }
+        .filter(|_| limits.1);
         let min_h = of_height(&style.min_height).unwrap_or(0.0);
         let max_h = of_height(&style.max_height).unwrap_or(f32::INFINITY).max(min_h);
         let (mut w, mut h) = match (spec.0, spec.1, ratio) {
@@ -1279,7 +1302,13 @@ impl<'a> LayoutCx<'a> {
         }
         let mark = self.abs.len();
         let dims = self.dims(&b.style, cb.width);
-        let height = self.contained_height(b, content_w, cb, height, &dims);
+        let mut height = self.contained_height(b, content_w, cb, height, &dims);
+        // These containers need their height before the layout of the content: a limit with a content keyword needs a layout.
+        if height == BoxHeight::Style && reads_content(&b.style) && (matches!(b.kind, BoxKind::Flex | BoxKind::Grid) || multicol::applies(b)) {
+            if let Some(h) = self.definite_height(&b.style, cb.height, &dims) {
+                height = BoxHeight::Fixed(self.clamp_forced(b, h, content_w, cb, &dims));
+            }
+        }
         let mut frag = match &b.kind {
             BoxKind::Replaced(r) => {
                 let size = self.replaced_size(b, r, cb, &dims);
@@ -1695,7 +1724,7 @@ impl<'a> LayoutCx<'a> {
             (Some(calc), Some(t), Some(bt)) if align_y.is_none() && !matches!(b.kind, BoxKind::Replaced(_) | BoxKind::Table) => {
                 let h = cb_rect.height - t - bt - dims.margin.vertical() - dims.bp_v();
                 let h = calc.used(h.max(0.0), cb.height, dims.bp_v(), style.box_sizing);
-                Some(self.clamp_height(style, h, cb.height, &dims))
+                Some(self.clamp_forced(b, h, width, cb, &dims))
             }
             _ => None,
         };

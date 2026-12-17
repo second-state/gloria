@@ -1,0 +1,164 @@
+.p { display: flex; height: 120px } .t { max-height: min-content }: 0 0 90 40
+.p { display: flex; height: 120px } .t { max-height: min-content; align-self: center }: 0 40 90 40
+.p { display: flex; height: 20px } .t { max-height: min-content; height: 10px }: 0 0 90 10
+.p { display: grid; height: 120px } .t { max-height: min-content }: 0 0 600 40
+.p { display: grid; height: 120px } .t { max-height: min-content; align-self: center }: 0 40 600 40
+.p { display: grid; height: 20px } .t { max-height: min-content; height: 10px }: 0 0 600 10
+.p { display: flex; flex-direction: column; height: 30px } .t { max-height: min-content }: 0 0 600 40
+.p { display: flex; flex-direction: column; height: 300px } .t { max-height: min-content; flex: 1 }: 0 0 600 40
+.p { height: 120px } .t { max-height: min-content; position: absolute; inset: 5px }: 5 5 590 40
+.p { height: 120px } .t { max-height: min-content; position: absolute; inset: 5px; margin: auto }: 5 40 590 40
+.t { max-height: min-content; display: block; width: 200px; height: 100px }: 0 0 200 80
+.t { max-height: min-content; display: block; width: 200px; height: 9px; max-height: 30px }: 0 0 200 9
+.t { max-height: min-content; display: flow-root; width: 200px; height: 100px }: 0 0 200 80
+.t { max-height: min-content; display: flow-root; width: 200px; height: 9px; max-height: 30px }: 0 0 200 9
+.t { max-height: min-content; display: flex; width: 200px; height: 100px }: 0 0 200 40
+.t { max-height: min-content; display: flex; width: 200px; height: 9px; max-height: 30px }: 0 0 200 9
+.t { max-height: min-content; display: flex; flex-direction: column; width: 200px; height: 100px }: 0 0 200 80
+.t { max-height: min-content; display: flex; flex-direction: column; width: 200px; height: 9px; max-height: 30px }: 0 0 200 9
+.t { max-height: min-content; display: block; columns: 2; width: 200px; height: 100px }: 0 0 200 40
+.t { max-height: min-content;  }: 0 0 30 20 | 0 20 50 25
+.t { max-height: min-content; width: 60px }: 0 0 60 40 | 0 40 60 30
+.t { max-height: min-content; height: 100px }: 0 0 30 20 | 0 20 50 25
+.t { max-height: min-content; height: 5px }: 0 0 7.5 5 | 0 5 50 5
+.t { max-height: min-content; width: 60px; height: 5px }: 0 0 60 5 | 0 5 60 5
+.t { max-height: min-content; aspect-ratio: 3 }: 0 0 30 10 | 0 10 50 16.75
+.t { max-height: min-content; max-width: 15px }: 0 0 15 10 | 0 10 15 7.5
+.p { display: flex; height: 120px } .t { min-height: max-content }: 0 0 90 120
+.p { display: flex; height: 120px } .t { min-height: max-content; align-self: center }: 0 40 90 40
+.p { display: flex; height: 20px } .t { min-height: max-content; height: 10px }: 0 0 90 40
+.p { display: grid; height: 120px } .t { min-height: max-content }: 0 0 600 120
+.p { display: grid; height: 120px } .t { min-height: max-content; align-self: center }: 0 40 600 40
+.p { display: grid; height: 20px } .t { min-height: max-content; height: 10px }: 0 0 600 40
+.p { display: flex; flex-direction: column; height: 30px } .t { min-height: max-content }: 0 0 600 40
+.p { display: flex; flex-direction: column; height: 300px } .t { min-height: max-content; flex: 1 }: 0 0 600 300
+.p { height: 120px } .t { min-height: max-content; position: absolute; inset: 5px }: 5 5 590 110
+.p { height: 120px } .t { min-height: max-content; position: absolute; inset: 5px; margin: auto }: 5 5 590 110
+.t { min-height: max-content; display: block; width: 200px; height: 100px }: 0 0 200 100
+.t { min-height: max-content; display: block; width: 200px; height: 9px; max-height: 30px }: 0 0 200 80
+.t { min-height: max-content; display: flow-root; width: 200px; height: 100px }: 0 0 200 100
+.t { min-height: max-content; display: flow-root; width: 200px; height: 9px; max-height: 30px }: 0 0 200 80
+.t { min-height: max-content; display: flex; width: 200px; height: 100px }: 0 0 200 100
+.t { min-height: max-content; display: flex; width: 200px; height: 9px; max-height: 30px }: 0 0 200 40
+.t { min-height: max-content; display: flex; flex-direction: column; width: 200px; height: 100px }: 0 0 200 100
+.t { min-height: max-content; display: flex; flex-direction: column; width: 200px; height: 9px; max-height: 30px }: 0 0 200 80
+.t { min-height: max-content; display: block; columns: 2; width: 200px; height: 100px }: 0 0 200 100
+.t { min-height: max-content;  }: 0 0 30 20 | 0 20 50 25
+.t { min-height: max-content; width: 60px }: 0 0 60 40 | 0 40 60 30
+.t { min-height: max-content; height: 100px }: 0 0 150 100 | 0 100 50 100
+.t { min-height: max-content; height: 5px }: 0 0 30 20 | 0 20 50 25
+.t { min-height: max-content; width: 60px; height: 5px }: 0 0 60 40 | 0 40 60 30
+.t { min-height: max-content; aspect-ratio: 3 }: 0 0 30 10 | 0 10 50 16.75
+.t { min-height: max-content; max-width: 15px }: 0 0 15 10 | 0 10 15 7.5
+.p { display: flex; height: 120px } .t { max-height: calc-size(max-content, size / 2) }: 0 0 90 20
+.p { display: flex; height: 120px } .t { max-height: calc-size(max-content, size / 2); align-self: center }: 0 50 90 20
+.p { display: flex; height: 20px } .t { max-height: calc-size(max-content, size / 2); height: 10px }: 0 0 90 10
+.p { display: grid; height: 120px } .t { max-height: calc-size(max-content, size / 2) }: 0 0 600 20
+.p { display: grid; height: 120px } .t { max-height: calc-size(max-content, size / 2); align-self: center }: 0 50 600 20
+.p { display: grid; height: 20px } .t { max-height: calc-size(max-content, size / 2); height: 10px }: 0 0 600 10
+.p { display: flex; flex-direction: column; height: 30px } .t { max-height: calc-size(max-content, size / 2) }: 0 0 600 20
+.p { display: flex; flex-direction: column; height: 300px } .t { max-height: calc-size(max-content, size / 2); flex: 1 }: 0 0 600 20
+.p { height: 120px } .t { max-height: calc-size(max-content, size / 2); position: absolute; inset: 5px }: 5 5 590 20
+.p { height: 120px } .t { max-height: calc-size(max-content, size / 2); position: absolute; inset: 5px; margin: auto }: 5 50 590 20
+.t { max-height: calc-size(max-content, size / 2); display: block; width: 200px; height: 100px }: 0 0 200 40
+.t { max-height: calc-size(max-content, size / 2); display: block; width: 200px; height: 9px; max-height: 30px }: 0 0 200 9
+.t { max-height: calc-size(max-content, size / 2); display: flow-root; width: 200px; height: 100px }: 0 0 200 40
+.t { max-height: calc-size(max-content, size / 2); display: flow-root; width: 200px; height: 9px; max-height: 30px }: 0 0 200 9
+.t { max-height: calc-size(max-content, size / 2); display: flex; width: 200px; height: 100px }: 0 0 200 20
+.t { max-height: calc-size(max-content, size / 2); display: flex; width: 200px; height: 9px; max-height: 30px }: 0 0 200 9
+.t { max-height: calc-size(max-content, size / 2); display: flex; flex-direction: column; width: 200px; height: 100px }: 0 0 200 40
+.t { max-height: calc-size(max-content, size / 2); display: flex; flex-direction: column; width: 200px; height: 9px; max-height: 30px }: 0 0 200 9
+.t { max-height: calc-size(max-content, size / 2); display: block; columns: 2; width: 200px; height: 100px }: 0 0 200 20
+.t { max-height: calc-size(max-content, size / 2);  }: 0 0 15 10 | 0 10 50 12.5
+.t { max-height: calc-size(max-content, size / 2); width: 60px }: 0 0 60 20 | 0 20 60 15
+.t { max-height: calc-size(max-content, size / 2); height: 100px }: 0 0 15 10 | 0 10 50 12.5
+.t { max-height: calc-size(max-content, size / 2); height: 5px }: 0 0 7.5 5 | 0 5 50 5
+.t { max-height: calc-size(max-content, size / 2); width: 60px; height: 5px }: 0 0 60 5 | 0 5 60 5
+.t { max-height: calc-size(max-content, size / 2); aspect-ratio: 3 }: 0 0 15 5 | 0 5 50 8.25
+.t { max-height: calc-size(max-content, size / 2); max-width: 15px }: 0 0 7.5 5 | 0 5 15 3.75
+.p { display: flex; height: 120px } .t { min-height: calc-size(min-content, size * 2) }: 0 0 90 120
+.p { display: flex; height: 120px } .t { min-height: calc-size(min-content, size * 2); align-self: center }: 0 20 90 80
+.p { display: flex; height: 20px } .t { min-height: calc-size(min-content, size * 2); height: 10px }: 0 0 90 80
+.p { display: grid; height: 120px } .t { min-height: calc-size(min-content, size * 2) }: 0 0 600 120
+.p { display: grid; height: 120px } .t { min-height: calc-size(min-content, size * 2); align-self: center }: 0 20 600 80
+.p { display: grid; height: 20px } .t { min-height: calc-size(min-content, size * 2); height: 10px }: 0 0 600 80
+.p { display: flex; flex-direction: column; height: 30px } .t { min-height: calc-size(min-content, size * 2) }: 0 0 600 80
+.p { display: flex; flex-direction: column; height: 300px } .t { min-height: calc-size(min-content, size * 2); flex: 1 }: 0 0 600 300
+.p { height: 120px } .t { min-height: calc-size(min-content, size * 2); position: absolute; inset: 5px }: 5 5 590 110
+.p { height: 120px } .t { min-height: calc-size(min-content, size * 2); position: absolute; inset: 5px; margin: auto }: 5 5 590 110
+.t { min-height: calc-size(min-content, size * 2); display: block; width: 200px; height: 100px }: 0 0 200 160
+.t { min-height: calc-size(min-content, size * 2); display: block; width: 200px; height: 9px; max-height: 30px }: 0 0 200 160
+.t { min-height: calc-size(min-content, size * 2); display: flow-root; width: 200px; height: 100px }: 0 0 200 160
+.t { min-height: calc-size(min-content, size * 2); display: flow-root; width: 200px; height: 9px; max-height: 30px }: 0 0 200 160
+.t { min-height: calc-size(min-content, size * 2); display: flex; width: 200px; height: 100px }: 0 0 200 100
+.t { min-height: calc-size(min-content, size * 2); display: flex; width: 200px; height: 9px; max-height: 30px }: 0 0 200 80
+.t { min-height: calc-size(min-content, size * 2); display: flex; flex-direction: column; width: 200px; height: 100px }: 0 0 200 160
+.t { min-height: calc-size(min-content, size * 2); display: flex; flex-direction: column; width: 200px; height: 9px; max-height: 30px }: 0 0 200 160
+.t { min-height: calc-size(min-content, size * 2); display: block; columns: 2; width: 200px; height: 100px }: 0 0 200 100
+.t { min-height: calc-size(min-content, size * 2);  }: 0 0 60 40 | 0 40 50 50
+.t { min-height: calc-size(min-content, size * 2); width: 60px }: 0 0 60 80 | 0 80 60 60
+.t { min-height: calc-size(min-content, size * 2); height: 100px }: 0 0 150 100 | 0 100 50 100
+.t { min-height: calc-size(min-content, size * 2); height: 5px }: 0 0 60 40 | 0 40 50 50
+.t { min-height: calc-size(min-content, size * 2); width: 60px; height: 5px }: 0 0 60 80 | 0 80 60 60
+.t { min-height: calc-size(min-content, size * 2); aspect-ratio: 3 }: 0 0 60 20 | 0 20 50 33.25
+.t { min-height: calc-size(min-content, size * 2); max-width: 15px }: 0 0 15 20 | 0 20 15 15
+.t { width: 50px; aspect-ratio: 1; display: block;  }: 0 0 50 80
+.t { width: 150px; aspect-ratio: 1; display: block;  }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: flow-root;  }: 0 0 50 80
+.t { width: 150px; aspect-ratio: 1; display: flow-root;  }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: flex;  }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: flex;  }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: grid;  }: 0 0 50 80
+.t { width: 150px; aspect-ratio: 1; display: grid;  }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: block; overflow: hidden;  }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: block; overflow: hidden;  }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: block; min-height: 0 }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: block; min-height: 0 }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: flow-root; min-height: 0 }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: flow-root; min-height: 0 }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: flex; min-height: 0 }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: flex; min-height: 0 }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: grid; min-height: 0 }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: grid; min-height: 0 }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: block; overflow: hidden; min-height: 0 }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: block; overflow: hidden; min-height: 0 }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: block; min-height: 10px }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: block; min-height: 10px }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: flow-root; min-height: 10px }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: flow-root; min-height: 10px }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: flex; min-height: 10px }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: flex; min-height: 10px }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: grid; min-height: 10px }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: grid; min-height: 10px }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: block; overflow: hidden; min-height: 10px }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: block; overflow: hidden; min-height: 10px }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: block; min-height: min-content }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: block; min-height: min-content }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: flow-root; min-height: min-content }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: flow-root; min-height: min-content }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: flex; min-height: min-content }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: flex; min-height: min-content }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: grid; min-height: min-content }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: grid; min-height: min-content }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: block; overflow: hidden; min-height: min-content }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: block; overflow: hidden; min-height: min-content }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: block; max-height: min-content }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: block; max-height: min-content }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: flow-root; max-height: min-content }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: flow-root; max-height: min-content }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: flex; max-height: min-content }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: flex; max-height: min-content }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: grid; max-height: min-content }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: grid; max-height: min-content }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: block; overflow: hidden; max-height: min-content }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: block; overflow: hidden; max-height: min-content }: 0 0 150 150
+.t { width: 50px; aspect-ratio: 1; display: block; max-height: 60px }: 0 0 50 60
+.t { width: 150px; aspect-ratio: 1; display: block; max-height: 60px }: 0 0 150 60
+.t { width: 50px; aspect-ratio: 1; display: flow-root; max-height: 60px }: 0 0 50 60
+.t { width: 150px; aspect-ratio: 1; display: flow-root; max-height: 60px }: 0 0 150 60
+.t { width: 50px; aspect-ratio: 1; display: flex; max-height: 60px }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: flex; max-height: 60px }: 0 0 150 60
+.t { width: 50px; aspect-ratio: 1; display: grid; max-height: 60px }: 0 0 50 60
+.t { width: 150px; aspect-ratio: 1; display: grid; max-height: 60px }: 0 0 150 60
+.t { width: 50px; aspect-ratio: 1; display: block; overflow: hidden; max-height: 60px }: 0 0 50 50
+.t { width: 150px; aspect-ratio: 1; display: block; overflow: hidden; max-height: 60px }: 0 0 150 60
