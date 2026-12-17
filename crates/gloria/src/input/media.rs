@@ -302,8 +302,11 @@ impl Page {
         self.c.canvas_epoch += 1;
     }
 
-    /// The default action of a pointer move over an element.
+    /// The default action of a pointer move over an element. The move of a tap does not show the bar: its press does.
     pub(crate) fn media_hover(&mut self, to: Option<NodeId>) {
+        if self.touch.tap.is_some() {
+            return;
+        }
         if let Some(n) = to.filter(|n| has_bar(&self.dom, *n) && self.dom.is_html(*n, "video")) {
             self.show_media_bar(n);
         }

@@ -45,6 +45,9 @@ pub struct MediaFile {
     at: u64,
     /// The place of the last read that had to wait.
     want: Option<u64>,
+    /// The lowest place of the reads of the last poll that read, and true until the current poll reads.
+    low: u64,
+    fresh: bool,
 }
 
 impl MediaFile {
@@ -52,7 +55,7 @@ impl MediaFile {
     pub fn from_bytes(bytes: Vec<u8>) -> MediaFile {
         let size = Some(bytes.len() as u64);
         let parts = if bytes.is_empty() { Vec::new() } else { vec![Part { start: 0, data: bytes, charges: Vec::new() }] };
-        MediaFile { parts, size, at: 0, want: None }
+        MediaFile { parts, size, ..MediaFile::default() }
     }
 
     /// The number of bytes of the file. `None`: the server did not give it.
@@ -68,6 +71,7 @@ impl MediaFile {
         if to.is_empty() {
             return MediaRead::Bytes(0);
         }
+        self.low = if std::mem::take(&mut self.fresh) { offset } else { self.low.min(offset) };
         let Some(part) = self.part_at(offset).map(|i| &self.parts[i]) else {
             self.want = Some(offset);
             return MediaRead::Wait;
@@ -84,6 +88,11 @@ impl MediaFile {
     fn part_at(&self, offset: u64) -> Option<usize> {
         let i = self.parts.partition_point(|p| p.start <= offset).checked_sub(1)?;
         (offset < self.parts[i].end()).then_some(i)
+    }
+
+    /// A new poll of the host starts. A host can read at more than one place in a poll (the sound and the pictures).
+    pub(crate) fn begin_poll(&mut self) {
+        self.fresh = true;
     }
 
     pub(crate) fn set_size(&mut self, size: Option<u64>) {
@@ -157,10 +166,10 @@ impl MediaFile {
         true
     }
 
-    /// Removes the part that is farthest before the place that the host needs, if it is more than `keep` bytes before
-    /// it. The result is false if there is no such part.
+    /// Removes the part that is farthest before the places that the host needs, if it is more than `keep` bytes before
+    /// them. The result is false if there is no such part.
     pub(crate) fn forget_before(&mut self, keep: u64) -> bool {
-        let limit = self.needs().0.saturating_sub(keep);
+        let limit = self.needs().0.min(self.low).saturating_sub(keep);
         let first = self.parts.first().is_some_and(|p| p.end() <= limit);
         if first {
             self.parts.remove(0);
@@ -168,9 +177,8 @@ impl MediaFile {
         first
     }
 
-    /// Removes the last part of the file, if it is after the place that the host needs.
-    pub(crate) fn forget_last(&mut self) -> bool {
-        let at = self.needs().0;
+    /// Removes the last part of the file, if it starts after `at`.
+    pub(crate) fn forget_after(&mut self, at: u64) -> bool {
         let last = self.parts.last().is_some_and(|p| p.start > at);
         if last {
             self.parts.pop();
@@ -220,6 +228,23 @@ mod tests {
         assert_eq!(f.needs(), (3, false));
         assert_eq!(f.gap(1), 3);
         assert_eq!(f.gap(40), 40);
+    }
+
+    #[test]
+    fn the_places_of_one_poll_stay() {
+        let held = budget(1 << 20);
+        let mut f = MediaFile::default();
+        f.put(0, &[1; 300], &held, false);
+        f.put(500, &[1; 300], &held, false);
+        let mut b = [0; 1];
+        f.begin_poll();
+        f.read(10, &mut b);
+        f.read(600, &mut b);
+        assert!(!f.forget_before(0));
+        f.begin_poll();
+        f.read(600, &mut b);
+        assert!(f.forget_before(0));
+        assert_eq!(f.ranges(), [(500, 800)]);
     }
 
     #[test]

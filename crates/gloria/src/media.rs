@@ -396,6 +396,8 @@ struct Download {
     /// The origin of the final URL of the first response. A later response of another origin fails.
     origin: String,
     restarts: u8,
+    /// The bytes ahead for which the budget had room at the last request.
+    room: u64,
     /// The time of the last data and of the last `progress` event. `came`: data came after that event.
     data_at: f64,
     progress_at: f64,
@@ -448,7 +450,7 @@ impl Media {
 
 impl Core {
     /// Closes the players whose element went away, and forgets their frames.
-    fn sweep_media(&mut self) {
+    pub(crate) fn sweep_media(&mut self) {
         let Gone { players, images } = std::mem::take(&mut *self.media.gone.borrow_mut());
         for id in players {
             self.close_player(id);
@@ -517,7 +519,8 @@ fn note(vm: &mut Dom, n: NodeId, what: u8) {
     if what & before & noted::LOAD != 0 {
         e.noted |= noted::AGAIN;
     }
-    if before == 0 {
+    // The list of the document that the element left can have it too.
+    if before == 0 || what & noted::ADOPTED != 0 {
         dom::media_of(vm, n).noted.push(n);
     }
 }
@@ -526,6 +529,30 @@ fn note(vm: &mut Dom, n: NodeId, what: u8) {
 pub(crate) fn created(vm: &mut Dom, n: NodeId) {
     if vm.has_attr(n, "src") {
         note(vm, n, noted::LOAD);
+    }
+}
+
+/// The number of the notes of the document of a node, for `forget_removed`.
+pub(crate) fn note_count(vm: &Dom, n: NodeId) -> usize {
+    vm.doc_data(vm.document_of(n)).media.noted.len()
+}
+
+/// A sanitizer changed a new fragment: the media elements that it removed load nothing. Their notes come after the first
+/// `before` ones.
+pub(crate) fn forget_removed(vm: &mut Dom, before: usize, fragment: NodeId) {
+    let list = &mut dom::media_of(vm, fragment).noted;
+    let new = list.split_off(before.min(list.len()));
+    for n in new {
+        // An element in a declarative shadow root stays.
+        let mut root = n;
+        while let Some(up) = vm.parent(root).or_else(|| vm.shadow_host(root)) {
+            root = up;
+        }
+        if root == fragment {
+            dom::media_of(vm, fragment).noted.push(n);
+        } else {
+            state(vm, n).noted = 0;
+        }
     }
 }
 
@@ -577,6 +604,9 @@ pub(crate) fn flush(vm: &mut Dom, core: &mut Core) {
     let document = vm.document();
     for n in std::mem::take(&mut vm.document_data_mut().media.noted) {
         let what = std::mem::take(&mut state(vm, n).noted);
+        if what == 0 {
+            continue;
+        }
         // Another document can own the element now: it has the note `ADOPTED`.
         if vm.document_of(n) != document {
             if what & noted::ADOPTED != 0 {
@@ -585,6 +615,10 @@ pub(crate) fn flush(vm: &mut Dom, core: &mut Core) {
             continue;
         }
         let src = vm.has_attr(n, "src");
+        if what & noted::ADOPTED != 0 {
+            // The element can be in the list of the document that it left, or still in the list of this one.
+            state(vm, n).active = vm.document_data().media.active.contains(&n);
+        }
         if what & noted::ADOPTED != 0 && state(vm, n).doc != core.doc_id {
             let old = state(vm, n);
             let was = old.network != NETWORK_EMPTY;

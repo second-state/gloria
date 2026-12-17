@@ -7,6 +7,7 @@
 //! The other tests are attacks: each one states the safe behavior.
 
 mod common;
+mod media_host;
 mod sockets;
 
 use common::Harness;
@@ -19,6 +20,7 @@ const A: &str = "http://a.test";
 fn empty() -> Harness {
     let mut h = common::empty();
     h.page = sockets::echo_page(&h.net, &h.clock);
+    h.page.set_media_host(Box::new(media_host::TestMedia::new(&h.clock)));
     h
 }
 
@@ -41,6 +43,8 @@ fn serve(h: &mut Harness, body: &str) {
     h.net.respond("GET", &format!("{A}/json"), ScriptedResponse::new(200, "application/json", b"{\"a\":[1,2,3]}"));
     h.net.respond("POST", &format!("{A}/post"), ScriptedResponse::new(200, "text/plain", b"posted"));
     h.net.respond("GET", &format!("{A}/events"), ScriptedResponse::new(200, "text/event-stream", b"retry: 5\nid: 3\ndata: one\n\nevent: named\ndata: two\n\n"));
+    h.net.respond("GET", &format!("{A}/v.gm"), ScriptedResponse::new(200, "video/gmed", &media_host::gmed("0.4", 8, 8, 100)));
+    h.net.respond("GET", &format!("{A}/t.vtt"), ScriptedResponse::new(200, "text/vtt", b"WEBVTT\n\nk\n00:00.000 --> 00:00.100 line:1\nfile"));
     h.net.respond("GET", &format!("{A}/worker.js"), ScriptedResponse::new(200, "text/javascript", b"onmessage = (e) => postMessage({ got: e.data, list: [1, 2] });"));
     h.net.respond("GET", &format!("{A}/frame"), ScriptedResponse::html("<!doctype html><body><script>onmessage = (e) => e.source.postMessage({ echo: e.data }, '*');</script>"));
     h.page.navigate(&format!("{A}/"));
@@ -714,6 +718,42 @@ try {
     events.onmessage = P((e) => { sourceText += ' ' + e.data + e.lastEventId + e.origin; });
     events.addEventListener('named', P((e) => { sourceText += ' ' + e.data + ' '; }));
     events.onerror = P(() => { if (++sourceErrors === 2) { events.close(); say('source ' + sourceText + events.readyState + ' ' + events.url); } });
+  }
+  // Media.
+  {
+    const film = own(document.createElement('video'));
+    const words = own(new VTTCue(0.1, 0.2, '<v Ann>a</v> <b>b</b>&amp;'));
+    let film1 = '';
+    film.muted = true;
+    film.volume = 0.5;
+    film.defaultPlaybackRate = film.playbackRate = 1;
+    film.preload = 'auto';
+    const lines = own(film.addTextTrack('captions', 'l', 'en'));
+    own(film.textTracks).onaddtrack = P((e) => { film1 += e.track.kind; });
+    lines.mode = 'showing';
+    words.id = 'w';
+    words.align = 'left';
+    words.line = words.position = 1;
+    lines.addCue(words);
+    words.startTime = 0.15;
+    words.onenter = P(() => { film1 += ' enter' + lines.activeCues.length; });
+    lines.oncuechange = P(() => { film1 += ' change'; });
+    const file = own(document.createElement('track'));
+    file.src = '/t.vtt';
+    file.default = true;
+    file.onload = P(() => { film1 += ' file' + file.readyState + file.track.cues[0].text + file.track.cues.getCueById('k').line; });
+    film.appendChild(file);
+    file.track.mode = 'hidden';
+    film.requestVideoFrameCallback(P((now, data) => { film1 += ' frame' + data.width; }));
+    film.onended = P(() => { say('media' + film1 + ' ' + film.currentTime + ' ' + film.ended + ' ' + own(film.played).end(0) + ' ' + film.buffered.length + ' ' + film.seekable.start(0) + ' ' + film.getVideoPlaybackQuality().droppedVideoFrames); });
+    film.src = '/v.gm';
+    film.play().then(P(() => { film1 += ' play'; }));
+    say('media cue ' + own(words.getCueAsHTML()).textContent + ' ' + lines.cues.length + ' ' + film.textTracks.length + ' ' + film.canPlayType('video/gmed') + ' ' + new TrackEvent('x', D({ track: lines })).track.label);
+    const broken = own(new Audio('/none.gm'));
+    broken.onerror = P(() => say('media error ' + broken.error.code + ' ' + broken.error.message.length));
+    broken.play().catch(P((e) => say('media play ' + e.name)));
+    lines.removeCue(words);
+    lines.addCue(words);
   }
   // URL.
   const url = new URL('/p?a=1&b=2#h', location.href);
@@ -1970,7 +2010,7 @@ fn operations(sweep: bool) -> (String, String) {
 fn the_bindings_call_no_function_that_a_page_changed() {
     let (_, plain) = operations(false);
     assert!(!plain.contains("ERROR"), "{plain}");
-    for line in ["violation base-uri,http://b.test/,http://a.test/replaced,enforce,200,base-uri 'none'", "report csp-violation,http://a.test/replaced,base-uri,http://b.test/,http://a.test/replaced,enforce,200,base-uri 'none',,,,200,,1,true,0", "violation event u3report", "nonce n", "built new a1 in out adopted adopted new new a1 new a2 in new new <button is=\"x-built\" a=\"1\"></button> <button is=\"x-built\"></button> button x-built true true true NotSupportedError", "socket true hi 3 4 3000 bye true one 4 3 ws://a.test/live", "socket error 3", "close event 4rtrue",
+    for line in ["violation base-uri,http://b.test/,http://a.test/replaced,enforce,200,base-uri 'none'", "report csp-violation,http://a.test/replaced,base-uri,http://b.test/,http://a.test/replaced,enforce,200,base-uri 'none',,,,200,,1,true,0", "violation event u3report", "nonce n", "built new a1 in out adopted adopted new new a1 new a2 in new new <button is=\"x-built\" a=\"1\"></button> <button is=\"x-built\"></button> button x-built true true true NotSupportedError", "socket true hi 3 4 3000 bye true one 4 3 ws://a.test/live", "socket error 3", "close event 4rtrue", "media cue a b& 1 2 maybe l", "media error 4 33", "media play NotAllowedError", "mediacaptionssubtitles file2file1 frame8 play enter0 change 0.4 true 0.4 1 0 0",
         "points true true true", "aria 1truetruetruearia labeltrue1truenull", "xpath 2BODY7falsetruenull truestring2truetrue",
         "source open1 one3http://a.test two open1 one3http://a.test two 2 http://a.test/events", "fetch the data", "integrity the data", "part 8", "policy the data", "gbk 中 gbk", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "broadcast 2 http://a.test ops", "timeout", "mutation 1 attributes", "face entries 1", "face reset", "face disabled true", "face form null",
         "face form form", "face form true true missing false false true on 1 0 null label 1 false", "formdata 5 3 true", "picker NotAllowedError", "supports truefalse", "form 4 true true o a=1&s=o&t=x",

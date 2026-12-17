@@ -135,7 +135,7 @@ pub(super) fn start_fetch(vm: &mut Dom, core: &mut Core, n: NodeId, found: Found
     core.media.next += 1;
     let id = PlayerId(core.media.next);
     let cors = crate::page::cors_mode(vm, n);
-    let mut load = Download { url: found.url.clone(), cors, data_at: core.clock_now(), progress_at: core.clock_now(), ..Default::default() };
+    let mut load = Download { url: found.url.clone(), cors, data_at: core.clock_now(), progress_at: core.clock_now(), room: u64::MAX, ..Default::default() };
     let mut file = MediaFile::default();
     let mut mime_type = found.mime_type.clone();
     let mut clean = false;
@@ -231,7 +231,7 @@ fn drive(vm: &mut Dom, core: &mut Core, n: NodeId, id: PlayerId) {
         } else if p.load.ranges && ahead >= goal {
             stop = Some(request);
         }
-    } else if !complete && (waits || !p.load.started || ahead < goal / 2) {
+    } else if !complete && (waits || !p.load.started || ahead < goal.min(p.load.room) / 2) {
         start = Some(if p.load.ranges || !p.load.started { gap } else { 0 });
     }
     let again = p.load.started;
@@ -330,9 +330,24 @@ impl Page {
         let now = self.c.clock_now();
         let held = self.c.media.held.clone();
         let Some(p) = self.c.media.players.get_mut(&id) else { return self.c.end_media_request(request) };
+        let mut no_room = false;
         while !p.file.put(p.load.next, bytes, &held, p.foreign) {
             // The bytes that the host read go first, then the bytes that it reads last.
-            if !p.file.forget_before(0) && !p.file.forget_last() {
+            if p.file.forget_before(0) {
+                continue;
+            }
+            let (at, _) = p.file.needs();
+            let gap = p.file.gap(at);
+            if p.load.ranges && gap > at {
+                if p.file.forget_after(gap) {
+                    continue;
+                }
+                // The file has bytes for now: the page asks for the next ones when the host read a half of them.
+                p.load.room = gap - at;
+                no_room = true;
+                break;
+            }
+            if !p.file.forget_after(at) {
                 p.load.failure = Some((ERR_NETWORK, "The file needs more memory than the limit of the page".to_string()));
                 break;
             }
@@ -342,7 +357,11 @@ impl Page {
         let n = p.node;
         // Enough bytes for now: the rest of the response does not come into the memory.
         let (at, _) = p.file.needs();
-        if p.load.ranges && p.file.gap(at) - at >= goal(&self.dom, n) {
+        let full = p.file.gap(at) - at >= goal(&self.dom, n);
+        if full {
+            p.load.room = u64::MAX;
+        }
+        if p.load.ranges && (full || no_room) {
             p.load.request = None;
             self.c.end_media_request(request);
         }
@@ -399,6 +418,7 @@ impl Page {
 
     /// The work of `pump` for the media elements of the current document.
     pub(crate) fn media_stage(&mut self) {
+        self.c.sweep_media();
         for (number, doc, bytes) in std::mem::take(&mut self.c.media.tracks) {
             if doc == self.c.doc_id {
                 self.track_loaded(number, Some(bytes));
@@ -481,6 +501,7 @@ impl Page {
             return Step::Again;
         }
         if p.open {
+            p.file.begin_poll();
             let event = core.media.host.as_mut().and_then(|h| h.poll(id, &mut p.file));
             if let Some(event) = event {
                 self.media_event(n, event);
@@ -525,6 +546,8 @@ impl Page {
                 let e = state(dom, n);
                 if first {
                     e.event("loadedmetadata");
+                    // The cues have no effect before the metadata (`hooks.mediaCues`).
+                    e.next_cue = f64::NEG_INFINITY;
                     // The default playback start position.
                     let start = std::mem::take(&mut e.default_start);
                     if start > 0.0 {
@@ -748,10 +771,13 @@ impl Page {
         let mut active = std::mem::take(&mut self.dom.document_data_mut().media.active);
         let (mut delays, mut wake) = (0, f64::INFINITY);
         active.retain(|&n| {
-            let here = self.dom.document_of(n) == document;
-            let (busy, next) = if here { busy(&mut self.dom, &self.c, n) } else { (false, f64::INFINITY) };
+            // `flush` puts an element that came to another document into the list of that one.
+            if self.dom.document_of(n) != document {
+                return false;
+            }
+            let (busy, next) = busy(&mut self.dom, &self.c, n);
             let e = state(&mut self.dom, n);
-            delays += usize::from(here && e.delays);
+            delays += usize::from(e.delays);
             wake = wake.min(next);
             e.active = busy;
             busy

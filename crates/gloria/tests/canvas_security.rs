@@ -8,6 +8,7 @@
 //! The page is at `http://a.test`. The other origin is `http://b.test`. The image of the other origin is red.
 
 mod common;
+mod media_host;
 
 use common::{empty, Harness};
 use gloria::host::ScriptedResponse;
@@ -49,6 +50,7 @@ fn settle(h: &mut Harness) {
 
 fn page(body: &str, files: &[(&str, ScriptedResponse)]) -> Harness {
     let mut h = empty();
+    h.page.set_media_host(Box::new(media_host::TestMedia::new(&h.clock)));
     h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(&format!("<!doctype html><body>{TOOLS}{body}</body>")));
     for (url, response) in files {
         h.net.respond("GET", url, response.clone());
@@ -104,6 +106,25 @@ fn an_image_of_another_origin_taints_the_canvas() {
         eval(&mut h, "const c = make(), y = c.getContext('2d'); y.drawImage(image('i'), 0, 0); y.fillRect(0, 0, 2, 2); y.rect(0, 0, 2, 2); return [y.isPointInPath(1, 1), y.measureText('ab').width, y.createImageData(1, 1).data.join(), y.isContextLost()].join(' ')"),
         "true 10 0,0,0,0 false"
     );
+}
+
+#[test]
+fn a_video_of_another_origin_taints_the_canvas() {
+    let film = || ScriptedResponse::new(200, "video/gmed", &media_host::gmed("1", 4, 4, 100));
+    let files = [
+        (format!("{A}/v.gm"), film()),
+        (format!("{A}/go"), ScriptedResponse::redirect(302, &format!("{B}/v.gm"))),
+        (format!("{B}/v.gm"), film()),
+        (format!("{B}/back"), ScriptedResponse::redirect(302, &format!("{A}/v.gm"))),
+        (format!("{B}/cors.gm"), film().header("Access-Control-Allow-Origin", "*")),
+    ];
+    let files: Vec<_> = files.iter().map(|(u, r)| (u.as_str(), r.clone())).collect();
+    let mut h = page(&format!("<video id=own src=/v.gm></video><video id=other src='{B}/v.gm'></video><video id=go src=/go></video><video id=back src='{B}/back'></video><video id=open src='{B}/cors.gm' crossorigin></video><video id=closed src='{B}/v.gm' crossorigin></video>"), &files);
+    assert_eq!(eval(&mut h, "return [...document.querySelectorAll('video')].map((v) => v.id + v.readyState + (drawn(v) === BLOCKED)).join()"), "own4false,other4true,go4true,back4true,open4false,closed0false");
+    // A bitmap and a pattern keep the flag, and the flag of the canvas stays when the video gets a clean file.
+    eval(&mut h, "globalThis.c = make(); c.getContext('2d').drawImage(image('other'), 0, 0); createImageBitmap(image('other')).then((b) => { globalThis.b = b; }); const y = make().getContext('2d'); y.fillStyle = y.createPattern(image('go'), 'repeat'); y.fillRect(0, 0, 4, 4); globalThis.p = y.canvas; image('other').src = '/v.gm'");
+    settle(&mut h);
+    assert_eq!(eval(&mut h, "return [read(c).join() === BLOCKED, drawn(b) === BLOCKED, read(p).join() === BLOCKED, image('other').readyState, drawn(image('other')) === BLOCKED].join()"), "true,true,true,4,false");
 }
 
 #[test]

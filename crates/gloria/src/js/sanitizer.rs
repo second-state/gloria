@@ -246,8 +246,10 @@ fn set_html(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         return Ok(Value::UNDEFINED);
     }
     let context = vm.shadow_host(n).unwrap_or(n);
+    let notes = crate::media::note_count(vm, context);
     let fragment = crate::html::parse_fragment_with(vm, context, &text, true, rules.shadow_roots());
     rules.apply(vm, fragment)?;
+    crate::media::forget_removed(vm, notes, fragment);
     super::node::stop_scripts(vm, fragment);
     // After the sanitizer: an image that it removed must not load.
     if !vm.is_html(context, "template") {

@@ -1,7 +1,7 @@
 //! The native functions of the media elements (`media.js`). The algorithms are in `crate::media`.
 
 use super::{arg, core, string, with_core, R};
-use crate::dom::{DomTree, NodeId};
+use crate::dom::{self, DomTree, NodeId};
 use crate::host::CanPlay;
 use crate::media::webvtt::{self, Align, Token};
 use crate::media::{self, flush};
@@ -28,7 +28,8 @@ fn on<T>(vm: &mut Vm, n: NodeId, f: impl FnOnce(&mut Vm, &mut Core) -> T) -> Opt
         })
     });
     let out = out.flatten().flatten();
-    if out.is_none() {
+    // The functions of a frame that went away do nothing for an element that another document shows now.
+    if out.is_none() && !dom::is_shown(vm, n) {
         media::reset(vm, n);
     }
     out

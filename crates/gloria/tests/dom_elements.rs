@@ -22,7 +22,7 @@ fn each_tag_has_the_interface_of_the_standard() {
         ("object", "HTMLObjectElement"), ("output", "HTMLOutputElement"), ("param", "HTMLParamElement"), ("picture", "HTMLPictureElement"),
         ("progress", "HTMLProgressElement"), ("source", "HTMLSourceElement"), ("time", "HTMLTimeElement"), ("track", "HTMLTrackElement"),
         ("center", "HTMLElement"), ("acronym", "HTMLElement"), ("noembed", "HTMLElement"), ("plaintext", "HTMLElement"), ("rtc", "HTMLElement"),
-        ("dt", "HTMLElement"), ("audio", "HTMLElement"), ("video", "HTMLElement"), ("marquee", "HTMLUnknownElement"), ("blink", "HTMLUnknownElement"),
+        ("dt", "HTMLElement"), ("marquee", "HTMLUnknownElement"), ("blink", "HTMLUnknownElement"),
     ];
     for (tag, name) in pairs {
         let code = format!(
@@ -31,6 +31,9 @@ fn each_tag_has_the_interface_of_the_standard() {
         );
         assert_eq!(eval(&mut h, &code), format!(r#"[true,true,true,"{name}"]"#), "{tag}");
     }
+    // The two media elements have an interface between them and `HTMLElement`.
+    let code = "return ['audio', 'video'].map((t) => { const out = []; for (let p = document.createElement(t); (p = Object.getPrototypeOf(p)) !== HTMLElement.prototype;) out.push(p.constructor.name); return out.join(); })";
+    assert_eq!(eval(&mut h, code), r#"["HTMLAudioElement,HTMLMediaElement","HTMLVideoElement,HTMLMediaElement"]"#);
     // The parser gives the same interfaces.
     let mut h = harness("<!doctype html><body><output id=o></output><meter id=m></meter><table><caption id=c></caption><colgroup id=g></colgroup></table>");
     assert_eq!(
@@ -64,7 +67,7 @@ fn the_reflected_attributes_read_and_write_the_content_attributes() {
         return out";
     assert_eq!(
         eval(&mut h, code),
-        r#"["http://portal.test/c","c","2026-12-14","","x","v",1,1,5,1000,1,1,7,"3","1","top",".","subtitles","captions","metadata",0,2,3,false,"",0,0,"12","a.png 2x","(min-width: 1px)","ref","",true,"n","1,2"]"#
+        r#"["http://portal.test/c","c","2026-12-14","","x","v",1,1,5,1000,1,1,7,"3","1","top",".","subtitles","captions","metadata",0,2,3,true,"",0,0,"12","a.png 2x","(min-width: 1px)","ref","",true,"n","1,2"]"#
     );
     let code = "const o = document.createElement('object');
         o.data = '/movie'; o.type = 't'; o.name = 'n'; o.useMap = '#m'; o.width = '10'; o.height = '20'; o.codeBase = 'b'; o.border = null;

@@ -550,9 +550,11 @@ fn apply(vm: &mut Vm, t: &Target, edit: &Edit) -> JsResult<Option<(Pos, Pos)>> {
         }
         Edit::Html { html, clean, .. } => {
             let pos = commands::delete_range(vm, host, t.start, t.end)?;
+            let notes = crate::media::note_count(vm, host);
             let fragment = super::node::parse_fragment_for(vm, host, html)?;
             if *clean {
                 commands::sanitize(vm, fragment);
+                crate::media::forget_removed(vm, notes, fragment);
             }
             if editing::plaintext_only(vm, host) {
                 let text = vm.text_content(fragment);

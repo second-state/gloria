@@ -3,6 +3,7 @@
 //! collector gives a crash ("reference to a collected slot").
 
 mod common;
+mod media_host;
 
 use common::{empty, Harness, PLAIN};
 use gloria::find::FindOptions;
@@ -61,6 +62,11 @@ const CASES: &[Case] = &[
     Case { name: "open details", html: "<details id=x><summary>a</summary>b</details>", act: |h| { js(h, "x.open = true"); }, node: "x" },
     Case { name: "a dragged element", html: "<p id=x draggable=true>a word</p>", act: |h| { let r = h.rect("x"); h.down(r.x + 2.0, r.y + 2.0); h.moved(r.x + 30.0, r.y + 2.0); }, node: "x" },
     Case { name: "a slider", html: "<input id=x type=range>", act: |h| { let r = h.rect("x"); h.down(r.x + 20.0, r.y + 4.0); }, node: "x" },
+    Case { name: "a video that plays", html: "<video id=x muted loop autoplay controls src=/v.gm><track default src='data:text/vtt,WEBVTT%0A%0A00:00.000 --> 00:01.000%0Ax'></video>", act: nothing, node: "x" },
+    Case { name: "the bar of a video", html: "<video id=x controls src=/v.gm style='width: 300px; height: 100px'></video>", act: |h| { let r = h.rect("x"); h.down(r.x + 150.0, r.y + 80.0); }, node: "x" },
+    Case { name: "a source", html: "<video><source id=x src=/none.gm><source src=/v.gm></video>", act: |h| { js(h, "document.querySelector('video').load()"); }, node: "x" },
+    Case { name: "a track", html: "<video src=/v.gm><track id=x default src=/none.vtt></video>", act: |h| { js(h, "x.src = '/none.vtt?2'; x.track.addCue(new VTTCue(0, 1, 'a'))"); }, node: "x" },
+    Case { name: "a callback of a frame", html: "<video id=x src=/v.gm></video>", act: |h| { js(h, "x.requestVideoFrameCallback(() => {}); x.currentTime = 0.5"); }, node: "x" },
     Case { name: "a file control", html: "<input id=x type=file>", act: |h| h.click_id("x"), node: "x" },
     Case { name: "a picker", html: "<input id=x type=date>", act: |h| h.click_id("x"), node: "x" },
     Case { name: "an observer", html: "<p id=x>a</p>", act: |h| { js(h, "new ResizeObserver(() => {}).observe(x); new IntersectionObserver(() => {}).observe(x); new MutationObserver(() => {}).observe(x, { attributes: true }); x.title = 'a'"); }, node: "x" },
@@ -75,6 +81,8 @@ const CASES: &[Case] = &[
 fn page_of(case: &Case, policy: bool) -> Harness {
     let mut h = empty();
     h.page.set_touch_points(1);
+    h.page.set_media_host(Box::new(media_host::TestMedia::new(&h.clock)));
+    h.net.respond("GET", &format!("{SITE}/v.gm"), ScriptedResponse::new(200, "video/gmed", &media_host::gmed("1", 64, 48, 100)));
     h.net.respond("GET", &format!("{SITE}/a.css"), ScriptedResponse::new(200, "text/css", b"p { left: 0 }"));
     h.net.respond("GET", &format!("{SITE}/a.js"), ScriptedResponse::new(200, "text/javascript", b"1"));
     let meta = if policy { "<meta http-equiv=Content-Security-Policy content=\"style-src-attr 'none'\">" } else { "" };

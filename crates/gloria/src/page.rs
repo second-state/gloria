@@ -6351,7 +6351,7 @@ impl Page {
                     if self.dom.is_html(node, "video") {
                         // The frame, or the poster before the first play.
                         let e = dom::media(&self.dom, node)?;
-                        let poster = self.dom.attr(node, "poster").filter(|p| !p.is_empty() && e.shows_poster()).and_then(|p| background(p));
+                        let poster = self.dom.attr(node, "poster").filter(|p| !p.is_empty() && e.shows_poster()).and_then(background);
                         return poster.map(|p| (p.id, p.width, p.height)).or_else(|| e.frame.as_ref().map(|f| (f.id, f.width, f.height)));
                     }
                     let (_, width, height, version) = crate::canvas::shown(&self.dom, node)?;

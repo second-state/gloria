@@ -84,6 +84,8 @@ fn a_redirect_needs_permission() {
         ("script-src 'self'", "<script type=module src=/go></script>"),
         ("style-src 'self'", "<link rel=stylesheet href=/go>"),
         ("img-src 'self'", "<img src=/go>"),
+        ("media-src 'self'", "<video src=/go></video>"),
+        ("media-src 'self'", "<video crossorigin><track default src=/go></video>"),
         ("frame-src 'self'", "<iframe src=/go></iframe>"),
         ("font-src 'self'", "<style>@font-face { font-family: F; src: url(/go) } p { font-family: F }</style><p>text"),
     ] {

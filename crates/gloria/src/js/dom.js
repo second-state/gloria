@@ -836,6 +836,8 @@
     while (c !== null && !$.isHtml(c, 'summary')) c = nextOf(c);
     return c === el;
   };
+  // A media element with a control bar.
+  const hasBar = (el) => ($.isHtml(el, 'video') || $.isHtml(el, 'audio')) && $.attr(el, 'controls') !== null;
   const tabIndexOf = (el) => { const n = integer($.attr(el, 'tabindex')); return n !== null && n >= -MAX - 1 && n <= MAX ? n : null; };
   const setTabIndex = (el, v) => $.setAttr(el, 'tabindex', String(num(v) | 0));
   // The text with a `br` element for each end of a line ("rendered text fragment").
@@ -875,7 +877,7 @@
       if (next !== null && $.kind(previousOf(next)) === 3) joinText(previousOf(next));
       if (previous !== null && $.kind(previous) === 3) joinText(previous);
     },
-    get tabIndex() { return tabIndexOf(this) ?? (tabDefaults.some((name) => $.isHtml(this, name)) || isDetailsSummary(this) || $.editable(this) === 2 ? 0 : -1); },
+    get tabIndex() { return tabIndexOf(this) ?? (tabDefaults.some((name) => $.isHtml(this, name)) || isDetailsSummary(this) || $.editable(this) === 2 || hasBar(this) ? 0 : -1); },
     set tabIndex(v) { setTabIndex(this, v); },
     focus(options = undefined) { $.focus(this, preventScroll(options)); },
     blur() { $.blur(this); },
