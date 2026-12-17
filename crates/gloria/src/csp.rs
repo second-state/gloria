@@ -13,12 +13,17 @@ use crate::net::http::forgiving_base64_decode;
 use crate::net::url::{percent_decode, Url};
 use crate::page::{DocOrigin, Sandbox};
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 /// The largest number of policies of one document, and the largest number of bytes of their text. A document
 /// with more gets a policy that permits nothing.
 const MAX_POLICIES: usize = 64;
 const MAX_POLICY_BYTES: usize = 256 << 10;
+
+/// The largest number of bytes of the names of the policies of Trusted Types that a global scope keeps. Above it, each
+/// new name counts as a name that exists.
+const MAX_NAME_BYTES: usize = 1 << 20;
 
 /// The largest number of characters in the sample of a violation.
 const SAMPLE_CHARS: usize = 40;
@@ -66,6 +71,8 @@ enum Source {
     StrictDynamic,
     UnsafeHashes,
     ReportSample,
+    /// `'trusted-types-eval'`: a string can become code if the policies need a trusted value for it.
+    TrustedTypesEval,
     Nonce(String),
     Hash(Algorithm, Vec<u8>),
     Scheme(String),
@@ -170,6 +177,7 @@ impl Source {
             "strict-dynamic" => Source::StrictDynamic,
             "unsafe-hashes" => Source::UnsafeHashes,
             "report-sample" => Source::ReportSample,
+            "trusted-types-eval" => Source::TrustedTypesEval,
             _ => {
                 let (kind, _) = lower.split_once('-')?;
                 let value = &inner[kind.len() + 1..];
@@ -319,10 +327,27 @@ impl Inline {
     }
 }
 
+/// The value of the directive `trusted-types`.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct PolicyNames {
+    names: Vec<String>,
+    /// `*`
+    any: bool,
+    /// `'allow-duplicates'`
+    duplicates: bool,
+}
+
+/// True for a name that the directive `trusted-types` can have (`tt-policy-name`). `*` permits only such names.
+fn is_policy_name(name: &str) -> bool {
+    name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'#' | b'=' | b'_' | b'/' | b'@' | b'.' | b'%'))
+}
+
 /// One policy.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Policy {
     directives: Vec<Directive>,
+    /// The value of `trusted-types`, if the policy has the directive.
+    names: Option<PolicyNames>,
     /// True for `Content-Security-Policy-Report-Only`: a violation gives an event and a console message only.
     pub(crate) report_only: bool,
     /// The text of the policy, for `originalPolicy` of the event.
@@ -345,6 +370,7 @@ impl Policy {
     fn parse(text: &str, report_only: bool, meta: bool, own: &SelfOrigin, notes: &mut Vec<String>) -> Option<Policy> {
         let text = trim_http_tab_space(text.trim_ascii());
         let mut directives: Vec<Directive> = Vec::new();
+        let mut names = None;
         for part in text.split(';') {
             let mut tokens = part.split_ascii_whitespace();
             let Some(name) = tokens.next() else { continue };
@@ -372,11 +398,33 @@ impl Policy {
                         None => notes.push(format!("The source '{token}' of the directive '{name}' of the Content Security Policy is not valid. It matches nothing.")),
                     }
                 }
+            } else if name == "trusted-types" {
+                let mut value = PolicyNames::default();
+                for token in tokens {
+                    match token {
+                        "*" => value.any = true,
+                        _ if token.eq_ignore_ascii_case("'allow-duplicates'") => value.duplicates = true,
+                        _ if token.eq_ignore_ascii_case("'none'") => {}
+                        _ if is_policy_name(token) => value.names.push(token.to_string()),
+                        _ => notes.push(format!("'{token}' in the directive 'trusted-types' of the Content Security Policy is not a name of a policy. The page ignores it.")),
+                    }
+                }
+                names = Some(value);
+            } else if name == "require-trusted-types-for" {
+                // The directive has an effect only for the group of the sinks `'script'`.
+                let mut script = false;
+                for token in tokens {
+                    if token == "'script'" {
+                        script = true;
+                    } else {
+                        notes.push(format!("'{token}' in the directive 'require-trusted-types-for' of the Content Security Policy is not a group of sinks. The page ignores it."));
+                    }
+                }
+                if !script {
+                    continue;
+                }
             } else if !matches!(name.as_str(), "sandbox" | "report-uri" | "report-to" | "upgrade-insecure-requests" | "block-all-mixed-content") {
-                notes.push(match name.as_str() {
-                    "trusted-types" | "require-trusted-types-for" => format!("The directive '{name}' of the Content Security Policy is not implemented. It has no effect."),
-                    _ => format!("The Content Security Policy has the unknown directive '{name}'. It has no effect."),
-                });
+                notes.push(format!("The Content Security Policy has the unknown directive '{name}'. It has no effect."));
                 continue;
             }
             if name == "sandbox" && report_only {
@@ -385,14 +433,14 @@ impl Policy {
             }
             directives.push(Directive { name, sources, text: part.trim_ascii().to_string() });
         }
-        (!directives.is_empty()).then(|| Policy { directives, report_only, text: text.to_string(), own: own.clone() })
+        (!directives.is_empty()).then(|| Policy { directives, names, report_only, text: text.to_string(), own: own.clone() })
     }
 
     /// A policy that permits nothing.
     fn closed() -> Policy {
         let names = ["default-src", "base-uri", "form-action"];
         let directives = names.map(|name| Directive { name: name.to_string(), sources: Vec::new(), text: format!("{name} 'none'") }).to_vec();
-        Policy { directives, report_only: false, text: "default-src 'none'; base-uri 'none'; form-action 'none'".to_string(), own: SelfOrigin::Opaque }
+        Policy { directives, names: None, report_only: false, text: "default-src 'none'; base-uri 'none'; form-action 'none'".to_string(), own: SelfOrigin::Opaque }
     }
 
     fn directive(&self, name: &str) -> Option<&Directive> {
@@ -453,10 +501,22 @@ impl Policy {
         Some(directive)
     }
 
-    /// The directive that forbids a string as code, or `None`.
-    fn blocks_eval(&self) -> Option<&Directive> {
+    /// The directive that forbids a string as code, or `None`. `trusted`: the document needs a trusted value for it.
+    fn blocks_eval(&self, trusted: bool) -> Option<&Directive> {
         let directive = self.directive("script-src").or_else(|| self.directive("default-src"))?;
-        (!directive.sources.contains(&Source::UnsafeEval)).then_some(directive)
+        let ok = directive.sources.contains(&Source::UnsafeEval) || (trusted && directive.sources.contains(&Source::TrustedTypesEval));
+        (!ok).then_some(directive)
+    }
+
+    /// The directive that forbids a new policy of Trusted Types with this name, or `None`. `again`: the global scope
+    /// has a policy with the name.
+    fn blocks_name(&self, name: &str, again: bool) -> Option<&Directive> {
+        let value = self.names.as_ref()?;
+        let ok = value.names.iter().any(|n| n == name) || (value.any && is_policy_name(name));
+        if ok && (!again || (value.duplicates && name != "default")) {
+            return None;
+        }
+        self.directive("trusted-types")
     }
 
     /// The directive with this name that forbids a URL (`base-uri`, `form-action`), or `None`.
@@ -522,6 +582,12 @@ pub(crate) struct Policies {
     /// `upgrade-insecure-requests` and `block-all-mixed-content` of a policy that is not report-only.
     upgrade: Cell<bool>,
     block_mixed: Cell<bool>,
+    /// `require-trusted-types-for 'script'` of a policy: `trusted` for each policy, and `trusted_enforced` for a policy
+    /// that is not report-only.
+    trusted: Cell<bool>,
+    trusted_enforced: Cell<bool>,
+    /// The names of the policies of Trusted Types that the scripts made.
+    names: RefCell<PolicyList>,
     /// The warnings of the parser for the console (`take_notes`).
     notes: RefCell<Vec<String>>,
     /// The elements whose `style` attribute a policy blocked, until the page reports them
@@ -529,12 +595,19 @@ pub(crate) struct Policies {
     styles: RefCell<Vec<(NodeId, Vec<Hit>)>>,
 }
 
+/// The names of the policies of Trusted Types of a global scope.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct PolicyList {
+    names: HashSet<String>,
+    bytes: usize,
+}
+
 /// The largest number of warnings and of blocked `style` attributes that wait for the page.
 const MAX_WAITING: usize = 200;
 
 impl Default for Policies {
     fn default() -> Policies {
-        Policies { list: RefCell::default(), own: SelfOrigin::Opaque, status: 0, header: Cell::new(false), upgrade: Cell::new(false), block_mixed: Cell::new(false), notes: RefCell::default(), styles: RefCell::default() }
+        Policies { list: RefCell::default(), own: SelfOrigin::Opaque, status: 0, header: Cell::new(false), upgrade: Cell::new(false), block_mixed: Cell::new(false), trusted: Cell::new(false), trusted_enforced: Cell::new(false), names: RefCell::default(), notes: RefCell::default(), styles: RefCell::default() }
     }
 }
 
@@ -647,7 +720,43 @@ impl Policies {
 
     /// The policies that forbid a string as code.
     pub(crate) fn eval_hits(&self, text: &str) -> Vec<Hit> {
-        self.hits("script-src", text, |p| p.blocks_eval())
+        let trusted = self.trusted_enforced.get();
+        self.hits("script-src", text, |p| p.blocks_eval(trusted))
+    }
+
+    /// True if a sink of Trusted Types must check its value, also if the policies only report.
+    pub(crate) fn trusted_types(&self) -> bool {
+        self.trusted.get()
+    }
+
+    /// The policies that a string in a sink of Trusted Types violates. `text` is the string.
+    pub(crate) fn trusted_hits(&self, sink: &str, text: &str) -> Vec<Hit> {
+        let sample = format!("{sink}|{}", text.chars().take(SAMPLE_CHARS).collect::<String>());
+        let mut hits = self.hits("require-trusted-types-for", "", |p| p.directive("require-trusted-types-for"));
+        hits.iter_mut().for_each(|h| h.sample = sample.clone());
+        hits
+    }
+
+    /// The policies that forbid a new policy of Trusted Types.
+    pub(crate) fn policy_name_hits(&self, name: &str) -> Vec<Hit> {
+        let again = self.has_policy_name(name);
+        let mut hits = self.hits("trusted-types", "", |p| p.blocks_name(name, again));
+        hits.iter_mut().for_each(|h| h.sample = name.chars().take(SAMPLE_CHARS).collect());
+        hits
+    }
+
+    pub(crate) fn has_policy_name(&self, name: &str) -> bool {
+        let list = self.names.borrow();
+        list.names.contains(name) || (list.bytes + name.len() > MAX_NAME_BYTES && name != "default")
+    }
+
+    pub(crate) fn add_policy_name(&self, name: String) {
+        let mut list = self.names.borrow_mut();
+        // A name costs a block too.
+        let bytes = name.len() + 64;
+        if list.bytes + name.len() <= MAX_NAME_BYTES || name == "default" {
+            list.bytes += if list.names.insert(name) { bytes } else { 0 };
+        }
     }
 
     /// The policies whose directive `name` (`base-uri`, `form-action`) forbids a URL.
@@ -688,6 +797,10 @@ impl Policies {
         if list.iter().any(|p| **p == policy) {
             return false;
         }
+        if policy.directive("require-trusted-types-for").is_some() {
+            self.trusted.set(true);
+            self.trusted_enforced.set(self.trusted_enforced.get() || !policy.report_only);
+        }
         if !policy.report_only {
             self.upgrade.set(self.upgrade.get() || policy.directive("upgrade-insecure-requests").is_some());
             self.block_mixed.set(self.block_mixed.get() || policy.directive("block-all-mixed-content").is_some());
@@ -699,7 +812,7 @@ impl Policies {
     /// The policies for a document that inherits them (`about:blank`, `about:srcdoc`) and for a worker with a
     /// local URL. The copy does not change when the first document gets a new policy.
     pub(crate) fn inherit(&self) -> Policies {
-        Policies { list: RefCell::new(self.list()), own: self.own.clone(), status: 0, header: self.header.clone(), upgrade: self.upgrade.clone(), block_mixed: self.block_mixed.clone(), notes: RefCell::default(), styles: RefCell::default() }
+        Policies { list: RefCell::new(self.list()), own: self.own.clone(), status: 0, header: self.header.clone(), upgrade: self.upgrade.clone(), block_mixed: self.block_mixed.clone(), trusted: self.trusted.clone(), trusted_enforced: self.trusted_enforced.clone(), names: RefCell::default(), notes: RefCell::default(), styles: RefCell::default() }
     }
 
     /// The policies for a document that the page itself makes around a response: an image, a text, or an error. The
@@ -707,7 +820,7 @@ impl Policies {
     pub(crate) fn for_made_document(&self) -> Policies {
         let sandbox = |p: &Rc<Policy>| {
             let directive = p.directive("sandbox")?.clone();
-            Some(Rc::new(Policy { text: directive.text.clone(), directives: vec![directive], report_only: p.report_only, own: p.own.clone() }))
+            Some(Rc::new(Policy { text: directive.text.clone(), directives: vec![directive], names: None, report_only: p.report_only, own: p.own.clone() }))
         };
         Policies { list: RefCell::new(self.list().iter().filter_map(sandbox).collect()), status: self.status, ..Policies::default() }
     }
@@ -872,7 +985,7 @@ mod tests {
 
     #[test]
     fn strings_as_code() {
-        let blocks = |text: &str| policy(text, "https://a.test/").blocks_eval().is_some();
+        let blocks = |text: &str| policy(text, "https://a.test/").blocks_eval(false).is_some();
         assert!(blocks("script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'"));
         assert!(blocks("default-src *"));
         assert!(!blocks("default-src *; script-src 'unsafe-eval'"));
@@ -899,7 +1012,7 @@ mod tests {
         assert_eq!(warnings("", false), (None, 0));
         assert_eq!(warnings(" ; ;", false), (None, 0));
         assert_eq!(warnings("no-such-directive a b", false), (None, 1));
-        assert_eq!(warnings("require-trusted-types-for 'script'; IMG-SRC *", false), (Some(1), 1));
+        assert_eq!(warnings("require-trusted-types-for 'script'; IMG-SRC *", false), (Some(2), 0));
         assert_eq!(warnings("img-src 'no-such-keyword'", false), (Some(1), 1));
         assert_eq!(warnings("sandbox; frame-ancestors 'none'; report-uri /x; img-src *", true), (Some(1), 3));
         assert_eq!(warnings("sandbox; frame-ancestors 'none'; report-uri /x; img-src *", false), (Some(4), 0));

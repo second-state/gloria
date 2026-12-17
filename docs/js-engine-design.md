@@ -839,6 +839,10 @@ active calls.
   the caller gets the exception. The engine knows no policy: the hook reads the state of the host for the
   current realm. The text of the host (`eval_source`, `eval_script_at`, `compile_script_at`) does not go through
   the hook. A new built-in function that compiles a string must call `Vm::ensure_can_compile`.
+  The hook gets a `CodeString`: the text, the function that asks (`CodeMaker`), and whether each part of the text came
+  from a code object. A code object is an object of the host that has the text of code (`Vm::set_code_object_hook`, the
+  `HostGetCodeForEval` of ECMAScript): `eval` runs its text, and `eval` of each other object returns the object. The
+  browser uses it for `TrustedScript`.
   `import defer` gives a second namespace object of the module. Its internal methods evaluate the module at the first use
   of the export list. A module of the deferred graph that has a top-level `await` is evaluated with the importer.
   `import source` gives the module source object of a module. A JavaScript module has none, thus the link step throws

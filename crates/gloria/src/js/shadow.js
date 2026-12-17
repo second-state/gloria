@@ -38,7 +38,7 @@
       const roots = list === undefined ? [] : seq(list, (r) => { info(r); return r; });
       return $.getHTML(this, serializable, roots);
     },
-    setHTMLUnsafe(text) { $.setHTMLUnsafe(this, str(text)); },
+    setHTMLUnsafe(text) { $.setHTMLUnsafe(this, $.trusted(0, text, `${$.kind(this) === 11 ? 'ShadowRoot' : 'Element'} setHTMLUnsafe`, this)); },
   };
 
   mix(P('Element'), {

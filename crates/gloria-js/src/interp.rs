@@ -306,6 +306,8 @@ pub struct Vm {
     pub(crate) import_meta_hook: Option<crate::host::ImportMetaHook>,
     /// The function of the host that permits a string as code (`set_compile_strings_hook`).
     pub(crate) compile_strings_hook: Option<crate::host::CompileStringsHook>,
+    /// The function of the host that gives the text of an object that is code (`set_code_object_hook`).
+    pub(crate) code_object_hook: Option<crate::host::CodeObjectHook>,
     pub steps: u64,
     /// The step limit. 0 means no limit. Change it only with `set_step_limit`.
     pub(crate) step_limit: u64,
@@ -433,6 +435,7 @@ impl Vm {
             track_rejections: false,
             import_meta_hook: None,
             compile_strings_hook: None,
+            code_object_hook: None,
             steps: 0,
             step_limit: 0,
             step_stop: u64::MAX,
@@ -1442,7 +1445,8 @@ impl Vm {
             return self.call(callee, this, args);
         }
         let x = args.first().copied().unwrap_or(Value::UNDEFINED);
-        let Some(s) = x.as_str() else { return Ok(x) };
+        let object = self.code_of_object(x);
+        let Some(s) = object.or(x.as_str()) else { return Ok(x) };
         let src = self.heap.str_data(s).clone();
         let f = &self.frames[fi];
         let site = f.proto.rare.as_ref().expect("the function has the call site").eval_sites[idx as usize].clone();
@@ -1455,7 +1459,7 @@ impl Vm {
             }
         }
         let (func, fthis, nt) = (f.func, f.this, f.new_target);
-        self.direct_eval(&src, &site, cells, func, fthis, nt)
+        self.direct_eval((&src, object.is_some()), &site, cells, func, fthis, nt)
     }
 
     /// Run the compiled code of a direct `eval`. The frame has the function, `this` and `new.target` of the caller.

@@ -122,6 +122,7 @@ const FUNCTIONS: &str = "
     webkitRequestAnimationFrame webkitCancelAnimationFrame moveTo moveBy resizeTo resizeBy captureEvents releaseEvents
     location.ancestorOrigins.contains Screen ScreenOrientation History Location
     Navigation NavigateEvent NavigationActivation NavigationCurrentEntryChangeEvent NavigationDestination NavigationHistoryEntry NavigationPrecommitController NavigationTransition
+    TrustedHTML TrustedScript TrustedScriptURL TrustedTypePolicy TrustedTypePolicyFactory trustedTypes.createPolicy trustedTypes.isHTML trustedTypes.getAttributeType
     navigation.navigate navigation.entries navigation.updateCurrentEntry Crypto Performance PerformanceTiming PerformanceNavigation
     IdleDeadline BarProp External MimeTypeArray PluginArray UserActivation HTMLDocument MathMLElement RadioNodeList
     HTMLFormControlsCollection HTMLOptionsCollection ValidityState DOMRectList StyleSheetList
@@ -138,7 +139,7 @@ const OBJECTS: &str = "
     document.documentElement document.head document.body document.defaultView
     document.styleSheets document.adoptedStyleSheets document.forms document.images document.links document.scripts document.documentElement.style document.body.dataset
     document.body.classList document.body.attributes document.body.childNodes document.body.children performance.timing
-    navigator.languages visualViewport indexedDB scheduler navigator.permissions document.createElement('iframe').sandbox document.fonts document.fonts.ready
+    navigator.languages visualViewport indexedDB scheduler trustedTypes navigator.permissions document.createElement('iframe').sandbox document.fonts document.fonts.ready
     screen.orientation location.ancestorOrigins navigator.plugins navigator.mimeTypes navigator.userActivation menubar toolbar locationbar
     clientInformation external document.anchors document.embeds document.plugins document.applets document.body.part
 ";

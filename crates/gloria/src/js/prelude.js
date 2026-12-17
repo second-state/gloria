@@ -420,7 +420,8 @@
   // timers too: a part of PBKDF2, a message of a port, the time limit of a request.
   function setTimer(repeat, handler, delay, args, script = false) {
     if (typeof handler !== 'function') {
-      const source = str(handler);
+      // The timer runs the text that Trusted Types permitted now: the second check of `eval` accepts the trusted value.
+      const source = $.trustedMake(1, $.trusted(1, handler, `${dom ? 'Window' : 'WorkerGlobalScope'} ${repeat ? 'setInterval' : 'setTimeout'}`, null));
       handler = () => (0, eval)(source);
     }
     // The delay is a `long` (HTML Standard): ToInt32. A fraction of a millisecond goes away.

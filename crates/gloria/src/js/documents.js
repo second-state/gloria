@@ -127,8 +127,9 @@
   class DOMParser {
     parseFromString(text, type) {
       if (arguments.length < 2) throw new TypeError('parseFromString needs 2 arguments');
-      [text, type] = [str(text), str(type)];
+      [text, type] = [$.trustedKind(text) === 0 ? text : str(text), str(type)];
       if (!types.includes(type)) throw new TypeError(`'${type}' is not a type that DOMParser supports`);
+      text = $.trusted(0, text, 'DOMParser parseFromString', null);
       const d = $.parseDocument(text, type)[0];
       urls.set(d, doc.URL);
       return d;
@@ -138,7 +139,7 @@
   expose('DOMParser', DOMParser);
   Object.defineProperty(win.Document, 'parseHTMLUnsafe', {
     value: function parseHTMLUnsafe(text) {
-      const d = $.parseDocument(str(text), 'text/html', true)[0];
+      const d = $.parseDocument($.trusted(0, text, 'Document parseHTMLUnsafe', null), 'text/html', true)[0];
       urls.set(d, 'about:blank');
       return d;
     },
@@ -464,10 +465,10 @@
       RP.selectNode.call(this, parent);
     }
     createContextualFragment(text) {
-      text = str(text);
+      text = $.trusted(0, text, 'Range createContextualFragment', this.#s);
       const s = this.#s;
       // `$.parseFragment` makes a `body` element for a context that is not an element.
-      return $.parseFragment($.kind(s) === 1 ? s : parentOf(s) || s, text);
+      return $.parseFragment($.kind(s) === 1 ? s : parentOf(s) || s, text, true);
     }
     // The rectangles of each element that the range has in full and whose parent it does not have in full, and
     // the rectangles of the part of each text node in the range (CSSOM View, section 8).

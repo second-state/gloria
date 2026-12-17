@@ -1069,15 +1069,15 @@ impl Page {
             })
         });
         match out {
-            Some(v) if v == 1.0 => {
+            Some(1.0) => {
                 if matches!(kind, NavKind::Traverse(_)) {
                     self.c.navigation_spent = self.c.activated;
                 }
                 Verdict::Stop
             }
-            Some(v) if v == 2.0 => Verdict::Intercepted,
+            Some(2.0) => Verdict::Intercepted,
             // A listener has work before the navigation (`precommitHandler`). The bindings go on later.
-            Some(v) if v == 3.0 => Verdict::Stop,
+            Some(3.0) => Verdict::Stop,
             _ => Verdict::Go,
         }
     }

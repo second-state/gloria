@@ -15,7 +15,7 @@ use crate::page::{Core, DocOrigin, Load, LogLevel, Page, Pending};
 use crate::worker::Home;
 use gloria_js::heap::WEC;
 use gloria_js::interp::ErrorType;
-use gloria_js::{Handle, JsResult, SourcePos, Value, Vm};
+use gloria_js::{CodeString, Handle, JsResult, SourcePos, Value, Vm};
 use std::rc::Rc;
 
 /// The largest number of violations that wait for their event. The console log gets a line for each violation.
@@ -490,7 +490,12 @@ pub(crate) fn report_inline(vm: &mut Vm, inline: Inline, hits: Vec<Hit>, node: O
 /// The hook of the engine for a string that becomes code (`Vm::set_compile_strings_hook`). The current realm is
 /// the realm of `eval` or of the constructor, and its document has the policies. A document that the page
 /// unloaded keeps its policies.
-pub(crate) fn compile_strings(vm: &mut Vm, text: &str) -> JsResult<()> {
+pub(crate) fn compile_strings(vm: &mut Vm, code: &CodeString) -> JsResult<()> {
+    let text = code.text;
+    if crate::dom::state(vm).page.as_deref().is_none_or(|c| c.csp.is_empty()) {
+        return Ok(());
+    }
+    js::trusted::check_code(vm, code)?;
     let Some(c) = crate::dom::state_mut(vm).page.as_deref_mut() else { return Ok(()) };
     if c.csp.is_empty() {
         return Ok(());

@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script'; trusted-types * 'allow-duplicates'">
+<body><div id="root"></div>
+<script src="lib.js"></script>
+<script>
+// Each sink of Trusted Types: first without a default policy, then with one. `V` is the event of a violation.
+test(async()=>{
+let log=[];
+const tick=(ms=15)=>new Promise((r)=>setTimeout(r,ms));
+const show=(v)=>v===null?'null':Array.isArray(v)?JSON.stringify(v):typeof v==='object'?Object.prototype.toString.call(v)+' '+String(v).slice(0,60):typeof v==='function'?'function':String(v);
+addEventListener('securitypolicyviolation',(e)=>log.push(`V ${e.effectiveDirective} ${e.blockedURI} ${JSON.stringify(e.sample)} ${e.disposition} ${e.target.nodeName}`));
+const cases=async(list)=>{
+for(const [name,f] of Object.entries(list)){
+let r;try{r=show(await f());}catch(e){r='throws '+(e&&e.name);}
+await tick();out(name,r,...log.splice(0));
+}};
+const N=(t)=>document.createElement(t),svg=(t)=>document.createElementNS('http://www.w3.org/2000/svg',t);
+const F=trustedTypes,root=document.getElementById('root');
+const same={createHTML:(s)=>s,createScript:(s)=>s,createScriptURL:(s)=>s};
+const P=F.createPolicy('same',same);
+const run=(s)=>{root.append(s);s.remove();};
+await cases({
+innerHTML(){root.innerHTML='<b>x</b>';},outerHTML(){const x=N('p');root.append(x);x.outerHTML='y';},insertAdjacentHTML(){root.insertAdjacentHTML('beforeend','z');},
+badPlace(){root.insertAdjacentHTML('nowhere',P.createHTML('z'));},
+setHTMLUnsafe(){root.setHTMLUnsafe('q');},parseHTMLUnsafe(){Document.parseHTMLUnsafe('r');},parseFromString(){new DOMParser().parseFromString('s','text/html');},parseXml(){new DOMParser().parseFromString('<s/>','text/xml');},
+badType(){new DOMParser().parseFromString('s','x');},fragment(){document.createRange().createContextualFragment('t');},
+srcdoc(){N('iframe').srcdoc='u';},srcdocAttribute(){N('iframe').setAttribute('srcdoc','u');},
+shadow(){N('div').attachShadow({mode:'open'}).innerHTML='s';},shadowUnsafe(){N('div').attachShadow({mode:'open'}).setHTMLUnsafe('s');},
+src(){N('script').src='/v';},srcAttribute(){N('script').setAttribute('src','/v');},srcNs(){N('script').setAttributeNS(null,'src','/v');},
+text(){N('script').text='1';},textContent(){N('script').textContent='1';},innerText(){N('script').innerText='1';},textNull(){N('script').text=null;},textContentNull(){N('script').textContent=null;},innerTextNull(){N('script').innerText=null;},
+otherSetter(){Object.getOwnPropertyDescriptor(Node.prototype,'textContent').set.call(N('script'),'1');},scriptHTML(){N('script').innerHTML='1';},
+onclick(){N('div').setAttribute('onclick','1');},onclickNs(){N('div').setAttributeNS(null,'onclick','1');},otherNs(){N('div').setAttributeNS('urn:x','onclick','1');},unknown(){N('div').setAttribute('onfoo','1');},
+onbeforeunload(){N('body').setAttribute('onbeforeunload','1');},upper(){N('div').setAttribute('ONCLICK','1');},onSvg(){svg('rect').setAttribute('onclick','1');},toggle(){return N('div').toggleAttribute('onclick');},property(){N('div').onclick='1';},
+attrNode(){const a=document.createAttribute('onclick');a.value='1';N('div').setAttributeNode(a);},
+attrValue(){const x=N('div');x.setAttribute('onclick',P.createScript('2'));x.attributes[0].value='3';},attrNodeValue(){const x=N('div');x.setAttribute('onclick',P.createScript('2'));x.attributes[0].nodeValue='3';},attrText(){const x=N('div');x.setAttribute('onclick',P.createScript('2'));x.attributes[0].textContent='3';},
+svgHref(){svg('script').setAttribute('href','/v');},svgXlink(){svg('script').setAttributeNS('http://www.w3.org/1999/xlink','href','/v');},svgBase(){svg('script').href.baseVal='/v';},svgText(){svg('script').textContent='1';},
+embed(){N('embed').src='/v';},embedAttribute(){N('embed').setAttribute('src','/v');},object(){N('object').data='/v';},codeBase(){N('object').codeBase='/v';},codeBaseAttribute(){N('object').setAttribute('codebase','/v');},
+base(){N('base').href='/v';},link(){N('a').href='javascript:1';},image(){N('img').src='data:,';},
+write(){document.write('<i>w</i>');},writeln(){document.writeln('w','x');},insertHTML(){document.execCommand('insertHTML',false,'x');},
+timeout(){setTimeout('1');},interval(){setInterval('1');},timeoutFunction(){return typeof setTimeout(()=>{});},
+eval(){return eval('1+1');},evalIndirect(){return (0,eval)('1+1');},evalObject(){const o={};return eval(o)===o;},evalTrusted(){const a=2;return eval(P.createScript('a+2'));},evalTrustedIndirect(){return (0,eval)(P.createScript('1+2'));},evalHTML(){const h=P.createHTML('1');return eval(h)===h;},
+function(){return new Function('a','b','return 1');},generator(){return new (function*(){}).constructor('yield 1');},
+worker(){new Worker('data:text/javascript,1');},
+appended(){const s=N('script');s.append('window.r1=1');run(s);return window.r1;},trustedText(){const s=N('script');s.text=P.createScript('window.r2=1');run(s);return window.r2;},
+changed(){const s=N('script');s.text=P.createScript('window.r3=1');s.append(';window.r4=1');run(s);return window.r3;},
+clone(){const s=N('script');s.text=P.createScript('window.r5=1');run(s.cloneNode(true));return window.r5;},
+fragmentTrusted(){root.append(document.createRange().createContextualFragment(P.createHTML('<script>window.r6=1<\/script>')));return window.r6;},
+otherKind(){const s=N('script');s.type='text/plain';s.append('1');run(s);},withSrc(){const s=N('script');s.append('1');s.src=P.createScriptURL('data:text/javascript,1');run(s);},
+async module(){const s=N('script');s.type='module';s.append('window.r7=1');root.append(s);await tick();s.remove();return window.r7;},
+async moduleTrusted(){const s=N('script');s.type='module';s.text=P.createScript('window.r8=1');root.append(s);await tick(60);s.remove();return window.r8;},
+async javascript(){location.href='javascript:window.r9=1';await tick();return window.r9;},async javascriptLink(){const a=N('a');a.href='javascript:window.r10=1';root.append(a);a.click();await tick();return window.r10;},
+long(){root.innerHTML='0123456789'.repeat(10);},number(){root.innerHTML=5;},nothing(){root.innerHTML=null;},wrong(){root.innerHTML=P.createScript('abc');},
+trusted(){root.innerHTML=P.createHTML('<b>1</b>');return root.innerHTML;},cloneAttribute(){const x=N('div');x.setAttribute('onclick',P.createScript('2'));return x.cloneNode().getAttribute('onclick');},
+});
+// The objects.
+await cases({
+members(){return Object.getOwnPropertyNames(TrustedTypePolicyFactory.prototype).sort().join();},constructor1(){new TrustedTypePolicyFactory();},constructor2(){new TrustedHTML();},constructor3(){new TrustedTypePolicy();},
+empty(){return [F.emptyHTML===F.emptyHTML,JSON.stringify(F.emptyHTML),F.emptyScript+'',F.isScript(F.emptyScript)];},defaultPolicy(){return F.defaultPolicy;},
+noArguments(){F.createPolicy();},noFunction(){F.createPolicy('a1',{}).createHTML('x');},badFunction(){F.createPolicy('a2',{createHTML:1});},nullOptions(){return F.createPolicy('a3',null).name;},badOptions(){F.createPolicy('a4',5);},again(){return F.createPolicy('a3').name;},
+order(){const l=[];F.createPolicy({toString(){l.push('name');return 'a';}},{get createScriptURL(){l.push('url');},get createHTML(){l.push('html');},get createScript(){l.push('script');}});return l;},
+arguments(){const p=F.createPolicy('a5',{createHTML:(...a)=>a.map((x)=>typeof x+x).join(),createScript(){return String(this===undefined||this===window);},createScriptURL:()=>null});return [p.createHTML('x',1,{}),p.createScript(''),JSON.stringify(p.createScriptURL(''))];},
+results(){const p=F.createPolicy('a6',{createHTML:()=>undefined,createScript:()=>5,createScriptURL:()=>({toString(){return 'o';}})});return JSON.stringify([p.createHTML(''),p.createScript(''),p.createScriptURL('')]);},
+throws(){F.createPolicy('a7',{createHTML(){throw new RangeError('r');}}).createHTML('x');},
+is(){const h=P.createHTML('x');return [F.isHTML(h),F.isScript(h),F.isHTML('x'),F.isHTML(Object.create(TrustedHTML.prototype)),F.isHTML({__proto__:h}),F.isScriptURL(P.createScriptURL(''))];},
+brand(){TrustedHTML.prototype.toString.call(P.createScript('x'));},inherited(){String(Object.create(P.createHTML('x')));},
+attributeTypes(){return [['script','src'],['SCRIPT','SRC'],['script','SRC','',''],['script','src',null,null],['iframe','srcdoc'],['div','onclick'],['div','onfoo'],['div','src'],['embed','src'],['object','data'],['object','codebase'],['script','href','http://www.w3.org/2000/svg'],['script','href','http://www.w3.org/2000/svg','http://www.w3.org/1999/xlink'],['script','src','http://www.w3.org/2000/svg'],['rect','onclick','http://www.w3.org/2000/svg'],['math','onclick','http://www.w3.org/1998/Math/MathML'],['x-y','onclick'],['div','onclick','urn:x'],['div','onclick','','urn:y'],['div','onbeforeunload'],['script','text']].map((a)=>F.getAttributeType(...a)??'null');},
+propertyTypes(){return [['script','src'],['script','text'],['script','textContent'],['script','innerText'],['script','innerHTML'],['div','innerHTML'],['div','outerHTML'],['iframe','srcdoc'],['SCRIPT','src'],['script','SRC'],['div','onclick'],['embed','src'],['object','data'],['object','codeBase'],['script','href','http://www.w3.org/2000/svg'],['script','textContent','http://www.w3.org/2000/svg'],['x','innerHTML','urn:x'],['div','textContent']].map((a)=>F.getPropertyType(...a)??'null');},
+mapping(){const m=F.getTypeMapping();return [JSON.stringify(Object.keys(m)),JSON.stringify(m.embed),JSON.stringify(m.iframe),JSON.stringify(m.object),JSON.stringify(m['*'].properties),m['*'].attributes.onclick,F.getTypeMapping('urn:x')];},
+objects(){const h=P.createHTML('x');return [h.toJSON(),h+'',Object.isFrozen(h),Object.isFrozen(P),Object.keys(h).length,F+'',P+''];},structuredClone(){structuredClone(P.createHTML('x'));},
+});
+// The default policy.
+const calls=[],now={};
+const of=(name)=>(...a)=>{calls.push(a.join());return name in now?now[name](a[0]):a[0];};
+await cases({
+make(){return F.createPolicy('default',{createHTML:of('html'),createScript:of('script'),createScriptURL:of('url')})===F.defaultPolicy;},again(){F.createPolicy('default',{});},
+html(){now.html=(s)=>s+'!';root.innerHTML='x';delete now.html;return root.innerHTML+' '+calls.splice(0);},
+gives_null(){now.html=()=>null;try{root.innerHTML='y';}finally{delete now.html;calls.length=0;}},gives_undefined(){now.html=()=>undefined;try{root.innerHTML='y';}finally{delete now.html;calls.length=0;}},
+gives_object(){now.html=()=>P.createScript('<i>s</i>');root.innerHTML='y';delete now.html;calls.length=0;return root.innerHTML;},
+throws(){now.html=()=>{throw new RangeError('z');};try{root.innerHTML='y';}finally{delete now.html;calls.length=0;}},
+wrongKind(){root.innerHTML=P.createScript('abc');return root.innerHTML+' '+calls.splice(0);},
+url(){now.url=(s)=>s+'?u';const s=N('script');s.src='/v';delete now.url;return s.getAttribute('src')+' '+calls.splice(0);},
+handler(){const s=N('div');s.setAttribute('onclick','return 1');return s.getAttribute('onclick')+' '+calls.splice(0);},attribute(){const s=N('iframe');s.setAttribute('SRCDOC','return 1');return s.getAttribute('srcdoc')+' '+calls.splice(0);},
+attrNode(){const a=document.createAttribute('onclick');a.value='5';const d=N('div');d.setAttributeNode(a);return d.getAttribute('onclick')+' '+calls.splice(0);},
+eval(){return eval('1+1')+' '+calls.splice(0);},evalOther(){now.script=()=>'5';try{return eval('1+1');}finally{delete now.script;calls.length=0;}},evalNumber(){now.script=()=>5;try{return eval('5');}finally{delete now.script;calls.length=0;}},
+evalNull(){now.script=()=>null;try{return eval('1+1');}finally{delete now.script;calls.length=0;}},evalThrows(){now.script=()=>{throw new RangeError('q');};try{return eval('1+1');}finally{delete now.script;calls.length=0;}},
+function(){return new Function('a','return a')(4)+' '+calls.splice(0);},
+script(){const s=N('script');s.append('window.d1=1');run(s);return window.d1+' '+calls.splice(0)+' '+s.text;},scriptOther(){now.script=(x)=>x.replace('d2','d3');const s=N('script');s.append('window.d2=1');run(s);delete now.script;return window.d2+' '+window.d3+' '+calls.splice(0)+' '+s.text;},
+scriptThrows(){now.script=()=>{throw new RangeError('q');};const s=N('script');s.append('window.d4=1');run(s);delete now.script;calls.length=0;run(s);return window.d4+' '+calls.splice(0);},
+async module(){now.script=(x)=>x.replace('d5','d6');const s=N('script');s.type='module';s.append('window.d5=1');root.append(s);delete now.script;await tick(60);s.remove();return window.d5+' '+window.d6+' '+calls.splice(0);},
+async javascript(){location.href='javascript:window.d7=%201';await tick();return window.d7+' '+calls.splice(0);},
+async timeout(){setTimeout('window.d8=1',5,2);await tick(30);return window.d8+' '+calls.splice(0);},
+worker(){new Worker('data:text/javascript,1').terminate();return calls.splice(0);},
+write(){const d=document.implementation.createHTMLDocument('');d.write('<i>','w');return calls.splice(0);},writeTrusted(){const d=document.implementation.createHTMLDocument('');d.write(P.createHTML('a'),P.createHTML('b'));return calls.splice(0);},writeMixed(){const d=document.implementation.createHTMLDocument('');d.writeln(P.createHTML('a'),'b');return calls.splice(0);},
+});
+});
+</script>

@@ -4675,6 +4675,7 @@ impl Page {
         }
         let code = url.get("javascript:".len()..).unwrap_or("");
         let code = crate::net::url::percent_decode_to_string(code);
+        let Some(code) = self.task(move |vm| js::trusted::url_script(vm, code)).flatten() else { return };
         if let Err(message) = self.eval(&code) {
             self.c.log(LogLevel::Error, format!("Uncaught {message}"));
         }
@@ -4909,16 +4910,18 @@ impl Page {
             (None, true) if module => ScriptMode::Defer,
             (None, _) => ScriptMode::Blocking,
         };
-        if src.is_none() && !self.c.csp.is_empty() {
-            let text = self.dom.text_content(node);
-            if !self.inline_permitted(crate::csp::Inline::Script, &text, Some(node)) {
-                return None;
-            }
+        let run = self.dom.take_script_run(node);
+        // A script put the element into the document with a `src` attribute, which went away: nothing checked its text.
+        if src.is_none() && run.is_none() && !parser && js::trusted::active(&self.dom, node) {
+            return None;
+        }
+        let text = if src.is_none() { run.unwrap_or_else(|| self.dom.text_content(node)) } else { String::new() };
+        if src.is_none() && !self.c.csp.is_empty() && !self.inline_permitted(crate::csp::Inline::Script, &text, Some(node)) {
+            return None;
         }
         let index = self.c.scripts.len();
         match src {
             None => {
-                let text = self.dom.text_content(node);
                 let url = self.c.url.clone();
                 let line = self.dom.source_line(node).saturating_sub(1);
                 self.c.scripts.push(Script { node, module, mode, url, line, state: ScriptState::Ready(text) });

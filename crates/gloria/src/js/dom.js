@@ -744,7 +744,7 @@
     insertAdjacentHTML(where, text) {
       $.attr(this, 'id');
       const w = asciiLower(str(where));
-      text = str(text);
+      text = $.trusted(0, text, 'Element insertAdjacentHTML', this);
       let context = this;
       if (w === 'beforebegin' || w === 'afterend') {
         context = parentOf(this);
@@ -1620,7 +1620,12 @@
   });
   mix(P('HTMLScriptElement'), {
     get text() { return textOf(this); },
-    set text(v) { setTextOf(node(this), str(v)); },
+    set text(v) { $.scriptText(this, v, 'text'); },
+    // The members of `HTMLElement` and `Node` have setters of their own here: the text of a script is a sink.
+    get textContent() { return textOf(this); },
+    set textContent(v) { $.scriptText(this, v, 'textContent'); },
+    get innerText() { return $.innerText(this); },
+    set innerText(v) { $.scriptText(this, v, 'innerText'); },
     get async() { return $.attr(this, 'async') !== null || $.forceAsync(this); },
     set async(v) { $.clearForceAsync(this); $.setAttr(this, 'async', v ? '' : null); },
   });

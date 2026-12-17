@@ -1,7 +1,7 @@
 //! The bindings of `Node`, `Element`, `Document`, and `CharacterData`: the tree, the attributes, and the lookups.
 
 use super::collections::{self, Kind};
-use super::{arg, define, dom_err, hook, js, node_arg, nv, opt_node_arg, opt_str, string, string_or_empty, this_el, this_node, R};
+use super::{arg, define, dom_err, hook, js, node_arg, nv, opt_node_arg, opt_str, string, string_or_empty, this_el, this_node, trusted, R};
 use crate::css::select::{parse_selectors, use_steps, with_steps, Impl, Matcher};
 use crate::dom::{self, Attr, DomTree, NodeId, NodeKind, QuirksMode, ReadyState};
 use gloria_js::{JsResult, ObjId, Value, Vm};
@@ -1213,11 +1213,12 @@ fn get_attribute(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 fn set_attribute_native(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let el = this_el(vm, this)?;
     let name = string(vm, arg(args, 0))?;
-    let value = string(vm, arg(args, 1))?;
+    let value = trusted::Input::read(vm, arg(args, 1), false)?;
     if !valid_attribute_name(&name) {
         return dom_err(vm, "InvalidCharacterError", "The attribute name is not valid");
     }
     let name = html_name(vm, el, &name);
+    let value = trusted::attribute(vm, el, "", &name, value)?;
     // The first attribute with the qualified name changes. Else the element gets an attribute without a
     // namespace (DOM, section 4.9, `setAttribute`).
     match vm.element(el).expect("an element").find_qualified(&name).map(|a| a.name.clone()) {
@@ -1256,9 +1257,10 @@ fn set_attribute_ns_native(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let el = this_el(vm, this)?;
     let ns = if arg(args, 0).is_nullish() { None } else { Some(string(vm, arg(args, 0))?) };
     let name = string(vm, arg(args, 1))?;
-    let value = string(vm, arg(args, 2))?;
+    let value = trusted::Input::read(vm, arg(args, 2), false)?;
     let (ns, prefix, local) = validate_and_extract(vm, ns, &name, false)?;
     let ns = ns.unwrap_or_default();
+    let value = trusted::attribute(vm, el, &ns, &local, value)?;
     // "Set an attribute value": an attribute that exists keeps its prefix.
     let prefix = match vm.element(el).expect("an element").find_ns(&ns, &local) {
         Some(a) => a.name.prefix.clone(),
@@ -1371,7 +1373,8 @@ pub(crate) fn stop_scripts(vm: &mut Vm, fragment: NodeId) {
 
 fn set_inner_html(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let n = this_node(vm, this)?;
-    let text = string_or_empty(vm, arg(args, 0))?;
+    let sink = if vm.shadow_host(n).is_some() { "ShadowRoot innerHTML" } else { "Element innerHTML" };
+    let text = trusted::accept(vm, trusted::Kind::Html, arg(args, 0), true, sink, Some(n))?;
     // The context of the parser for a shadow root is its host.
     let context = vm.shadow_host(n).unwrap_or(n);
     let fragment = parse_fragment_for(vm, context, &text)?;
@@ -1387,7 +1390,7 @@ fn outer_html(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 
 fn set_outer_html(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let n = this_el(vm, this)?;
-    let text = string_or_empty(vm, arg(args, 0))?;
+    let text = trusted::accept(vm, trusted::Kind::Html, arg(args, 0), true, "Element outerHTML", Some(n))?;
     let Some(parent) = vm.parent(n) else { return Ok(Value::UNDEFINED) };
     if vm.kind(parent) == NodeKind::Document {
         return dom_err(vm, "NoModificationAllowedError", "The parent is a document");
@@ -1405,11 +1408,23 @@ fn set_outer_html(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 fn parse_fragment(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let mut context = node_arg(vm, arg(args, 0))?;
     let text = string(vm, arg(args, 1))?;
+    // `createContextualFragment`: the scripts run when a script puts them into the document (HTML Standard, 8.5.7), and
+    // Trusted Types permitted the text.
+    let runs = vm.to_boolean(arg(args, 2));
     let doc = vm.document_of(context);
     if !vm.is_element(context) || (vm.doc_data(doc).html && vm.is_html(context, "html")) {
         context = vm.create_element_in(doc, QualName::new(None, html5ever::ns!(html), LocalName::from("body")), Vec::new());
     }
-    Ok(parse_fragment_for(vm, context, &text)?.value())
+    let fragment = parse_fragment_for(vm, context, &text)?;
+    if runs {
+        for n in vm.descendants(fragment) {
+            if vm.is_html(n, "script") {
+                set_slot(vm, n.value(), SLOT_STARTED, Value::FALSE);
+                trusted::trust_script(vm, n);
+            }
+        }
+    }
+    Ok(fragment.value())
 }
 
 fn class_list(vm: &mut Vm, this: Value, _: &[Value]) -> R {
@@ -1780,10 +1795,26 @@ fn doctype(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 /// An inline script in the text runs in the call. A script with `src` in the text stops the parser: it reads
 /// the rest of the text after the page ran that script.
 fn write(vm: &mut Vm, this: Value, args: &[Value]) -> R {
+    write_text(vm, this, args, false)
+}
+
+/// `write` and `writeln`.
+fn write_text(vm: &mut Vm, this: Value, args: &[Value], line: bool) -> R {
     let doc = this_doc(vm, this)?;
     let mut text = String::new();
+    // The text needs no check only if each argument is a trusted value.
+    let mut all = !args.is_empty();
     for a in args {
-        text.push_str(&string(vm, *a)?);
+        let input = trusted::Input::read(vm, *a, false)?;
+        all &= matches!(input, trusted::Input::Trusted(trusted::Kind::Html, _));
+        text.push_str(&input.into_text());
+    }
+    if !all {
+        let sink = if line { "Document writeln" } else { "Document write" };
+        text = trusted::comply(vm, trusted::Kind::Html, trusted::Input::Text(text), sink, Some(doc))?;
+    }
+    if line {
+        text.push('\n');
     }
     // A call after the end of the parse, or in a script that the parser did not start, would replace the
     // document. This is not implemented: the call does nothing.
@@ -1812,6 +1843,8 @@ fn write(vm: &mut Vm, this: Value, args: &[Value]) -> R {
             c.parser = Some(parser);
         }
         let Some(script) = script.filter(|_| !blocks) else { break };
+        // The text of a script that the parser made is in a text that Trusted Types permitted.
+        trusted::trust_script(vm, script);
         let result = super::window::prepare_script(vm, script);
         if let Some(p) = super::core(vm).and_then(|c| c.parser.as_mut()) {
             p.leave_script();
@@ -1822,9 +1855,7 @@ fn write(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 }
 
 fn writeln(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let mut all = args.to_vec();
-    all.push(vm.str("\n"));
-    write(vm, this, &all)
+    write_text(vm, this, args, true)
 }
 
 // ---- The internal functions of the prelude ----

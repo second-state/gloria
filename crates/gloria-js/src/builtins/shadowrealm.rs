@@ -99,7 +99,7 @@ fn shadow_realm_evaluate(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<V
     let eval_realm = this_realm(vm, this)?;
     let Some(s) = arg(args, 0).as_str() else { return vm.type_err("ShadowRealm.prototype.evaluate requires a string") };
     let src = vm.heap.str_to_rust(s);
-    vm.ensure_can_compile(&src)?;
+    vm.ensure_can_compile(&src, crate::host::CodeMaker::ShadowRealm, false)?;
     let caller_realm = vm.heap.realm_id;
     // PerformShadowRealmEval. A parse error is a SyntaxError of the caller realm.
     let program = match parse_script(&src, false) {

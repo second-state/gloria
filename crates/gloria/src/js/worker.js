@@ -35,7 +35,7 @@
     constructor(url, options = undefined) {
       if (arguments.length === 0) throw new TypeError('The constructor needs the URL of a script');
       // The URL, then the members of `WorkerOptions` in the order of their names, as the script sees them.
-      url = usv(url);
+      url = usv($.trusted(2, url, 'Worker constructor', null));
       const credentialsValue = member(options, 'credentials');
       const credentials = credentialsValue === undefined ? 'same-origin' : str(credentialsValue);
       if (!['omit', 'same-origin', 'include'].includes(credentials)) throw new TypeError(`'${credentials}' is not a credentials mode`);

@@ -423,7 +423,7 @@
       $.setAttr(el, name, values[v - 1]);
     }),
     // `href`: the attribute without a namespace comes first.
-    href: (el) => new A.String(secret, () => $.svgHref(el) ?? '', (v) => $.setSvgHref(el, str(v))),
+    href: (el) => new A.String(secret, () => $.svgHref(el) ?? '', (v) => $.setSvgHref(el, $.trustedAttribute(el, 'href', v))),
     offset: (el) => new A.Number(secret, () => { const t = trimAscii(attr(el, 'offset', '0')); return (numbers(t)[0] ?? 0) / (t.endsWith('%') ? 100 : 1); }, (v) => $.setAttr(el, 'offset', String(float(v)))),
     orient: (el) => new A.Enumeration(secret, () => (trimAscii(attr(el, 'orient', '0')) === 'auto' ? 1 : 2), (v) => $.setAttr(el, 'orient', num(v) === 1 ? 'auto' : '0')),
     textLength: (el) => held(A.Length, new SVGLength(secret, () => $.attr(el, 'textLength') ?? String(sum($.svgText(el), 1)), (t) => $.setAttr(el, 'textLength', t), el, X)),

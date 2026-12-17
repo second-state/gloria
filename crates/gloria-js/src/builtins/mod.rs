@@ -30,6 +30,7 @@ mod uri;
 use std::rc::Rc;
 
 use crate::heap::*;
+use crate::host::CodeMaker;
 use crate::interp::{ErrorType, JsResult, Realm, Vm};
 use crate::ops::{Prop, PropDesc};
 use crate::value::*;
@@ -182,13 +183,14 @@ impl Vm {
     }
 
     /// Run the source of a direct `eval`. `site` describes the scope chain at the call. `cells` are the boxes of its variables.
+    /// `trusted`: the source came from an object that the host accepts as code.
     /// `func`, `this` and `new_target` come from the frame of the caller.
-    pub(crate) fn direct_eval(&mut self, src: &[u16], site: &Rc<crate::compiler::EvalSite>, cells: Vec<CellId>, func: Option<ObjId>, this: Value, new_target: Value) -> JsResult<Value> {
+    pub(crate) fn direct_eval(&mut self, (src, trusted): (&[u16], bool), site: &Rc<crate::compiler::EvalSite>, cells: Vec<CellId>, func: Option<ObjId>, this: Value, new_target: Value) -> JsResult<Value> {
         use crate::compiler::{EVAL_NEW_TARGET, EVAL_NO_ARGUMENTS, EVAL_SUPER_CALL, EVAL_SUPER_PROP};
         use crate::parser::{parse_eval, EvalOuter, ParseError};
         let (src, lone_surrogates) = crate::lexer::source_from_utf16(src);
         let src = src.as_str();
-        self.ensure_can_compile(src)?;
+        self.ensure_can_compile(src, CodeMaker::Eval, trusted)?;
         let outer = EvalOuter {
             strict: site.strict,
             new_target: site.flags & EVAL_NEW_TARGET != 0,
@@ -447,9 +449,10 @@ impl Vm {
 
 fn global_eval(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let x = arg(args, 0);
-    let Some(s) = x.as_str() else { return Ok(x) };
+    let object = vm.code_of_object(x);
+    let Some(s) = object.or(x.as_str()) else { return Ok(x) };
     let (src, lone) = crate::lexer::source_from_utf16(&vm.heap.str_data(s).clone());
-    vm.ensure_can_compile(&src)?;
+    vm.ensure_can_compile(&src, CodeMaker::Eval, object.is_some())?;
     vm.eval_source_with(&src, lone, true)
 }
 
@@ -894,21 +897,30 @@ fn function_ctor<const K: usize>(vm: &mut Vm, _this: Value, args: &[Value]) -> J
     let prefix = ["function", "function*", "async function", "async function*"][K];
     let mut src: Vec<u16> = format!("({prefix} anonymous(").encode_utf16().collect();
     let (params, body) = args.split_at(args.len().saturating_sub(1));
+    // The text of each object that the host accepts as code. A `toString` of a script has no effect on it.
+    let mut trusted = !args.is_empty();
+    let mut text = |vm: &mut Vm, v: Value| match vm.code_of_object(v) {
+        Some(s) => Ok(vm.heap.str_data(s).clone()),
+        None => {
+            trusted = false;
+            vm.to_u16(v)
+        }
+    };
     for (i, a) in params.iter().enumerate() {
         if i > 0 {
             src.push(b',' as u16);
         }
-        src.extend_from_slice(&vm.to_u16(*a)?);
+        src.extend_from_slice(&text(vm, *a)?);
     }
     src.extend("\n) {\n".encode_utf16());
     if let Some(b) = body.first() {
-        src.extend_from_slice(&vm.to_u16(*b)?);
+        src.extend_from_slice(&text(vm, *b)?);
     }
     src.extend("\n})".encode_utf16());
     let (src, lone) = crate::lexer::source_from_utf16(&src);
     if vm.compile_strings_hook.is_some() {
         // The host gets the source text of the function, without the parentheses that make it an expression.
-        vm.ensure_can_compile(&src[1..src.len() - 1])?;
+        vm.ensure_can_compile(&src[1..src.len() - 1], CodeMaker::Function, trusted)?;
     }
     let f = vm.eval_source_with(&src, lone, false)?;
     // The prototype comes from `new.target`. The function itself is in the current realm.

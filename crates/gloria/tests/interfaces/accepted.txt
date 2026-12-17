@@ -73,15 +73,12 @@ missing PerformanceElementTiming PerformanceServerTiming PerformanceSoftNavigati
 - html.b elementTiming
 - svg.desc elementTiming
 
-# Trusted types, reports, and the permissions policy are not implemented.
-missing Trusted* ReportingObserver ReportBody CSPViolationReportBody IntegrityViolationReportBody CrashReportContext PermissionsPolicy FeaturePolicy
-- (global) trustedTypes crashReport
-- WorkerGlobalScope trustedTypes
+# Reports and the permissions policy are not implemented.
+missing ReportingObserver ReportBody CSPViolationReportBody IntegrityViolationReportBody CrashReportContext PermissionsPolicy FeaturePolicy
+- (global) crashReport
 - Document featurePolicy
 - HTMLIFrameElement featurePolicy
 - html.iframe featurePolicy
-- HTMLScriptElement innerText textContent
-- html.script innerText textContent
 // Chrome has the conversion of trusted types for `null` here.
 ~ html.script referrerPolicy
 
@@ -183,10 +180,11 @@ missing-in-worker UserActivation
 - SubtleCrypto decapsulateBits decapsulateKey encapsulateBits encapsulateKey getPublicKey static.supports
 
 # New things of Chrome: an experiment, or a feature that the other browsers do not have.
-missing LanguageModel LanguageDetector Summarizer Translator CreateMonitor Observable Subscriber Fence FencedFrameConfig FetchLaterResult FragmentDirective Origin OpaqueRange NodeRange InterestEvent ElementGeometryUpdateEvent ElementImage CanvasPaintEvent Profiler Scheduling
+missing TrustedHTMLParserOptions LanguageModel LanguageDetector Summarizer Translator CreateMonitor Observable Subscriber Fence FencedFrameConfig FetchLaterResult FragmentDirective Origin OpaqueRange NodeRange InterestEvent ElementGeometryUpdateEvent ElementImage CanvasPaintEvent Profiler Scheduling
 missing HTMLFencedFrameElement HTMLSelectedContentElement HTMLCameraElement HTMLGeolocationElement HTMLInstallElement HTMLMicrophoneElement HTMLUserMediaElement WebSocketError WebSocketStream
 - (global) credentialless fence fetchLater requestResize
 - EventTarget when
+- TrustedTypePolicy createParserOptions
 - Element afterHTML afterHTMLUnsafe appendHTML appendHTMLUnsafe ariaActionsElements ariaNotify beforeHTML beforeHTMLUnsafe customElementRegistry moveBefore prependHTML prependHTMLUnsafe replaceWithHTML replaceWithHTMLUnsafe setHTML streamAfterHTML streamAfterHTMLUnsafe streamAppendHTML streamAppendHTMLUnsafe streamBeforeHTML streamBeforeHTMLUnsafe streamHTML streamHTMLUnsafe streamPrependHTML streamPrependHTMLUnsafe streamReplaceWithHTML streamReplaceWithHTMLUnsafe
 - CharacterData afterHTML afterHTMLUnsafe beforeHTML beforeHTMLUnsafe replaceWithHTML replaceWithHTMLUnsafe streamAfterHTML streamAfterHTMLUnsafe streamBeforeHTML streamBeforeHTMLUnsafe streamReplaceWithHTML streamReplaceWithHTMLUnsafe
 - ShadowRoot appendHTML appendHTMLUnsafe customElementRegistry getSelection prependHTML prependHTMLUnsafe referenceTarget setHTML streamAppendHTML streamAppendHTMLUnsafe streamHTML streamHTMLUnsafe streamPrependHTML streamPrependHTMLUnsafe
@@ -301,8 +299,8 @@ extra CryptoKey SubtleCrypto
 
 # A data property or an own property in place of an accessor: the global names that each script reads are faster. An assignment does nothing, as in Chrome.
 ~ (global) document frames self window
-+ (global) atob btoa clearInterval clearTimeout createImageBitmap crossOriginIsolated crypto fetch importScripts indexedDB isSecureContext location navigator onerror onlanguagechange onoffline ononline onrejectionhandled onunhandledrejection origin performance queueMicrotask reportError scheduler self setInterval setTimeout structuredClone webkitURL
-- WorkerGlobalScope atob btoa clearInterval clearTimeout createImageBitmap crossOriginIsolated crypto fetch importScripts indexedDB isSecureContext location navigator onerror onlanguagechange onrejectionhandled onunhandledrejection origin performance queueMicrotask reportError scheduler self setInterval setTimeout structuredClone
++ (global) atob btoa clearInterval clearTimeout createImageBitmap crossOriginIsolated crypto fetch importScripts indexedDB isSecureContext location navigator onerror onlanguagechange onoffline ononline onrejectionhandled onunhandledrejection origin performance queueMicrotask reportError scheduler self setInterval setTimeout structuredClone webkitURL trustedTypes
+- WorkerGlobalScope atob btoa clearInterval clearTimeout createImageBitmap crossOriginIsolated crypto fetch importScripts indexedDB isSecureContext location navigator onerror onlanguagechange onrejectionhandled onunhandledrejection origin performance queueMicrotask reportError scheduler self setInterval setTimeout structuredClone trustedTypes
 - (global) cancelAnimationFrame requestAnimationFrame
 
 # An accessor of the prototype in place of an own property of each object: an object is smaller.

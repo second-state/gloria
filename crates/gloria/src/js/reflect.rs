@@ -540,10 +540,18 @@ fn long_of(vm: &mut Vm, v: Value) -> JsResult<i32> {
     vm.in_script_view(|vm| vm.to_int32(v))
 }
 
+/// The text for an attribute that can be a sink of Trusted Types (`HTMLScriptElement.src`).
+fn sink_text(vm: &mut Vm, el: crate::dom::NodeId, name: &str, attr: &str, v: Value) -> JsResult<String> {
+    let input = super::trusted::Input::read(vm, v, false)?;
+    super::trusted::property(vm, el, name, attr, input)
+}
+
 fn set(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let (el, (name, attr, kind)) = row(vm, this)?;
     let v = arg(args, 0);
     let text = match kind {
+        // The sinks of Trusted Types.
+        Str | Url if matches!(*name, "src" | "srcdoc" | "data" | "codeBase") => Some(sink_text(vm, el, name, attr, v)?),
         Str | Url | UrlOrDocument | BaseUrl | Enum(..) | Autofill | Tokens(_) => Some(text_of(vm, v)?),
         NullEmpty => Some(if v.is_null() { String::new() } else { text_of(vm, v)? }),
         Nullable | Cors => if v.is_nullish() { None } else { Some(text_of(vm, v)?) },

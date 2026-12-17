@@ -1,0 +1,137 @@
+innerHTML throws TypeError V require-trusted-types-for trusted-types-sink "Element innerHTML|<b>x</b>" enforce #document
+outerHTML throws TypeError V require-trusted-types-for trusted-types-sink "Element outerHTML|y" enforce #document
+insertAdjacentHTML throws TypeError V require-trusted-types-for trusted-types-sink "Element insertAdjacentHTML|z" enforce #document
+badPlace throws SyntaxError
+setHTMLUnsafe throws TypeError V require-trusted-types-for trusted-types-sink "Element setHTMLUnsafe|q" enforce #document
+parseHTMLUnsafe throws TypeError V require-trusted-types-for trusted-types-sink "Document parseHTMLUnsafe|r" enforce #document
+parseFromString throws TypeError V require-trusted-types-for trusted-types-sink "DOMParser parseFromString|s" enforce #document
+parseXml throws TypeError V require-trusted-types-for trusted-types-sink "DOMParser parseFromString|<s/>" enforce #document
+badType throws TypeError
+fragment throws TypeError V require-trusted-types-for trusted-types-sink "Range createContextualFragment|t" enforce #document
+srcdoc throws TypeError V require-trusted-types-for trusted-types-sink "HTMLIFrameElement srcdoc|u" enforce #document
+srcdocAttribute throws TypeError V require-trusted-types-for trusted-types-sink "HTMLIFrameElement srcdoc|u" enforce #document
+shadow throws TypeError V require-trusted-types-for trusted-types-sink "ShadowRoot innerHTML|s" enforce #document
+shadowUnsafe throws TypeError V require-trusted-types-for trusted-types-sink "ShadowRoot setHTMLUnsafe|s" enforce #document
+src throws TypeError V require-trusted-types-for trusted-types-sink "HTMLScriptElement src|/v" enforce #document
+srcAttribute throws TypeError V require-trusted-types-for trusted-types-sink "HTMLScriptElement src|/v" enforce #document
+srcNs throws TypeError V require-trusted-types-for trusted-types-sink "HTMLScriptElement src|/v" enforce #document
+text throws TypeError V require-trusted-types-for trusted-types-sink "HTMLScriptElement text|1" enforce #document
+textContent throws TypeError V require-trusted-types-for trusted-types-sink "HTMLScriptElement textContent|1" enforce #document
+innerText throws TypeError V require-trusted-types-for trusted-types-sink "HTMLScriptElement innerText|1" enforce #document
+textNull throws TypeError V require-trusted-types-for trusted-types-sink "HTMLScriptElement text|null" enforce #document
+textContentNull throws TypeError V require-trusted-types-for trusted-types-sink "HTMLScriptElement textContent|" enforce #document
+innerTextNull throws TypeError V require-trusted-types-for trusted-types-sink "HTMLScriptElement innerText|" enforce #document
+otherSetter undefined
+scriptHTML throws TypeError V require-trusted-types-for trusted-types-sink "Element innerHTML|1" enforce #document
+onclick throws TypeError V require-trusted-types-for trusted-types-sink "Element onclick|1" enforce #document
+onclickNs throws TypeError V require-trusted-types-for trusted-types-sink "Element onclick|1" enforce #document
+otherNs undefined
+unknown undefined
+onbeforeunload throws TypeError V require-trusted-types-for trusted-types-sink "Element onbeforeunload|1" enforce #document
+upper throws TypeError V require-trusted-types-for trusted-types-sink "Element onclick|1" enforce #document
+onSvg throws TypeError V require-trusted-types-for trusted-types-sink "Element onclick|1" enforce #document
+toggle true
+property undefined
+attrNode throws TypeError V require-trusted-types-for trusted-types-sink "Element onclick|1" enforce #document
+attrValue throws TypeError V require-trusted-types-for trusted-types-sink "Element onclick|3" enforce #document
+attrNodeValue throws TypeError V require-trusted-types-for trusted-types-sink "Element onclick|3" enforce #document
+attrText throws TypeError V require-trusted-types-for trusted-types-sink "Element onclick|3" enforce #document
+svgHref throws TypeError V require-trusted-types-for trusted-types-sink "SVGScriptElement href|/v" enforce #document
+svgXlink throws TypeError V require-trusted-types-for trusted-types-sink "SVGScriptElement href|/v" enforce #document
+svgBase throws TypeError V require-trusted-types-for trusted-types-sink "SVGScriptElement href|/v" enforce #document
+svgText undefined
+embed throws TypeError V require-trusted-types-for trusted-types-sink "HTMLEmbedElement src|/v" enforce #document
+embedAttribute throws TypeError V require-trusted-types-for trusted-types-sink "HTMLEmbedElement src|/v" enforce #document
+object throws TypeError V require-trusted-types-for trusted-types-sink "HTMLObjectElement data|/v" enforce #document
+codeBase throws TypeError V require-trusted-types-for trusted-types-sink "HTMLObjectElement codeBase|/v" enforce #document
+codeBaseAttribute throws TypeError V require-trusted-types-for trusted-types-sink "HTMLObjectElement codebase|/v" enforce #document
+base undefined
+link undefined
+image undefined
+write throws TypeError V require-trusted-types-for trusted-types-sink "Document write|<i>w</i>" enforce #document
+writeln throws TypeError V require-trusted-types-for trusted-types-sink "Document writeln|wx" enforce #document
+insertHTML throws TypeError V require-trusted-types-for trusted-types-sink "Document execCommand|x" enforce #document
+timeout throws TypeError V require-trusted-types-for trusted-types-sink "Window setTimeout|1" enforce #document
+interval throws TypeError V require-trusted-types-for trusted-types-sink "Window setInterval|1" enforce #document
+timeoutFunction number
+eval throws EvalError V require-trusted-types-for trusted-types-sink "eval|1+1" enforce #document
+evalIndirect throws EvalError V require-trusted-types-for trusted-types-sink "eval|1+1" enforce #document
+evalObject true
+evalTrusted 4
+evalTrustedIndirect 3
+evalHTML true
+function throws EvalError V require-trusted-types-for trusted-types-sink "Function|(a,b\n) {\nreturn 1\n})" enforce #document
+generator throws EvalError V require-trusted-types-for trusted-types-sink "Function|(\n) {\nyield 1\n})" enforce #document
+worker throws TypeError V require-trusted-types-for trusted-types-sink "Worker constructor|data:text/javascript,1" enforce #document
+appended undefined V require-trusted-types-for trusted-types-sink "HTMLScriptElement text|window.r1=1" enforce #document
+trustedText 1
+changed undefined V require-trusted-types-for trusted-types-sink "HTMLScriptElement text|window.r3=1;window.r4=1" enforce #document
+clone undefined V require-trusted-types-for trusted-types-sink "HTMLScriptElement text|window.r5=1" enforce #document
+fragmentTrusted 1
+otherKind undefined V require-trusted-types-for trusted-types-sink "HTMLScriptElement text|1" enforce #document
+withSrc undefined V require-trusted-types-for trusted-types-sink "HTMLScriptElement text|1" enforce #document
+module undefined V require-trusted-types-for trusted-types-sink "HTMLScriptElement text|window.r7=1" enforce #document
+moduleTrusted 1
+javascript undefined V require-trusted-types-for trusted-types-sink "Location href|window.r9=1" enforce #document
+javascriptLink undefined V require-trusted-types-for trusted-types-sink "Location href|window.r10=1" enforce #document
+long throws TypeError V require-trusted-types-for trusted-types-sink "Element innerHTML|0123456789012345678901234567890123456789" enforce #document
+number throws TypeError V require-trusted-types-for trusted-types-sink "Element innerHTML|5" enforce #document
+nothing throws TypeError V require-trusted-types-for trusted-types-sink "Element innerHTML|" enforce #document
+wrong throws TypeError V require-trusted-types-for trusted-types-sink "Element innerHTML|abc" enforce #document
+trusted <b>1</b>
+cloneAttribute 2
+members constructor,createPolicy,defaultPolicy,emptyHTML,emptyScript,getAttributeType,getPropertyType,getTypeMapping,isHTML,isScript,isScriptURL
+constructor1 throws TypeError
+constructor2 throws TypeError
+constructor3 throws TypeError
+empty [true,"\"\"","",true]
+defaultPolicy null
+noArguments throws TypeError
+noFunction throws TypeError
+badFunction throws TypeError
+nullOptions a3
+badOptions throws TypeError
+again a3
+order ["name","html","script","url"]
+arguments ["stringx,number1,object[object Object]","true","\"\""]
+results ["","5","o"]
+throws throws RangeError
+is [true,false,false,false,false,true]
+brand throws TypeError
+inherited throws TypeError
+attributeTypes ["TrustedScriptURL","TrustedScriptURL","TrustedScriptURL","TrustedScriptURL","TrustedHTML","TrustedScript","null","null","TrustedScriptURL","TrustedScriptURL","TrustedScriptURL","TrustedScriptURL","TrustedScriptURL","null","TrustedScript","TrustedScript","TrustedScript","null","null","TrustedScript","null"]
+propertyTypes ["TrustedScriptURL","TrustedScript","TrustedScript","TrustedScript","TrustedHTML","TrustedHTML","TrustedHTML","TrustedHTML","TrustedScriptURL","null","null","TrustedScriptURL","TrustedScriptURL","TrustedScriptURL","TrustedScriptURL","null","TrustedHTML","null"]
+mapping ["[\"embed\",\"iframe\",\"object\",\"script\",\"*\"]","{\"attributes\":{\"src\":\"TrustedScriptURL\"},\"properties\":{\"src\":\"TrustedScriptURL\"}}","{\"attributes\":{\"srcdoc\":\"TrustedHTML\"},\"properties\":{\"srcdoc\":\"TrustedHTML\"}}","{\"attributes\":{\"codebase\":\"TrustedScriptURL\",\"data\":\"TrustedScriptURL\"},\"properties\":{\"codeBase\":\"TrustedScriptURL\",\"data\":\"TrustedScriptURL\"}}","{\"innerHTML\":\"TrustedHTML\",\"outerHTML\":\"TrustedHTML\"}","TrustedScript",null]
+objects ["x","x",false,false,0,"[object TrustedTypePolicyFactory]","[object TrustedTypePolicy]"]
+structuredClone throws DataCloneError
+make true
+again throws TypeError V trusted-types trusted-types-policy "default" enforce #document
+html x! x,TrustedHTML,Element innerHTML
+gives_null throws TypeError V require-trusted-types-for trusted-types-sink "Element innerHTML|y" enforce #document
+gives_undefined throws TypeError V require-trusted-types-for trusted-types-sink "Element innerHTML|y" enforce #document
+gives_object <i>s</i>
+throws throws RangeError
+wrongKind abc abc,TrustedHTML,Element innerHTML
+url /v?u /v,TrustedScriptURL,HTMLScriptElement src
+handler return 1 return 1,TrustedScript,Element onclick
+attribute return 1 return 1,TrustedHTML,HTMLIFrameElement srcdoc
+attrNode 5 5,TrustedScript,Element onclick
+eval 2 1+1,TrustedScript,eval
+evalOther throws EvalError
+evalNumber 5
+evalNull throws EvalError V require-trusted-types-for trusted-types-sink "eval|1+1" enforce #document
+evalThrows throws EvalError
+function 4 (function anonymous(a
+) {
+return a
+}),TrustedScript,Function
+script 1 window.d1=1,TrustedScript,HTMLScriptElement text window.d1=1
+scriptOther undefined 1 window.d2=1,TrustedScript,HTMLScriptElement text window.d2=1
+scriptThrows 1 window.d4=1,TrustedScript,HTMLScriptElement text
+module undefined 1 window.d5=1,TrustedScript,HTMLScriptElement text
+javascript 1 window.d7= 1,TrustedScript,Location href
+timeout 1 window.d8=1,TrustedScript,Window setTimeout
+worker ["data:text/javascript,1,TrustedScriptURL,Worker constructor"]
+write ["<i>w,TrustedHTML,Document write"]
+writeTrusted []
+writeMixed ["ab,TrustedHTML,Document writeln"]

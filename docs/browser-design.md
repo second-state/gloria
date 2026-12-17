@@ -6428,13 +6428,34 @@ a change of a `meta` element has no effect. `page::Core` and the document in the
   script does not learn the target. If a frame navigates itself to another origin and `frame-src` of the document
   around it refuses the URL, that document gets only the origin of the URL. At most 200 events wait (`MAX_VIOLATIONS`).
 
+**Trusted Types** (`js/trusted.rs`, `js/trusted.js`; tests: `tests/trusted_types.rs`, `trusted-types.html` of
+`crates/gloria-ref/tests/chrome`). With `require-trusted-types-for 'script'`, a sink takes only a trusted value.
+
+- `TrustedHTML`, `TrustedScript`, and `TrustedScriptURL` are host data: the kind and the text. A script cannot change
+  them, and an object with a changed prototype has the kind of its host data.
+- `trusted::accept` is the one check. It reads the policies of the current global scope and of the owner document of the
+  element: a function of a frame without the directive does not go around the directive of another document.
+  Without the directive, the check is one test of a flag.
+- For a string, the check calls the default policy (`hooks.trustedDefault`). Without a text from it, each policy gives a
+  violation (`trusted-types-sink`), and a policy that enforces gives a `TypeError`.
+- The default policy is a script in the middle of a sink. The sink reads the tree again after the check.
+- A `script` element keeps a digest of the last text that a permitted sink or the parser gave to it
+  (`ElementPolicy::script`). If the content is different at the insertion, the check runs for the content. The element runs
+  the text that the check gave. A refused element is not "already started".
+- The table of the event handler attributes is `HANDLERS` of `trusted.rs`. A test compares it with the interfaces.
+- `trusted-types` gives the names that `createPolicy` accepts. Rust keeps the names of a document or a worker
+  (at most 1 MiB; above it, each name counts as a name that exists).
+- `'trusted-types-eval'` permits `eval` of a trusted value if the directive is there.
+- Differences: `new Function` accepts trusted parts, as the standard says, and Chrome refuses them. A script that the parser
+  made and that a script moves into the document for the first time counts as not trusted. `createParserOptions` is not done.
+
 **The checks of a response.** `X-Content-Type-Options: nosniff` refuses a script without a JavaScript MIME type and
 a style sheet without `text/css`. A worker always needs the JavaScript MIME type. `Cross-Origin-Resource-Policy` refuses a
 response of a request in the mode `no-cors` (also a redirect). Without a public suffix list, `same-site` uses the rule of the cookies.
 
 **Not implemented.**
 
-- Reports over the network, Trusted Types, and `Cross-Origin-Opener-Policy` (with `Cross-Origin-Embedder-Policy`).
+- Reports over the network and `Cross-Origin-Opener-Policy` (with `Cross-Origin-Embedder-Policy`).
 - The directive `sandbox` of the response of a worker.
 - The modules that a script imports count as requests that the parser did not insert, so `'strict-dynamic'` permits them.
 - The page checks an event handler attribute when it uses the handler for the first time, not when the attribute
@@ -7577,6 +7598,7 @@ members: the results, the errors, and the order of the events.
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie`, `indexedDB` with the `IDB` interfaces and `DOMStringList` (section 9, "IndexedDB"), `navigator.storage` and `navigator.locks` with `StorageManager`, `LockManager`, and `Lock` (only in a secure context), `navigator.permissions` with `Permissions` and `PermissionStatus` (section 9, "Web Locks, the storage manager, and the permissions") | `caches`, `openDatabase` |
 | Window | `Window`, `Location` with `ancestorOrigins`, `History`, `navigation` with `Navigation`, `NavigateEvent`, and the other six interfaces (section 9, "The Navigation API"), `Screen`, `ScreenOrientation`, `BarProp`, `External`, `UserActivation`, `PluginArray` and `MimeTypeArray` (empty lists), `PerformanceTiming`, `PerformanceNavigation`, the timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `print` ("Printing" below), `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance` and its interface `Performance` (`now`, `mark`, `measure`, `getEntries`, `timing`, `setResourceTimingBufferSize`, `clearResourceTimings`), `PerformanceObserver`, `PerformanceNavigationTiming`, `PerformanceResourceTiming` (section 9, "Resource timing"), `PerformancePaintTiming`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `PerformanceEventTiming`, `EventCounts` (section 9, "The metrics of a page"), `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `navigator.geolocation`, `navigator.connection`, `navigator.userAgentData`, `navigator.vibrate`, `navigator.wakeLock`, `navigator.getBattery`, `mediaDevices`, `credentials`, `share`, `PerformanceLongTaskTiming` |
+| Trusted Types | `trustedTypes`, `TrustedHTML`, `TrustedScript`, `TrustedScriptURL`, `TrustedTypePolicy`, `TrustedTypePolicyFactory` (section 9, "Trusted Types") |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource` |
 | Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix` (in a document also `WebKitCSSMatrix`), `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `DOMRect`, `DOMRectReadOnly`, `DOMQuad`, `OffscreenCanvas` (`getContext`, `convertToBlob`, `transferToImageBitmap`), `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `canvas.transferControlToOffscreen`; in a document and in a worker (section 6, "Canvas") | `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `drawFocusIfNeeded`, the events `contextlost` and `contextrestored` |
 | Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |

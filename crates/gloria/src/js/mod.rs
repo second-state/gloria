@@ -40,6 +40,7 @@ pub(crate) mod pointer;
 pub(crate) mod offscreen;
 pub(crate) mod shadow;
 pub(crate) mod toplayer;
+pub(crate) mod trusted;
 pub(crate) mod sheets;
 mod sockets;
 pub(crate) mod window;
@@ -66,9 +67,9 @@ pub(crate) fn count_css(vm: &mut Vm, bytes: usize) -> JsResult<()> {
 static PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
-static PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("navigation.js", include_str!("navigation.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("highlight.js", include_str!("highlight.js")), ("xpath.js", include_str!("xpath.js")), ("transfer.js", include_str!("transfer.js")), ("editing.js", include_str!("editing.js")), ("touch.js", include_str!("touch.js")), ("custom.js", include_str!("custom.js")), ("popover.js", include_str!("popover.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("svg.js", include_str!("svg.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
+static PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("trusted.js", include_str!("trusted.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("navigation.js", include_str!("navigation.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("highlight.js", include_str!("highlight.js")), ("xpath.js", include_str!("xpath.js")), ("transfer.js", include_str!("transfer.js")), ("editing.js", include_str!("editing.js")), ("touch.js", include_str!("touch.js")), ("custom.js", include_str!("custom.js")), ("popover.js", include_str!("popover.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("svg.js", include_str!("svg.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
 /// The parts of the bindings of the global scope of a worker, after the prelude.
-static WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
+static WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("trusted.js", include_str!("trusted.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
 
 /// The interfaces of the global scope of a worker that have a prototype object made by Rust.
 const WORKER_INTERFACES: &[(&str, &str)] = &[
@@ -80,6 +81,9 @@ const WORKER_INTERFACES: &[(&str, &str)] = &[
     ("OffscreenCanvasRenderingContext2D", ""),
     ("ImageBitmap", ""),
     ("ImageBitmapRenderingContext", ""),
+    ("TrustedHTML", ""),
+    ("TrustedScript", ""),
+    ("TrustedScriptURL", ""),
     ("CanvasGradient", ""),
     ("CanvasPattern", ""),
     ("Path2D", ""),
@@ -94,6 +98,7 @@ const WORKER_INTERNAL: &[&str] = &[
     "keyImport", "keyGenerate", "keyInfo", "keyCheck", "keyExport", "keyClone", "keyPack", "keyUnpack", "cipher", "sign", "verify", "derive", "deriveStep",
     "btoa", "atob", "workerCreate", "workerStart", "workerPost", "workerTerminate", "workerSend", "workerClose", "workerInfo", "workerRun", "scriptType",
     "portPipe", "portRoom", "portHome", "portLeave", "portPost", "portClose", "channelOpen", "channelPost", "channelClose", "socketOpen", "socketSend", "socketClose", "socketBuffered", "eventStream", "eventStreamPush", "codec", "compress", "compressEnd", "decompressPush", "decompressPull", "decompressEnd",
+    "trusted", "trustedMake", "trustedKind", "trustedPolicy", "trustedSink", "trustedTable",
     "toStr", "toNum", "member", "callOperation", "sequence", "record",
     "canvasPng", "c2dSetTransform", "c2dTransform", "c2dMeasure", "c2dGetImageData", "c2dPutImageData", "pathRoundRect", "isPath", "pathAdd", "patternTransform",
     "isBitmap", "bitmapCreate", "bitmapFromData", "bitmapDecode", "bitmapCheck", "bitmapClone", "bitmapMove", "bitmapBytes", "bitmapMake",
@@ -278,6 +283,9 @@ const INTERFACES: &[(&str, &str)] = &[
     ("OffscreenCanvasRenderingContext2D", ""),
     ("ImageBitmap", ""),
     ("ImageBitmapRenderingContext", ""),
+    ("TrustedHTML", ""),
+    ("TrustedScript", ""),
+    ("TrustedScriptURL", ""),
 ];
 
 /// The interface of each HTML element that has an interface of its own.
@@ -743,6 +751,7 @@ pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
     let protos = interfaces(vm, anchor, WORKER_INTERFACES);
     events::install(vm, &protos);
     canvas::install(vm, &protos);
+    trusted::install(vm, &protos);
     let global = vm.realm.global;
     vm.heap.set_proto(global, Value::obj(protos["DedicatedWorkerGlobalScope"]));
     vm.heap.obj_mut(global).kind = ObjectKind::Host(Box::new(Target::default()));
@@ -763,6 +772,7 @@ pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
     compression::install_internal(vm, all);
     crypto::install_internal(vm, all);
     convert::install_internal(vm, all);
+    trusted::install_internal(vm, all);
     canvas::install_internal(vm, all);
     offscreen::install_internal(vm, all);
     fonts::install_internal(vm, all);
@@ -788,6 +798,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     events::install(vm, &protos);
     collections::install(vm, &protos);
     canvas::install(vm, &protos);
+    trusted::install(vm, &protos);
     pointer::install(vm, &protos);
     reflect::install(vm, &protos);
 
@@ -845,6 +856,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     animations::install_internal(vm, internal);
     svg::install_internal(vm, internal);
     convert::install_internal(vm, internal);
+    trusted::install_internal(vm, internal);
     vm.data(anchor, "internal", Value::obj(internal), WEC);
     vm.track_rejections(true);
     vm.set_import_meta_hook(import_meta);

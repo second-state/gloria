@@ -488,6 +488,18 @@ const platform = async () => {
   c.abort('over');
   try { await gone; } catch (e) { say('task ' + e + ' ' + any.aborted); }
   say('priority event ' + own(new TaskPriorityChangeEvent('p', D({ previousPriority: 'background' }))).previousPriority);
+  const tt = trustedTypes, tp = own(tt.createPolicy('ops', D({ createHTML: (s, a) => s + a, createScript: (s) => s, createScriptURL: (s) => s })));
+  const th = own(tp.createHTML('<i>t</i>', 'u')), ts = own(tp.createScript('1+2')), tu = own(tp.createScriptURL('/data'));
+  say('trusted ' + tp.name + ' ' + th + ' ' + th.toJSON() + ' ' + tu + ' ' + tt.isHTML(th) + tt.isScript(th) + tt.isScriptURL(tu) + ' ' + eval(ts) + ' ' + tt.emptyHTML + tt.emptyScript + tt.defaultPolicy);
+  say('trusted types ' + tt.getAttributeType('script', 'src') + ' ' + tt.getPropertyType('div', 'innerHTML') + ' ' + tt.getTypeMapping().iframe.properties.srcdoc);
+  if (typeof document === 'object') {
+    const td = document.createElement('div'), tr = td.attachShadow(D({ mode: 'open' }));
+    own(td); own(tr);
+    td.innerHTML = th; td.insertAdjacentHTML('beforeend', th); td.setAttribute('onclick', ts); tr.innerHTML = th; tr.setHTMLUnsafe(th); td.firstChild.outerHTML = th;
+    const tf = document.createElement('iframe'), tc = document.createElement('script');
+    tf.srcdoc = th; tc.src = tu; tc.text = ts; tc.textContent = ts; tc.innerText = ts;
+    say('trusted sinks ' + td.innerHTML + ' ' + tr.innerHTML + ' ' + tf.srcdoc + ' ' + tc.getAttribute('src') + tc.text + ' ' + new DOMParser().parseFromString(th, 'text/html').body.innerHTML);
+  }
   performance.clearResourceTimings();
   performance.setResourceTimingBufferSize(0);
   performance.onresourcetimingbufferfull = (e) => {
@@ -529,7 +541,7 @@ const platform = async () => {
 "#;
 
 /// The lines of `PLATFORM_OPERATIONS`.
-const PLATFORM_LINES: &[&str] = &["permission persistent-storage denied", "priority background user-blocking background", "task yield", "tasks 12", "task over true", "priority event background", "resource full true", "resource fetch200308text/plaintrue", "resource entries 1"];
+const PLATFORM_LINES: &[&str] = &["permission persistent-storage denied", "priority background user-blocking background", "task yield", "tasks 12", "task over true", "priority event background", "trusted ops <i>t</i>u <i>t</i>u /data truefalsetrue 3 null", "trusted types TrustedScriptURL TrustedHTML TrustedHTML", "resource full true", "resource fetch200308text/plaintrue", "resource entries 1"];
 
 /// The operations. Each one puts a line into `out`. `P(...)` marks the callbacks of the page.
 /// A value that a function converts (js/convert.rs) has its members and its iterator as own properties:
@@ -1943,7 +1955,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b",
         "animations ops running 500 0 2 div null 4 4 true number persisted two true opsk 1 2 height 50px", "animation event 1 2", "pseudo ::before ::after false true [rgb(0, 0, 0)] ::after accumulate replace", "animation ready false", "animation finished", "animation cancel cancel", "animation finish finished 500",
         "subtle 32 16 32 true 8 16 16 128 162 10 InvalidAccessError", "key secret true AES-CBC 128 4 3 SHA-1 true",
-        "metrics 3636truetrue", "metric paint", "metric largest-contentful-paint", "metric first-input"] {
+        "metrics 3636truetrue", "metric paint", "metric largest-contentful-paint", "metric first-input", "trusted sinks <i>t</i>uu<i>t</i>u <i>t</i>u <i>t</i>u /data1+2 <i>t</i>u"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     for line in DATABASE_LINES.iter().chain(PLATFORM_LINES) {

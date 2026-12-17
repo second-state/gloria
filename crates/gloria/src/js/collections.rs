@@ -601,6 +601,15 @@ pub(crate) fn attr_document(vm: &Vm, a: &AttrRef) -> Value {
 /// "Set an existing attribute value" (DOM, section 4.9.2).
 pub(crate) fn set_attr_text(vm: &mut Vm, attr: Value, v: String) -> JsResult<()> {
     let a = attr_data(vm, attr).expect("an attribute");
+    let v = match a.element(vm) {
+        Some(el) => {
+            let name = a.qual_name();
+            super::trusted::attribute(vm, el, &name.ns, &name.local, super::trusted::Input::Text(v))?
+        }
+        None => v,
+    };
+    // The default policy can take the attribute away from the element.
+    let a = attr_data(vm, attr).expect("an attribute");
     match a.element(vm) {
         Some(el) => {
             let name = a.qual_name();
@@ -636,10 +645,12 @@ pub(crate) fn adopt_attr(vm: &mut Vm, attr: Value, document: NodeId) {
 /// `setNamedItemNS`. The result is the `Attr` object that `attr` replaced, or null.
 pub(crate) fn set_attr_node(vm: &mut Vm, element: NodeId, attr: Value) -> R {
     let Some(r) = vm.host_data::<AttrRef>(attr) else { return vm.type_err("The argument is not an Attr") };
+    let (name, text) = (r.qual_name(), attr_text(vm, r));
+    let text = super::trusted::attribute(vm, element, &name.ns, &name.local, super::trusted::Input::Text(text))?;
+    let r = vm.host_data::<AttrRef>(attr).expect("an attribute");
     if !r.element.is_null() && r.element != element.value() {
         return super::dom_err(vm, "InUseAttributeError", "The attribute belongs to another element");
     }
-    let name = r.qual_name();
     let old_value = vm.element(element).and_then(|e| e.attr_ns(&name.ns, &name.local)).map(str::to_string);
     let old = old_value.as_ref().map(|_| attr_object(vm, element.value(), &name.ns, &name.local));
     if old == Some(attr) {
@@ -649,14 +660,14 @@ pub(crate) fn set_attr_node(vm: &mut Vm, element: NodeId, attr: Value) -> R {
         detach(vm, element, old, value);
     }
     let r = vm.host_data_mut::<AttrRef>(attr).expect("an attribute");
-    let value = std::mem::take(&mut r.value);
+    r.value = String::new();
     r.element = element.value();
     r.document = Value::NULL;
     if let Some(d) = dom::js_data_mut(vm, element.value()) {
         d.attrs.push(attr);
     }
     // The new attribute takes the place of the old one in the list, with its own prefix.
-    set_attribute_ns(vm, element, name, &value)?;
+    set_attribute_ns(vm, element, name, &text)?;
     Ok(old.unwrap_or(Value::NULL))
 }
 

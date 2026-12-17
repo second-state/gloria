@@ -380,6 +380,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   without a response gets the policies of the document that asked (`page::Creator`): a new path that installs a document
   must give it its list. Never give the value of a nonce to a selector or to a serializer. A new place needs a case in
   `tests/csp.rs` and an attack test in `tests/csp_security.rs`. The page sends no report over the network.
+- Trusted Types are done (`js/trusted.rs`, `js/trusted.js`; `docs/browser-design.md`, section 9, "Trusted Types"; tests:
+  `tests/trusted_types.rs`, `trusted-types.html` of `crates/gloria-ref/tests/chrome`). A new place that makes HTML, a script, or the URL of a
+  script from a value of a script is a sink: it gets its text from `trusted::accept` (Rust) or `$.trusted` (bindings) with the node, never from
+  `str`. The default policy runs in that call, so the sink checks its nodes after it. A new event handler attribute goes into `HANDLERS`.
 - A page has five budgets for memory that its scripts control (`crates/gloria/src/budget.rs`; `docs/browser-design.md`,
   section 9, "The memory of messages and of Blob objects"; tests: `tests/memory_limits.rs`, `tests/memory_review.rs`):
   the images (above), the canvases, the messages that wait (`Page::set_message_limit`, default 128 MiB; it has also the request bodies
