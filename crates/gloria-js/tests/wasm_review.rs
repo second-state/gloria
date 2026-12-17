@@ -84,14 +84,14 @@ fn the_compiler_gives_the_results_of_a_model() {
     let mut e = Engine::new();
     let start = std::time::Instant::now();
     // `WASM_REVIEW_ROUNDS` gives a longer run by hand.
-    let rounds = std::env::var("WASM_REVIEW_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(if cfg!(debug_assertions) { 300 } else { 4000 });
+    let rounds: u64 = std::env::var("WASM_REVIEW_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(if cfg!(debug_assertions) { 300 } else { 4000 });
     let limit = if rounds > 4000 { 3600 } else { 60 };
     let (mut done, mut size) = (0, 0);
     for seed in 1..=rounds {
         if start.elapsed().as_secs() > limit {
             break;
         }
-        let mut g = Gen::new(seed * 0x9e37_79b9_7f4a_7c15);
+        let mut g = Gen::new(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let n = g.rng.next(5) as u32;
         let stmts = g.stmts(n + 2, 6);
         let result = g.expr(T::I64, 7);
@@ -284,7 +284,7 @@ fn random_hostile_imports() {
         try { x[names[next(names.length)]](next(70000)); counts.ok++; } catch (_) { counts.thrown++; }
       }"#);
     let start = std::time::Instant::now();
-    let rounds = std::env::var("WASM_REVIEW_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(if cfg!(debug_assertions) { 2_000 } else { 30_000 });
+    let rounds: u64 = std::env::var("WASM_REVIEW_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(if cfg!(debug_assertions) { 2_000 } else { 30_000 });
     let limit = if rounds > 30_000 { 3600 } else { 60 };
     for i in 0..rounds {
         if start.elapsed().as_secs() > limit {
