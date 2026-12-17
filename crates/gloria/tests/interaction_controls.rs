@@ -70,7 +70,7 @@ fn a_drop_down_list_opens_and_selects_by_the_pointer() {
     assert_eq!(h.value("s"), "two");
     assert_eq!(h.texts(), ["two"]);
     let r = h.rect("s");
-    assert_eq!((r.y, r.height), (0.0, 20.0));
+    assert_eq!((r.y, r.height), (0.0, 22.0));
     h.down(r.x + 5.0, 10.0);
     h.up(r.x + 5.0, 10.0);
     // The list is below the control. A row is 30 pixels high, and the list has a border of 1 pixel.
@@ -133,9 +133,9 @@ fn a_list_box_shows_its_options_and_selects_by_the_pointer() {
          <select id=many multiple><option id=m1 selected>red<option id=m2>green<option id=m3 disabled>blue</select>"
     ));
     // The options are boxes in the list box. It has the height of its rows.
-    assert_eq!(h.rect("one").height, 60.0);
-    assert_eq!(h.rect("many").height, 80.0);
-    assert_eq!(h.rect("b").y, 20.0);
+    assert_eq!(h.rect("one").height, 75.0);
+    assert_eq!(h.rect("many").height, 100.0);
+    assert_eq!(h.rect("b").y, 25.0);
     assert!(h.texts().contains(&"gamma".to_string()));
     h.click_id("c");
     assert_eq!(h.value("one"), "gamma");

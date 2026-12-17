@@ -147,7 +147,7 @@ fn the_caret_of_an_editing_host_stays_in_the_line() {
 
 /// The left end of each text of a text area that is 100 pixels wide.
 fn area(style: &str, value: &str) -> Vec<(String, f32)> {
-    let h = harness(&format!("{PLAIN}<textarea id=t cols=10 rows=4 style='{style}'>{value}</textarea>"));
+    let h = harness(&format!("{PLAIN}<textarea id=t rows=4 style='width:100px;{style}'>{value}</textarea>"));
     h.page
         .display_list()
         .items
@@ -173,7 +173,7 @@ fn the_spaces_of_a_text_area_hang() {
 
 #[test]
 fn the_text_of_a_text_area_does_not_scroll_for_the_spaces() {
-    let mut h = harness(&format!("{PLAIN}<textarea id=t cols=10 rows=4>aaaaaaaa</textarea>"));
+    let mut h = harness(&format!("{PLAIN}<textarea id=t rows=4 style='width:100px'>aaaaaaaa</textarea>"));
     h.click(5.0, 10.0);
     h.key("End");
     h.text("     ");
@@ -197,7 +197,7 @@ fn the_text_of_a_text_area_does_not_scroll_for_the_spaces() {
     });
     assert!(right.fold(0.0, f32::max) <= 106.0);
     // A press after the end of the line goes to its last place.
-    let mut h = harness(&format!("{PLAIN}<textarea id=t cols=10 rows=4>aaaaaaaa     \nb</textarea>"));
+    let mut h = harness(&format!("{PLAIN}<textarea id=t rows=4 style='width:100px'>aaaaaaaa     \nb</textarea>"));
     h.click(99.0, 10.0);
     assert_eq!(h.marked("t"), "aaaaaaaa  |   \nb");
     h.key("End");

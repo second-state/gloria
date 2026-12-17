@@ -93,7 +93,7 @@ const MULTILINE: &[(&str, &str, &str)] = &[
 
 #[test]
 fn keys_and_text_edit_a_text_area() {
-    let mut h = harness(&format!("{PLAIN}<textarea id=t cols=10 rows=4></textarea>"));
+    let mut h = harness(&format!("{PLAIN}<textarea id=t rows=4 style='width:100px'></textarea>"));
     assert_eq!(h.rect("t"), Rect::new(0.0, 0.0, 100.0, 80.0));
     for (start, steps, expected) in MULTILINE {
         h.set_marked("t", start);
@@ -204,7 +204,7 @@ fn the_pointer_puts_the_caret_and_selects() {
 
 #[test]
 fn the_pointer_puts_the_caret_in_a_line_of_a_text_area() {
-    let mut h = harness(&format!("{PLAIN}<textarea id=t cols=10 rows=4>hello world foo\nbar</textarea>"));
+    let mut h = harness(&format!("{PLAIN}<textarea id=t rows=4 style='width:100px'>hello world foo\nbar</textarea>"));
     h.clock.advance(1000.0);
     h.click(31.0, 30.0);
     assert_eq!(h.marked("t"), "hello wor|ld foo\nbar");
@@ -441,7 +441,7 @@ fn text_align_moves_the_text_the_caret_and_the_hit_test() {
 /// The lines of the text area with the id `t` and the value `value`: the text items of the display list.
 /// The text area is 10 characters wide (100 pixels); a wide character has the width of two.
 fn area_lines(style: &str, value: &str) -> Vec<String> {
-    let h = harness(&format!("{PLAIN}<textarea id=t cols=10 rows=4 style='{style}'>{value}</textarea>"));
+    let h = harness(&format!("{PLAIN}<textarea id=t rows=4 style='width:100px;{style}'>{value}</textarea>"));
     h.texts()
 }
 
@@ -473,7 +473,7 @@ fn a_text_area_breaks_its_lines_with_the_unicode_algorithm() {
 #[test]
 fn the_caret_and_the_selection_follow_the_lines_of_the_algorithm() {
     // The lines are `aaaa bbbb-` and `cccc`.
-    let mut h = harness(&format!("{PLAIN}<textarea id=t cols=10 rows=4>aaaa bbbb-cccc</textarea>"));
+    let mut h = harness(&format!("{PLAIN}<textarea id=t rows=4 style='width:100px'>aaaa bbbb-cccc</textarea>"));
     h.click(5.0, 5.0);
     // The place after the hyphen is the start of the second line.
     h.set_marked("t", "aaaa bbbb-|cccc");

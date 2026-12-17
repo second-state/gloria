@@ -623,6 +623,14 @@ impl TextHost for CosmicText {
         height.unwrap_or_else(|| self.metrics(font, size).ascent)
     }
 
+    fn average_width(&mut self, font: FontId, size: f32) -> f32 {
+        let face = self.selections.get(font.0 as usize).and_then(|s| self.first_face(s)).and_then(|(id, weight)| self.fonts.get_font(id, weight));
+        if face.is_some_and(|face| face.as_swash().charmap().map('x') == 0) {
+            return self.metrics(font, size).ascent / 2.0;
+        }
+        self.measure(font, size, "x")
+    }
+
     fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32 {
         let key = (font.0, size.to_bits());
         if let Some(width) = self.widths.get(&key).and_then(|texts| texts.get(text)) {

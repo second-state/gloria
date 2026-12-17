@@ -97,7 +97,7 @@ details[open]::details-content { content-visibility: visible; }
 slot { display: contents; }
 
 hr { color: gray; border: 1px inset; margin-block: 0.5em; margin-inline: auto; overflow: hidden; }
-fieldset { margin-inline: 2px; border: 2px groove #c0c0c0; padding: 0.35em 0.75em 0.625em; min-width: min-content; }
+fieldset { margin-inline: 2px; border: 2px groove light-dark(#efefef, #6b6b6b); padding: 0.35em 0.75em 0.625em; min-width: min-content; }
 legend { padding-inline: 2px; }
 legend[align=left i] { justify-self: left; }
 legend[align=center i] { justify-self: center; }
@@ -122,62 +122,65 @@ table[border]:not([border="0"]) > tr > :is(td, th) { border: 1px inset gray; }
 table[rules] { border-collapse: collapse; }
 
 input, select, textarea, button {
-  display: inline-block; font-family: system-ui, sans-serif; font-size: 13.3333px; font-weight: normal; font-style: normal;
+  display: inline-block; font-family: Arial, sans-serif; font-size: 13.3333px; font-weight: normal; font-style: normal;
   line-height: normal; color: light-dark(#000000, #ffffff); text-align: start; text-transform: none; text-indent: 0; letter-spacing: normal;
-  word-spacing: normal; margin: 0; cursor: default; box-sizing: border-box;
+  word-spacing: normal; text-shadow: none; margin: 0; cursor: default; box-sizing: border-box;
   writing-mode: horizontal-tb !important; text-combine-upright: none;
 }
-input, select, textarea { white-space: nowrap; }
 input, select, textarea, button, progress, meter { appearance: auto; }
 progress, meter { display: inline-block; box-sizing: border-box; block-size: 1em; vertical-align: -0.2em; }
 progress { inline-size: 10em; }
 meter { inline-size: 5em; }
-input, textarea, select { background-color: light-dark(#ffffff, #3b3b3b); border: 1px solid light-dark(#767676, #858585); border-radius: 2px; }
-input { padding: 1px 2px; cursor: text; box-sizing: content-box; overflow: hidden; }
+input, textarea, select { background-color: light-dark(#ffffff, #3b3b3b); border: 1px solid light-dark(#767676, #858585); }
+input { border: 2px inset light-dark(#767676, #858585); padding: 1px 2px; cursor: text; box-sizing: content-box; overflow: hidden !important; }
+input:is([type=button i], [type=submit i], [type=reset i], [type=color i], [type=file i], [type=image i]) { overflow: clip !important; }
+input[type=search i] { box-sizing: border-box; }
 input[type=hidden i] { display: none; }
+input:is([type=date i], [type=month i], [type=week i], [type=time i], [type=datetime-local i]) {
+  font-family: monospace; padding-block: 0; padding-inline: 1px 0; cursor: default; }
 textarea { padding: 2px; white-space: pre-wrap; overflow-wrap: break-word; font-family: monospace; cursor: text;
-  overflow: auto; vertical-align: text-bottom; box-sizing: content-box; resize: both; }
+  overflow: auto; box-sizing: content-box; resize: both; }
 textarea[wrap=off i] { white-space: pre; }
-select { padding: 1px 20px 1px 4px; border-radius: 4px; overflow: hidden; }
-select[multiple], select[size]:not([size="1"], [size="0"]) { padding: 0; border-radius: 2px; overflow-y: auto; white-space: nowrap; }
-select[multiple] option:checked, select[size] option:checked { background-color: light-dark(#cecece, #5f5f5f); }
-select[multiple]:focus option:checked, select[size]:focus option:checked { background-color: #1a73e8; color: #ffffff; }
-option:disabled { color: #9a9a9a; }
-button, input:is([type=button i], [type=submit i], [type=reset i]) {
-  padding: 1px 6px; background-color: light-dark(#efefef, #6b6b6b); border: 1px solid light-dark(#767676, #858585); border-radius: 3px; text-align: center;
-  cursor: default; box-sizing: border-box; overflow: visible;
-}
-button:hover, input:is([type=button i], [type=submit i], [type=reset i]):hover { background-color: light-dark(#e5e5e5, #7b7b7b); }
-button:active, input:is([type=button i], [type=submit i], [type=reset i]):active { background-color: light-dark(#d6d6d6, #616161); }
-input:is([type=checkbox i], [type=radio i]) {
-  width: 13px; height: 13px; padding: 0; margin: 3px 3px 3px 4px; border: 1px solid light-dark(#767676, #858585);
-  background-color: light-dark(#ffffff, #3b3b3b);
-  cursor: default; box-sizing: border-box;
-}
-input[type=radio i] { margin: 3px 3px 0 5px; border-radius: 50%; }
-input:is([type=checkbox i], [type=radio i]):checked { background-color: #0075ff; border-color: #0075ff; }
-input[type=range i], input[type=color i], input[type=file i], input[type=image i] { border: none; padding: 0; }
-input[type=range i] { background-color: transparent; }
-input[type=file i] { background-color: transparent; border-radius: 0; cursor: default; white-space: pre; overflow: clip;
-  text-overflow: ellipsis; }
-input::file-selector-button { display: inline-block; padding: 1px 6px; margin-inline-end: 4px; background-color: light-dark(#efefef, #6b6b6b);
-  border: 1px solid light-dark(#767676, #858585); border-radius: 3px; text-align: center; white-space: nowrap; box-sizing: border-box;
-  cursor: default; overflow: clip; }
-input:disabled, select:disabled, textarea:disabled, button:disabled { color: light-dark(#808080, #aaaaaa); background-color: light-dark(#f4f4f4, #2b2b2b);
-  border-color: light-dark(#c4c4c4, #4f4f4f); }
-input:is([type=checkbox i], [type=radio i]):disabled { background-color: light-dark(#e6e6e6, #4f4f4f); }
-input[type=file i]:disabled { background-color: transparent; }
-input:disabled::file-selector-button { color: light-dark(#808080, #aaaaaa);
-  background-color: light-dark(#f4f4f4, #2b2b2b); border-color: light-dark(#c4c4c4, #4f4f4f); }
-input:is([type=range i], [type=color i]) { cursor: default; }
-input:is([type=range i], [type=color i]):disabled { background-color: transparent; }
-:focus-visible { outline: 2px solid #1a73e8; outline-offset: 0; }
+select { white-space: pre; align-items: center; }
+select:not([multiple], [size]:not([size="1"], [size="0"])) { overflow: clip !important; overflow-clip-margin: content-box; }
+select:is([multiple], [size]:not([size="1"], [size="0"])) { white-space: nowrap; align-items: flow-start; border-radius: 2px;
+  vertical-align: text-bottom; overflow: hidden scroll; }
+select:is([multiple], [size]) option:checked { background-color: light-dark(#cecece, #545454); color: light-dark(#101010, #ffffff); }
+select:is([multiple], [size]):focus option:checked { background-color: light-dark(#b3d7ff, #99c8ff); color: light-dark(#000000, #3b3b3b); }
+option:disabled { color: light-dark(#808080, #aaaaaa); }
+button, input:is([type=button i], [type=submit i], [type=reset i], [type=color i]) {
+  padding: 1px 6px; background-color: light-dark(#efefef, #6b6b6b); border: 2px outset light-dark(#000000, #ffffff); text-align: center;
+  cursor: default; box-sizing: border-box; }
+input:is([type=button i], [type=submit i], [type=reset i]) { white-space: pre; user-select: none; }
+input:is([type=checkbox i], [type=radio i]) { padding: 0; margin: 3px 3px 3px 4px; border: none; background-color: transparent;
+  cursor: default; box-sizing: border-box; overflow: visible !important; }
+input[type=radio i] { margin: 3px 3px 0 5px; }
+input[type=range i] { margin: 2px; padding: 0; border: none; cursor: default; color: light-dark(#101010, #ffffff); overflow: visible !important; }
+input[type=color i] { inline-size: 50px; block-size: 27px; padding: 1px 2px; border-width: 1px; border-style: solid; text-align: start; }
+input:is([type=file i], [type=image i]) { appearance: none; border: none; padding: 0; background-color: transparent; cursor: default; }
+input[type=file i] { white-space: pre; align-items: baseline; text-overflow: ellipsis; text-align: start !important; }
+input[type=image i] { cursor: pointer; overflow-clip-margin: content-box; }
+input::file-selector-button { appearance: auto; display: inline-block; padding: 1px 6px; margin-inline-end: 4px; line-height: normal;
+  background-color: light-dark(#efefef, #6b6b6b); color: light-dark(#000000, #ffffff); border: 2px outset light-dark(#000000, #ffffff);
+  text-align: center; white-space: nowrap; box-sizing: border-box; cursor: default; overflow: clip; user-select: none; }
+input:disabled, textarea:disabled { cursor: default; color: light-dark(#545454, #aaaaaa); border-color: rgba(118, 118, 118, 0.3); }
+input:not([type=checkbox i], [type=radio i], [type=range i], [type=file i], [type=image i]):disabled, textarea:disabled {
+  background-color: light-dark(rgba(239, 239, 239, 0.3), rgba(59, 59, 59, 0.3)); }
+input:is([type=checkbox i], [type=radio i]):disabled { border-color: currentcolor; }
+input[type=range i]:disabled { background-color: transparent; color: #c5c5c5; }
+select:disabled { opacity: 0.7; color: light-dark(#808080, #aaaaaa); border-color: rgba(118, 118, 118, 0.3); }
+button:disabled, input:is([type=button i], [type=submit i], [type=reset i], [type=color i]):disabled, input:disabled::file-selector-button {
+  background-color: light-dark(rgba(239, 239, 239, 0.3), rgba(19, 1, 1, 0.3)); color: light-dark(rgba(16, 16, 16, 0.3), rgba(255, 255, 255, 0.3));
+  border-color: light-dark(rgba(118, 118, 118, 0.3), rgba(195, 195, 195, 0.3)); }
+:focus-visible { outline: auto 1px light-dark(#005fcc, #99c8ff); }
 input:is([type=checkbox i], [type=radio i]):focus-visible { outline-offset: 2px; }
-a:focus-visible, summary:focus-visible { outline-offset: 1px; }
+a:focus-visible:not(svg a), summary:focus-visible { outline-offset: 1px; }
 input::placeholder, textarea::placeholder { color: #757575; }
 label { cursor: default; }
-option { white-space: nowrap; padding: 0 2px; }
+option { white-space: nowrap; padding: 0 2px 1px; min-block-size: 1.2em; font-weight: normal; }
 optgroup { font-weight: bold; }
+option, optgroup { line-height: normal; }
+optgroup > option::before { content: "\A0\A0\A0\A0"; }
 "#;
 
 /// The rules for the elements of SVG, in a page and in an SVG file (`svg_sheet`). Only an `svg` element without an

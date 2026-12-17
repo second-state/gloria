@@ -47,8 +47,7 @@ const POPUP_PAD: f32 = 8.0;
 const GROUP_INDENT: f32 = 12.0;
 
 pub(crate) fn is_list_box(page: &Page, select: NodeId) -> bool {
-    let dom = &page.dom;
-    dom.has_attr(select, "multiple") || dom.attr(select, "size").and_then(crate::microsyntax::parse_non_negative_integer).is_some_and(|s| s > 1)
+    forms::is_list_box(&page.dom, select)
 }
 
 impl Page {

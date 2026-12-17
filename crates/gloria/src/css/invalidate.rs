@@ -540,6 +540,8 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                     out.roots.push((*node, false));
                 }
                 out.paint |= bits & !(ElementState::HOVER.0 | ElementState::ACTIVE.0) != 0;
+                // The look of a control shows these states too.
+                out.paint |= ["input", "button", "select", "textarea"].iter().any(|name| dom.is_html(*node, name));
                 if bits & ElementState::FOCUS.0 != 0 && features.focus_within {
                     out.full = true;
                 }

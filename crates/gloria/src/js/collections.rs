@@ -1078,6 +1078,9 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         "clear" => return kw(&s.clear),
         "box-sizing" => return kw(&s.box_sizing),
         "visibility" => return kw(&s.visibility),
+        // The text of an `input` scrolls in the box, so its style is the one of a scroll container. Chrome has a box in
+        // the box for it, and the element has `clip`.
+        "overflow-x" | "overflow-y" if el.is_some_and(|el| vm.is_html(el, "input") && crate::input::text_control_kind(vm, el).is_some()) => "clip".to_string(),
         "overflow-x" => return kw(&s.overflow_x),
         "overflow-y" => return kw(&s.overflow_y),
         "text-align" => return prefixed(&s.text_align),

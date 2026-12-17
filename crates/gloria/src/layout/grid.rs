@@ -1117,7 +1117,11 @@ fn is_replaced(b: &LayoutBox) -> bool {
 fn replaced_item<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, b: &'a LayoutBox, r: &Replaced, cb: Cb, dims: &Dims) -> GSize {
     let s = &b.style;
     let across = s.width.is_auto() && !s.margin_left.is_auto() && !s.margin_right.is_auto()
-        && s.justify_self.or_items(container.justify_items).kind == AlignKind::Stretch;
+        && match s.justify_self.or_items(container.justify_items).kind {
+            AlignKind::Stretch => true,
+            AlignKind::Auto | AlignKind::Normal => !b.keeps_size(),
+            _ => false,
+        };
     let down = s.height.is_auto() && !s.margin_top.is_auto() && !s.margin_bottom.is_auto() && matches!(s.align_self.kind, AlignKind::Normal | AlignKind::Stretch);
     let fill = (cb.width - dims.margin.horizontal() - dims.bp_h()).max(0.0);
     let w = if across { Some(fill) } else { cx.definite_width(s, cb.width, dims) };
@@ -1152,7 +1156,7 @@ fn side_of(kind: AlignKind, forward: bool, ltr: bool) -> Align {
 fn justify_in(container: &ComputedStyle, b: &LayoutBox, free: f32) -> Align {
     let v = b.style.justify_self.or_items(container.justify_items).used(free);
     match side_of(v, b.style.direction == container.direction, container.direction == Direction::Ltr) {
-        Align::Stretch if is_replaced(b) => Align::Start,
+        Align::Stretch if b.keeps_size() => Align::Start,
         Align::Baseline => Align::Start,
         Align::LastBaseline => Align::End,
         other => other,
@@ -1174,7 +1178,7 @@ fn width_from_height(container: &ComputedStyle, b: &LayoutBox) -> bool {
 fn align_in(container: &ComputedStyle, b: &LayoutBox, free: f32) -> Align {
     let v = b.style.align_self.or_items(container.align_items);
     match side_of(v.used(free), true, true) {
-        Align::Stretch if is_replaced(b) => Align::Start,
+        Align::Stretch if b.keeps_size() => Align::Start,
         // `normal` is `start` for a box with a ratio whose width is known: the ratio gives the height (section 6.2).
         // `align-items: stretch` of the container has the same value as `normal` here.
         Align::Stretch if b.style.align_self.kind == AlignKind::Auto && b.style.aspect_ratio.ratio().is_some() && !width_from_height(container, b) => Align::Start,

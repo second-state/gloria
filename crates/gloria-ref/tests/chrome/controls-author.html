@@ -1,0 +1,18 @@
+<!DOCTYPE html><meta charset=utf-8>
+<!-- The form controls with the styles of an author, in lines, in flex containers, and in table cells. The file control is
+not here: its text comes from a font that this page cannot select. -->
+<style>@font-face{font-family:B;src:url(../../pages/blocks.ttf)} body{margin:0} #t{position:absolute;width:800px;font:16px/20px B;left:0;top:0} #t>div>*{font-family:B}</style><pre id=out></pre><div id=t></div>
+<script>
+const L=[], r2=v=>Math.floor(v*4+.35)/4;
+const styles=['','padding:0','padding:8px','border:1px solid','border:0','border:5px solid;padding:10px','border:0;padding:0','height:40px','line-height:30px','line-height:5px','line-height:30px;height:50px','height:5px','width:200px','box-sizing:border-box','width:200px;box-sizing:border-box;height:30px','font:inherit','font-size:30px','appearance:none','appearance:none;border:0','display:block','width:100px;border-radius:3px','background:red','vertical-align:top','vertical-align:middle','zoom:2','min-height:50px','padding:10px 0 0','border-top:9px solid'];
+const boxes={flex:'display:flex;align-items:baseline',stretch:'display:flex;height:60px',column:'display:flex;flex-direction:column',center:'display:grid;place-items:center;grid-template-rows:30px 30px 30px',grid:'display:grid;grid-template:30px/100px',cell:'display:table-cell;vertical-align:baseline',small:'font-size:8px;line-height:9px',large:'font-size:40px;line-height:50px'};
+const E={text:'<input @>',value:'<input value=A @>',search:'<input type=search @>',number:'<input type=number @>',button:'<button @>A</button>',submit:'<input type=submit value=A @>',empty:'<input type=button @>',button0:'<button @></button>',select:'<select @><option>A<option>AAA</select>',list:'<select size=3 @><option>A<option>AAA</select>',textarea:'<textarea @></textarea>',checkbox:'<input type=checkbox @>',radio:'<input type=radio @>',range:'<input type=range @>',color:'<input type=color @>',image:'<input type=image @>',progress:'<progress @></progress>',meter:'<meter @></meter>'};
+function line(kind,style,box){
+  t.innerHTML=`<div style="${box}">A${E[kind].replace('@',`style="${style}"`)}<b>A</b></div>`;
+  const d=t.firstChild,e=d.children[0],r=e.getBoundingClientRect(),b=d.lastChild.getBoundingClientRect();
+  return [[r.x,r.y,r.width,r.height],[b.x,b.y],[d.getBoundingClientRect().height],[e.clientLeft,e.clientTop,e.clientWidth,e.clientHeight],[e.offsetWidth,e.offsetHeight]].map(l=>l.map(r2).join()).join(' ');
+}
+document.fonts.load('16px B').then(()=>{
+  for(const k in E){for(const s of styles)L.push(k+' {'+s+'} '+line(k,s,''));for(const b in boxes)if(k!='image')L.push(k+' in '+b+' '+line(k,'',boxes[b]))}
+  t.remove();out.textContent=L.join('\n')});
+</script>

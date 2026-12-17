@@ -254,7 +254,7 @@ fn column_item_width<'a>(cx: &mut LayoutCx<'a>, item: &Item<'a>, container: &Com
         && !b.style.margin_left.is_auto()
         && !b.style.margin_right.is_auto()
         && container.wrap() == FlexWrap::Nowrap;
-    if stretch && (!matches!(b.kind, BoxKind::Replaced(_)) || cx.ratio(b).is_some()) {
+    if stretch && (!b.keeps_size() || cx.ratio(b).is_some()) {
         let w = (content_w - item.dims.margin.horizontal() - item.dims.bp_h()).max(0.0);
         // `calc-size(auto, ...)`: `size` is the width of the stretch.
         let w = b.style.width.of_auto().map_or(w, |c| c.used(w, Some(cb.width), item.dims.bp_h(), b.style.box_sizing));
@@ -667,7 +667,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 let main = item.main;
                 layout_item(cx, item, main, item_cb, Some(h));
                 item.cross = item.frag.as_ref().map(|f| f.rect.height).unwrap_or(0.0);
-            } else if !matches!(item.b.kind, BoxKind::Replaced(_)) || cx.ratio(item.b).is_some() {
+            } else if !item.b.keeps_size() || cx.ratio(item.b).is_some() {
                 let idims = item.dims;
                 let fill = calc.used((target_border - idims.bp_h()).max(0.0), Some(item_cb.width), idims.bp_h(), cs.box_sizing);
                 let w = cx.clamp_width(item.b, fill, item_cb.width, &idims);

@@ -384,7 +384,13 @@ fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             let kind = if c.drawn { 0.0 } else if c.inline { 2.0 } else { 1.0 };
             let zoom = zoom_of(vm, el);
             let bars = with_core(vm, |_, c| c.bars.space.get(&el).copied()).flatten().unwrap_or_default();
-            let bars = [bars.horizontal() / zoom, bars.vertical() / zoom, bars.left / zoom];
+            let mut bars = [bars.horizontal() / zoom, bars.vertical() / zoom, bars.left / zoom];
+            if vm.is_html(el, "input") && crate::input::text_control_kind(vm, el).is_some() {
+                // The text of an `input` scrolls in its content box: the padding at its sides is not in the client size.
+                let padding = with_core(vm, |vm, c| c.boxes(vm).and_then(|b| b.of(el).first().map(|b| b.padding))).flatten().unwrap_or_default();
+                bars[0] += padding.horizontal() / zoom;
+                bars[2] += padding.left / zoom;
+            }
             [r.x, r.y, r.width / zoom, r.height / zoom, c.page[0].x, c.page[0].y, kind, b.x, b.y, b.width, b.height, zoom, bars[0], bars[1], bars[2]]
         }
         None => [0.0; 15],

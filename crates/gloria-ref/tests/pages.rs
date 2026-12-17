@@ -74,7 +74,7 @@ fn a_script_signs_in_on_the_login_page() {
     run_script(&mut page, &text, &clock, "click 240,238; type li@example.com").expect("the steps");
     let after = render_page(&page, &text);
     // The focus ring is at the left edge of the email field, and the text is in the field.
-    assert_ne!(pixel(&before, 84, 238), pixel(&after, 84, 238));
+    assert_ne!(pixel(&before, 85, 238), pixel(&after, 85, 238));
     assert_eq!(page.text_input_state().map(|s| s.value), Some("li@example.com".to_string()));
     // The caret shows, and it does not show after half of its period.
     run_script(&mut page, &text, &clock, "wait 530").expect("the steps");

@@ -58,8 +58,12 @@ pub enum Replaced {
     },
     /// An element without content in this round (`canvas`, `video`, `iframe`). The size is the intrinsic size.
     Empty(f32, f32),
-    /// A form control that the page paints (a slider, a color well): a default size without a ratio.
+    /// A form control that the page paints (a slider, a gauge): a default size without a ratio.
     Control(f32, f32),
+    /// `input type=range`.
+    Slider,
+    /// `input type=color`. The style sheet of the engine gives its size.
+    ColorWell,
 }
 
 /// A form control that is a block container with a special size.
@@ -82,6 +86,8 @@ pub enum Control {
         rows: u32,
     },
     Button,
+    /// `input type=button`, `submit`, or `reset`: its line has the normal line height of the font.
+    InputButton,
     /// `input type=file`: a button and a text.
     File,
 }
@@ -313,6 +319,12 @@ impl LayoutBox {
         // The layout pass that runs counts the bytes of its boxes (`super::meter`).
         super::meter::add(b.own_bytes());
         b
+    }
+
+    /// True for a box that an alignment does not stretch to its container. The engine makes a check mark and a slider as
+    /// replaced boxes, but they are no replaced elements.
+    pub(super) fn keeps_size(&self) -> bool {
+        matches!(&self.kind, BoxKind::Replaced(r) if !matches!(r, Replaced::Check { .. } | Replaced::Slider))
     }
 
     /// The element of an item of a flex container or of a grid. A box with another writing mode has a box around it.
@@ -647,12 +659,33 @@ enum DerivedPart {
     Bars(Edges),
     /// The box of a `::first-letter` with `initial-letter` (`ComputedStyle::initial_box`).
     Initial,
+    /// The box of the text in an `input` that is a button: it does not read the `line-height` of the author.
+    ButtonText,
+    /// The box of the text in a drop-down list: it has the room of the arrow.
+    MenuText,
 }
+
+/// The padding around the text of a drop-down list, as in Chrome: top, start, bottom, and end (the arrow).
+const MENU_PADDING: [f32; 4] = [1.0, 4.0, 1.0, 12.0];
 
 impl Derived {
     fn make(from: &ComputedStyle, display: Display, marker: &Option<Option<Rc<ComputedStyle>>>, part: DerivedPart) -> ComputedStyle {
         if part == DerivedPart::Fieldset {
             return ComputedStyle::fieldset_content(from, display);
+        }
+        if matches!(part, DerivedPart::ButtonText | DerivedPart::MenuText) {
+            let mut s = ComputedStyle::anonymous(from, display);
+            s.line_height = LineHeight::Normal;
+            if part == DerivedPart::MenuText {
+                (s.overflow_x, s.overflow_y) = (Overflow::Clip, Overflow::Clip);
+                s.overflow_clip_margin.edge = crate::style::BgBox::ContentBox;
+                if from.appearance != Appearance::None {
+                    let [top, start, bottom, end] = MENU_PADDING.map(|v| LP::px(v * from.used_zoom()));
+                    (s.padding_top, s.padding_bottom) = (top, bottom);
+                    (s.padding_left, s.padding_right) = if s.direction == Direction::Rtl { (end, start) } else { (start, end) };
+                }
+            }
+            return s;
         }
         if let DerivedPart::Bars(edges) = part {
             let mut s = from.clone();
@@ -784,8 +817,7 @@ pub(crate) fn button_label(dom: &Dom, node: NodeId) -> Option<String> {
         "button" => "",
         _ => return None,
     };
-    let value = dom.control_value(node);
-    Some(if value.is_empty() { default.to_string() } else { value })
+    Some(if dom.has_attr(node, "value") { dom.control_value(node) } else { default.to_string() })
 }
 
 /// The text of a box with the style `style`: after `text-transform` and `-webkit-text-security`.
@@ -1709,11 +1741,19 @@ impl Builder<'_> {
         let block_with_text = |text: &str, control: Control, text_style: &Rc<ComputedStyle>| {
             let mut b = LayoutBox::new(style.clone(), Some(node), BoxKind::Block);
             b.control = Some(control);
-            if !text.is_empty() {
-                // The text of a button has the element as its node: the text search finds the fragment with it.
-                let of = matches!(b.control, Some(Control::Button)).then_some(node);
-                b.children.push(self.text_box(text_style, of, text));
-            }
+            b.children.push(self.text_box(text_style, None, text));
+            Some(b)
+        };
+        // A control whose text is in an anonymous block of its own.
+        let block_with_inner = |text: &str, of: Option<NodeId>, control: Control, part: DerivedPart| {
+            let mut b = LayoutBox::new(style.clone(), Some(node), BoxKind::Block);
+            b.control = Some(control);
+            let mut inner = LayoutBox::new(self.derive(style, Display::Block, None, part), None, BoxKind::Block);
+            // A control without text has a line too.
+            let text = if text.is_empty() { "\u{200B}" } else { text };
+            let line = self.text_box(&inner.style, of, text);
+            inner.children.push(line);
+            b.children.push(inner);
             Some(b)
         };
         match name {
@@ -1788,22 +1828,39 @@ impl Builder<'_> {
                 let ty = dom.attr(node, "type").unwrap_or("text").to_ascii_lowercase();
                 match ty.as_str() {
                     "hidden" => None,
+                    // Without its look, such a control is an element without content.
+                    "checkbox" | "radio" if style.appearance == Appearance::None => None,
                     "checkbox" | "radio" => replaced(Replaced::Check {
                         radio: ty == "radio",
                         checked: dom.state(node).contains(ElementState::CHECKED),
                     }),
-                    "submit" | "button" | "reset" => block_with_text(&button_label(dom, node).unwrap_or_default(), Control::Button, style),
-                    "image" => {
-                        let info = dom.attr(node, "src").and_then(|src| self.resources.image(src));
-                        replaced(Replaced::Image { info, density: 1.0 })
-                    }
+                    "submit" | "button" | "reset" => block_with_inner(&button_label(dom, node).unwrap_or_default(), Some(node), Control::InputButton, DerivedPart::ButtonText),
+                    "image" => match dom.attr(node, "src").and_then(|src| self.resources.image(src)) {
+                        Some(info) => replaced(Replaced::Image { info: Some(info), density: 1.0 }),
+                        // Without an image, the text of `alt` is the content.
+                        None => match dom.attr(node, "alt").filter(|a| !a.is_empty()) {
+                            Some(alt) => {
+                                let mut b = LayoutBox::new(style.clone(), Some(node), BoxKind::Block);
+                                b.children.push(self.text_box(style, Some(node), alt));
+                                Some(b)
+                            }
+                            None => replaced(Replaced::Empty(0.0, 0.0)),
+                        },
+                    },
                     "file" => Some(self.file_control(node, style)),
-                    "range" => replaced(Replaced::Control(129.0, 16.0)),
-                    "color" => replaced(Replaced::Control(44.0, 23.0)),
+                    "range" => replaced(Replaced::Slider),
+                    "color" => replaced(Replaced::ColorWell),
                     _ => {
                         // The page paints the text of a text control (`crate::input::text`). The text child gives
                         // the box its baseline: a zero-width space does this for an empty value.
-                        let cols = self.attr_u32(node, "size", 20);
+                        let cols = match ty.as_str() {
+                            // These types have no `size`: the widths of Chrome have about these numbers of characters.
+                            "date" => 12,
+                            "month" | "week" => 15,
+                            "time" => 11,
+                            "datetime-local" => 22,
+                            _ => self.attr_u32(node, "size", 20),
+                        };
                         let value = dom.control_value(node);
                         let shown = if !value.is_empty() { value.as_str() } else { dom.attr(node, "placeholder").unwrap_or("") };
                         let shown = if ty == "password" && !value.is_empty() {
@@ -1841,7 +1898,7 @@ impl Builder<'_> {
                     })
                     .collect();
                 let size = self.attr_u32(node, "size", 0);
-                if dom.has_attr(node, "multiple") || size > 1 {
+                if crate::forms::is_list_box(dom, node) {
                     // A list box: the options are its children. It shows `size` rows.
                     let rows = match style.field_sizing {
                         FieldSizing::Content => options.len() as u32,
@@ -1855,7 +1912,7 @@ impl Builder<'_> {
                 }
                 let shown = dom.selected_index(node).and_then(|i| options.get(i).cloned()).unwrap_or_default();
                 let options = if style.field_sizing == FieldSizing::Content { vec![shown.clone()] } else { options };
-                block_with_text(&shown, Control::Select { options, rows: 1 }, style)
+                block_with_inner(&shown, None, Control::Select { options, rows: 1 }, DerivedPart::MenuText)
             }
             _ => None,
         }

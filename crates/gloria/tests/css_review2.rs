@@ -347,7 +347,7 @@ fn the_text_of_a_narrow_button_wraps() {
         "button, input { font: 16px/20px serif; width: 60px } body { font: 16px/20px serif }",
         "<button id=a>one two three four</button><button id=b style='white-space:nowrap'>one two three four</button><input type=button id=c value='one two three four'><span style='white-space:nowrap'><button id=d>one two three four</button></span><button id=e style='width:auto'>one two three four</button>",
     );
-    assert_eq!(eval(&mut h, "[a, b, c, d, e].map((n) => n.offsetHeight).join()"), "84,24,24,24,24");
+    assert_eq!(eval(&mut h, "[a, b, c, d, e].map((n) => n.offsetHeight).join()"), "86,26,22,26,26");
 }
 
 /// A host with metrics for each family: `tall` has the x-height 0.6 and the height 0.9 of the capital letters, and a font of

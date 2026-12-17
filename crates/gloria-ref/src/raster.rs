@@ -945,18 +945,36 @@ struct Band {
     color: Color,
 }
 
+/// The colors of the dark sides and of the light sides of `inset`, `outset`, `groove`, and `ridge`: the shades of Chrome.
+/// The largest channel of the color changes by 0.33, and the other channels keep their ratio to it.
+fn shades(color: Color) -> (Color, Color) {
+    let max = |c: Color| f32::from(c.r.max(c.g).max(c.b)) / 255.0;
+    let shade = |c: Color, by: f32| {
+        let v = max(c);
+        if v == 0.0 {
+            return Color::rgba(0x54, 0x54, 0x54, c.a);
+        }
+        let k = (v + by).clamp(0.0, 1.0) / v;
+        let part = |x: u8| (f32::from(x) * k).round().min(255.0) as u8;
+        Color::rgba(part(c.r), part(c.g), part(c.b), c.a)
+    };
+    let v = max(color);
+    if v < 0.14 {
+        // A color that is almost black has no darker shade.
+        let dark = shade(color, 0.33);
+        (dark, shade(dark, 0.33))
+    } else {
+        (shade(color, -0.33), if v > 0.92 { color } else { shade(color, 0.33) })
+    }
+}
+
 /// The parts of one border side. A dashed or dotted side has no bands. `device_width` is in device pixels.
 fn bands_of(style: BorderStyle, color: Color, side: usize, device_width: f32) -> Vec<Band> {
-    let dark = Color::rgba(
-        (u16::from(color.r) * 2 / 3) as u8,
-        (u16::from(color.g) * 2 / 3) as u8,
-        (u16::from(color.b) * 2 / 3) as u8,
-        color.a,
-    );
+    let (dark, light) = shades(color);
     let top_or_left = side == TOP || side == LEFT;
     // The color of a side for `inset`. `outset` has the opposite colors.
-    let inset = if top_or_left { dark } else { color };
-    let outset = if top_or_left { color } else { dark };
+    let inset = if top_or_left { dark } else { light };
+    let outset = if top_or_left { light } else { dark };
     let full = |color| vec![Band { from: 0.0, to: 1.0, color }];
     let halves = |a, b| vec![Band { from: 0.0, to: 0.5, color: a }, Band { from: 0.5, to: 1.0, color: b }];
     match style {

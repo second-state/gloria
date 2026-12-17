@@ -7,7 +7,7 @@ use super::invalidate::Features;
 use super::registered::{self, Registration, Registry};
 use super::select::{self, Impl, Matcher};
 use super::sheet::{parse_declaration, parse_style_attribute, ColorScheme, Device, Keyframes, LayerPrefix, MediaList, Scope, Stylesheet};
-use super::values::{take_font_read, CssColor, Ctx, FontParts, NORMAL_LINE_HEIGHT};
+use super::values::{take_font_read, CssColor, Ctx, FontParts, LP, NORMAL_LINE_HEIGHT};
 use super::functions::{Env, Facts};
 use super::vars::{substitute_for_parser, CustomMap, VarText};
 use crate::bars::{state, Piece};
@@ -1668,6 +1668,9 @@ impl<'a> Cx<'a> {
             if s.overflow_x == Overflow::Visible && s.overflow_y == Overflow::Visible && dom.is_html(node, "textarea") {
                 (s.overflow_x, s.overflow_y) = (Overflow::Auto, Overflow::Auto);
             }
+            if s.appearance != Appearance::None {
+                fix_control(dom, node, s);
+            }
         };
         placed(&mut style);
         // ==== The hook of the transitions and the animations ====
@@ -2855,6 +2858,7 @@ impl<'a> Cx<'a> {
         // `margin-inline-start` only if that is the left side for the element.
         let first = |p: Prop| matches!(p, Prop::FontSize | Prop::FontWeight | Prop::Direction | Prop::WritingMode | Prop::ColorScheme);
         let mut lower = Vec::new();
+        let by_all = alls.last().is_some_and(|a| by_author(decls[a.from as usize].key()) && !matches!(a.value, PValue::Revert | PValue::RevertLayer));
         let initial = !alls.is_empty() && self.apply_all(style, &mut longhands, alls, &mut lower, parent, |i| decls[i as usize].key().copied());
         // Most elements have none of these declarations, and then the steps for them have no work.
         let (mut reverts, mut some_first, mut some_line) = (false, false, false);
@@ -2863,7 +2867,7 @@ impl<'a> Cx<'a> {
             some_first |= first(l.prop);
             some_line |= l.prop == Prop::LineHeight;
         }
-        let key = |l: &Longhand| decls[l.from as usize].key().copied();
+        let key = |l: &Longhand| decls.get(l.from as usize).and_then(|d| d.key().copied());
         if reverts {
             roll_back_longhands(&mut longhands, &lower, key, first);
         }
@@ -2972,6 +2976,9 @@ impl<'a> Cx<'a> {
         // section 3.2).
         if style.display == Display::Inline && crate::writing::Mode::of(parent.writing_mode) != mode {
             style.display = Display::InlineBlock;
+        }
+        if style.appearance != Appearance::None && decls.first().is_some_and(|d| d.key().is_some()) {
+            style.authored = authored(&longhands, by_all, key);
         }
         if let Some(props) = props {
             props.extend(longhands.iter().map(|l| l.prop));
@@ -3213,7 +3220,10 @@ fn roll_back_longhands(longhands: &mut [Longhand], alls: &[LowerAll], key_of: im
         let alls = if super::properties::all_sets(p) { alls } else { &[] };
         // Each step goes back: to a longhand before, or to an `all` before.
         let mut at = Some((layer_key(&key), longhands[i].value.clone()));
+        // The declaration of the value. Without a value, no declaration.
+        let mut source = u32::MAX;
         while let Some((layer, value)) = at.take_if(|(_, v)| matches!(**v, PValue::Revert | PValue::RevertLayer)) {
+            source = u32::MAX;
             let (bound, skip) = rollback_bound(&(layer.0, layer.1, layer.2, layer.3, 0, 0, 0), *value == PValue::RevertLayer);
             let below = |layer: LayerKey| layer < bound && Some(layer) != skip;
             let layer_of = |i: usize| key_of(&longhands[i]).map(|k| layer_key(&k));
@@ -3229,11 +3239,82 @@ fn roll_back_longhands(longhands: &mut [Longhand], alls: &[LowerAll], key_of: im
                 let first = own.map_or(0, |from| alls.partition_point(|a| a.from < from));
                 let a = &alls[alls[k].solid.max(first)];
                 at = Some((a.layer, Found::Made(Box::new(a.value.clone()))));
+                source = a.from;
             } else if let Some(i) = list.pop() {
+                source = longhands[i].from;
                 at = layer_of(i).map(|layer| (layer, longhands[i].value.clone()));
             }
         }
         longhands[i].value = at.map_or(Found::Sheet(&PValue::Unset), |(_, value)| value);
+        longhands[i].from = source;
+    }
+}
+
+/// The properties that take the look of the engine away from a control if the author sets them, as in Chrome, and
+/// the bit of `ComputedStyle::authored` for each. `background-repeat` is not one of them.
+const LOOK: [(Prop, u8); 28] = {
+    use Prop::*;
+    const B: u8 = AUTHORED_BOX;
+    [
+        (BackgroundColor, B), (BackgroundImage, B), (BackgroundSize, B), (BackgroundPositionX, B), (BackgroundPositionY, B),
+        (BackgroundOrigin, B), (BackgroundClip, B), (BackgroundAttachment, B),
+        (BorderTopColor, B), (BorderRightColor, B), (BorderBottomColor, B), (BorderLeftColor, B),
+        (BorderTopStyle, B), (BorderRightStyle, B), (BorderBottomStyle, B), (BorderLeftStyle, B),
+        (BorderTopWidth, B), (BorderRightWidth, B), (BorderBottomWidth, B), (BorderLeftWidth, B),
+        (BorderTopLeftRadius, B), (BorderTopRightRadius, B), (BorderBottomRightRadius, B), (BorderBottomLeftRadius, B),
+        (BorderImageSource, B), (BorderImageSlice, B), (BorderImageWidth, B), (BoxShadow, AUTHORED_SHADOW),
+    ]
+};
+
+fn by_author(key: Option<&Key>) -> bool {
+    key.is_some_and(|k| (AUTHOR..UA_IMPORTANT).contains(&k.0))
+}
+
+/// The value of `ComputedStyle::authored`: which parts of the look of a control come from the author. `by_all`: an `all`
+/// of the author set the properties that have no longhand.
+fn authored(longhands: &[Longhand], by_all: bool, key: impl Fn(&Longhand) -> Option<Key>) -> u8 {
+    let (mut seen, mut bits) = (0u32, 0);
+    for l in longhands.iter().rev() {
+        let Some(i) = LOOK.iter().position(|(p, _)| *p == l.prop) else { continue };
+        if seen & (1 << i) == 0 {
+            seen |= 1 << i;
+            if by_author(key(l).as_ref()) {
+                bits |= LOOK[i].1;
+            }
+        }
+    }
+    if by_all && seen.count_ones() < LOOK.len() as u32 { bits | AUTHORED_BOX } else { bits }
+}
+
+/// The properties that the look of a control decides, also against the author. The line of a drop-down list has the normal
+/// height. A check box and a radio button have no padding and no border.
+fn fix_control(dom: &Dom, node: NodeId, s: &mut ComputedStyle) {
+    if dom.is_html(node, "select") {
+        if !crate::forms::is_list_box(dom, node) {
+            s.line_height = LineHeight::Normal;
+        }
+        return;
+    }
+    if !dom.is_html(node, "input") {
+        return;
+    }
+    let is = |name: &str| dom.attr(node, "type").is_some_and(|t| t.eq_ignore_ascii_case(name));
+    let radio = is("radio");
+    if !radio && !is("checkbox") {
+        return;
+    }
+    let zero = LP::px(0.0);
+    (s.padding_top, s.padding_right, s.padding_bottom, s.padding_left) = (zero.clone(), zero.clone(), zero.clone(), zero);
+    for side in [&mut s.border_top_style, &mut s.border_right_style, &mut s.border_bottom_style, &mut s.border_left_style] {
+        *side = crate::style::BorderStyle::None;
+    }
+    let radius = if radio { LP::percent(0.5) } else { LP::px(0.0) };
+    let radius = [radius.clone(), radius];
+    if [&s.border_top_left_radius, &s.border_top_right_radius, &s.border_bottom_right_radius, &s.border_bottom_left_radius].into_iter().any(|r| *r != radius) {
+        let rare = &mut *s.rare;
+        for corner in [&mut rare.border_top_left_radius, &mut rare.border_top_right_radius, &mut rare.border_bottom_right_radius, &mut rare.border_bottom_left_radius] {
+            *corner = radius.clone();
+        }
     }
 }
 
