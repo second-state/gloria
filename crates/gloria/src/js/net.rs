@@ -164,6 +164,7 @@ impl Core {
             self.end_fetch(id, load.keepalive, load.fetch);
         }
         self.blobs.clear();
+        self.revoked_blobs.clear();
     }
 
     /// A number from the entropy of the host: for the boundary of a multipart body and for the name of a
@@ -1134,6 +1135,15 @@ pub(crate) struct BlobUrl {
     pub(crate) doc: u64,
 }
 
+impl BlobUrl {
+    /// A copy of the bytes for a request, the type, and the part of the budget for the copy. `None`: the page has no
+    /// memory for the copy.
+    pub(crate) fn copy(&self, held: &std::rc::Rc<crate::budget::Budget>) -> Option<(Vec<u8>, String, Charge)> {
+        let charge = Charge::take(held, self.data.bytes().len(), self.data.foreign())?;
+        Some((self.data.bytes().to_vec(), self.content_type.clone(), charge))
+    }
+}
+
 /// The host data of the object that a Blob object keeps: the part of the budget of the page for the bytes of
 /// the Blob object. The part goes back when the collector frees the Blob object.
 struct BlobHold {
@@ -1223,7 +1233,9 @@ fn blob(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             let target = string(vm, arg(args, 1))?;
             if let Some(c) = core(vm) {
                 if c.blobs.get(&target).is_some_and(|b| b.origin.same(&c.origin)) {
-                    c.blobs.remove(&target);
+                    if let Some(blob) = c.blobs.remove(&target) {
+                        c.keep_revoked(target, blob);
+                    }
                 }
             }
             Ok(Value::UNDEFINED)
@@ -1254,7 +1266,7 @@ fn env(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
 fn cookie(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     let text = core(vm)
         .and_then(|c| {
-            let target = Url::parse(c.origin_url(), None).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+            let target = c.document_cookie_url()?;
             let now = c.hosts.clock.unix_time();
             let same_site = !c.third_party;
             Some(c.cookies.document_cookie(&target, same_site, now))
@@ -1268,7 +1280,7 @@ fn set_cookie(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let steps = core(vm).map_or(0, |c| c.cookie_steps());
     vm.tick(steps)?;
     if let Some(c) = core(vm) {
-        if let Some(target) = Url::parse(c.origin_url(), None).ok().filter(|u| matches!(u.scheme(), "http" | "https")) {
+        if let Some(target) = c.document_cookie_url() {
             let now = c.hosts.clock.unix_time();
             let same_site = !c.third_party;
             c.cookies.set_document_cookie(&value, &target, same_site, now, &no_public_suffix);

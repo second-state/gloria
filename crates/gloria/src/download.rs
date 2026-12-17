@@ -41,6 +41,11 @@ impl FileData {
     pub fn bytes(&self) -> &[u8] {
         &self.0 .0
     }
+
+    /// True if the bytes belong to a foreign document.
+    pub(crate) fn foreign(&self) -> bool {
+        self.0 .1.as_ref().is_some_and(Charge::foreign)
+    }
 }
 
 impl std::fmt::Debug for FileData {
@@ -314,11 +319,27 @@ pub(crate) fn name_for(given: Option<&str>, url: &str, mime_type: &str) -> Strin
 }
 
 impl Core {
+    /// The bytes and the type of a `blob:` URL, if a document with this origin made it.
+    pub(crate) fn blob_of(&self, url: &str, origin: &DocOrigin) -> Option<&crate::js::net::BlobUrl> {
+        if !crate::page::is_blob_url(url) {
+            return None;
+        }
+        let key = crate::frames::without_fragment(url);
+        self.blobs.get(key).or_else(|| self.revoked_blobs.get(key)).filter(|b| b.origin.same(origin))
+    }
+
+    /// Keeps the bytes of a URL that a script revoked until the end of the task, if they are few.
+    pub(crate) fn keep_revoked(&mut self, url: String, blob: crate::js::net::BlobUrl) {
+        let held: usize = self.revoked_blobs.values().map(|b| b.data.bytes().len()).sum();
+        if self.revoked_blobs.len() < 100 && held + blob.data.bytes().len() <= 8 << 20 {
+            self.revoked_blobs.insert(url, blob);
+        }
+    }
+
     /// The file of a `blob:` URL of this origin for a link with a `download` attribute.
     pub(crate) fn blob_file(&self, href: &str, name: &str) -> Option<BlobFile> {
         let url = crate::navigate::resolve(&self.base_url, crate::ascii::trim_c0_space(href));
-        let key = url.split('#').next().unwrap_or("");
-        let blob = self.blobs.get(key).filter(|b| b.origin.same(&self.origin))?;
+        let blob = self.blob_of(&url, &self.origin)?;
         Some(BlobFile { name: short_name(name), mime_type: blob.content_type.clone(), data: blob.data.clone(), url })
     }
 

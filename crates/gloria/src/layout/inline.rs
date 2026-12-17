@@ -1587,7 +1587,7 @@ impl Subtrees {
 
     /// Puts the atoms and the subtrees with `top` and `bottom` of the subtree `number` (0: of the line) to the edges of its
     /// extent. The highest one can make the extent larger, as in Chrome.
-    fn to_edges(&mut self, number: usize, atoms: &mut [AtomV], a: &mut f32, d: &mut f32) {
+    fn align_edges(&mut self, number: usize, atoms: &mut [AtomV], a: &mut f32, d: &mut f32) {
         let atom = |v: &AtomV| v.subtree == number && v.above.is_none();
         let tree = |t: &Subtree| t.parent == number && matches!(t.align, VerticalAlign::Top | VerticalAlign::Bottom);
         let own = atoms.iter().filter(|v| atom(v)).map(|v| (v.height, &v.align));
@@ -1731,7 +1731,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         if own_a + own_d == f32::NEG_INFINITY {
             (own_a, own_d) = (0.0, 0.0);
         }
-        trees.to_edges(i + 1, atoms, &mut own_a, &mut own_d);
+        trees.align_edges(i + 1, atoms, &mut own_a, &mut own_d);
         let (pm, _, pshift) = parent_of(stack);
         let t = &mut trees.list[i];
         (t.a, t.d) = (own_a, own_d);
@@ -1876,7 +1876,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     if max_a + max_d == f32::NEG_INFINITY {
         (max_a, max_d) = (0.0, 0.0);
     }
-    trees.to_edges(0, &mut atoms, &mut max_a, &mut max_d);
+    trees.align_edges(0, &mut atoms, &mut max_a, &mut max_d);
     // A subtree is in the list after the subtree around it.
     for i in 0..trees.list.len() {
         if let Some(parent) = trees.list[i].parent.checked_sub(1) {

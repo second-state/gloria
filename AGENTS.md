@@ -201,6 +201,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   document navigates which frame. The `sandbox` attribute is done. A new binding that gives a window, a node, or
   data of another frame must use `frame_window` or `frames::can_read`, and it needs an attack test in
   `tests/frames_cross_origin.rs`. A new path that installs a document in a frame gets its sandbox flags from `frames::frame_sandbox`.
+  A frame shows `data:` and `blob:` documents too (tests: `tests/local_urls.rs`). Code that reads a `blob:` URL calls `Core::blob_of`
+  with the origin of the document that asks, and a copy of the bytes for a request owns a `Charge` (`Load::copy`).
   Each `OpenUrlRequest` goes through `Page::hand_to_host`: it checks the sandbox of the document that asks.
   `docs/browser-design.md`, section 9 "Frames", has the rules, the reasons of
   `PageEvent::FrameBlocked`, and what is not implemented (tests: `tests/frames.rs`, `tests/frames_security.rs`).

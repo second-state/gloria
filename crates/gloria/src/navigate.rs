@@ -1381,14 +1381,12 @@ impl Page {
         let scheme = Url::parse(&url, None).ok().map(|u| u.scheme().to_string());
         match scheme.as_deref() {
             // These navigations change the document at once. They wait until the page handles no event.
-            Some("javascript" | "about" | "data") if self.defer_navigation(&request, kind) => return,
+            Some("javascript" | "about" | "data" | "blob") if self.defer_navigation(&request, kind) => return,
             // A `javascript:` URL runs a script in the document. The page does not navigate.
             Some("javascript") => {
                 self.run_javascript_url(&url);
                 return;
             }
-            // A `blob:` URL would be a document. The page does not load one, and a frame must not show one.
-            Some("blob") => return self.block_frame(&url, "a document with this scheme has an opaque origin"),
             _ => {}
         }
         // The origin check for the document of a frame, before the page sends a request.
@@ -1479,7 +1477,7 @@ impl Page {
         let Initiator { url: initiator, policy, opaque, no_downloads, active } = self.nav_initiator.take().unwrap_or_else(|| self.asker().initiator());
         // A document without a response gets the origin and the policies of the document that asked. Without a
         // document that asked from outside (`Page::run_later`), this document asked.
-        let local = matches!(scheme.as_deref(), Some("about" | "data"));
+        let local = matches!(scheme.as_deref(), Some("about" | "data" | "blob"));
         if local && self.frame != 0 && self.about_asker.is_none() {
             self.about_asker = Some(self.asker().creator());
         }
@@ -1513,6 +1511,30 @@ impl Page {
                         self.document_done(pending);
                     }
                     None => self.fail_navigation(pending, "the data URL is not valid"),
+                }
+                self.about_asker = None;
+            }
+            Some("blob") => {
+                // A step in the session history and a reload use the origin that the document had.
+                let entry = match kind {
+                    NavKind::Traverse(index) => self.nav.entries.get(index),
+                    NavKind::Reload => self.nav.entries.get(self.nav.index),
+                    _ => None,
+                };
+                let asker = entry.and_then(|e| e.about_origin.as_ref()).or(self.about_asker.as_ref());
+                let origin = asker.map_or(self.c.origin.clone(), |a| a.origin.clone());
+                let blob = self.c.blob_of(&url, &origin).map(|b| (b.data.bytes().to_vec(), b.content_type.clone()));
+                match blob {
+                    _ if !self.permitted(&mut pending) => {}
+                    Some((data, content_type)) => {
+                        pending.status = 200;
+                        if !content_type.is_empty() {
+                            pending.headers.push(("content-type".to_string(), content_type));
+                        }
+                        pending.data = data;
+                        self.document_done(pending);
+                    }
+                    None => self.block_frame(&url, "no document of this origin has the blob: URL"),
                 }
                 self.about_asker = None;
             }
@@ -1629,7 +1651,7 @@ impl Page {
         let id = self.c.new_request_id();
         pending.id = id;
         // The entry in `loads` makes `is_loading` true. The bytes of the document are in the pending navigation.
-        self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0, status: 0, foreign: false, cors: None, integrity: String::new(), policy: None, site: Relation::SameOrigin, nonce: String::new(), parser_inserted: false, image_set: false, timing: None });
+        self.c.loads.insert(id, Load { what: Pending::Document, url: request.url.clone(), data: Vec::new(), fetch_url: request.url.clone(), redirects: 0, status: 0, foreign: false, cors: None, integrity: String::new(), policy: None, site: Relation::SameOrigin, nonce: String::new(), parser_inserted: false, image_set: false, timing: None, copy: None });
         // The partition of the document of the top frame is its own origin. A reload validates the stored
         // response, and a step in the session history takes a stored response also if it is stale.
         let mode = match pending.kind {
@@ -1814,7 +1836,10 @@ impl Page {
                         Some(Ok(to)) => Some(to),
                         _ => None,
                     };
-                    let failed = [Some(pending.request.url.clone()), redirect].into_iter().flatten().find_map(|u| self.c.frame_url_allowed(&u).err().map(|reason| (u, reason)));
+                    let failed = [Some(pending.request.url.clone()), redirect].into_iter().flatten().find_map(|u| {
+                        let local = crate::policy::is_local(&u).then_some("a response cannot send a frame to a document without a response");
+                        self.c.frame_url_allowed(&u).err().or(local).map(|reason| (u, reason))
+                    });
                     if let Some((url, reason)) = failed {
                         self.c.hosts.network.cancel(pending.id);
                         self.c.loads.remove(&pending.id);
@@ -2106,7 +2131,9 @@ impl Page {
         };
         self.c.navigation = Navigation { kind: kind_name, status, url: url.to_string(), how, from: self.nav.entries.get(self.nav.index).cloned(), api: false };
         self.c.referrer = referrer.clone();
-        self.c.referrer_policy = self.c.next_policy.take().unwrap_or_default();
+        // A `blob:` URL is no referrer, and the requests of the document have the origin of the document that made the URL.
+        let policy = if crate::page::is_blob_url(url) { ReferrerPolicy::NoReferrer } else { ReferrerPolicy::default() };
+        self.c.referrer_policy = self.c.next_policy.take().unwrap_or(policy);
         self.c.last_modified = self.c.next_last_modified.take();
         self.c.encoding = self.c.next_encoding.take().unwrap_or("UTF-8");
         // The session history changes before the first script of the new document runs. A script of the

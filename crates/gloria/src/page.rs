@@ -562,6 +562,8 @@ pub(crate) struct Load {
     pub(crate) image_set: bool,
     /// The entry of the performance timeline for the resource.
     pub(crate) timing: Option<Box<crate::resource_timing::Record>>,
+    /// The part of the Blob budget for the copy of the bytes of a `blob:` URL: many elements can have the same URL.
+    pub(crate) copy: Option<crate::budget::Charge>,
 }
 
 /// What an element says about the request for its resource. `cors`, `integrity`, and `policy`: see `Load`.
@@ -1183,8 +1185,9 @@ impl SharedNetwork {
         self.ready.borrow_mut().push_back((id, NetworkEvent::Error(reason)));
     }
     /// Gives a request the bytes that the page has already.
-    pub(crate) fn serve(&mut self, id: RequestId, url: &str, bytes: Vec<u8>) {
-        let response = NetworkEvent::Response { status: 200, url: url.to_string(), headers: Vec::new() };
+    pub(crate) fn serve(&mut self, id: RequestId, url: &str, bytes: Vec<u8>, content_type: &str) {
+        let headers = if content_type.is_empty() { Vec::new() } else { vec![("content-type".to_string(), content_type.to_string())] };
+        let response = NetworkEvent::Response { status: 200, url: url.to_string(), headers };
         self.ready.borrow_mut().extend([(id, response), (id, NetworkEvent::Data(bytes)), (id, NetworkEvent::Done)]);
     }
     pub(crate) fn cancel(&mut self, id: RequestId) {
@@ -1575,6 +1578,9 @@ pub(crate) struct Core {
     pub(crate) kept: HashMap<RequestId, crate::keepalive::Kept>,
     /// The `blob:` URLs of the documents and of the workers of the page.
     pub(crate) blobs: HashMap<String, js::net::BlobUrl>,
+    /// The `blob:` URLs that a script revoked since the last `pump`. The requests of the elements and of the frames start
+    /// after the task: they still find the bytes.
+    pub(crate) revoked_blobs: HashMap<String, js::net::BlobUrl>,
     /// The number of bytes that the Blob objects and the `blob:` URLs of the page hold (`crate::budget`).
     pub(crate) blob_held: Rc<crate::budget::Budget>,
     /// The budget of the states of the session histories of all frames (`navigate::HistoryState`).
@@ -1775,7 +1781,6 @@ fn media_list(media: &str) -> Vec<Rc<MediaList>> {
     if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(media))] }
 }
 
-/// The bytes of a `data:` URL.
 /// The CORS mode of the `crossorigin` attribute of an element: `None` without the attribute (the request is in
 /// the mode `no-cors`), `Some(true)` for `use-credentials`, and `Some(false)` for each other value (`anonymous`).
 fn cors_mode(dom: &Dom, node: NodeId) -> Option<bool> {
@@ -1828,6 +1833,11 @@ pub(crate) fn element_policy(dom: &Dom, node: NodeId) -> Option<crate::navigate:
     crate::navigate::ReferrerPolicy::from_token(dom.attr(node, "referrerpolicy")?)
 }
 
+pub(crate) fn is_blob_url(url: &str) -> bool {
+    url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("blob:"))
+}
+
+/// The bytes of a `data:` URL.
 pub(crate) fn data_url(url: &str) -> Option<Vec<u8>> {
     if !url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
         return None;
@@ -1889,7 +1899,8 @@ impl Core {
 
     /// True if a URL has another origin than the document.
     pub(crate) fn other_origin(&self, url: &str) -> bool {
-        !DocOrigin::of_url(url, 0).same(&self.origin)
+        // A `blob:` URL of a document with an opaque origin does not name the origin.
+        self.blob_of(url, &self.origin).is_none() && !DocOrigin::of_url(url, 0).same(&self.origin)
     }
 
     /// The relation of the document and a URL for the `Sec-Fetch-Site` header. A document with an opaque
@@ -1944,7 +1955,7 @@ impl Core {
             _ => cors,
         };
         let timing = crate::resource_timing::Record::new(&self.origin, url, initiator, mode, blocking, self.script_clock()).filter(|_| !hidden).map(Box::new);
-        let mut load = Load { what, url: url.to_string(), data: Vec::new(), fetch_url: url.to_string(), redirects: 0, status: 0, foreign, cors, integrity, policy, site: Default::default(), nonce, parser_inserted, image_set, timing };
+        let mut load = Load { what, url: url.to_string(), data: Vec::new(), fetch_url: url.to_string(), redirects: 0, status: 0, foreign, cors, integrity, policy, site: Default::default(), nonce, parser_inserted, image_set, timing, copy: None };
         let id = self.new_request_id();
         match self.admit_load(&load) {
             Ok(changed) => {
@@ -1955,9 +1966,19 @@ impl Core {
                     }
                     load.fetch_url = changed;
                 }
+                // Only a module with a `data:` URL comes here.
                 match data_url(&load.fetch_url) {
-                    // Only a module with a `data:` URL comes here.
-                    Some(bytes) => self.hosts.network.serve(id, &load.fetch_url, bytes),
+                    Some(bytes) => self.hosts.network.serve(id, &load.fetch_url, bytes, ""),
+                    None if is_blob_url(&load.fetch_url) => {
+                        let blob = self.blob_of(&load.fetch_url, &self.origin).ok_or("no document of this origin has the blob: URL");
+                        match blob.and_then(|b| b.copy(&self.blob_held).ok_or("the page has no memory for the file")) {
+                            Ok((bytes, content_type, charge)) => {
+                                load.copy = Some(charge);
+                                self.hosts.network.serve(id, &load.fetch_url, bytes, &content_type);
+                            }
+                            Err(reason) => self.hosts.network.refuse(id, reason.to_string()),
+                        }
+                    }
                     None => self.outbox.push((id, load.fetch_url.clone(), load.what.kind())),
                 }
             }
@@ -4149,6 +4170,7 @@ impl Page {
             hidden_files: Default::default(),
             kept: HashMap::new(),
             blobs: HashMap::new(),
+            revoked_blobs: HashMap::new(),
             blob_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_BLOB_BYTES, usize::MAX)),
             history_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_HISTORY_BYTES, usize::MAX)),
             layout_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_LAYOUT_BYTES, usize::MAX)),
@@ -5711,6 +5733,8 @@ impl Page {
             }
             needs_paint |= self.update();
         }
+        // Each element and each frame asked for its URL by now.
+        self.c.revoked_blobs.clear();
         self.update_page_info();
         if self.find.is_some() {
             self.pump_find();

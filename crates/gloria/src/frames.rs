@@ -65,20 +65,26 @@ impl Core {
         self.origin_source.as_deref().unwrap_or(&self.url)
     }
 
+    /// The URL of the cookies of `document.cookie`. A document with a `blob:` URL has none, as in Chrome.
+    pub(crate) fn document_cookie_url(&self) -> Option<Url> {
+        Url::parse(self.origin_url(), None).ok().filter(|u| matches!(u.scheme(), "http" | "https") && !crate::page::is_blob_url(&self.url))
+    }
+
     /// The identity for a new document.
     pub(crate) fn new_doc_id(&mut self) -> u64 {
         self.next_doc += 1;
         self.next_doc
     }
 
-    /// Decides if a frame can load a document with this URL. A frame shows `about:blank`, `about:srcdoc`, or a
-    /// document with an HTTP URL that has a host. The origin of the URL is the origin of the document
-    /// (`doc_identity`). Each other URL (`data:`, `blob:`, `file:`, `javascript:`) does not load into a frame.
+    /// Decides if a frame can load a document with this URL. A frame shows `about:blank`, `about:srcdoc`, a document
+    /// with an HTTP URL that has a host, and a document with a `data:` or a `blob:` URL. `doc_identity` gives the
+    /// origin of the document. Each other URL (`file:`, `javascript:`) does not load into a frame.
     pub(crate) fn frame_url_allowed(&self, url: &str) -> Result<(), &'static str> {
         let Ok(target) = Url::parse(url, None) else { return Err("the URL of the document does not parse") };
         match target.scheme() {
             "about" if matches!(without_fragment(url), "about:blank" | "about:srcdoc") => Ok(()),
             "http" | "https" if !target.origin().is_opaque() => Ok(()),
+            "data" | "blob" => Ok(()),
             _ => Err("a frame does not show a document with this scheme"),
         }
     }
@@ -88,7 +94,7 @@ impl Core {
     pub(crate) fn url_has_own_origin(&self, url: &str) -> bool {
         // A document with a sandboxed origin can change the path of its URL also.
         match (Url::parse(&self.url, None), Url::parse(url, None)) {
-            (Ok(mine), Ok(u)) if !u.origin().is_opaque() => u.origin().same_origin(&mine.origin()),
+            (Ok(mine), Ok(u)) if !u.origin().is_opaque() && mine.scheme() != "blob" && u.scheme() != "blob" => u.origin().same_origin(&mine.origin()),
             (Ok(_), Ok(_)) => without_fragment(&self.url) == without_fragment(url),
             _ => false,
         }
@@ -118,6 +124,7 @@ impl Core {
         self.module_files.borrow_mut().forget(old.doc_id);
         // The `blob:` URLs of a global scope go away with it (File API, "Lifetime of blob URLs").
         self.blobs.retain(|_, b| b.doc != old.doc_id);
+        self.revoked_blobs.retain(|_, b| b.doc != old.doc_id);
         // The `BroadcastChannel` objects of the global scope close.
         self.channels.forget(old.doc_id);
         self.forget_databases(old.doc_id);
@@ -247,11 +254,12 @@ fn secure_from(vm: &Vm, core: &Core, mut id: u32) -> bool {
 /// True if the URL of a document is potentially trustworthy. `source` is `FrameCore::origin_source`: the URL of the
 /// document that made a document with an `about:` URL.
 pub(crate) fn secure_url(url: &str, source: Option<&str>) -> bool {
-    // A sandboxed document with an `about:` URL: the documents around it decide, as in Chrome.
-    if source == Some("about:blank") && url.starts_with("about:") {
+    // A sandboxed document with an `about:` or a `blob:` URL: the documents around it decide, as in Chrome.
+    let made = url.starts_with("about:") || crate::page::is_blob_url(url);
+    if source == Some("about:blank") && made {
         return true;
     }
-    let url = source.filter(|_| url.starts_with("about:")).unwrap_or(url);
+    let url = source.filter(|_| made).unwrap_or(url);
     Url::parse(url, None).is_ok_and(|u| crate::policy::potentially_trustworthy(&u))
 }
 
@@ -276,8 +284,9 @@ pub(crate) fn frame_window(vm: &mut Vm, id: u32) -> JsResult<Value> {
 fn doc_identity(core: &mut Core, at: usize, url: &str, asker: Option<Creator>, sandbox: Sandbox) -> (u64, DocOrigin, Option<String>, bool) {
     let id = core.new_doc_id();
     let rec = &core.frames[at];
-    let (mut origin, mut source) = if url.starts_with("about:") {
+    let (mut origin, mut source) = if url.starts_with("about:") || crate::page::is_blob_url(url) {
         // The document that asked for the navigation gives the origin (HTML Standard, "determining the origin").
+        // Only a document with the origin of a `blob:` URL navigates to it (`Page::navigate_with`).
         // A document of another origin that navigates a frame to `about:blank` must not get a document with
         // the origin of the document around the frame.
         match asker {

@@ -6151,8 +6151,8 @@ does not fit, with the same warning. An `ArrayBuffer` of the transfer list
 is detached in the sender. A `MessagePort` cannot go to another origin: `postMessage` throws a `DataCloneError`.
 
 **Which documents a frame loads.** `Core::frame_url_allowed` (`frames.rs`) is the one function that decides if a
-frame may load a URL. It allows `about:blank`, `about:srcdoc`, and an `http:` or `https:` URL. It refuses each
-other URL: `data:`, `blob:`, `file:`, `about:` with another path, and a URL that does not parse. Each way to give
+frame may load a URL. It allows `about:blank`, `about:srcdoc`, and a `data:`, `blob:`, `http:`, or `https:` URL. It refuses each
+other URL: `file:`, `about:` with another path, and a URL that does not parse. Each way to give
 a frame a document goes through it:
 
 | The way | The place of the check |
@@ -6165,6 +6165,16 @@ a frame a document goes through it:
 | `history.pushState` in a frame | the prelude compares the origin; `js/state.rs` calls `Core::url_has_own_origin` |
 | Each new document of a frame | `Page::commit` calls the check one more time |
 
+**The documents of `data:` and `blob:` URLs** (tests: `crates/gloria/tests/local_urls.rs`).
+
+- The document of a `data:` URL has an opaque origin.
+- The document of a `blob:` URL has the origin of the document that asked, and that document must have the origin of the
+  document that made the URL (`Core::blob_of`). It is in a secure context if that document is in one. `document.cookie`
+  is empty, the requests have cookies and no `Referer`, and `history.replaceState` changes only the fragment.
+- The two documents have a copy of the policies of the document that asked, and `frame-src` must permit the URL.
+- The sandbox of the frame gives the two an opaque origin.
+- The session history keeps the origin (`HistoryEntry::about_origin`), so a step back shows a `blob:` document again.
+
 A navigation that a rule refuses unloads the frame: the old document goes away, and the frame shows nothing.
 The page writes a warning to the console log, emits `PageEvent::FrameBlocked { url, reason }`, and dispatches a
 `load` event at the `iframe` element, so that a script cannot tell why the frame is empty. `contentWindow` and
@@ -6173,7 +6183,9 @@ The page writes a warning to the console log, emits `PageEvent::FrameBlocked { u
 | `reason` | The cause |
 |---|---|
 | `the URL of the document does not parse` | `frame_url_allowed` |
-| `a frame does not show a document with this scheme` | `frame_url_allowed`: `data:`, `blob:`, `file:`, and the others |
+| `a frame does not show a document with this scheme` | `frame_url_allowed`: `file:` and the others |
+| `no document of this origin has the blob: URL` | `Page::navigate_with`: a script revoked the URL, or a document of another origin asked |
+| `a response cannot send a frame to a document without a response` | a redirect to a `data:` or a `blob:` URL |
 | `the frame has too many frames around it` | the depth limit, 8 (`MAX_FRAME_DEPTH`) |
 | `the page has too many frames` | the limit for one page: 32 (`DEFAULT_FRAMES`), or the number that the host set (`Page::set_frame_limit`, at most 256). The frames that foreign documents make (`frames::foreign_document`) are at most one half of the limit |
 | `the frame would show the document of a frame around it` | a frame whose URL is the URL of one of its ancestors |
@@ -6311,7 +6323,7 @@ frame (`Page::navigate_target`). A name that no frame has, and `_blank`, navigat
   documents of one origin get two objects for the same window of another origin, and the two are not `===`.
 - A `MessagePort` in a message to a window of another origin. A name of a frame as a property of a cross-origin
   window (it throws). The `storage` event.
-- A frame with a `data:`, `blob:`, or `file:` document.
+- A frame with a `file:` document. `document.contentType` of a frame with a text file (it is `text/html`).
 - The content of `noscript` in a frame whose sandbox stops the scripts.
 - The check of the focus: `element.focus()` in a frame does not move the keyboard to the frame, so a frame
   cannot take the keys of the user. The dialogs (`alert`, `confirm`, `prompt`) of a frame of another origin go
@@ -6670,6 +6682,11 @@ The rules:
 - A `blob:` URL belongs to the global scope whose script made it (`BlobUrl::doc`). `Core::release` removes the URLs
   of a document of a frame when the frame shows another document or goes away, and the URLs of a worker when the
   worker ends (File API, "Lifetime of blob URLs"). A navigation of the page removes all of them.
+- An element or a frame can load a `blob:` URL (`Core::request_with`). The copy of the bytes for a request counts in the
+  budget (`Load::copy`) until the request ends, because many elements can have the same URL. The requests start after the task of the
+  script, and a script can revoke the URL in that task. Thus the page keeps the revoked URLs until the end of the next
+  `pump`: at most 100 with at most 8 MiB (`Core::keep_revoked`). Chrome does not show an image whose URL the script revoked in the same
+  task; Gloria shows it.
 - A port that goes to another heap takes the messages that it got and did not dispatch into the queue of its end
   (`Hub::leave_end`). The budget and the limits of the queue check them. If they are over a limit, the end
   closes with its messages, and the `postMessage` that moves the port throws `QuotaExceededError`.

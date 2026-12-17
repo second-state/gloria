@@ -110,7 +110,7 @@
   const rewrite = S.rewrite = (url) => {
     const here = $.urlParse($.documentURL()), base = $.url('');
     const u = $.urlParse(url, base ? base[0] : undefined);
-    const same = u !== null && here !== null && [1, 2, 3, 4].every((i) => u[i] === here[i]) && (here[10] !== 'null' || (u[7] === here[7] && u[8] === here[8]));
+    const same = u !== null && here !== null && [1, 2, 3, 4].every((i) => u[i] === here[i]) && ((here[10] !== 'null' && here[1] !== 'blob:') || (u[7] === here[7] && u[8] === here[8]));
     return [u === null ? url : u[0], same];
   };
   // The text of the structured clone of a value. The page keeps it, so that a later document of the same entry can

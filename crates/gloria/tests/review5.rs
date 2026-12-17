@@ -188,8 +188,8 @@ fn i1_an_inner_attribute_does_not_give_back_a_token() {
     assert!(h.net.requests().iter().all(|r| !r.url.ends_with("/post") && !r.url.ends_with("/next")), "{:?}", h.net.requests().iter().map(|r| &r.url).collect::<Vec<_>>());
 }
 
-/// `srcdoc`, `about:blank`, `data:`, and `blob:` frames in a sandboxed frame. The first two get a new opaque
-/// origin; the page does not load the last two into a frame.
+/// `srcdoc`, `about:blank`, `data:`, and `blob:` frames in a sandboxed frame. Each one gets a new opaque
+/// origin.
 #[test]
 fn i1_the_frames_of_a_sandboxed_document_have_opaque_origins() {
     let inner = "<iframe id=s srcdoc='<p>s</p>'></iframe><iframe id=e></iframe>
@@ -201,11 +201,15 @@ fn i1_the_frames_of_a_sandboxed_document_have_opaque_origins() {
         &mut h,
         0,
         "const s = document.getElementById('s'), e = document.getElementById('e');
-         return [s.contentDocument, e.contentDocument, attempt(() => s.contentWindow.origin), attempt(() => frames[0].document), document.getElementById('d').contentWindow, document.getElementById('b').contentWindow, messages]",
+         return [s.contentDocument, e.contentDocument, attempt(() => s.contentWindow.origin), attempt(() => frames[0].document), ...['d', 'b'].flatMap((id) => { const f = document.getElementById(id); return [f.contentDocument, attempt(() => f.contentWindow.document)]; }), messages]",
     );
-    assert_eq!(out, r#"[null,null,"throws SecurityError","throws SecurityError",null,null,[]]"#);
+    assert_eq!(out, r#"[null,null,"throws SecurityError","throws SecurityError",null,"throws SecurityError",null,"throws SecurityError",[]]"#);
     // The `srcdoc` document has no `attempt`.
     assert_eq!(eval_frame(&mut h, 1, "let v; try { v = parent.mine; } catch (e) { v = e.name; } return [document.body.textContent, origin, v]"), r#"["s","null","SecurityError"]"#);
+    for (index, text) in [(3, "data"), (4, "blob")] {
+        let out = eval_frame(&mut h, index, "let v; try { v = parent.mine; } catch (e) { v = e.name; } return [document.body.textContent, origin, v]");
+        assert_eq!(out, format!(r#"["{text}","null","SecurityError"]"#));
+    }
 }
 
 /// `allow-popups` without `allow-popups-to-escape-sandbox`: the HTML Standard gives the new view the flags of the

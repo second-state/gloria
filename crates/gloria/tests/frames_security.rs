@@ -328,27 +328,28 @@ fn only_srcdoc_and_about_blank_get_the_origin_of_the_page() {
 fn a_data_url_and_a_blob_url() {
     let data = "data:text/html,<script>top.pwned = 1; parent.stolen = parent.secret;</script>";
     let mut h = page(&format!("<iframe id=f src=\"{data}\"></iframe><iframe id=g src='/inner'></iframe>"), &[]);
-    assert_eq!(blocked(&mut h).len(), 1);
+    // The document of a `data:` URL has an opaque origin.
     assert_clean(&mut h);
-    assert_empty_frame(&mut h);
-    // A frame of the page navigates to a `data:` URL, and a script gives a frame a `blob:` URL.
-    h.page.eval_in_frame(0, &format!("location = \"{data}\"")).unwrap();
+    assert_eq!(eval(&mut h, "return document.getElementById('f').contentDocument"), "null");
+    // A frame of the page navigates to a `data:` URL: it has no access after that.
+    eval(&mut h, "document.getElementById('g').contentWindow.location = document.getElementById('f').src; return 1");
     settle(&mut h);
-    assert_eq!(blocked(&mut h).len(), 1);
-    assert_eq!(h.page.frame_stats().frames, 0);
+    assert_clean(&mut h);
+    assert_eq!(eval(&mut h, "return document.getElementById('g').contentDocument"), "null");
     let out = eval(
         &mut h,
-        "const blob = new Blob(['<script>top.pwned = 1; parent.stolen = parent.secret;</' + 'script>'], { type: 'text/html' });
+        "document.getElementById('g').sandbox = 'allow-scripts';
+         const blob = new Blob(['<script>top.pwned = 1; parent.stolen = parent.secret;</' + 'script>'], { type: 'text/html' });
          const url = URL.createObjectURL(blob);
          document.getElementById('g').src = url;
          return url.startsWith('blob:http://a.test/');",
     );
     assert_eq!(out, "true");
     settle(&mut h);
-    let urls = blocked(&mut h);
-    assert!(urls.len() == 1 && urls[0].starts_with("blob:"), "{urls:?}");
+    // The sandbox gives the document of the `blob:` URL an opaque origin.
+    assert!(blocked(&mut h).is_empty());
     assert_clean(&mut h);
-    assert_eq!(h.page.frame_stats().frames, 0);
+    assert_eq!(eval(&mut h, "return document.getElementById('g').contentDocument"), "null");
 }
 
 struct CountDialogs(std::rc::Rc<std::cell::Cell<u32>>);
@@ -427,16 +428,15 @@ fn a_javascript_url_in_src() {
 fn a_frame_of_another_origin_in_a_frame_of_the_page() {
     let mid = format!("<!doctype html><title>mid</title><body><iframe id=in src='{B}/evil'></iframe><iframe id=data src=\"data:text/html,<script>top.pwned = 1</script>\"></iframe><iframe id=same src='/inner'></iframe></body>");
     let mut h = page("<iframe id=f src='/mid'></iframe>", &[(&format!("{A}/mid"), ScriptedResponse::html(&mid))]);
-    let urls = blocked(&mut h);
-    assert!(urls.len() == 1 && urls[0].starts_with("data:"), "{urls:?}");
+    assert_eq!(blocked(&mut h), Vec::<String>::new());
     assert_clean(&mut h);
     let out = eval(
         &mut h,
         "const w = document.getElementById('f').contentWindow, d = w.document;
-         return [d.title, Object.getPrototypeOf(d.getElementById('in').contentWindow), d.getElementById('in').contentDocument, d.getElementById('data').contentWindow, d.getElementById('same').contentDocument.title, w.length, typeof w[0], typeof w[2], w[2].top === window];",
+         return [d.title, Object.getPrototypeOf(d.getElementById('in').contentWindow), d.getElementById('in').contentDocument, d.getElementById('data').contentDocument, d.getElementById('same').contentDocument.title, w.length, typeof w[0], typeof w[2], w[2].top === window];",
     );
     assert_eq!(out, r#"["mid",null,null,null,"inner",3,"object","object",true]"#);
-    assert_eq!(h.page.frame_stats().frames, 3);
+    assert_eq!(h.page.frame_stats().frames, 4);
     // The document of the attacker is two levels below the page. It reads no document above it.
     assert_eq!(h.page.eval_in_frame(1, "var r = []; for (const w of [parent, top]) { try { r.push(typeof w.secret, typeof w.document); } catch (e) { r.push(e.name); } } origin + ' ' + r").unwrap(), "http://b.test SecurityError,SecurityError");
     // The frame in the frame navigates to the attacker: only that frame changes.
@@ -444,7 +444,7 @@ fn a_frame_of_another_origin_in_a_frame_of_the_page() {
     settle(&mut h);
     assert_eq!(blocked(&mut h), Vec::<String>::new());
     assert_clean(&mut h);
-    assert_eq!(h.page.frame_stats().frames, 3);
+    assert_eq!(h.page.frame_stats().frames, 4);
     assert_eq!(eval(&mut h, "return document.getElementById('f').contentDocument.title"), r#""mid""#);
 }
 

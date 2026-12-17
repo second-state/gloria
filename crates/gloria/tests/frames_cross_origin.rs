@@ -723,14 +723,13 @@ fn attack_34_same_origin_headers_look_at_each_document_around_the_frame() {
 
 #[test]
 fn attack_35_schemes_that_a_frame_does_not_show() {
+    // No document has the `blob:` URL.
     let mut h = page(
-        "<iframe src=\"data:text/html,<script>parent.postMessage('data', '*')</script>\"></iframe><iframe src='file:///etc/passwd'></iframe><iframe src='blob:http://a.test/x'></iframe><iframe src='about:config'></iframe><iframe src='ftp://b.test/x'></iframe>",
+        "<iframe src='file:///etc/passwd'></iframe><iframe src='blob:http://a.test/x'></iframe><iframe src='about:config'></iframe><iframe src='ftp://b.test/x'></iframe>",
         &[],
     );
-    assert_eq!(blocked(&mut h).len(), 5);
+    assert_eq!(blocked(&mut h).len(), 4);
     assert_eq!(h.page.frame_stats().frames, 0);
-    settle(&mut h);
-    assert_eq!(eval(&mut h, "return messages.length"), "0");
 }
 
 #[test]
