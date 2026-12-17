@@ -694,6 +694,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `crates/gloria/tests/scrollbar_parts.rs`). They take space: `BoxFrag::border` has it, so code that paints a border or a
   background reads `BoxFrag::own_border`. The styles of the parts have no slot (`bars::Look`). `::details-content` has a slot and a
   box: code that needs the style that a node inherits asks `DomTree::details_content` first.
+- Quirks mode is done as in Chrome (`crates/gloria/src/layout/quirks.rs`, `layout/inline/quirk.rs`, `css/quirks.rs`;
+  `docs/browser-design.md`, section 6, "Quirks mode"; tests: `crates/gloria/tests/quirks.rs`, `quirks-*.html` of
+  `crates/gloria-ref/tests/chrome`). A test whose subject is not the mode starts with `<!doctype html>`. A new vertical
+  margin of a block in `css/ua.rs` uses the unit `__qem` if Chrome drops it at the start of the body. A new property that
+  accepts a length without a unit goes into the lists of `css/quirks.rs`, not into its parser. New code of the layout
+  that gives a percentage height a base asks `LayoutCx::base_through`, and code that must not read a base from an outer
+  box asks `LayoutCx::real_base`. Code that runs before the first style update asks `js::has_quirks`, not `Core::has_quirks`.
 - Subgrid is done for columns and rows (`crates/gloria/src/layout/grid.rs`; `docs/browser-design.md`, section 6,
   "Grid layout", has the rules and the limits). The grid that owns the tracks collects the contributions of the
   items of its subgrids (`column_spans`, `row_spans`), and it gives each subgrid its tracks before the layout
