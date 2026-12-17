@@ -6368,6 +6368,37 @@ function checks it for each frame), a navigation to a fragment, and a traversal 
 document runs. If not, a script of the parser that calls `history.back()` acts on the entries of the old
 document, and the new document gets the URL and the state of an entry of the old document.
 
+**The joint session history.** The top frame and its frames have one list of steps (HTML Standard, section 7.4.1;
+`crates/gloria/src/joint.rs`; tests: `crates/gloria/tests/joint_history.rs`). Each frame keeps its own entries
+(`NavState::entries`), and each entry has a step (`HistoryEntry::step`). The entry of a frame for a step is its
+newest entry that is not newer than the step. The current step is the newest step of the current entries.
+
+- A new entry of a frame (a navigation, `history.pushState`, a navigation to a fragment) removes the entries of all
+  frames after the current step (`Page::clear_forward`), and it gets the next step. A replacement keeps the step.
+  The first entry of a frame gets the current step: a new frame adds no step.
+- `history.length` in each document is the number of steps (`Page::joint_place`; `Core::history_length`). A
+  `pushState` changes it in the call. `navigation.entries()` stays the list of the frame, with only the entries of the
+  origin of the document.
+- `history.back()`, `forward()`, and `go()` in any document, `navigation.traverseTo()`, and `Page::go_back` and
+  `go_forward` of the host go to a step (`Page::apply_step`). Each frame goes to its entry for the step, the top frame
+  first. A frame in a frame that gets another document is not changed: it goes away with the old document.
+- A frame with the `sandbox` attribute changes only its own entries, the entries of its frames, and the entries of
+  the top frame if the attribute permits a navigation of the top frame (HTML Standard, "allowed by sandboxing to
+  navigate"). Otherwise the traversal does nothing. There is no check of the origin: a document of another origin
+  changes the entries of other documents with `history.back()`, as in the standard and in Chrome. It gets no URL and
+  no state of them.
+- A frame that goes away with its `iframe` element takes its steps away (HTML Standard, "destroy a child
+  navigable"). Chrome keeps the steps, and a traversal to them changes nothing.
+- The frames of a document that goes away keep their entries in the current entry of the document
+  (`HistoryEntry::saved`, `Page::saved`; `Page::save_children` in `Page::commit`). A traversal back to the document
+  gives each new frame the entries of the frame with the same slot (`FrameRec::slot`: the order in which the
+  document made its frames), and the frame loads its entry for the step of the traversal (`Page::restore_frame`).
+  Chrome does the same. A frame whose entry is an `about:` document loads its `src`. A reload and a replacement
+  of the document show the frames from the start; their steps go away (Chrome keeps the steps). If a redirect gives
+  the entry a document of another origin, the frames of that document get no saved entries (`HistoryEntry::enter`).
+  The URLs of the saved entries have at most 8 MiB together (`joint::MAX_SAVED_TEXT_BYTES`); above that the oldest
+  saved entries go away.
+
 More rules:
 
 - `Core::origin_url` gives the URL for the cookies, the storage, `fetch`, and the module requests of a document
@@ -6425,7 +6456,7 @@ More rules:
   functions of an old window do nothing (no timer, no request, no navigation). A full GC frees the old realm
   and its nodes when no script holds an object of it (`Page::frame_stats` counts the realms and the nodes).
 - The page of a new document still gets a new engine. All frames go away with the old engine.
-- Each frame has its own session history. `Page::go_back` moves only through the history of the page.
+- The frames share the joint session history of the page (see "The joint session history" above).
 
 **The load.** `src` starts a document request with the frame as the initiator, the cookies of the URL of the
 document, and the URL of the parent as the referrer (only the origin, if the frame has another origin). `srcdoc` parses its text with the URL `about:srcdoc`. A frame without `src`
@@ -6470,7 +6501,6 @@ frame (`Page::navigate_target`). A name that no frame has, and `_blank`, navigat
 - The check of the focus: `element.focus()` in a frame does not move the keyboard to the frame, so a frame
   cannot take the keys of the user. The dialogs (`alert`, `confirm`, `prompt`) of a frame of another origin go
   to the host without the origin of the frame.
-- The joint session history: `history.back()` in a frame moves through the history of that frame only.
 - `unload`, `pagehide`, and `beforeunload` events when a frame goes away.
 - A sandboxed new view. `PageEvent::OpenUrlRequest` has no sandbox flags, so the host cannot give them to the
   new view. `window.open` in a document with `allow-popups` and without `allow-popups-to-escape-sandbox` opens
@@ -6737,9 +6767,10 @@ The rules:
   (`navigate::MAX_STATE_BYTES`; Firefox has the same limit) throws a `DataCloneError`: the HTML Standard
   serializes the state with StructuredSerializeForStorage, and that operation throws this error. The size check
   comes before the check of the URL, as in the standard. Rust makes the check: `$.state('push')` gives the reason.
-- The session history of one frame has at most 50 entries (`navigate::MAX_HISTORY_ENTRIES`; Firefox
-  `browser.sessionhistory.max_entries` and Chrome have 50). A new entry above the limit removes the oldest entry
-  (`Page::add_entry`), as Firefox and Chrome do. Each new entry goes through `add_entry`: `pushState`, a navigation
+- The joint session history of a page has at most 50 steps (`navigate::MAX_HISTORY_ENTRIES`; Firefox
+  `browser.sessionhistory.max_entries` and Chrome have 50). A new step above the limit removes the oldest step
+  (`Page::limit_steps`), as Firefox and Chrome do. A frame whose oldest entry has that step, and that has no entry for
+  the next step, keeps the entry, and the entry gets the next step. Each new entry goes through `add_entry`: `pushState`, a navigation
   to a fragment, and the commit of a document. A traversal that waits for its response gets the new index of its
   entry; if its entry went away, the document gets a new entry (`Page::remove_entries`). This is also true for
   the entries after the current entry that a new entry removes.
@@ -6779,7 +6810,8 @@ The rules:
   10 000 `pushState` calls with 1 MiB stores 31 states with the default limit, and the next calls throw a
   `DataCloneError`; a loop with states of 100 KiB keeps 50 entries and stays below 6 MiB (`tests/memory_review.rs`).
 - The entries, the action, and the document (`Core::nav_state`) share one copy of a state (`Rc<HistoryState>`).
-- The session history of a frame goes away with the frame (`Page::destroy_frame`).
+- The session history of a frame goes away with the frame (`Page::destroy_frame`). The saved entries of the frames of
+  a document that went away (see "The joint session history") keep their states, and the states stay in the budget.
 - `navigation.updateCurrentEntry()`, `navigate()`, and `reload()` have the same rules: a state without room is a
   `DataCloneError`, and the old state stays. The old state goes away before the budget looks for room.
 
@@ -7349,6 +7381,7 @@ Each navigation asks one time:
 | The navigation | Who asks |
 |---|---|
 | `navigation.navigate()`, `navigation.reload()`, `history.pushState()`, `history.replaceState()` | `fire` in `navigation.js`, in the call |
+| A navigation to a fragment: `location`, `navigation.navigate()`, a link, the host, another document | `toFragment` in `navigation.js`, in the call; for a link of the user, the host, and another document in a task of the page |
 | A link, a form, `location`, a download, a reload of the host | `Page::navigate_event`, before `beforeunload` |
 | A step in the session history | `Page::navigate_event`, when the page does the step: after `beforeunload` if the document changes |
 
@@ -7375,11 +7408,11 @@ no second event. If a listener took the navigation, the page makes an entry for 
 **The differences from Chrome:**
 
 - The state of `navigate(url, { state })` and `reload({ state })` goes to the next document, as the standard says. Chrome 159 loses it.
-- `location.hash = x` and a link to a fragment do their work after the task, as all navigations of `location` in Gloria. `navigation.navigate('#x')` does it in the call.
-  Thus a `history.replaceState` after `location.hash = x` in one task does not see the new entry.
+- A navigation to a fragment that a document of another origin asks for (`frames[0].location.href = '...#x'`) is done
+  in a task of the page after the task of the script, because the cross-origin window knows only the id of the frame.
+  Chrome does it in the call.
 - The text of `navigateerror.message` has the text of the error. Chrome has only `Uncaught`.
 - `hasUAVisualTransition` is always `false`.
-- The joint session history of the frames is not there (see "Frames"): each frame has its own `navigation` list.
 
 ### WebSocket and EventSource
 
@@ -8013,8 +8046,8 @@ Implemented:
   `import.meta.url`, `import.meta.resolve`, and import maps. The page asks for the file of a module one time.
 - The state of the page (`js/state.js`, `js/state.rs`, `storage.rs`; the tests are `tests/dom_state.rs`):
   `localStorage` and `sessionStorage` (for each origin, with a quota of 5 MiB of UTF-16 code units),
-  `history.pushState`, `replaceState`, `state`, `popstate`, `hashchange` (the session history of a frame keeps
-  50 entries, a state has at most 16 MiB, and the states have a budget: section 9, "The budget of the session
+  `history.pushState`, `replaceState`, `state`, `popstate`, `hashchange` (the joint session history keeps
+  50 steps, a state has at most 16 MiB, and the states have a budget: section 9, "The budget of the session
   history"), the setters of `location`,
   `location.replace` with its own navigation kind, `window.open`, `window.close`, `beforeunload` (the host asks
   the user only if the document has the sticky activation: an input event of the user came into it), `pagehide`,
@@ -8024,8 +8057,22 @@ Implemented:
   function uses `S.dispatch`, never `dispatchEvent`. The event of `element.click()` is not trusted. A navigation to a
   fragment gives `popstate` (the state is `null`) and then `hashchange`; a step in the session history gives
   `hashchange` only if the two URLs differ only in the fragment, as in Chrome; `location.hash = text` does nothing if the
-  document has the fragment already (tests: `crates/gloria/tests/event_trusted.rs`). A navigation that a listener
-  of these events asks for runs after both events, not in them (`Core::acting`). The page does at most 100 actions
+  document has the fragment already (tests: `crates/gloria/tests/event_trusted.rs`).
+- A navigation to a fragment of the document is done in the call (HTML Standard, "navigate to a fragment"):
+  `location.hash`, `location.href`, `assign`, `replace`, `navigation.navigate()`, and `click()` of a link
+  (`S.fragmentNavigation` and `toFragment` in `js/navigation.js`, `fragment_link` in `js/events.rs`). The event
+  `navigate`, the new entry, the URL, `history.length`, `:target`, the scroll offset, and `popstate` change before the
+  call returns, and `hashchange` comes in a task of its own, as in Chrome. `$.state('push')` with `fragment` sets the
+  target (`Core::set_target`) and scrolls (`Core::scroll_to_fragment`). A target in a closed `details` element or in
+  `hidden=until-found` content waits for the page: `beforematch` and `toggle` are events, so `Page::reveal` shows it
+  after the task, and then the page scrolls. A link of the user, a navigation of the host, and a navigation that
+  another document asks for go through the same function in a task of the page (`Page::navigate_with`). A
+  navigation to a fragment does not end a navigation to another document, and it gives no `beforeunload`, as in
+  Chrome. A traversal to an entry of the same document stays asynchronous. The tests are
+  `crates/gloria/tests/fragment_navigation.rs`; the lines of Chrome are in the test.
+- A `popstate` listener that navigates to a fragment calls itself, as in Chrome. The limit of nested native calls ends
+  that recursion with a `RangeError` (`tests/input_review.rs`). Another navigation that a listener of these events
+  asks for runs after both events, not in them (`Core::acting`). The page does at most 100 actions
   (`MAX_ACTIONS`) after one task, and the others wait for the next `pump`. The actions of a listener of `beforeunload`,
   `pagehide`, or `unload` run in the event, in one loop, and a navigation has no effect then (`Page::unload_events`).
   The actions from before the event wait, so the last navigation of a script wins (tests:
