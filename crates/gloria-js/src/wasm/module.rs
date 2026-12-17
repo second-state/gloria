@@ -213,7 +213,8 @@ fn order(id: u8) -> u8 {
 
 impl Module {
     /// Decode and validate a module. `most` is the number of bytes that the module can use.
-    pub fn parse(bytes: Box<[u8]>, most: usize) -> WasmResult<Module> {
+    /// `work` gets the work of the validator for the types of blocks, in addition to the work for each byte.
+    pub fn parse(bytes: Box<[u8]>, most: usize, work: &mut u64) -> WasmResult<Module> {
         let mut m = Module {
             bytes: Box::default(),
             types: Vec::new(),
@@ -255,7 +256,9 @@ impl Module {
         }
         let mut scratch = compile::Scratch::default();
         for i in 0..m.bodies.len() {
-            compile::validate(&m, &bytes, i, &mut scratch)?;
+            let r = compile::validate(&m, &bytes, i, &mut scratch);
+            *work = scratch.work;
+            r?;
         }
         m.bytes = bytes;
         m.base_bytes = room.used;

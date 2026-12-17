@@ -14,6 +14,7 @@ use super::*;
 use crate::bigint::BigInt;
 use crate::wasm::interp::{self, reference_value, value_reference};
 use crate::wasm::module::{ElemItems, ExportKind, ExternType, Mode, Module};
+use crate::wasm::reader::WasmResult;
 use crate::wasm::types::*;
 use crate::wasm::*;
 
@@ -411,7 +412,7 @@ fn call_exported(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let base = vm.wasm.top;
     let n = ty.params.len();
     if base + n.max(ty.results.len()) > vm.wasm.slots.len() {
-        return vm.range_err("Maximum call stack size exceeded");
+        return vm.wasm_overflow();
     }
     // The conversion of an argument can call a script, and that script can call a function of WebAssembly. Thus the
     // arguments go to the stack after the last conversion.
@@ -504,12 +505,19 @@ fn compile_source(vm: &mut Vm, source: Value, api: &str) -> JsResult<Arc<Module>
     if bytes.is_empty() {
         return throw(vm, COMPILE, &format!("{api}: BufferSource argument is empty"));
     }
-    // The validator reads each byte one time.
-    vm.tick(bytes.len() as u64)?;
-    match Module::parse(bytes.into(), vm.heap.room()) {
+    match parse(vm, bytes)? {
         Ok(m) => Ok(Arc::new(m)),
         Err(e) => throw(vm, COMPILE, &format!("{api}: {e}")),
     }
+}
+
+/// Decode and validate a module. The work counts as steps.
+fn parse(vm: &mut Vm, bytes: Vec<u8>) -> JsResult<WasmResult<Module>> {
+    vm.tick(bytes.len() as u64)?;
+    let mut work = 0;
+    let m = Module::parse(bytes.into(), vm.heap.room(), &mut work);
+    vm.tick(work / 4)?;
+    Ok(m)
 }
 
 fn module_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
@@ -524,8 +532,8 @@ fn module_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
 
 fn validate(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     let Some(bytes) = source_bytes(vm, arg(args, 0))? else { return vm.type_err("WebAssembly.validate(): Argument 0 must be a buffer source") };
-    vm.tick(bytes.len() as u64)?;
-    Ok(Value::bool(Module::parse(bytes.into(), vm.heap.room()).is_ok()))
+    let ok = parse(vm, bytes)?.is_ok();
+    Ok(Value::bool(ok))
 }
 
 fn kind_name(k: ExportKind) -> &'static str {
@@ -1168,7 +1176,7 @@ fn global_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     if hidden(&ty) {
         return vm.type_err(&format!("WebAssembly.Global(): A global of type '{}' cannot be created in JavaScript", ty.name()));
     }
-    let bits = if arg(args, 1).is_undefined() { default_bits(ty) } else { to_wasm(vm, args[1], ty)? };
+    let bits = if arg(args, 1).is_undefined() { default_bits(ty) } else { element_value(vm, args[1], ty, "WebAssembly.Global()")? };
     let g = Global { ty: GlobalType { ty, mutable }, bits: [bits, 0] };
     Ok(Value::obj(vm.heap.alloc_object(Value::obj(proto), ObjectKind::Wasm(Box::new(WasmObject::Global(g))))))
 }
@@ -1235,7 +1243,7 @@ fn exception_ctor(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> 
         return vm.type_err("WebAssembly.Exception(): Argument 0 cannot be WebAssembly.JSTag");
     }
     if !arg(args, 1).is_object() {
-        return vm.type_err("WebAssembly.Exception(): Argument 1 must be iterable");
+        return vm.type_err("WebAssembly.Exception(): Exception values must be an iterable object");
     }
     let mut payload = Vec::new();
     vm.iterate(args[1], &mut |vm, v| {

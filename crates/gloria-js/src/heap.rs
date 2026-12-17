@@ -696,6 +696,9 @@ pub const MARK_PROTO: u8 = 1;
 pub const MARK_GUARD: u8 = 2;
 /// The object is a guarded object that has a kept copy (`Heap::kept`).
 pub const MARK_KEPT: u8 = 4;
+/// The object is the error of a trap of WebAssembly. No handler of a module catches it, also if it went through a
+/// function of a script.
+pub const MARK_TRAP: u8 = 8;
 
 pub struct Object {
     pub shape: ShapeId,
@@ -704,7 +707,7 @@ pub struct Object {
     /// The realm that was current when the object was made. For a function, it is the realm of the function.
     /// The field uses bytes that were padding before.
     pub realm: u16,
-    /// `MARK_PROTO`, `MARK_GUARD`, and `MARK_KEPT`. The field uses a byte that was padding before.
+    /// `MARK_PROTO`, `MARK_GUARD`, `MARK_KEPT`, and `MARK_TRAP`. The field uses a byte that was padding before.
     pub marks: u8,
     pub kind: ObjectKind,
     /// Private elements. They are not properties: no shape, no prototype chain, no proxy trap.

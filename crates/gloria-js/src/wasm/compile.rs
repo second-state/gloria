@@ -18,6 +18,10 @@ const NONE: u32 = u32::MAX;
 
 /// The deepest nesting of the blocks of one function. A block needs only two bytes in the module.
 const MAX_NESTING: usize = 500_000;
+/// The operands and the locals that the validation of a module handles in lists. An instruction of two bytes can name a
+/// block type with 1000 results, so the work is not proportional to the size of the module. Such an instruction also
+/// makes 1000 instructions of the internal code: `Body::count` has the limit for one function.
+const MAX_WORK: u64 = 1 << 28;
 
 /// The most values that a branch moves with one instruction for each value.
 const FEW: usize = 4;
@@ -86,6 +90,8 @@ pub struct Scratch {
     regs: Vec<u32>,
     heads: Vec<u32>,
     labels: Vec<u32>,
+    /// The operands and the locals that the functions handled in lists.
+    pub work: u64,
 }
 
 pub fn validate(m: &Module, bytes: &[u8], i: usize, s: &mut Scratch) -> WasmResult<()> {
@@ -112,6 +118,8 @@ fn run<const EMIT: bool>(m: &Module, bytes: &[u8], i: usize, s: &mut Scratch) ->
         handlers: Vec::new(),
         open: Vec::new(),
         pool: Vec::new(),
+        work: 0,
+        most_work: 16 * body.len() as u64 + (1 << 16),
     };
     c.function(m.funcs[index as usize]).map_err(|e| WasmError { message: format!("Compiling function #{index} failed: {}", e.message), at: e.at })
 }
@@ -134,6 +142,9 @@ struct Body<'a, 's, const EMIT: bool> {
     /// The handlers of the `try_table` blocks that are not at their end.
     open: Vec<Handler>,
     pool: Vec<u128>,
+    /// The part of `Scratch::work` for the block types of this function, and its limit.
+    work: u64,
+    most_work: u64,
 }
 
 use ValType::*;
@@ -269,6 +280,16 @@ impl<'a, 's, const EMIT: bool> Body<'a, 's, EMIT> {
         Ok(())
     }
 
+    /// Count the work for a list of `n` types.
+    fn count(&mut self, n: usize) -> WasmResult<()> {
+        self.work += n as u64;
+        self.s.work += n as u64;
+        if self.work > self.most_work || self.s.work > MAX_WORK {
+            return self.r.err("the block types of the function have too many parameters and results");
+        }
+        Ok(())
+    }
+
     // ---- The operands ----
 
     fn push_loc(&mut self, ty: Option<ValType>, loc: Loc) -> WasmResult<()> {
@@ -288,6 +309,7 @@ impl<'a, 's, const EMIT: bool> Body<'a, 's, EMIT> {
     }
 
     fn push_all(&mut self, types: &[ValType]) -> WasmResult<()> {
+        self.count(types.len())?;
         for t in types {
             self.push(*t)?;
         }
@@ -324,6 +346,7 @@ impl<'a, 's, const EMIT: bool> Body<'a, 's, EMIT> {
     }
 
     fn pop_all(&mut self, types: &[ValType]) -> WasmResult<()> {
+        self.count(types.len())?;
         for t in types.iter().rev() {
             self.pop(*t)?;
         }
@@ -332,6 +355,7 @@ impl<'a, 's, const EMIT: bool> Body<'a, 's, EMIT> {
 
     /// Compare the types of the newest operands with `types`.
     fn check_top(&mut self, types: &[ValType]) -> WasmResult<()> {
+        self.count(types.len())?;
         let c = *self.top();
         let have = &self.s.stack[c.height as usize..];
         if have.len() < types.len() && !c.unreachable {
@@ -830,6 +854,7 @@ impl<'a, 's, const EMIT: bool> Body<'a, 's, EMIT> {
             let t = self.r.val_type()?;
             self.s.locals.resize(self.s.locals.len() + n as usize, t);
         }
+        self.s.work += self.s.locals.len() as u64;
         // Nearly no function has vectors in its locals: then the slot of a local is its index.
         self.sp = self.s.locals.len() as u32;
         if self.s.locals.contains(&V128) {
@@ -926,6 +951,7 @@ impl<'a, 's, const EMIT: bool> Body<'a, 's, EMIT> {
             let with_ref = kind & 1 != 0;
             let l = self.label()?;
             let want = self.label_types(l);
+            self.count(want.len())?;
             let params: &[ValType] = tag.map_or(&[], |t| &self.m.types[self.m.tags[t as usize] as usize].params);
             let rest: &[ValType] = if with_ref { &[ExnRef] } else { &[] };
             if want.len() != params.len() + rest.len() || !want.iter().eq(params.iter().chain(rest)) {

@@ -1,0 +1,205 @@
+global w-c
+WebAssembly.compile wec function compile/1
+WebAssembly.validate wec function validate/1
+WebAssembly.instantiate wec function instantiate/1
+WebAssembly.Module w-c function Module/1
+WebAssembly.Instance w-c function Instance/1
+WebAssembly.Table w-c function Table/1
+WebAssembly.Memory w-c function Memory/1
+WebAssembly.Global w-c function Global/1
+WebAssembly.Tag w-c function Tag/1
+WebAssembly.JSTag --c object
+WebAssembly.Exception w-c function Exception/2
+WebAssembly.CompileError w-c function CompileError/1
+WebAssembly.LinkError w-c function LinkError/1
+WebAssembly.RuntimeError w-c function RuntimeError/1
+WebAssembly.compileStreaming wec function compileStreaming/1
+WebAssembly.instantiateStreaming wec function instantiateStreaming/1
+WebAssembly.Suspending w-c function Suspending/1
+WebAssembly.promising wec function promising/1
+WebAssembly.SuspendError w-c function SuspendError/1
+WebAssembly.Symbol(Symbol.toStringTag) --c "WebAssembly"
+proto true
+Module.length --c 1
+Module.name --c "Module"
+Module.prototype --- object
+Module.imports wec function imports/1
+Module.exports wec function exports/1
+Module.customSections wec function customSections/2
+Module.prototype.constructor w-c function Module/1
+Module.prototype.Symbol(Symbol.toStringTag) --c "WebAssembly.Module"
+Module protoparent Function.prototype Object.prototype
+Instance.length --c 1
+Instance.name --c "Instance"
+Instance.prototype --- object
+Instance.prototype.constructor w-c function Instance/1
+Instance.prototype.exports -ec accessor get=get exports/0 set=undefined
+Instance.prototype.Symbol(Symbol.toStringTag) --c "WebAssembly.Instance"
+Instance protoparent Function.prototype Object.prototype
+Table.length --c 1
+Table.name --c "Table"
+Table.prototype --- object
+Table.prototype.constructor w-c function Table/1
+Table.prototype.length -ec accessor get=get length/0 set=undefined
+Table.prototype.grow wec function grow/1
+Table.prototype.set wec function set/1
+Table.prototype.get wec function get/1
+Table.prototype.Symbol(Symbol.toStringTag) --c "WebAssembly.Table"
+Table protoparent Function.prototype Object.prototype
+Memory.length --c 1
+Memory.name --c "Memory"
+Memory.prototype --- object
+Memory.prototype.constructor w-c function Memory/1
+Memory.prototype.grow wec function grow/1
+Memory.prototype.buffer -ec accessor get=get buffer/0 set=undefined
+Memory.prototype.toFixedLengthBuffer wec function toFixedLengthBuffer/0
+Memory.prototype.toResizableBuffer wec function toResizableBuffer/0
+Memory.prototype.Symbol(Symbol.toStringTag) --c "WebAssembly.Memory"
+Memory protoparent Function.prototype Object.prototype
+Global.length --c 1
+Global.name --c "Global"
+Global.prototype --- object
+Global.prototype.constructor w-c function Global/1
+Global.prototype.valueOf wec function valueOf/0
+Global.prototype.value -ec accessor get=get value/0 set=set value/1
+Global.prototype.Symbol(Symbol.toStringTag) --c "WebAssembly.Global"
+Global protoparent Function.prototype Object.prototype
+Tag.length --c 1
+Tag.name --c "Tag"
+Tag.prototype --- object
+Tag.prototype.constructor w-c function Tag/1
+Tag.prototype.Symbol(Symbol.toStringTag) --c "WebAssembly.Tag"
+Tag protoparent Function.prototype Object.prototype
+Exception.length --c 2
+Exception.name --c "Exception"
+Exception.prototype --- object
+Exception.prototype.constructor w-c function Exception/2
+Exception.prototype.getArg wec function getArg/2
+Exception.prototype.is wec function is/1
+Exception.prototype.stack -ec accessor get=get stack/0 set=undefined
+Exception.prototype.Symbol(Symbol.toStringTag) --c "WebAssembly.Exception"
+Exception protoparent Function.prototype Object.prototype
+CompileError.length --c 1
+CompileError.name --c "CompileError"
+CompileError.prototype --- object
+CompileError.prototype.constructor w-c function CompileError/1
+CompileError.prototype.name w-c "CompileError"
+CompileError.prototype.message w-c ""
+CompileError protoparent Error Error
+LinkError.length --c 1
+LinkError.name --c "LinkError"
+LinkError.prototype --- object
+LinkError.prototype.constructor w-c function LinkError/1
+LinkError.prototype.name w-c "LinkError"
+LinkError.prototype.message w-c ""
+LinkError protoparent Error Error
+RuntimeError.length --c 1
+RuntimeError.name --c "RuntimeError"
+RuntimeError.prototype --- object
+RuntimeError.prototype.constructor w-c function RuntimeError/1
+RuntimeError.prototype.name w-c "RuntimeError"
+RuntimeError.prototype.message w-c ""
+RuntimeError protoparent Error Error
+Suspending.length --c 1
+Suspending.name --c "Suspending"
+Suspending.prototype --- object
+Suspending.prototype.constructor w-c function Suspending/1
+Suspending.prototype.Symbol(Symbol.toStringTag) --c "WebAssembly.Suspending"
+Suspending protoparent Function.prototype Object.prototype
+SuspendError.length --c 1
+SuspendError.name --c "SuspendError"
+SuspendError.prototype --- object
+SuspendError.prototype.constructor w-c function SuspendError/1
+SuspendError.prototype.name w-c "SuspendError"
+SuspendError.prototype.message w-c ""
+SuspendError protoparent Error Error
+JSTag [object WebAssembly.Tag]
+WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0])) !! TypeError: WebAssembly.Module(): WebAssembly.Module must be invoked with 'new'
+new WebAssembly.Module() !! TypeError: WebAssembly.Module(): Argument 0 must be a buffer source
+new WebAssembly.Module(1) !! TypeError: WebAssembly.Module(): Argument 0 must be a buffer source
+new WebAssembly.Module(new Uint8Array()) !! CompileError: WebAssembly.Module(): BufferSource argument is empty
+new WebAssembly.Module(new Uint8Array([1,2,3,4])) !! CompileError: WebAssembly.Module(): expected magic word 00 61 73 6d, found 01 02 03 04 @+0
+new WebAssembly.Module(new Uint8Array([0,97,115,109,2,0,0,0])) !! CompileError: WebAssembly.Module(): expected version 01 00 00 00, found 02 00 00 00 @+4
+new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0])) => [object WebAssembly.Module]
+new WebAssembly.Instance() !! TypeError: WebAssembly.Instance(): Argument 0 must be a WebAssembly.Module
+new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0])),1) !! TypeError: WebAssembly.Instance(): Argument 1 must be an object
+WebAssembly.validate() !! TypeError: WebAssembly.validate(): Argument 0 must be a buffer source
+WebAssembly.validate(new Uint8Array()) => false
+new WebAssembly.Memory() !! TypeError: WebAssembly.Memory(): Argument 0 must be a memory descriptor
+new WebAssembly.Memory({}) !! TypeError: WebAssembly.Memory(): Property 'initial' is required
+new WebAssembly.Memory({initial:-1}) !! TypeError: WebAssembly.Memory(): Property 'initial' must be non-negative
+new WebAssembly.Memory({initial:65537}) !! RangeError: WebAssembly.Memory(): Property 'initial': value 65537 is above the upper bound 65536
+new WebAssembly.Memory({initial:65536}) => [object WebAssembly.Memory]
+new WebAssembly.Memory({initial:2,maximum:1}) !! RangeError: WebAssembly.Memory(): Property 'maximum': value 1 is below the lower bound 2
+new WebAssembly.Memory({initial:1,shared:true}) !! TypeError: WebAssembly.Memory(): If shared is true, maximum property should be defined.
+new WebAssembly.Memory({initial:1,maximum:1}).grow(1) !! RangeError: WebAssembly.Memory.grow(): Maximum memory size exceeded
+new WebAssembly.Memory({initial:1}).grow(-1) !! TypeError: WebAssembly.Memory.grow(): Argument 0 must be non-negative
+new WebAssembly.Memory({initial:1}).grow() !! TypeError: WebAssembly.Memory.grow(): Argument 0 must be convertible to a valid number
+new WebAssembly.Memory({initial:1}).grow(65536) !! RangeError: WebAssembly.Memory.grow(): Unable to grow instance memory
+WebAssembly.Memory.prototype.buffer !! TypeError: WebAssembly.Memory.buffer: Receiver is not a WebAssembly.Memory
+WebAssembly.Memory.prototype.grow(1) !! TypeError: WebAssembly.Memory.grow(): Receiver is not a WebAssembly.Memory
+new WebAssembly.Table() !! TypeError: WebAssembly.Table(): Argument 0 must be a table descriptor
+new WebAssembly.Table({}) !! TypeError: WebAssembly.Table(): Descriptor property 'element' must be a WebAssembly reference type
+new WebAssembly.Table({element:"anyfunc"}) !! TypeError: WebAssembly.Table(): Property 'initial' is required
+new WebAssembly.Table({element:"i32",initial:1}) !! TypeError: WebAssembly.Table(): Descriptor property 'element' must be a WebAssembly reference type
+new WebAssembly.Table({element:"funcref",initial:1}) !! TypeError: WebAssembly.Table(): Descriptor property 'element' must be a WebAssembly reference type
+new WebAssembly.Table({element:"anyfunc",initial:1}).get(1) !! RangeError: WebAssembly.Table.get(): invalid address 1 in funcref table of size 1
+new WebAssembly.Table({element:"anyfunc",initial:1}).get() !! TypeError: WebAssembly.Table.get(): Argument 0 must be convertible to a valid number
+new WebAssembly.Table({element:"anyfunc",initial:1}).set(1) !! RangeError: WebAssembly.Table.set(): invalid address 1 in funcref table of size 1
+new WebAssembly.Table({element:"anyfunc",initial:1}).set(0,()=>1) !! TypeError: WebAssembly.Table.set(): Argument 1 is invalid for table: function-typed object must be null (if nullable) or a Wasm function object
+new WebAssembly.Table({element:"anyfunc",initial:1}).set(0,1) !! TypeError: WebAssembly.Table.set(): Argument 1 is invalid for table: function-typed object must be null (if nullable) or a Wasm function object
+new WebAssembly.Table({element:"anyfunc",initial:10000001}) !! RangeError: WebAssembly.Table(): Property 'initial': value 10000001 is above the upper bound 10000000
+new WebAssembly.Table({element:"anyfunc",initial:1,maximum:1}).grow(1) !! RangeError: WebAssembly.Table.grow(): failed to grow table by 1
+new WebAssembly.Table({element:"externref",initial:1}).get(0) => undefined
+new WebAssembly.Global() !! TypeError: WebAssembly.Global(): Argument 0 must be a global descriptor
+new WebAssembly.Global({}) !! TypeError: WebAssembly.Global(): Descriptor property 'value' must be a WebAssembly type
+new WebAssembly.Global({value:"i32"}).value => 0
+new WebAssembly.Global({value:"i64"}).value => 0
+new WebAssembly.Global({value:"i64"},1) !! TypeError: Cannot convert 1 to a BigInt
+new WebAssembly.Global({value:"v128"}) !! TypeError: WebAssembly.Global(): A global of type 'v128' cannot be created in JavaScript
+new WebAssembly.Global({value:"v128"}).value !! TypeError: WebAssembly.Global(): A global of type 'v128' cannot be created in JavaScript
+new WebAssembly.Global({value:"i32"}).value=1 !! TypeError: set WebAssembly.Global.value): Can't set the value of an immutable global.
+new WebAssembly.Global({value:"externref"}).value => undefined
+new WebAssembly.Global({value:"anyfunc"}).value => null
+new WebAssembly.Global({value:"exnref"}) => [object WebAssembly.Global]
+new WebAssembly.Tag() !! TypeError: WebAssembly.Tag(): Argument 0 must be a tag type
+new WebAssembly.Tag({}) !! TypeError: WebAssembly.Tag(): Argument 0 must be a tag type with 'parameters'
+new WebAssembly.Tag({parameters:["i32"]}) => [object WebAssembly.Tag]
+new WebAssembly.Tag({parameters:["x"]}) !! TypeError: WebAssembly.Tag(): Argument 0 parameter type at index #0 must be a value type
+new WebAssembly.Exception() !! TypeError: WebAssembly.Exception(): Argument 0 must be a WebAssembly tag
+new WebAssembly.Exception(new WebAssembly.Tag({parameters:["i32"]}),[1]) => [object WebAssembly.Exception]
+new WebAssembly.Exception(new WebAssembly.Tag({parameters:["i32"]}),[]) !! TypeError: WebAssembly.Exception(): Number of exception values does not match signature length
+new WebAssembly.Exception(new WebAssembly.Tag({parameters:["i32"]}),[1]).getArg(new WebAssembly.Tag({parameters:["i32"]}),0) !! TypeError: WebAssembly.Exception.getArg(): First argument does not match the exception tag
+new WebAssembly.Exception(WebAssembly.JSTag,[1]) !! TypeError: WebAssembly.Exception(): Argument 0 cannot be WebAssembly.JSTag
+new WebAssembly.Exception(new WebAssembly.Tag({parameters:["i32"]}),[1]).stack => undefined
+typeof new WebAssembly.Exception(new WebAssembly.Tag({parameters:["i32"]}),[1],{traceStack:true}).stack => string
+new WebAssembly.CompileError("x").toString() => CompileError: x
+WebAssembly.CompileError("x") instanceof Error => true
+WebAssembly.Module.exports() !! TypeError: WebAssembly.Module.exports(): Argument 0 must be a WebAssembly.Module
+WebAssembly.Module.customSections(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]))) !! TypeError: WebAssembly.Module.customSections(): Argument 1 is required
+new WebAssembly.Memory({initial:1,maximum:2,shared:true}).buffer => [object SharedArrayBuffer]
+Object.prototype.toString.call(new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]))).exports) => [object Object]
+Object.isFrozen(new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0]))).exports) => true
+WebAssembly.Memory.prototype.toFixedLengthBuffer() !! TypeError: WebAssembly.Memory.toFixedLengthBuffer(): Receiver is not a WebAssembly.Memory
+new WebAssembly.Memory({initial:1}).toResizableBuffer() !! TypeError: WebAssembly.Memory.toResizableBuffer(): Memory must have a maximum
+new WebAssembly.Memory({initial:1,maximum:3}).toResizableBuffer().maxByteLength => 196608
+(m=>{const b=m.toResizableBuffer();m.grow(1);return b.byteLength+" "+(b===m.buffer)})(new WebAssembly.Memory({initial:1,maximum:3})) => 131072 true
+(m=>{const b=m.toResizableBuffer();b.resize(131072);return m.grow(0)})(new WebAssembly.Memory({initial:1,maximum:3})) => 2
+(m=>{const b=m.toResizableBuffer();b.resize(70000)})(new WebAssembly.Memory({initial:1,maximum:3})) !! RangeError: ArrayBuffer.prototype.resize: Invalid length parameter
+(m=>{const b=m.toResizableBuffer();b.resize(0)})(new WebAssembly.Memory({initial:1,maximum:3})) !! RangeError: ArrayBuffer.prototype.resize: Invalid length parameter
+(m=>{const b=m.buffer;m.grow(0);return b.byteLength+" "+(b===m.buffer)})(new WebAssembly.Memory({initial:1})) => 0 false
+new WebAssembly.Global({value:"i32",mutable:true},2**32+5).value => 5
+new WebAssembly.Global({value:"f32"},0.1).value => 0.10000000149011612
+new WebAssembly.Global({value:"i32"},1n) !! TypeError: Cannot convert a BigInt value to a number
+new WebAssembly.Global({value:"i64"},2n**64n-1n).value => -1
+new WebAssembly.Global({value:"anyfunc"},()=>1) !! TypeError: WebAssembly.Global(): function-typed object must be null (if nullable) or a Wasm function object
+new WebAssembly.Global({value:"i32"},Symbol()) !! TypeError: Cannot convert a Symbol value to a number
+WebAssembly.Table.prototype.length !! TypeError: WebAssembly.Table.length(): Receiver is not a WebAssembly.Table
+WebAssembly.Tag({parameters:[]}) !! TypeError: WebAssembly.Tag(): WebAssembly.Tag must be invoked with 'new'
+new WebAssembly.Exception(new WebAssembly.Tag({parameters:["i32"]}),1) !! TypeError: WebAssembly.Exception(): Exception values must be an iterable object
+new WebAssembly.Exception(new WebAssembly.Tag({parameters:["i32"]}),[1]).getArg(1,0) !! TypeError: WebAssembly.Exception.getArg(): Argument 0 must be a WebAssembly.Tag
+new WebAssembly.Exception(new WebAssembly.Tag({parameters:["i32"]}),[1]).getArg(0) !! TypeError: WebAssembly.Exception.getArg(): Argument 0 must be a WebAssembly.Tag
+new WebAssembly.Exception(new WebAssembly.Tag({parameters:["i32"]}),[1]).is(1) !! TypeError: WebAssembly.Exception.is(): Argument 0 must be a WebAssembly.Tag
+WebAssembly.Instance.prototype.exports !! TypeError: WebAssembly.Instance.exports(): Receiver is not a WebAssembly.Instance
+String(new WebAssembly.Exception(new WebAssembly.Tag({parameters:[]}),[])) => [object WebAssembly.Exception]
+new WebAssembly.Exception(new WebAssembly.Tag({parameters:[]}),[]) instanceof Error => false

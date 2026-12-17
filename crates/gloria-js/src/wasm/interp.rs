@@ -13,6 +13,7 @@ use super::module::*;
 use super::types::*;
 use super::*;
 use crate::builtins::arraybuffer;
+use crate::heap::MARK_TRAP;
 use crate::interp::{JsResult, Vm};
 
 /// The slots that the frames of all active calls can use together.
@@ -1066,7 +1067,24 @@ impl Vm {
     /// The error of a trap: a `WebAssembly.RuntimeError`.
     #[cold]
     pub(crate) fn wasm_trap<T>(&mut self, message: &str) -> JsResult<T> {
-        Err(crate::builtins::webassembly::make_error(self, crate::builtins::webassembly::RUNTIME, message))
+        let error = crate::builtins::webassembly::make_error(self, crate::builtins::webassembly::RUNTIME, message);
+        self.trap_of(error)
+    }
+
+    /// The error of a call that needs more stack than there is. It is a trap too.
+    #[cold]
+    pub(crate) fn wasm_overflow<T>(&mut self) -> JsResult<T> {
+        match self.range_err::<T>("Maximum call stack size exceeded") {
+            Err(error) => self.trap_of(error),
+            ok => ok,
+        }
+    }
+
+    fn trap_of<T>(&mut self, error: Value) -> JsResult<T> {
+        if let Some(o) = error.as_obj() {
+            self.heap.obj_mut(o).marks |= MARK_TRAP;
+        }
+        Err(error)
     }
 }
 
@@ -1075,7 +1093,7 @@ impl Vm {
 /// `Stack::top` belong to other calls.
 pub fn call(vm: &mut Vm, o: ObjId, func: u32, base: usize) -> JsResult<()> {
     if vm.too_deep() || base >= LIVE {
-        return vm.range_err("Maximum call stack size exceeded");
+        return vm.wasm_overflow();
     }
     let (floor, top) = (vm.wasm.frames.len(), vm.wasm.top);
     vm.wasm.frames.push(Frame { instance: o, func: func - instance(&vm.heap, o).module.imported_funcs, pc: ENTER, base: base as u32 });
@@ -1119,7 +1137,7 @@ fn drive(vm: &mut Vm, floor: usize) -> JsResult<()> {
         *instance_slot_mut(&mut vm.heap, o) = Some(inst);
 
         vm.wasm.frames.push(cur);
-        if let Step::Switch = step {
+        if matches!(step, Step::Switch) && fuel >= 0 {
             continue;
         }
         vm.wasm.top = cur.base as usize + extent(&vm.heap, &cur);
@@ -1138,39 +1156,22 @@ fn drive(vm: &mut Vm, floor: usize) -> JsResult<()> {
         match r {
             Ok(true) => return Ok(()),
             Ok(false) => {}
-            Err(Stop::Trap(v)) => return Err(v),
-            Err(Stop::Throw(v)) => unwind(vm, floor, v)?,
+            Err(v) => unwind(vm, floor, v)?,
         }
         vm.safepoint(mark, &[]);
     }
 }
 
-enum Stop {
-    /// Wasm code cannot catch it.
-    Trap(Value),
-    Throw(Value),
-}
-
-impl From<Value> for Stop {
-    fn from(v: Value) -> Stop {
-        Stop::Throw(v)
-    }
-}
-
 /// Do the work of a step that needs the engine. The result is true at the end of the call. The frame `cur` is the
 /// newest one.
-fn engine_step(vm: &mut Vm, step: Step, cur: Frame, floor: usize) -> Result<bool, Stop> {
+fn engine_step(vm: &mut Vm, step: Step, cur: Frame, floor: usize) -> JsResult<bool> {
     let base = cur.base as usize;
-    let trap = |vm: &mut Vm, message: &str| match vm.wasm_trap::<()>(message) {
-        Err(v) => Err(Stop::Trap(v)),
-        Ok(()) => Ok(false),
-    };
     match step {
         Step::Done => return Ok(true),
         Step::Switch | Step::Tick => {}
         Step::Compile => compile(vm, cur)?,
-        Step::Overflow => vm.range_err("Maximum call stack size exceeded")?,
-        Step::Trap(message) => return trap(vm, message),
+        Step::Overflow => vm.wasm_overflow()?,
+        Step::Trap(message) => vm.wasm_trap(message)?,
         Step::Call { instance: o, func, at, tail } => {
             let at = base + at as usize;
             if tail {
@@ -1206,19 +1207,19 @@ fn engine_step(vm: &mut Vm, step: Step, cur: Frame, floor: usize) -> Result<bool
                     let types = t.params.clone();
                     if t.js {
                         let v = vm.wasm.slots[reg(i.a)];
-                        return Err(Stop::Throw(reference_value(v)));
+                        return Err(reference_value(v));
                     }
                     let values = vm.wasm.slots[reg(i.a)..][..slots(&types) as usize].into();
-                    return Err(Stop::Throw(crate::builtins::webassembly::new_exception(vm, tag_object, types, values)));
+                    return Err(crate::builtins::webassembly::new_exception(vm, tag_object, types, values));
                 }
                 Op::ThrowRef => {
                     let v = vm.wasm.slots[reg(i.a)];
                     if v == NULL {
-                        return trap(vm, "rethrowing null value");
+                        return vm.wasm_trap("rethrowing null value");
                     }
-                    return Err(Stop::Throw(Value::from_bits(v)));
+                    return Err(Value::from_bits(v));
                 }
-                _ => return trap(vm, INTERNAL),
+                _ => return vm.wasm_trap(INTERNAL),
             }
         }
     }
@@ -1257,6 +1258,9 @@ pub fn call_outside(vm: &mut Vm, o: ObjId, func: u32, at: usize) -> JsResult<()>
 
 /// An exception: continue at the innermost handler that takes it, or give it to the caller of the engine.
 fn unwind(vm: &mut Vm, floor: usize, v: Value) -> JsResult<()> {
+    if v.as_obj().is_some_and(|o| vm.heap.obj(o).marks & MARK_TRAP != 0) {
+        return Err(v);
+    }
     while vm.fatal.is_none() && vm.wasm.frames.len() > floor {
         let Some(f) = vm.wasm.frames.pop() else { break };
         if f.pc == ENTER {
