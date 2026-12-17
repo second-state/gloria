@@ -2333,7 +2333,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
 
     let overflows = if rtl { left + offset < left - 0.01 } else { x > right + 0.01 };
     if style.text_overflow == TextOverflow::Ellipsis
-        && style.overflow_x != Overflow::Visible
+        && style.used_overflow().0 != Overflow::Visible
         && container_width.is_finite()
         && !cx.is_measuring()
         && overflows

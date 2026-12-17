@@ -603,7 +603,6 @@
   const computed = (el, name) => $.collection(el, 'computed').getPropertyValue(name);
   const px = (el, name) => parseFloat(computed(el, name)) || 0;
   const isRoot = (el) => el === doc.documentElement;
-  const isViewportElement = (el) => el === doc.documentElement || el === doc.body;
   // `r` is the result of `$.rect(el)`. An element without a box has no offset parent.
   const offsetParent = (el, r) => {
     if (r[6] === 0 || el === doc.body || isRoot(el)) return null;
@@ -640,7 +639,7 @@
   };
   // `el` is null for the viewport.
   const scrollTarget = (el, [x, y, behavior], by) => {
-    const viewport = el === null || isViewportElement(el);
+    const viewport = el === null || $.viewportElement(el) === 3;
     const [left, top] = viewport ? $.viewport().slice(3, 5) : $.scroll(el);
     x = x === undefined ? left : by ? left + x : x;
     y = y === undefined ? top : by ? top + y : y;
@@ -648,7 +647,7 @@
   };
   // The size and the sides of an inline box are zero.
   const clientSize = (el, i) => {
-    if (isRoot(el)) return $.viewport()[i];
+    if ($.viewportElement(el) & 1) return $.viewport()[i];
     const r = $.rect(el);
     if (r[6] !== 1) return 0;
     const sides = i === 0 ? ['border-left-width', 'border-right-width'] : ['border-top-width', 'border-bottom-width'];
@@ -662,12 +661,12 @@
     get clientLeft() { return $.rect(this)[6] !== 1 ? 0 : Math.round(px(this, 'border-left-width')); },
     get clientTop() { return $.rect(this)[6] !== 1 ? 0 : Math.round(px(this, 'border-top-width')); },
     // The size of the scrollable overflow: the client size and the part of the content that is not in it.
-    get scrollWidth() { return isRoot(this) ? $.viewport()[5] : clientSize(this, 0) + Math.round($.scrollArea(this)[0]); },
-    get scrollHeight() { return isRoot(this) ? $.viewport()[6] : clientSize(this, 1) + Math.round($.scrollArea(this)[1]); },
-    get scrollLeft() { return isViewportElement(this) ? $.viewport()[3] : $.scroll(this)[0]; },
-    set scrollLeft(v) { v = num(v); if (isViewportElement(this)) $.scrollTo(v, $.viewport()[4]); else $.setScroll(this, v, $.scroll(this)[1]); },
-    get scrollTop() { return isViewportElement(this) ? $.viewport()[4] : $.scroll(this)[1]; },
-    set scrollTop(v) { v = num(v); if (isViewportElement(this)) $.scrollTo($.viewport()[3], v); else $.setScroll(this, $.scroll(this)[0], v); },
+    get scrollWidth() { return $.viewportElement(this) === 3 ? $.viewport()[5] : clientSize(this, 0) + Math.round($.scrollArea(this)[0]); },
+    get scrollHeight() { return $.viewportElement(this) === 3 ? $.viewport()[6] : clientSize(this, 1) + Math.round($.scrollArea(this)[1]); },
+    get scrollLeft() { return $.viewportElement(this) === 3 ? $.viewport()[3] : $.scroll(this)[0]; },
+    set scrollLeft(v) { v = num(v); if ($.viewportElement(this) === 3) $.scrollTo(v, $.viewport()[4]); else $.setScroll(this, v, $.scroll(this)[1]); },
+    get scrollTop() { return $.viewportElement(this) === 3 ? $.viewport()[4] : $.scroll(this)[1]; },
+    set scrollTop(v) { v = num(v); if ($.viewportElement(this) === 3) $.scrollTo($.viewport()[3], v); else $.setScroll(this, $.scroll(this)[0], v); },
     scrollIntoView(arg = undefined) {
       if (arg === null) arg = {};
       let behavior = 0;
@@ -1756,7 +1755,13 @@
     get inputEncoding() { return 'UTF-8'; },
     get hidden() { return false; },
     get visibilityState() { return 'visible'; },
-    get scrollingElement() { return documentElementOf.call(this); },
+    get scrollingElement() {
+      // In quirks mode, the body stands for the viewport, if it is not a scroll container of its own.
+      const root = documentElementOf.call(this);
+      if (this !== doc || root === null || $.viewportElement(root) !== 4) return root;
+      const body = bodyOf(this);
+      return body !== null && $.viewportElement(body) === 3 ? body : null;
+    },
     hasFocus() { return this === doc; },
     createEvent(name) {
       name = asciiLower(str(name));

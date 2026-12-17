@@ -255,12 +255,13 @@ impl Fragment {
 
     /// Computes the scrollable overflow of each box fragment below this fragment.
     pub fn compute_overflow(&mut self) -> Rect {
-        self.overflow_in(None)
+        self.overflow_in(None, false)
     }
 
     /// `compute_overflow` in a space: the style and the border box of the nearest box around this fragment that
     /// makes a space for its children (`ComputedStyle::makes_space`). The rectangle is relative to this fragment.
-    fn overflow_in(&mut self, space: Option<(&ComputedStyle, Rect)>) -> Rect {
+    /// `flow`: the fragment is an anonymous box or a line of a scroll container.
+    fn overflow_in(&mut self, space: Option<(&ComputedStyle, Rect)>, flow: bool) -> Rect {
         if crate::guard::stack_low() {
             return self.overflow();
         }
@@ -268,13 +269,24 @@ impl Fragment {
         let mut all = own;
         let style = self.as_box().filter(|b| !b.inline && b.style.makes_space()).map(|b| b.style.clone());
         let space = style.as_deref().map(|s| (s, own)).or(space);
+        // A scroll container counts the border box of each box in its flow, without the transform and also without an area.
+        // Another box without an area has no scrollable overflow, as in Chrome.
+        let flow = flow || self.as_box().is_some_and(|b| b.style.scrolls());
+        let area = |r: &Rect| r.width > 0.0 && r.height > 0.0;
         for c in &mut self.children {
-            let o = c.overflow_in(space.map(|(s, r)| (s, r.translate(-c.rect.x, -c.rect.y))));
-            if o.width > 0.0 || o.height > 0.0 {
+            let inner = flow && c.as_box().is_none_or(|b| b.node.is_none());
+            let o = c.overflow_in(space.map(|(s, r)| (s, r.translate(-c.rect.x, -c.rect.y))), inner);
+            if flow && c.as_box().is_none_or(|b| !b.style.is_out_of_flow()) {
+                all = all.union(&if inner { o.translate(c.rect.x, c.rect.y) } else { c.rect });
+            }
+            if area(&o) {
                 if let Some(o) = transformed(c, o.translate(c.rect.x, c.rect.y), space) {
-                    all = all.union(&o);
+                    all = if flow || area(&all) { all.union(&o) } else { o };
                 }
             }
+        }
+        if flow && !area(&all) && self.as_box().is_some_and(|b| b.node.is_some()) {
+            all = own;
         }
         if let FragKind::Box(b) = &mut self.kind {
             b.overflow = all;
@@ -283,10 +295,11 @@ impl Fragment {
             if b.style.scrolls() || b.style.containment(b.inline).has(Contain::LAYOUT | Contain::PAINT) {
                 return own;
             }
-            if b.style.overflow_x == Overflow::Clip {
+            let (x, y) = b.style.used_overflow();
+            if x == Overflow::Clip {
                 (all.x, all.width) = (own.x, own.width);
             }
-            if b.style.overflow_y == Overflow::Clip {
+            if y == Overflow::Clip {
                 (all.y, all.height) = (own.y, own.height);
             }
         }

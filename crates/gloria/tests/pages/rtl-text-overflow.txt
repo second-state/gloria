@@ -1,5 +1,5 @@
 viewport <anon> 0,0 400x300
-  block <html> 0,0 400x200
+  block <html> 0,0 400x210
     block <body> 0,0 400x200
       block <div#a> 0,0 100x20
         line 0,0 100x20

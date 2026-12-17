@@ -504,10 +504,11 @@ pub fn scroll_range(f: &Fragment) -> Option<ScrollRange> {
     (b.role != "viewport" && b.style.scrolls() && !b.inline).then(|| {
         let mut range = overflow_range(f);
         // An axis with `overflow: clip` does not scroll.
-        if b.style.overflow_x == Overflow::Clip {
+        let (x, y) = b.style.used_overflow();
+        if x == Overflow::Clip {
             (range.min.x, range.max.x) = (0.0, 0.0);
         }
-        if b.style.overflow_y == Overflow::Clip {
+        if y == Overflow::Clip {
             (range.min.y, range.max.y) = (0.0, 0.0);
         }
         range
@@ -1049,10 +1050,11 @@ impl<'a> Builder<'a> {
         let mut radii = edge_radii.grow(margin.distance);
         // An axis without a clip has no edge.
         const FAR: f32 = 1e7;
-        if !contained && b.style.overflow_x == Overflow::Visible {
+        let (x, y) = b.style.used_overflow();
+        if !contained && x == Overflow::Visible {
             (rect.x, rect.width, radii) = (-FAR, 2.0 * FAR, Radii::ZERO);
         }
-        if !contained && b.style.overflow_y == Overflow::Visible {
+        if !contained && y == Overflow::Visible {
             (rect.y, rect.height, radii) = (-FAR, 2.0 * FAR, Radii::ZERO);
         }
         Some((rect, radii))

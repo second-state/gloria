@@ -679,6 +679,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`TextHost::font_with`), and only if one is not initial. `TextHost::font_abilities` says what the host reads, and
   `CSS.supports` follows it. Code that needs the font of a style calls `font::font_of`, never `TextHost::font`. The page applies
   `font-size-adjust` itself (`PageText::adjusted`): a new display list item with a font must be in `PageText::finish`.
+- The viewport takes the `overflow` of the root element or of the body (`docs/browser-design.md`, section 6, "Overflow and
+  scrolling"; tests: `viewport-overflow.html` of `crates/gloria-ref/tests/chrome`). `overflow_x` and `overflow_y` of a style are
+  the computed values: code that asks what a box does reads `used_overflow`, `scrolls`, or `clips_overflow`.
 - The scroll bars and the resize handle are parts of a box that the user drags (`paint/build/parts.rs`,
   `input/parts.rs`; `docs/browser-design.md`, section 6, "Overflow and scrolling"; tests: `crates/gloria/tests/ui_props.rs`).
   `find_parts` finds them in the paint order, also under a transform. `caret-color`, `scrollbar-color`, `scrollbar-gutter` (no

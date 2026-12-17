@@ -471,6 +471,24 @@ fn scroll(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(numbers(vm, &[s.x / zoom, s.y / zoom]))
 }
 
+/// `$.viewportElement(el)`: 1 if the client size of the element is the size of the viewport, plus 2 if its scroll offset is
+/// the one of the viewport (CSSOM View, section 6). It is the root element, and the body in quirks mode. 4: the root
+/// element in quirks mode, which has no scroll offset.
+fn viewport_element(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
+    let el = this_el(vm, arg(args, 0))?;
+    let Some(root) = vm.root_element() else { return Ok(Value::num(0.0)) };
+    let quirks = vm.quirks_mode() == crate::dom::QuirksMode::Quirks;
+    let bits = if el == root {
+        if quirks { 4 } else { 3 }
+    } else if quirks && vm.parent(el) == Some(root) && vm.children(root).find(|c| vm.is_html(*c, "body")) == Some(el) {
+        with_core(vm, |vm, c| c.update_layout(vm));
+        if vm.style(el).is_some_and(|s| s.scrolls()) { 1 } else { 3 }
+    } else {
+        0
+    };
+    Ok(Value::num(bits as f64))
+}
+
 /// `$.scrollArea(el)`: the width and the height of the scrollable overflow of an element that is not in its
 /// padding box. `scrollWidth` is `clientWidth` plus the first number.
 fn scroll_area(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
@@ -893,6 +911,7 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("scroll", 1, scroll),
         ("setScroll", 3, set_scroll),
         ("scrollArea", 1, scroll_area),
+        ("viewportElement", 1, viewport_element),
         ("scrollIntoView", 3, scroll_into_view),
         ("hitTest", 2, hit_test),
         ("matchMedia", 2, match_media),

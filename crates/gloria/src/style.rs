@@ -1926,8 +1926,14 @@ pub struct ComputedStyle {
     pub border_right_color: CssColor,
     pub border_bottom_color: CssColor,
     pub border_left_color: CssColor,
+    /// The computed values. The layout and the paint read `used_overflow`, `scrolls`, and `clips_overflow`.
     pub overflow_x: Overflow,
     pub overflow_y: Overflow,
+    /// The viewport has the `overflow` of this element, the root element or the body (CSS Overflow 3, section 3.3). The box
+    /// of the element has `visible`.
+    pub(crate) overflow_of_viewport: bool,
+    /// The style of the root element.
+    pub(crate) is_root: bool,
     pub z_index: Option<i32>,
     pub opacity: f32,
     pub background_color: CssColor,
@@ -2748,6 +2754,8 @@ impl ComputedStyle {
             border_left_color: CssColor::Current,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
+            overflow_of_viewport: false,
+            is_root: false,
             z_index: None,
             opacity: 1.0,
             background_color: CssColor::Rgba(Color::TRANSPARENT),
@@ -3100,14 +3108,20 @@ impl ComputedStyle {
 
     /// True if `overflow` clips the content on one of the two axes.
     pub fn clips_overflow(&self) -> bool {
-        self.overflow_x != Overflow::Visible || self.overflow_y != Overflow::Visible
+        self.used_overflow() != (Overflow::Visible, Overflow::Visible)
+    }
+
+    /// The `overflow` of the box on the two axes.
+    pub fn used_overflow(&self) -> (Overflow, Overflow) {
+        if self.overflow_of_viewport { (Overflow::Visible, Overflow::Visible) } else { (self.overflow_x, self.overflow_y) }
     }
 
     /// True for a scroll container: the value of `overflow` is `hidden`, `scroll`, or `auto`. `clip` makes no scroll
     /// container and no formatting context.
     pub fn scrolls(&self) -> bool {
         let scrolls = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
-        scrolls(self.overflow_x) || scrolls(self.overflow_y)
+        let (x, y) = self.used_overflow();
+        scrolls(x) || scrolls(y)
     }
 
     /// Gives a border, an outline, and a column rule a width of whole device pixels, and at least one (CSS Backgrounds 3,

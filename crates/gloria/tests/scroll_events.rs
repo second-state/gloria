@@ -51,13 +51,15 @@ fn a_scroll_of_a_script_gives_one_event_in_the_next_frame() {
     assert_eq!(take(&mut h), VIEWPORT);
     assert_eq!(frame(&mut h, ""), "");
     assert_eq!(frame(&mut h, "scrollTo(0, 100)"), "", "no change gives no event");
-    for code in ["scrollTo(0, 10); scrollBy(0, 5); document.documentElement.scrollTop = 50", "scrollTo(0, 10); scrollTo(0, 50)", "big.scrollIntoView()", "scrollTo({ top: 7 })", "document.documentElement.scrollTo(0, 8)", "document.documentElement.scrollBy({ top: 1 })", "document.body.scroll(0, 10)"] {
+    for code in ["scrollTo(0, 10); scrollBy(0, 5); document.documentElement.scrollTop = 50", "scrollTo(0, 10); scrollTo(0, 50)", "big.scrollIntoView()", "scrollTo({ top: 7 })", "document.documentElement.scrollTo(0, 8)", "document.documentElement.scrollBy({ top: 1 })"] {
         assert_eq!(frame(&mut h, code), VIEWPORT, "{code}");
     }
+    // The body stands for the viewport only in quirks mode.
+    assert_eq!(frame(&mut h, "document.body.scroll(0, 10)"), "");
     for code in ["s.scrollTop = 10; s.scrollTop = 20", "s.scrollTo(0, 30)", "s.scrollBy(0, 30)", "s.scroll({ top: 3 })", "s.scrollBy({ top: 4 }); s.scrollBy({ left: 5 })"] {
         assert_eq!(frame(&mut h, code), ELEMENT, "{code}");
     }
-    assert_eq!(js(&mut h, "s.scrollTop + ' ' + s.scrollLeft + ' ' + scrollY"), "7 0 10");
+    assert_eq!(js(&mut h, "s.scrollTop + ' ' + s.scrollLeft + ' ' + scrollY"), "7 0 9");
     assert_eq!(frame(&mut h, "s.scrollTop = 7; big.scrollTop = 5"), "");
     // The order is the order of the first changes.
     assert_eq!(frame(&mut h, "s.scrollTop = 30; scrollTo(0, 60); s.scrollTop = 31"), format!("{ELEMENT} {VIEWPORT}"));

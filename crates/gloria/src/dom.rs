@@ -11,7 +11,7 @@ pub(crate) mod ranges;
 use crate::geom::{Point, Rect};
 use crate::js::sheets::SharedRules;
 use crate::net::form::{Entry, EntryValue};
-use crate::style::ComputedStyle;
+use crate::style::{ComputedStyle, Display};
 use gloria_js::{HostHooks, HostObject, ObjId, Tracer, Value, Vm};
 use html5ever::{LocalName, Namespace, QualName};
 use std::cell::Cell;
@@ -2890,7 +2890,13 @@ pub trait DomTree {
 
     /// The scroll offset of a scroll container.
     fn scroll_offset(&self, n: NodeId) -> Point {
-        self.element(n).map(|e| e.scroll).unwrap_or_default()
+        let node = node(self.vm(), n);
+        let NodeData::Element(e) = &node.data else { return Point::default() };
+        // An element that is not a scroll container now keeps its offset, as in Chrome, and the offset has no effect. The
+        // text of a control scrolls in each case. An element without a box, and an inline box, does not scroll.
+        let boxed = |s: &ComputedStyle| s.scrolls() && !matches!(s.display, Display::None | Display::Contents | Display::Inline);
+        let used = e.scroll == Point::default() || matches!(&*e.name.local, "input" | "textarea") || node.style.as_ref().is_some_and(|s| boxed(s));
+        if used { e.scroll } else { Point::default() }
     }
 
     /// The line of the start tag of an element in the text of the document, or 0 (see `ElementData`).

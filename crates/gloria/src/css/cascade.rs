@@ -1222,6 +1222,28 @@ struct Cx<'a> {
     declared: Cell<u32>,
 }
 
+/// True if the viewport has the `overflow` of the element: the root element, or the body if the root element has `visible`
+/// (CSS Overflow 3, section 3.3). The body keeps its own if one of the two has containment (CSS Containment 2, section 3).
+fn gives_overflow(dom: &Dom, node: NodeId, style: &ComputedStyle, root: &ComputedStyle, is_root: bool) -> bool {
+    let visible = |s: &ComputedStyle| (s.overflow_x, s.overflow_y) == (Overflow::Visible, Overflow::Visible);
+    if visible(style) || style.display == Display::None {
+        return false;
+    }
+    let contained = |s: &ComputedStyle| s.containment(false) != Contain(0);
+    is_root || {
+        let html = dom.root_element().filter(|r| dom.is_html(*r, "html") && dom.parent(node) == Some(*r));
+        let first = html.and_then(|r| dom.children(r).find(|c| dom.is_html(*c, "body")));
+        first == Some(node) && style.display != Display::Contents && visible(root) && !contained(root) && !contained(style)
+    }
+}
+
+/// The element whose `overflow` the viewport has (`ComputedStyle::overflow_of_viewport`), with its style.
+pub(crate) fn viewport_overflow(dom: &Dom) -> Option<(NodeId, &Rc<ComputedStyle>)> {
+    let root = dom.root_element()?;
+    let body = dom.children(root).find(|c| dom.is_html(*c, "body"));
+    [Some(root), body].into_iter().flatten().find_map(|n| Some((n, dom.style(n).filter(|s| s.overflow_of_viewport)?)))
+}
+
 /// True if the selector of a rule matches the element.
 fn matches(matcher: &mut Matcher, rule: &Rule, dom: &Dom, node: NodeId, pseudo: Option<Pseudo>, how: How) -> bool {
     match how {
@@ -1589,6 +1611,10 @@ impl<'a> Cx<'a> {
         if super::math::has_anchor_functions() {
             self.finish_anchors(dom, node, &mut style, parent);
         }
+        if is_root || dom.is_html(node, "body") {
+            style.overflow_of_viewport = gives_overflow(dom, node, &style, parent, is_root);
+            style.is_root = is_root;
+        }
         let old = dom.style(node).cloned();
         // A partial pass keeps the object of a style that did not change: the fragment tree has the same object.
         let style = match &old {
@@ -1799,7 +1825,8 @@ impl<'a> Cx<'a> {
             // The children of an element with `display: contents` also read the `display` of the box above it.
             return None;
         }
-        let narrow = !all && !line_changed && style.display != Display::Contents && old.is_some_and(|o| o.same_for_children(&style));
+        // The body reads the `overflow` and the containment of the root element (`gives_overflow`).
+        let narrow = !all && !line_changed && !is_root && style.display != Display::Contents && old.is_some_and(|o| o.same_for_children(&style));
         Some((style, if all { Children::All } else if narrow { Children::Readers } else { Children::Direct }))
     }
 

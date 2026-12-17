@@ -1679,6 +1679,7 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 
 - A block formatting context (BFC) places block-level boxes from top to bottom.
 - Margins collapse as in CSS 2.2 section 8.3.1: siblings, parent with first child, parent with last child, and an empty block with itself.
+  The margins of the root element do not collapse.
   The top margin of a box is known before the layout of its content: a function reads the styles of the first-child chain.
 - These boxes make a new BFC: the root, floats, absolutely positioned boxes, inline-blocks, table cells, table captions,
   flex items, boxes with `overflow` other than `visible`, multi-column containers, and boxes with `column-span: all`.
@@ -2562,11 +2563,24 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   - The transforms of the ancestors do not change the place.
   - The values are the values of Chrome (`crates/gloria-ref/tests/chrome/show-element.html`); the tests for frames are
     in `crates/gloria/tests/show_element.rs`.
+- The viewport has the `overflow` of the root element, or of the first `body` child of an `html` root if the root has
+  `visible` (CSS Overflow 3, section 3.3). The body keeps its own if the root or the body has containment, or if the body
+  has no box. `visible` is `auto` for the viewport, and `clip` is `hidden`. The box of the element has `visible`: it does
+  not clip, it does not scroll, and it makes no formatting context.
+  - The cascade records it in `ComputedStyle::overflow_of_viewport` (`gives_overflow` of `css/cascade.rs`).
+    `overflow_x` and `overflow_y` stay the computed values for `getComputedStyle`. The layout, the paint, and the input
+    read `used_overflow`, `scrolls`, and `clips_overflow`. The code for the viewport reads `cascade::viewport_overflow`.
+  - In standards mode, `scrollTop` and the members like it are those of the viewport only for the root element. In quirks
+    mode, the body has them if it does not scroll by itself, and the root element has the offset 0
+    (`$.viewportElement`).
+- An element that is not a scroll container now keeps its offset, as in Chrome, and the offset has no effect
+  (`DomTree::scroll_offset`). The offset is there again when the element scrolls again. The scrollable overflow of a
+  scroll container has the border box of each box in its flow, also of a box without an area. Another box without an
+  area does not count. The values are the values of Chrome (`crates/gloria-ref/tests/chrome/viewport-overflow.html`).
 - The display list has the scroll bars (`Builder::bars` in `paint/build/parts.rs`). They are overlay scroll bars:
   they take no space in layout, and they are above the content of their box. An axis with `overflow: scroll` always
   has a track and a thumb. An axis with `overflow: auto` has a thumb if the content is larger than the box. `hidden`
-  and `clip` have no bar. The viewport has the bars of `auto`, or of the `overflow` of the root element (of `body` if
-  the root has `visible`).
+  and `clip` have no bar. The viewport has the bars of its own `overflow` (above).
 - A bar is 6 pixels thick, 2 pixels from the edge of the padding box, with round ends. The length of the thumb is
   the part of the content that shows (20 pixels or more), and its place is the scroll offset.
 - `scrollbar-width: none` and a `::-webkit-scrollbar` rule with `display: none` or a zero `width` or `height` hide
@@ -4183,8 +4197,7 @@ connected gives no element. The fragments that a search visits count as steps of
 `Page::hit_test`, `document.elementFromPoint`, the hover state, and the pointer events use it. The wheel scrolls the
 scroll containers that are ancestors of the result in the fragment tree. A box with `overflow: hidden` or
 `overflow: clip` on an axis does not scroll on that axis for the user; a script can scroll only a box with
-`overflow: hidden`. The viewport has the `overflow` of the root element, or of the body if the root element has
-`visible`.
+`overflow: hidden`. The viewport has its own `overflow` (section 6, "Overflow and scrolling").
 
 ### Touch
 
@@ -7059,8 +7072,6 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - `border-collapse: collapse` is an approximation: the cells overlap by the width of their border, and no conflict resolution is done.
 - The other `::-webkit-scrollbar` pseudo-elements, `caret-shape`, and `resize` of an `iframe`.
   `caret-color` and `scrollbar-color` have no transition.
-- The `overflow` of the root element does not go to the viewport in layout: the root box clips its content, and the
-  viewport scrolls in each case. Only the scroll bars of the viewport read it.
 - `::target-text`, `::spelling-error`, `::grammar-error`, and `::search-text` parse and have no effect (`CSS.supports` is false
   for them). `::marker` uses only the color, the font properties, and `content`.
   `::first-letter` does not apply across two text boxes, and `position` does not apply to it.

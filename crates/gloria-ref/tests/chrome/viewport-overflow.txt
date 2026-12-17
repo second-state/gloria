@@ -1,0 +1,217 @@
+nothing: computed visible/visible visible/visible
+nothing: root 0 0 300 430
+nothing: body 8 16 284 406
+nothing: p 8 16 340 70
+nothing: sizes 348 430 200 340 406 406
+nothing: scrolling element html
+nothing: window 0 50 50 0
+nothing: root.scrollTop 0 40 40 0
+nothing: body.scrollTop 0 0 0 0
+nothing: into view 0 230 230 0, i 8 172 284 20
+nothing: sticky 8 42 284 10
+root hidden: computed hidden/hidden visible/visible
+root hidden: root 0 0 300 430
+root hidden: body 8 16 284 406
+root hidden: p 8 16 340 70
+root hidden: sizes 348 430 200 340 406 406
+root hidden: scrolling element html
+root hidden: window 0 50 50 0
+root hidden: root.scrollTop 0 40 40 0
+root hidden: body.scrollTop 0 0 0 0
+root hidden: into view 0 230 230 0, i 8 172 284 20
+root hidden: sticky 8 42 284 10
+root auto: computed auto/auto visible/visible
+root auto: root 0 0 300 430
+root auto: body 8 16 284 406
+root auto: p 8 16 340 70
+root auto: sizes 348 430 200 340 406 406
+root auto: scrolling element html
+root auto: window 0 50 50 0
+root auto: root.scrollTop 0 40 40 0
+root auto: body.scrollTop 0 0 0 0
+root auto: into view 0 230 230 0, i 8 172 284 20
+root auto: sticky 8 42 284 10
+root clip: computed clip/clip visible/visible
+root clip: root 0 0 300 430
+root clip: body 8 16 284 406
+root clip: p 8 16 340 70
+root clip: sizes 348 430 200 340 406 406
+root clip: scrolling element html
+root clip: window 0 50 50 0
+root clip: root.scrollTop 0 40 40 0
+root clip: body.scrollTop 0 0 0 0
+root clip: into view 0 230 230 0, i 8 172 284 20
+root clip: sticky 8 42 284 10
+root x only: computed hidden/auto visible/visible
+root x only: root 0 0 300 430
+root x only: body 8 16 284 406
+root x only: p 8 16 340 70
+root x only: sizes 348 430 200 340 406 406
+root x only: scrolling element html
+root x only: window 0 50 50 0
+root x only: root.scrollTop 0 40 40 0
+root x only: body.scrollTop 0 0 0 0
+root x only: into view 0 230 230 0, i 8 172 284 20
+root x only: sticky 8 42 284 10
+body hidden: computed visible/visible hidden/hidden
+body hidden: root 0 0 300 430
+body hidden: body 8 16 284 406
+body hidden: p 8 16 340 70
+body hidden: sizes 348 430 200 340 406 406
+body hidden: scrolling element html
+body hidden: window 0 50 50 0
+body hidden: root.scrollTop 0 40 40 0
+body hidden: body.scrollTop 0 0 0 0
+body hidden: into view 0 230 230 0, i 8 172 284 20
+body hidden: sticky 8 42 284 10
+body x hidden, full height: computed visible/visible hidden/auto
+body x hidden, full height: root 0 0 300 200
+body x hidden, full height: body 8 16 284 200
+body x hidden, full height: p 8 16 340 70
+body x hidden, full height: sizes 348 422 200 340 406 200
+body x hidden, full height: scrolling element html
+body x hidden, full height: window 0 50 50 0
+body x hidden, full height: root.scrollTop 0 40 40 0
+body x hidden, full height: body.scrollTop 0 0 0 0
+body x hidden, full height: into view 0 222 222 0, i 8 180 284 20
+body x hidden, full height: sticky 8 42 284 10
+both auto, full height: computed auto/auto auto/auto
+both auto, full height: root 0 0 300 200
+both auto, full height: body 8 8 284 200
+both auto, full height: p 8 24 340 70
+both auto, full height: sizes 300 208 200 340 422 200
+both auto, full height: scrolling element html
+both auto, full height: window 0 8 8 0
+both auto, full height: root.scrollTop 0 8 8 0
+both auto, full height: body.scrollTop 0 0 0 30
+both auto, full height: into view 0 8 8 222, i 8 180 284 20
+both auto, full height: sticky 8 42 284 10
+root x hidden, body auto: computed hidden/auto auto/auto
+root x hidden, body auto: root 0 0 300 200
+root x hidden, body auto: body 8 8 284 200
+root x hidden, body auto: p 8 24 340 70
+root x hidden, body auto: sizes 300 208 200 340 422 200
+root x hidden, body auto: scrolling element html
+root x hidden, body auto: window 0 8 8 0
+root x hidden, body auto: root.scrollTop 0 8 8 0
+root x hidden, body auto: body.scrollTop 0 0 0 30
+root x hidden, body auto: into view 0 8 8 222, i 8 180 284 20
+root x hidden, body auto: sticky 8 42 284 10
+body auto with containment: computed visible/visible auto/auto
+body auto with containment: root 0 0 300 96
+body auto with containment: body 8 8 284 80
+body auto with containment: p 8 24 340 70
+body auto with containment: sizes 300 200 200 340 422 80
+body auto with containment: scrolling element html
+body auto with containment: window 0 0 0 0
+body auto with containment: root.scrollTop 0 0 0 0
+body auto with containment: body.scrollTop 0 0 0 30
+body auto with containment: into view 0 0 0 342, i 8 68 284 20
+body auto with containment: sticky 8 50 284 10
+body auto, root with containment: computed visible/visible auto/auto
+body auto, root with containment: root 0 0 300 96
+body auto, root with containment: body 8 8 284 80
+body auto, root with containment: p 8 24 340 70
+body auto, root with containment: sizes 300 200 200 340 422 80
+body auto, root with containment: scrolling element html
+body auto, root with containment: window 0 0 0 0
+body auto, root with containment: root.scrollTop 0 0 0 0
+body auto, root with containment: body.scrollTop 0 0 0 30
+body auto, root with containment: into view 0 0 0 342, i 8 68 284 20
+body auto, root with containment: sticky 8 50 284 10
+body contents: computed visible/visible hidden/hidden
+body contents: root 0 0 300 422
+body contents: body 0 0 0 0
+body contents: p 0 16 340 70
+body contents: sizes 340 422 200 0 0 0
+body contents: scrolling element html
+body contents: window 0 50 50 0
+body contents: root.scrollTop 0 40 40 0
+body contents: body.scrollTop 0 0 0 0
+body contents: into view 0 222 222 0, i 0 180 300 20
+body contents: sticky 0 42 300 10
+body inherits: computed hidden/hidden hidden/hidden
+body inherits: root 0 0 300 96
+body inherits: body 8 8 284 80
+body inherits: p 8 24 340 70
+body inherits: sizes 300 200 200 340 422 80
+body inherits: scrolling element html
+body inherits: window 0 0 0 0
+body inherits: root.scrollTop 0 0 0 0
+body inherits: body.scrollTop 0 0 0 30
+body inherits: into view 0 0 0 342, i 8 68 284 20
+body inherits: sticky 8 50 284 10
+body flex: computed visible/visible hidden/hidden
+body flex: root 0 0 300 96
+body flex: body 8 8 284 80
+body flex: p 8 24 284 70
+body flex: sizes 300 200 200 284 86 80
+body flex: scrolling element html
+body flex: window 0 0 0 0
+body flex: root.scrollTop 0 0 0 0
+body flex: body.scrollTop 0 0 0 0
+body flex: into view 0 0 0 0, i 292 8 0 20
+body flex: sticky 292 8 0 10
+margins: computed visible/visible hidden/hidden
+margins: root 0 0 300 450
+margins: body 0 30 300 420
+margins: p 0 30 340 70
+margins: sizes 340 450 200 340 420 420
+margins: scrolling element html
+margins: window 0 50 50 0
+margins: root.scrollTop 0 40 40 0
+margins: body.scrollTop 0 0 0 0
+margins: into view 0 250 250 0, i 0 180 300 20
+margins: sticky 0 70 300 10
+a float in the body: computed visible/visible auto/auto
+a float in the body: root 0 0 300 336
+a float in the body: body 8 8 284 320
+a float in the body: p 8 24 340 70
+a float in the body: sizes 348 336 200 340 320 320
+a float in the body: scrolling element html
+a float in the body: window 0 50 50 0
+a float in the body: root.scrollTop 0 40 40 0
+a float in the body: body.scrollTop 0 0 0 0
+a float in the body: into view 0 136 136 0, i 8 172 284 20
+a float in the body: sticky 8 0 284 10
+change: nothing: 50 -50, 50 -50, 50 -50
+change: overflow: visible: 50 -50, 0 0, 50 -50
+change: height: 500px: 50 -50, 0 0, 0 0
+change: overflow: clip: 50 -50, 0 0, 50 -50
+change: display: none: 50 -50, 0 0, 50 -50
+change: position: absolute: 50 -50, 0 0, 0 0
+change: display: inline: 50 -50, 0 0, 50 -50
+change: <u style="display: block; width: 0; height: 300px"></u>: 100 300
+change: <u style="display: block; width: 0; height: 300px"><u style="display: block; width: 10px; height: 10px"></u></u>: 100 300
+change: <u style="display: block; width: 0; height: 300px"><u style="display: block; width: 10px; height: 0"></u></u>: 100 300
+change: <u style="display: block; width: 0; height: 300px"></u><u style="display: block; width: 10px; height: 10px"></u>: 100 310
+change: <u style="display: block; width: 0; height: 0"><u style="display: block; width: 0; height: 300px"></u></u>: 100 100
+change: <u style="display: block; transform: translate(50px, 50px)"><u style="display: block; width: 0; height: 300px"></u></u>: 150 350
+change: <u style="display: block; width: 300px; height: 0"></u>: 300 100
+change: <u style="display: block; width: 300px; height: 0"><u style="display: block; width: 10px; height: 10px"></u></u>: 300 100
+change: <u style="display: block; width: 300px; height: 0"><u style="display: block; width: 10px; height: 0"></u></u>: 300 100
+change: <u style="display: block; width: 300px; height: 0"></u><u style="display: block; width: 10px; height: 10px"></u>: 300 100
+change: <u style="display: block; width: 0; height: 0"><u style="display: block; width: 300px; height: 0"></u></u>: 100 100
+change: <u style="display: block; transform: translate(50px, 50px)"><u style="display: block; width: 300px; height: 0"></u></u>: 100 100
+change: <u style="display: block; height: 0; margin-top: 300px"></u>: 100 300
+change: <u style="display: block; height: 0; margin-top: 300px"><u style="display: block; width: 10px; height: 10px"></u></u>: 100 310
+change: <u style="display: block; height: 0; margin-top: 300px"><u style="display: block; width: 10px; height: 0"></u></u>: 100 300
+change: <u style="display: block; height: 0; margin-top: 300px"></u><u style="display: block; width: 10px; height: 10px"></u>: 100 310
+change: <u style="display: block; width: 0; height: 0"><u style="display: block; height: 0; margin-top: 300px"></u></u>: 100 300
+change: <u style="display: block; transform: translate(50px, 50px)"><u style="display: block; height: 0; margin-top: 300px"></u></u>: 100 300
+change: <u style="display: block; position: absolute; top: 300px; left: 300px"></u>: 100 100
+change: <u style="display: block; position: absolute; top: 300px; left: 300px"><u style="display: block; width: 10px; height: 10px"></u></u>: 100 100
+change: <u style="display: block; position: absolute; top: 300px; left: 300px"><u style="display: block; width: 10px; height: 0"></u></u>: 100 100
+change: <u style="display: block; position: absolute; top: 300px; left: 300px"></u><u style="display: block; width: 10px; height: 10px"></u>: 100 100
+change: <u style="display: block; width: 0; height: 0"><u style="display: block; position: absolute; top: 300px; left: 300px"></u></u>: 100 100
+change: <u style="display: block; transform: translate(50px, 50px)"><u style="display: block; position: absolute; top: 300px; left: 300px"></u></u>: 100 100
+change: <span style="margin-left: 300px"></span>: 300 100
+change: <span style="padding-left: 300px"></span>: 300 100
+change: <img style="width: 0; height: 300px">: 100 304
+change: <u style="display: block; height: 300px; padding: 0; float: left"></u>: 100 300
+change: root hidden, body : 0 80 8
+change: root hidden, body auto: 20 80 -12
+change: root , body auto: 0 80 8
+change: root , body : 0 80 8
+change: root auto, body auto: 20 80 -12
+change: root , body auto: 0 80 8

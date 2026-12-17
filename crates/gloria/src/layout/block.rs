@@ -62,10 +62,12 @@ pub struct Placed {
     pub through: bool,
 }
 
-/// True if a block box makes a new block formatting context.
+/// True if a block box makes a new block formatting context. The margins of the root element do not collapse (CSS 2.2,
+/// section 8.3.1).
 pub fn establishes_bfc(b: &LayoutBox) -> bool {
     let s = &b.style;
     b.kind != BoxKind::Block
+        || s.is_root
         || s.scrolls()
         || s.containment(false).has(Contain::LAYOUT | Contain::PAINT)
         || b.control.is_some()

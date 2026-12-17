@@ -9,7 +9,7 @@ use crate::dom::{Dom, DomTree, NodeId};
 use crate::geom::{Point, Rect};
 use crate::page::Core;
 use crate::paint::build::{Map, ScrollRange};
-use crate::style::{ComputedStyle, Direction, Overflow, Position, ScrollBehavior, Size, SnapAlign, SnapAxis};
+use crate::style::{ComputedStyle, Direction, Position, ScrollBehavior, Size, SnapAlign, SnapAxis};
 use crate::writing::Mode;
 use std::rc::Rc;
 
@@ -437,10 +437,8 @@ impl Core {
                     });
                 }
             }
-            // The areas in an inner scroll container belong to it. `overflow` of the `body` element can be the one
-            // of the viewport.
-            let of_viewport = target.is_none() && dom.is_html(n, "body");
-            if matches!(s.overflow_x, Overflow::Visible | Overflow::Clip) || of_viewport {
+            // The areas in an inner scroll container belong to it.
+            if !s.scrolls() {
                 let from = open.len();
                 open.extend(dom.flat_children(n).map(|c| (c, map.clone(), space.clone())));
                 open[from..].reverse();

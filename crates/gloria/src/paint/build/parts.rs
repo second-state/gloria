@@ -196,7 +196,8 @@ impl Builder<'_> {
     /// container (CSS UI 4, section 5.1), and not to an `input` element, as in Chrome.
     fn handle_axes(&self, b: &BoxFrag) -> Option<(bool, bool)> {
         let scrolls = |o: Overflow| !matches!(o, Overflow::Visible | Overflow::Clip);
-        if b.style.resize == Resize::None || !(scrolls(b.style.overflow_x) || scrolls(b.style.overflow_y)) || !matches!(b.content, BoxContent::None) {
+        let (x, y) = b.style.used_overflow();
+        if b.style.resize == Resize::None || !(scrolls(x) || scrolls(y)) || !matches!(b.content, BoxContent::None) {
             return None;
         }
         b.node.filter(|n| !self.input.dom.is_html(*n, "input"))?;
@@ -236,13 +237,6 @@ impl Builder<'_> {
             if b.node.is_some_and(|n| dom.is_html(n, "input")) {
                 return none;
             }
-            // The viewport shows the `overflow` of the root element, or of `body` if the root has `visible`.
-            let root = dom.root_element();
-            let root_visible = root.and_then(|r| dom.style(r)).is_some_and(|s| !s.clips_overflow());
-            let to_viewport = b.node.is_some_and(|n| Some(n) == root || (root_visible && dom.is_html(n, "body")));
-            if to_viewport {
-                return none;
-            }
             let p = f.padding_box();
             (p.translate(pos.x, pos.y), range)
         };
@@ -251,17 +245,16 @@ impl Builder<'_> {
         if client.is_empty() {
             return none;
         }
-        let (mut overflow_x, mut overflow_y) = (b.style.overflow_x, b.style.overflow_y);
+        let (mut overflow_x, mut overflow_y) = b.style.used_overflow();
+        if b.role == "viewport" {
+            (overflow_x, overflow_y) = crate::css::cascade::viewport_overflow(dom).map_or((Overflow::Auto, Overflow::Auto), |(_, s)| (s.overflow_x, s.overflow_y));
+        }
         let unit = if b.role == "viewport" { 1.0 / self.input.view.scale } else { 1.0 };
         let margin = MARGIN * unit;
         let mut thickness = 6.0 * unit;
         let (mut hide_x, mut hide_y) = (false, false);
-        for (i, n) in self.owners(f).iter().enumerate() {
+        for n in self.owners(f).iter() {
             if let Some(s) = dom.style(*n) {
-                if b.role == "viewport" && (i == 0 || overflow_x == Overflow::Visible && overflow_y == Overflow::Visible) {
-                    // The viewport takes `overflow` from the root element, or from `body` if the root has `visible`.
-                    (overflow_x, overflow_y) = (s.overflow_x, s.overflow_y);
-                }
                 match s.scrollbar_width {
                     ScrollbarWidth::None => (hide_x, hide_y) = (true, true),
                     ScrollbarWidth::Thin => thickness = 4.0 * unit,

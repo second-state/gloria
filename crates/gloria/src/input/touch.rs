@@ -791,7 +791,7 @@ impl Page {
     /// `overflow: clip` let only a script scroll. The text of an `input` moves with each value of `overflow`.
     pub(crate) fn user_range(&self, n: NodeId, range: crate::paint::build::ScrollRange) -> crate::paint::build::ScrollRange {
         match self.dom.style(n) {
-            Some(s) if !self.dom.is_html(n, "input") => limit(range, self.dom.scroll_offset(n), s.overflow_x, s.overflow_y),
+            Some(s) if !self.dom.is_html(n, "input") => limit(range, self.dom.scroll_offset(n), s.used_overflow()),
             _ => range,
         }
     }
@@ -799,19 +799,15 @@ impl Page {
     /// The same for the viewport: it has `overflow` of the root element, or of the body if the root element has
     /// `visible` (CSS Overflow 3, section 3.3).
     pub(crate) fn viewport_scroll_range(&self) -> crate::paint::build::ScrollRange {
-        let dom = &self.dom;
-        let Some(root) = dom.root_element() else { return self.c.scroll_range };
-        let body = dom.children(root).find(|c| dom.is_html(*c, "body"));
-        let style = dom.style(root).filter(|s| s.clips_overflow()).or_else(|| body.and_then(|b| dom.style(b)));
-        match style {
-            Some(s) => limit(self.c.scroll_range, self.c.scroll, s.overflow_x, s.overflow_y),
+        match crate::css::cascade::viewport_overflow(&self.dom) {
+            Some((_, s)) => limit(self.c.scroll_range, self.c.scroll, (s.overflow_x, s.overflow_y)),
             None => self.c.scroll_range,
         }
     }
 }
 
 /// On an axis that the user cannot scroll, the range is the offset that the script selected.
-fn limit(mut range: crate::paint::build::ScrollRange, now: Point, x: Overflow, y: Overflow) -> crate::paint::build::ScrollRange {
+fn limit(mut range: crate::paint::build::ScrollRange, now: Point, (x, y): (Overflow, Overflow)) -> crate::paint::build::ScrollRange {
     let fixed = |o: Overflow| matches!(o, Overflow::Hidden | Overflow::Clip);
     if fixed(x) {
         (range.min.x, range.max.x) = (now.x, now.x);

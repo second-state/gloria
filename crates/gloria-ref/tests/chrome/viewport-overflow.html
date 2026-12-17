@@ -1,0 +1,95 @@
+<!doctype html>
+<meta charset=utf-8>
+<link rel=stylesheet href=base.css>
+<script src=lib.js></script>
+<body>
+<script>
+// Each case is a document of its own in a frame: the `overflow` of the root element or of the body goes to the viewport.
+const cases = {
+  'nothing': '',
+  'root hidden': 'html { overflow: hidden }',
+  'root auto': 'html { overflow: auto }',
+  'root clip': 'html { overflow: clip }',
+  'root x only': 'html { overflow-x: hidden }',
+  'body hidden': 'body { overflow: hidden }',
+  'body x hidden, full height': 'html, body { height: 100% } body { overflow-x: hidden }',
+  'both auto, full height': 'html, body { height: 100%; overflow: auto }',
+  'root x hidden, body auto': 'html, body { height: 100% } html { overflow-x: hidden } body { overflow: auto }',
+  'body auto with containment': 'body { overflow: auto; contain: paint; height: 80px }',
+  'body auto, root with containment': 'html { contain: style } body { overflow: auto; height: 80px }',
+  'body contents': 'body { display: contents; overflow: hidden }',
+  'body inherits': 'html { overflow: hidden } body { overflow: inherit; height: 80px }',
+  'body flex': 'body { display: flex; overflow: hidden; height: 80px }',
+  'margins': 'body { overflow: hidden; margin: 0 } p { margin: 30px 0 }',
+  'a float in the body': 'body { overflow: auto } p { float: left }',
+};
+const read = (w) => {
+  const d = w.document, root = d.documentElement, b = d.body, p = d.querySelector('p'), last = d.querySelector('i');
+  const r = (e) => { const q = e.getBoundingClientRect(); return [q.x, q.y, q.width, q.height].map((n) => Math.round(n * 10) / 10).join(' '); };
+  const css = (e) => { const s = w.getComputedStyle(e); return s.overflowX + '/' + s.overflowY; };
+  const at = () => [w.scrollX, w.scrollY, root.scrollTop, b.scrollTop].map(Math.round).join(' ');
+  const out = ['computed ' + css(root) + ' ' + css(b), 'root ' + r(root), 'body ' + r(b), 'p ' + r(p)];
+  out.push('sizes ' + [root.scrollWidth, root.scrollHeight, root.clientHeight, b.scrollWidth, b.scrollHeight, b.clientHeight].join(' '));
+  out.push('scrolling element ' + (d.scrollingElement && d.scrollingElement.localName));
+  w.scrollTo(0, 50); out.push('window ' + at()); w.scrollTo(0, 0); b.scrollTop = 0;
+  root.scrollTop = 40; out.push('root.scrollTop ' + at()); w.scrollTo(0, 0); b.scrollTop = 0;
+  b.scrollTop = 30; out.push('body.scrollTop ' + at()); w.scrollTo(0, 0); b.scrollTop = 0;
+  last.scrollIntoView(); out.push('into view ' + at() + ', i ' + r(last));
+  w.scrollTo(0, 0); b.scrollTop = 0;
+  const t = d.querySelector('b'); w.scrollTo(0, 60); b.scrollTop = 60; out.push('sticky ' + r(t));
+  return out;
+};
+const change = (w) => {
+  // A box that stops to be a scroll container, or whose content gets small, has no scroll offset.
+  const d = w.document, e = d.querySelector('div'), out = [];
+  const set = (text) => { e.style.cssText = text; };
+  const inner = e.firstElementChild;
+  const y = () => Math.round(inner.getBoundingClientRect().y - e.getBoundingClientRect().y);
+  for (const text of ['', 'overflow: visible', 'height: 500px', 'overflow: clip', 'display: none', 'position: absolute', 'display: inline']) {
+    set(''); e.scrollTop = 50; const a = e.scrollTop + ' ' + y();
+    set(text); const b = e.scrollTop + ' ' + y();
+    set(''); out.push((text || 'nothing') + ': ' + a + ', ' + b + ', ' + e.scrollTop + ' ' + y());
+  }
+  // The boxes without an area.
+  const sizes = (html) => {
+    set('width: 100px; height: 100px'); e.innerHTML = html;
+    out.push(html + ': ' + e.scrollWidth + ' ' + e.scrollHeight);
+  };
+  const boxed = (style, inner) => `<u style="display: block; ${style}">${inner || ''}</u>`;
+  for (const style of ['width: 0; height: 300px', 'width: 300px; height: 0', 'height: 0; margin-top: 300px', 'position: absolute; top: 300px; left: 300px']) {
+    for (const inner of ['', boxed('width: 10px; height: 10px'), boxed('width: 10px; height: 0')]) sizes(boxed(style, inner));
+    sizes(boxed(style) + boxed('width: 10px; height: 10px'));
+    sizes(boxed('width: 0; height: 0', boxed(style)));
+    sizes(boxed('transform: translate(50px, 50px)', boxed(style)));
+  }
+  sizes('<span style="margin-left: 300px"></span>');
+  sizes('<span style="padding-left: 300px"></span>');
+  sizes('<img style="width: 0; height: 300px">');
+  sizes(boxed('height: 300px; padding: 0; float: left'));
+  set('');
+  const root = d.documentElement; root.style.overflow = ''; const b = d.body;
+  for (const [x, y] of [['hidden', ''], ['hidden', 'auto'], ['', 'auto'], ['', ''], ['auto', 'auto'], ['', 'auto']]) {
+    root.style.overflow = x; b.style.cssText = 'height: 80px; overflow: ' + y; b.scrollTop = 20;
+    out.push(`root ${x}, body ${y}: ${b.scrollTop} ${b.clientHeight} ${Math.round(b.firstElementChild.getBoundingClientRect().y)}`);
+  }
+  return out;
+};
+test(async () => {
+  const load = (html) => new Promise((done) => {
+    const f = document.createElement('iframe');
+    f.style.cssText = 'width: 300px; height: 200px; border: 0; display: block';
+    f.onload = () => done(f);
+    f.srcdoc = html;
+    document.body.append(f);
+  });
+  const base = '<style>* { scrollbar-width: none } p { height: 70px; width: 340px } b { position: sticky; top: 0; display: block; height: 10px } section { height: 300px }</style>';
+  for (const name in cases) {
+    const f = await load('<!doctype html>' + base + '<style>' + cases[name] + '</style><body><p>a</p><section><b></b></section><i style="display: block; height: 20px"></i>');
+    for (const line of read(f.contentWindow)) out(name + ': ' + line);
+    f.remove();
+  }
+  const f = await load('<!doctype html>' + base + '<style>div { overflow: auto; height: 60px }</style><body><div><section></section></div><section></section>');
+  for (const line of change(f.contentWindow)) out('change: ' + line);
+  f.remove();
+});
+</script>

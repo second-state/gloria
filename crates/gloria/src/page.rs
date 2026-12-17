@@ -2682,7 +2682,7 @@ impl Core {
 
     /// Puts the new styles of elements into the fragment tree, for styles that need no layout (`tree::patch_styles`).
     /// If the fragment tree is not current or does not have a style, layout runs.
-    pub(crate) fn patch_styles(&mut self, pairs: &[tree::Patch]) {
+    pub(crate) fn patch_styles(&mut self, dom: &Dom, pairs: &[tree::Patch]) {
         if pairs.is_empty() {
             return;
         }
@@ -2694,7 +2694,7 @@ impl Core {
                 if let Some(root) = &mut self.fragment {
                     root.compute_overflow();
                 }
-                self.measure_content();
+                self.measure_content(dom);
                 self.scroll_to(self.scroll.x, self.scroll.y);
             }
         } else {
@@ -2703,14 +2703,14 @@ impl Core {
     }
 
     /// Sets the size of the content from the scrollable overflow of the fragment tree.
-    fn measure_content(&mut self) {
+    fn measure_content(&mut self, dom: &Dom) {
         let size = Size::new(self.viewport.width, self.viewport.height);
         self.scroll_range = self.fragment.as_ref().map(|f| crate::paint::build::viewport_range(f, size)).unwrap_or_default();
         let range = self.scroll_range.size();
         self.content = Size::new(size.width + range.x, size.height + range.y);
         self.scroll_areas.clear();
         if let Some(f) = &self.fragment {
-            Self::collect_scroll_areas(f, &mut self.scroll_areas);
+            Self::collect_scroll_areas(dom, f, &mut self.scroll_areas);
         }
     }
 
@@ -2934,7 +2934,7 @@ impl Core {
             laid_out |= self.layout_pass(dom, &rules, foreign);
         }
         if laid_out && !self.layout_refused {
-            self.measure_content();
+            self.measure_content(dom);
             self.limit_scrolls(dom);
             self.scroll_to(self.scroll.x, self.scroll.y);
             self.snap_again(dom);
@@ -3036,7 +3036,7 @@ impl Core {
             .collect();
         let pairs = pairs.map(|lists| lists.concat());
         match pairs {
-            Some(pairs) => self.patch_styles(&pairs),
+            Some(pairs) => self.patch_styles(dom, &pairs),
             None => self.layout_dirty = true,
         }
         true
@@ -3085,7 +3085,7 @@ impl Core {
         if !self.layout_refused {
             crate::layout::clear_rects(dom);
             self.has_sticky = false;
-            self.measure_content();
+            self.measure_content(dom);
             self.scroll_to(self.scroll.x, self.scroll.y);
             self.paint_dirty = true;
         }
@@ -3102,21 +3102,22 @@ impl Core {
         self.boxes.take();
     }
 
-    /// Records the range of the scroll offset of each box below `f` whose content overflows.
-    fn collect_scroll_areas(f: &Fragment, out: &mut HashMap<NodeId, crate::paint::build::ScrollRange>) {
+    /// Records the range of the scroll offset of each box below `f` whose content overflows, and the empty range of a box
+    /// with an offset.
+    fn collect_scroll_areas(dom: &Dom, f: &Fragment, out: &mut HashMap<NodeId, crate::paint::build::ScrollRange>) {
         if crate::guard::stack_low() {
             return;
         }
         if let Some(b) = f.as_box() {
             if let Some(n) = b.node.filter(|_| b.role != "viewport" && !b.inline) {
                 let range = crate::paint::build::overflow_range(f);
-                if range != Default::default() {
+                if range != Default::default() || (b.style.scrolls() && dom.scroll_offset(n) != Point::default()) {
                     out.entry(n).or_insert(range);
                 }
             }
         }
         for c in &f.children {
-            Self::collect_scroll_areas(c, out);
+            Self::collect_scroll_areas(dom, c, out);
         }
     }
 

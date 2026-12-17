@@ -771,3 +771,37 @@ fn the_options_of_a_select() {
         h.page.check_incremental().unwrap_or_else(|e| panic!("step {i}: {e}"));
     }
 }
+
+/// The viewport takes the `overflow` of the root element or of the first body. The boxes and the scroll offsets follow each
+/// change of the two elements.
+#[test]
+fn the_overflow_of_the_viewport() {
+    let steps = if std::env::var_os("GLORIA_GC_STRESS").is_some() { 60 } else { 800 };
+    for doctype in ["<!DOCTYPE html>", ""] {
+        let mut h = common::harness(&format!("{doctype}<style>div {{ height: 150px; width: 700px }}</style><body><div></div><div id=a><div></div><div></div></div>"));
+        let code = r#"
+            var seed = 11;
+            var below = (n) => (seed = (seed * 48271) % 2147483647) % n;
+            var any = (list) => list[below(list.length)];
+            var root = document.documentElement, bodies = () => [...root.querySelectorAll('body')];
+            var boxes = () => [root, ...bodies(), a];
+            var steps = [
+                () => { any(boxes()).style.overflow = any(['', 'hidden', 'scroll', 'auto', 'clip', 'hidden auto']); },
+                () => { any(boxes()).style.contain = any(['', '', 'paint', 'size', 'style']); },
+                () => { any(boxes()).style.display = any(['', '', '', 'flex', 'contents', 'none', 'inline']); },
+                () => { any(boxes()).style.height = any(['', '100px', '40px', '0']); },
+                () => { any(boxes()).scrollTo(below(80), below(80)); },
+                () => scrollTo(below(80), below(80)),
+                () => { const b = document.createElement('body'); b.style.overflow = 'hidden'; b.append('new'); if (bodies().length < 4) root.insertBefore(b, any([null, ...root.childNodes])); },
+                () => { const list = bodies(); if (list.length > 1 && !list[0].contains(a)) list[0].remove(); },
+                () => { const list = bodies(); root.insertBefore(any(list), any(list)); },
+                () => { any(bodies()).append(a); },
+            ];
+            0"#;
+        h.page.eval(code).unwrap();
+        for i in 0..steps {
+            h.page.eval("any(steps)(); 0").unwrap_or_else(|e| panic!("step {i}: {e}"));
+            h.page.check_incremental().unwrap_or_else(|e| panic!("{doctype} step {i}: {e}"));
+        }
+    }
+}

@@ -25,6 +25,7 @@
 //! - `info`: prints the icons, the theme color, and the manifest (`Page::page_info`).
 //! - `icon N SIZE FILE.png`: loads the icon with the number N of `info` (the first one is 1) and writes it to a file.
 //! - `eval FILE.js`: runs a file as a script of the page and prints an error of it.
+//! - `check`: compares the state of the page with an update from nothing (`Page::check_incremental`) and prints the result.
 //! - `wheel X,Y DY`: the wheel at a place. A positive number scrolls down.
 //! - `wait MS`: moves the clock.
 //! - `back`, `forward`, `reload`: the session history.
@@ -291,6 +292,7 @@ pub fn run_script(page: &mut Page, text: &SharedText, clock: &ManualClock, scrip
                     println!("{rest}: {error}");
                 }
             }
+            "check" => println!("check: {}", page.check_incremental().err().unwrap_or_else(|| "ok".to_string())),
             "wait" => clock.advance(number(words.next(), step)?),
             "back" => page.go_back(),
             "forward" => page.go_forward(),
