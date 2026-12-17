@@ -539,3 +539,24 @@ fn the_text_of_an_error_of_the_host_does_not_tell_a_file_of_another_origin() {
         }
     }
 }
+
+#[test]
+fn loads_in_a_loop_hold_nothing() {
+    in_time(120, || {
+        let mut h = Harness::new("<video id=v muted src=v.gm></video>");
+        let start = std::time::Instant::now();
+        h.eval(
+            "const url = URL.createObjectURL(new Blob(['GMED 1 8 8\\n' + 'x'.repeat(100000)]));
+            for (let i = 0; i < 2000; i++) { v.src = i % 2 ? url : 'v.gm'; v.load(); v.play().catch(() => {}); }
+            for (let i = 0; i < 2000; i++) { const w = document.createElement('video'); w.src = url; w.muted = true; document.body.append(w); w.play().catch(() => {}); w.remove(); }
+            URL.revokeObjectURL(url); v.src = url",
+        );
+        h.wait(100.0);
+        assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+        assert_eq!(h.eval("return [v.error && v.error.code, v.networkState]"), "[4,3]");
+        h.eval("document.body.textContent = ''");
+        h.page.gc();
+        h.wait(100.0);
+        assert_eq!((h.open_players(), h.page.media_memory()), (0, 0));
+    });
+}
