@@ -1184,10 +1184,11 @@ impl Page {
         let changed = current.url != url;
         let mut entry = HistoryEntry { document: self.nav.document, referrer: self.c.referrer.clone(), about_origin: current.about_origin.clone(), ..(*entry).clone() };
         if replace {
-            // A navigation to a fragment that the script started first runs before this action and makes a new entry. The
-            // script knew only the old one. Two entries never have one key.
+            // An action of the page before this one made a new entry (a navigation to a fragment, or an entry of a listener
+            // of the Navigation API). The script knew only the old one. Two entries never have one key, and the copy of the
+            // scripts gets a new entry object (a new id).
             if !Rc::ptr_eq(&entry.facts.key, &current.facts.key) {
-                let facts = EntryFacts { key: current.facts.key.clone(), ..(*entry.facts).clone() };
+                let facts = EntryFacts { key: current.facts.key.clone(), id: Cell::new(0), ..(*entry.facts).clone() };
                 entry.facts = Rc::new(facts);
             }
             (entry.scroll, entry.manual_scroll) = (current.scroll, current.manual_scroll);

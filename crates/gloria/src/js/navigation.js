@@ -293,8 +293,9 @@
     let left = values.length;
     if (left === 0) { Promise.resolve().then(good); return; }
     const one = () => { if (--left === 0) good(); };
-    // The conversion of Web IDL: it reads no member `constructor` of a promise of a script, whose getter can throw.
-    for (const v of values) then.call(new Promise((resolve) => { resolve(v); }), one, (e) => { if (left > 0) { left = -1; bad(e); } });
+    // `Promise.resolve` reads `constructor` of a promise of a script, and its getter can throw.
+    const promise = (v) => { try { return Promise.resolve(v); } catch { return new Promise((resolve) => { resolve(v); }); } };
+    for (const v of values) then.call(promise(v), one, (e) => { if (left > 0) { left = -1; bad(e); } });
   };
   // The results of functions of a script. An error is a promise that is rejected.
   const callAll = (functions, args) => functions.map((f) => {
