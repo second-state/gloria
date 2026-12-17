@@ -349,6 +349,7 @@ fn part(b: &LayoutBox, style: &Rc<ComputedStyle>, node: Option<crate::dom::NodeI
             first_baseline: None,
             last_baseline: None,
         end_baseline: None,
+        flow_end: (0.0, 0.0),
             overflow: Rect::default(),
             sticky: Default::default(),
             flow: Default::default(),

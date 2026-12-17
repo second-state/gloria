@@ -124,7 +124,11 @@ pub struct BoxFrag {
     pub last_baseline: Option<f32>,
     /// For a table, a flex container, and a grid: the last baseline, for `baseline-source: last`.
     pub end_baseline: Option<f32>,
-    /// The scrollable overflow rectangle, relative to the border box of this fragment.
+    /// For a scroll container: the size of its content in the inline axis and in the block axis from the start of the
+    /// content box, with the margin at the end. The box can be smaller. Zero: the children give the size.
+    pub flow_end: (f32, f32),
+    /// The scrollable overflow rectangle, relative to the border box of this fragment. For a scroll container it is the
+    /// padding box with the content and with the padding at the end of the content.
     pub overflow: Rect,
     /// The offset of a box with `position: sticky`, or of a box with an anchor, for the current scroll offsets.
     /// `layout::sticky::update` sets it.
@@ -293,6 +297,51 @@ impl Fragment {
         self.overflow_in(None, None, false)
     }
 
+    /// The area of the content in the flow of a scroll container: the margin boxes of its children with the padding of the
+    /// container around them (CSS Overflow 3, section 2.2). The end of the content has its padding when the user
+    /// scrolls to it. The content that overflows a child has no such padding.
+    fn flow_area(&self) -> Option<Rect> {
+        let b = self.as_box().filter(|b| (b.style.scrolls() || b.role == "viewport") && !b.inline)?;
+        let margin_box = |c: &Fragment| {
+            let Some(b) = c.as_box() else { return c.rect };
+            let (m, i) = (&b.margin, &b.inset);
+            // The place without the offset of `position: relative`.
+            let moved = b.style.position == crate::style::Position::Relative;
+            let (dx, dy) = if moved && !i.left.is_nan() && !i.top.is_nan() { (i.left, i.top) } else { (0.0, 0.0) };
+            let r = &c.rect;
+            Rect::new(r.x - dx - m.left, r.y - dy - m.top, (r.width + m.left + m.right).max(0.0), (r.height + m.top + m.bottom).max(0.0))
+        };
+        let in_flow = |c: &&Fragment| c.as_box().is_none_or(|b| !b.style.is_out_of_flow() && b.role != "marker");
+        let mut all: Option<Rect> = None;
+        let mut add = |r: Rect| all = Some(all.map_or(r, |a| a.union(&r)));
+        for c in self.children.iter().filter(in_flow) {
+            match &c.kind {
+                // The rectangle of a line can be wider than its content.
+                FragKind::Line => c.children.iter().filter(in_flow).for_each(|i| add(margin_box(i).translate(c.rect.x, c.rect.y))),
+                _ => add(margin_box(c)),
+            }
+        }
+        let (pad, border) = (&b.padding, &b.border);
+        let (w, h) = (self.rect.width, self.rect.height);
+        // Only the end sides scroll, and the padding at the start is in the padding box.
+        let (left, top) = crate::paint::build::overflow_sides(self);
+        let (inline, block) = b.flow_end;
+        let (x, y) = if self.flow() == crate::writing::Mode::Htb { (inline, block) } else { (block, inline) };
+        if all.is_none() && x == 0.0 && y == 0.0 {
+            return None;
+        }
+        let mut r = all.unwrap_or_default();
+        if x > 0.0 {
+            (r.x, r.width) = (if left { w - border.right - pad.right - x } else { border.left + pad.left }, x);
+        }
+        if y > 0.0 {
+            (r.y, r.height) = (if top { h - border.bottom - pad.bottom - y } else { border.top + pad.top }, y);
+        }
+        let (x0, x1) = if left { (r.x - pad.left, w - border.right) } else { (border.left, r.right() + pad.right) };
+        let (y0, y1) = if top { (r.y - pad.top, h - border.bottom) } else { (border.top, r.bottom() + pad.bottom) };
+        Some(Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)))
+    }
+
     /// `compute_overflow` in a space: the style and the border box of the nearest box around this fragment that
     /// makes a space for its children (`ComputedStyle::makes_space`). The rectangle is relative to this fragment.
     /// `cb` is the containing block of this fragment, if it is not a root, and its border box.
@@ -303,11 +352,13 @@ impl Fragment {
         }
         let own = Rect::new(0.0, 0.0, self.rect.width, self.rect.height);
         // The space of the scroll bars is not a part of the content.
-        let mut all = self.as_box().filter(|b| !b.style.bars.is_zero()).map_or(own, |b| own.inset(&b.style.bars));
+        let mut all = match self.as_box().filter(|b| b.style.scrolls() && !b.inline) {
+            Some(b) => own.inset(&b.border),
+            None => own,
+        };
         let style = self.as_box().filter(|b| !b.inline && b.style.makes_space()).map(|b| b.style.clone());
         let space = style.as_deref().map(|s| (s, own)).or(space);
-        // A scroll container counts the border box of each box in its flow, without the transform and also without an area.
-        // Another box without an area has no scrollable overflow, as in Chrome.
+        // A box without an area has no scrollable overflow, as in Chrome (`flow_area` counts the boxes in the flow).
         let flow = flow || self.as_box().is_some_and(|b| b.style.scrolls());
         let area = |r: &Rect| r.width > 0.0 && r.height > 0.0;
         // An inline box, a table row, and a table row group are not containing blocks.
@@ -315,6 +366,7 @@ impl Fragment {
             FragKind::Box(b) if !b.inline && !matches!(b.role, "row" | "row-group") => Some((&**b, own)),
             _ => cb,
         };
+        let line = matches!(self.kind, FragKind::Line);
         for c in &mut self.children {
             let inner = flow && c.as_box().is_none_or(|b| b.node.is_none());
             let (x, y) = (-c.rect.x, -c.rect.y);
@@ -323,14 +375,19 @@ impl Fragment {
                 c.set_around(cb);
             }
             let o = c.overflow_in(space.map(|(s, r)| (s, r.translate(x, y))), cb, inner);
-            if flow && c.as_box().is_none_or(|b| !b.style.is_out_of_flow()) {
-                all = all.union(&if inner { o.translate(c.rect.x, c.rect.y) } else { c.rect });
+            // The margins of an inline-level box are in its line.
+            if let Some(b) = c.as_box().filter(|b| line && !b.inline && b.node.is_some() && !b.style.is_out_of_flow()) {
+                let m = &b.margin;
+                all = all.union(&Rect::new(c.rect.x - m.left, c.rect.y - m.top, (c.rect.width + m.left + m.right).max(0.0), (c.rect.height + m.top + m.bottom).max(0.0)));
             }
             if area(&o) {
                 if let Some(o) = transformed(c, o.translate(c.rect.x, c.rect.y), space) {
                     all = if flow || area(&all) { all.union(&o) } else { o };
                 }
             }
+        }
+        if let Some(end) = self.flow_area() {
+            all = all.union(&end);
         }
         if flow && !area(&all) && self.as_box().is_some_and(|b| b.node.is_some()) {
             all = own;

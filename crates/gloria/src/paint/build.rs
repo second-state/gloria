@@ -459,7 +459,7 @@ impl ScrollRange {
 
 /// The sides at which the content of a box overflows: true for the left side (and not the right side), and true
 /// for the top side (and not the bottom side). The content overflows at the block end and at the inline end.
-fn overflow_sides(f: &Fragment) -> (bool, bool) {
+pub(crate) fn overflow_sides(f: &Fragment) -> (bool, bool) {
     use crate::writing::Mode;
     let rtl = f.as_box().is_some_and(|b| b.style.direction == crate::style::Direction::Rtl);
     match f.flow() {
@@ -475,22 +475,27 @@ fn overflow_sides(f: &Fragment) -> (bool, bool) {
 pub fn overflow_range(f: &Fragment) -> ScrollRange {
     let Some(b) = f.as_box() else { return ScrollRange::default() };
     let p = f.padding_box();
-    let o = b.overflow;
-    // Content that stays inside the border box does not scroll.
-    let over = |end: f32, own: f32, pad: f32| if end > own { end - pad } else { 0.0 };
-    // The scroll bars with a style of the page are not a part of the port.
-    let bars = &b.style.bars;
+    let mut o = b.overflow;
+    // The rectangle of another box than a scroll container contains its border box: content that ends in the border does
+    // not count.
+    if !b.style.scrolls() {
+        let end = |end: f32, own: f32, pad: f32| if end > own { end } else { pad };
+        let start = |start: f32, pad: f32| if start < 0.0 { start } else { pad };
+        let (right, bottom) = (end(o.right(), f.rect.width, p.right()), end(o.bottom(), f.rect.height, p.bottom()));
+        (o.x, o.y) = (start(o.x, p.x), start(o.y, p.y));
+        (o.width, o.height) = (right - o.x, bottom - o.y);
+    }
     let (left, top) = overflow_sides(f);
     let mut range = ScrollRange::default();
     if left {
-        range.min.x = if o.x < 0.0 { o.x - p.x } else { 0.0 };
+        range.min.x = (o.x - p.x).min(0.0);
     } else {
-        range.max.x = over(o.right(), f.rect.width - bars.right, p.right());
+        range.max.x = (o.right() - p.right()).max(0.0);
     }
     if top {
-        range.min.y = if o.y < 0.0 { o.y - p.y } else { 0.0 };
+        range.min.y = (o.y - p.y).min(0.0);
     } else {
-        range.max.y = over(o.bottom(), f.rect.height - bars.bottom, p.bottom());
+        range.max.y = (o.bottom() - p.bottom()).max(0.0);
     }
     range
 }

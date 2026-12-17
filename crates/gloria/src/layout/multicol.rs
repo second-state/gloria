@@ -931,6 +931,9 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
     if let Some(bf) = frag.as_box_mut() {
         bf.first_baseline = first;
         bf.last_baseline = last;
+        // The columns are the content that has the padding at its end.
+        let far = cols.iter().map(|c| if rtl { content_w - c.x } else { c.x + width });
+        bf.flow_end = (far.fold(0.0, f32::max), y);
     }
     meter::sub(strip_bytes + cols_bytes);
     frag

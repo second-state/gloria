@@ -684,6 +684,7 @@ impl<'a> LayoutCx<'a> {
                             first_baseline: None,
                             last_baseline: None,
         end_baseline: None,
+        flow_end: (0.0, 0.0),
                             overflow: Rect::default(),
                             sticky: Default::default(),
                             flow: Default::default(),
@@ -713,6 +714,7 @@ impl<'a> LayoutCx<'a> {
                             first_baseline: None,
                             last_baseline: None,
         end_baseline: None,
+        flow_end: (0.0, 0.0),
                             overflow: Rect::default(),
                             sticky: Default::default(),
                             flow: Default::default(),
@@ -761,6 +763,11 @@ impl<'a> LayoutCx<'a> {
                 self.content_height(b, height, h, cb.height, &dims)
             }
         };
-        self.finish_block(b, flow, GSize::new(content_w, content_h), &dims, mark)
+        let flow_end = flow.height.max(floats.bottom());
+        let mut frag = self.finish_block(b, flow, GSize::new(content_w, content_h), &dims, mark);
+        if let Some(bf) = frag.as_box_mut().filter(|bf| bf.style.scrolls()) {
+            bf.flow_end = (0.0, flow_end);
+        }
+        frag
     }
 }

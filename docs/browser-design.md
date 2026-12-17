@@ -2636,6 +2636,11 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
 
 - Each box fragment records its scrollable overflow rectangle. The rectangle has the place that the transform of a
   child gives to that child. A change of a transform runs no layout: the page calculates the rectangles again.
+- The scrollable overflow of a scroll container has the padding at the end of its content (CSS Overflow 3, section 2.2;
+  `Fragment::flow_area`). The content is the margin boxes of the children in the flow, without the offset of
+  `position: relative`; for a block container also the collapsed margin at the end (`BoxFrag::flow_end`); for a grid, its
+  tracks; for a multi-column container, its columns. Content that overflows a child has no padding after it. The page
+  `scroll-size.html` of `crates/gloria-ref/tests/chrome` compares the sizes with Chrome.
 - `overflow: hidden`, `scroll`, `auto`, `clip` clip the content to the padding box.
 - `ComputedStyle::scrolls` is true for a scroll container (`hidden`, `scroll`, `auto`), and `clips_overflow` is true for
   `clip` too. A box with `clip` is not a scroll container: it makes no BFC, it keeps its baseline and its automatic

@@ -1762,6 +1762,9 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         bf.first_baseline = first_baseline.map(|(_, v)| v);
         bf.last_baseline = bf.first_baseline;
         bf.end_baseline = end_baseline.map(|(_, v)| v);
+        // The tracks are the content that has the padding at its end, not the items.
+        let end = |pos: &[(f32, f32)]| pos.last().map_or(0.0, |p| p.0 + p.1);
+        bf.flow_end = (end(col_pos), end(row_pos));
     }
     frag
 }

@@ -1460,6 +1460,7 @@ fn inline_box(b: &LayoutBox, border: Edges, padding: Edges) -> BoxFrag {
         first_baseline: None,
         last_baseline: None,
         end_baseline: None,
+        flow_end: (0.0, 0.0),
         overflow: Rect::default(),
         sticky: Default::default(),
         flow: Default::default(),

@@ -136,11 +136,11 @@ impl Walk<'_> {
                 // The containing block that a scroll container makes is its scrollable area. The content of a
                 // box from right to left overflows to the left.
                 if b.style.direction == crate::style::Direction::Rtl {
-                    left = left.min(pos.x + b.overflow.x + b.border.left + b.padding.left);
+                    left = left.min(pos.x + b.overflow.x + b.padding.left);
                 } else {
-                    right = right.max(pos.x + b.overflow.right() - b.border.right - b.padding.right);
+                    right = right.max(pos.x + b.overflow.right() - b.padding.right);
                 }
-                bottom = bottom.max(pos.y + b.overflow.bottom() - b.border.bottom - b.padding.bottom);
+                bottom = bottom.max(pos.y + b.overflow.bottom() - b.padding.bottom);
             }
             Rect::new(left - scroll.x, content.y - scroll.y, right - left, bottom - content.y)
         };
