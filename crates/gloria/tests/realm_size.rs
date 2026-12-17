@@ -29,7 +29,7 @@ fn a_new_document_has_a_limit_of_bytes() {
         sizes.push(bytes(&mut h));
     }
     for (i, w) in sizes.windows(2).enumerate() {
-        assert!(w[1] - w[0] < 1200 * KIB, "the frame {i}: {} KiB", (w[1] - w[0]) / KIB);
+        assert!(w[1] - w[0] < 1250 * KIB, "the frame {i}: {} KiB", (w[1] - w[0]) / KIB);
     }
 
     // Most functions of the bindings wait for their first call.

@@ -237,15 +237,15 @@ fn a_list_from_right_to_left_has_its_markers_at_the_right() {
     let p = page("<ol dir=rtl style='margin:0;width:200px'><li id=i>\u{05D0}</li></ol>");
     // The padding at the start of the list (40 pixels) is at the right of the item.
     assert_eq!(boxes(&p, "li#i"), ["block <li#i> 0,0 200x20"]);
-    // The marker "1." is in that padding, after the right edge of the item. Its period is at the left of its
-    // number: the period has the direction of the list, and the number goes from left to right.
-    assert_eq!(texts(&p), [t(".", 206.0, true), t("1", 216.0, false), t("\u{05D0}", 190.0, true)]);
+    // The marker "1." is in that padding, after the right edge of the item. Its period and its space are at the left of its
+    // number: they have the direction of the list, and the number goes from left to right.
+    assert_eq!(texts(&p), [t(". ", 200.0, true), t("1", 220.0, false), t("\u{05D0}", 190.0, true)]);
     // A marker in the line is the first content of the line, at the right, with a space after it.
     let p = page("<ol dir=rtl style='margin:0;padding:0;width:200px;list-style-position:inside'><li>\u{05D0}</li></ol>");
     assert_eq!(texts(&p), [t("\u{05D0}", 160.0, true), t(". ", 170.0, true), t("1", 190.0, false)]);
     // A bullet and a string are at the right too.
     let p = page("<ul dir=rtl style='margin:0;width:200px;list-style-type:\"ab\"'><li>\u{05D0}</li></ul>");
-    assert_eq!(texts(&p), [t("ab", 206.0, false), t("\u{05D0}", 190.0, true)]);
+    assert_eq!(texts(&p), [t("ab", 200.0, false), t("\u{05D0}", 190.0, true)]);
     // A marker with letters from right to left in a list from left to right keeps its visual order.
     let p = page("<ul style='margin:0;width:200px;list-style-type:\"\u{05D0}1\"'><li>a</li></ul>");
     assert_eq!(texts(&p), [t("1", 14.0, false), t("\u{05D0}", 24.0, true), t("a", 40.0, false)]);

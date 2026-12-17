@@ -29,7 +29,7 @@ fn markers(css: &str, style: &str, numbers: &[i32]) -> Vec<String> {
     let h = harness(&format!("{BASE}<style>{css}</style><ol style=\"list-style-type: {style}\">{items}</ol>"));
     let out = texts(&h);
     assert_eq!(out.len(), numbers.len(), "{style}: {out:?}");
-    out
+    out.into_iter().map(|t| t.trim_end_matches(' ').to_string()).collect()
 }
 
 /// The text of `counter(c, style)` for each number.
@@ -409,22 +409,22 @@ fn a_change_of_a_rule_updates_the_markers() {
     let mut h = harness(&format!(
         "{BASE}<style id=s>@counter-style a {{ system: cyclic; symbols: x }}</style><ol style='list-style-type: a'><li></li></ol><p id=p></p>"
     ));
-    assert_eq!(texts(&h), ["x."]);
+    assert_eq!(texts(&h), ["x. "]);
     eval(&mut h, "document.getElementById('s').sheet.insertRule('@counter-style a { system: cyclic; symbols: y; suffix: \"\" }', 1)");
     h.page.pump();
     assert_eq!(texts(&h), ["y"]);
     eval(&mut h, "document.getElementById('s').sheet.deleteRule(1); document.getElementById('s').sheet.deleteRule(0)");
     h.page.pump();
-    assert_eq!(texts(&h), ["1."]);
+    assert_eq!(texts(&h), ["1. "]);
     eval(&mut h, "document.getElementById('s').textContent = '@counter-style a { system: numeric; symbols: o i }'");
     h.page.pump();
-    assert_eq!(texts(&h), ["i."]);
+    assert_eq!(texts(&h), ["i. "]);
     eval(&mut h, "document.querySelector('ol').style.listStyleType = 'lower-roman'");
     h.page.pump();
-    assert_eq!(texts(&h), ["i."]);
+    assert_eq!(texts(&h), ["i. "]);
     eval(&mut h, "document.querySelector('ol').start = 4");
     h.page.pump();
-    assert_eq!(texts(&h), ["iv."]);
+    assert_eq!(texts(&h), ["iv. "]);
     h.page.check_incremental().unwrap();
 }
 
@@ -440,7 +440,7 @@ fn the_computed_value_and_supports() {
     assert_eq!(computed(&mut h, "c"), "\"x\"");
     assert_eq!(computed(&mut h, "d"), "none");
     assert_eq!(computed(&mut h, "e"), "Mine");
-    assert_eq!(texts(&h), ["1."]);
+    assert_eq!(texts(&h), ["1. "]);
     let supports = |h: &mut Harness, value: &str| eval(h, &format!("CSS.supports('list-style-type', {value:?})"));
     assert_eq!(supports(&mut h, "ethiopic-numeric"), "true");
     assert_eq!(supports(&mut h, "my-style"), "true");
@@ -476,11 +476,11 @@ fn the_rule_of_the_cssom() {
     // A rule that defines no style is in the list.
     assert_eq!(e(&mut h, "const r = document.getElementById('s').sheet.cssRules[2]; [r instanceof CSSCounterStyleRule, r.name, r.system, r.symbols].join('|')"), "true|broken|numeric|a");
     assert_eq!(e(&mut h, "const r = document.getElementById('s').sheet.cssRules[3].cssRules[0]; [r.name, r.system, r.parentRule === document.getElementById('s').sheet.cssRules[3]].join('|')"), "c|extends a|true");
-    assert_eq!(texts(&h), ["0x?", "0x)"]);
+    assert_eq!(texts(&h), ["0x?", "0x) "]);
     // A setter of a rule in a block changes the page too.
     e(&mut h, "document.getElementById('s').sheet.cssRules[3].cssRules[0].suffix = '\"#\"'");
     h.page.pump();
-    assert_eq!(texts(&h), ["0x#", "0x)"]);
+    assert_eq!(texts(&h), ["0x#", "0x) "]);
     assert_eq!(e(&mut h, "document.getElementById('s').sheet.cssRules[3].cssText"), "@layer l {\n  @counter-style c { system: extends a; suffix: \"#\"; }\n}");
     e(&mut h, "document.querySelectorAll('ol')[0].remove()");
     // A setter changes the rule and the page.
@@ -501,7 +501,7 @@ fn the_rule_of_the_cssom() {
     e(&mut h, "document.getElementById('s').sheet.cssRules[0].name = 'renamed'");
     h.page.pump();
     assert_eq!(e(&mut h, "document.getElementById('s').sheet.cssRules[0].name"), "renamed");
-    assert_eq!(texts(&h), ["3."]);
+    assert_eq!(texts(&h), ["3. "]);
     assert_eq!(e(&mut h, "(() => { try { new CSSCounterStyleRule(); } catch (e) { return e.name; } })()"), "TypeError");
     h.page.check_incremental().unwrap();
 }
@@ -519,7 +519,7 @@ fn a_name_is_in_the_scope_of_its_tree() {
     h.page.pump();
     // The host (its style comes from a `:host` rule) and the shadow tree see the rules of the shadow tree first,
     // then the rules of the document. The document does not see the rules of the shadow tree.
-    assert_eq!(texts(&h), ["shadow.", "I.", "D.", "shadow.", "1.", "outer."]);
+    assert_eq!(texts(&h), ["shadow. ", "I. ", "D. ", "shadow. ", "1. ", "outer. "]);
     h.page.check_incremental().unwrap();
 }
 

@@ -129,7 +129,7 @@ fn features_page() {
     assert_eq!(geometry("minw").2, "200x12");
     assert_eq!(geometry("clampw").2, "112x12");
     // The generated content, the counters, and the markers are in the tree.
-    for part in ["\"I. \"", "\"[note] \"", "\"\u{ab}\"", "\"\u{203a}\"", "\"20.\"", "\"\u{4e8c}\u{3001}\"", "\"\u{3b2}. \"", "\"-> \"", "\"D\""] {
+    for part in ["\"I. \"", "\"[note] \"", "\"\u{ab}\"", "\"\u{203a}\"", "\"20. \"", "\"\u{4e8c}\u{3001}\"", "\"\u{3b2}. \"", "\"-> \"", "\"D\""] {
         assert!(dump.contains(part), "{part} is not in {dump}");
     }
     // The sticky header stays at the top of the viewport after a scroll.
