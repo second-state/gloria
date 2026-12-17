@@ -64,10 +64,26 @@ pub(crate) fn record(
 ) -> JsResult<()> {
     // A change of the tree can change the nodes of a slot.
     super::shadow::slot_signals(vm)?;
-    let (observing, custom) = (js(vm).observing, js(vm).custom);
-    if !observing && !custom {
+    if !js(vm).observing && !js(vm).custom {
         return Ok(());
     }
+    mutation_record(vm, kind, target, added, removed, prev, next, attr, old)
+}
+
+/// The part of `record` for the observers and for the custom elements.
+#[allow(clippy::too_many_arguments)]
+fn mutation_record(
+    vm: &mut Vm,
+    kind: &str,
+    target: NodeId,
+    added: &[NodeId],
+    removed: &[NodeId],
+    prev: Option<NodeId>,
+    next: Option<NodeId>,
+    attr: Option<(&str, &str)>,
+    old: Option<&str>,
+) -> JsResult<()> {
+    let (observing, custom) = (js(vm).observing, js(vm).custom);
     let kind = vm.str(kind);
     let (added_nodes, removed_nodes): (Vec<Value>, Vec<Value>) = (added.iter().map(|n| n.value()).collect(), removed.iter().map(|n| n.value()).collect());
     // The local name of the attribute and its namespace (null for no namespace).
@@ -88,6 +104,26 @@ pub(crate) fn record(
     // The reactions of custom elements wait until the function of the DOM returns to the script (`js::boundary`).
     if custom && hook(vm, "customReaction", &args)? == Value::TRUE {
         vm.request_boundary();
+    }
+    Ok(())
+}
+
+/// Tells the observers about the changes that a step of the parser made. The custom elements of the parser get their
+/// reactions from the upgrade of the document.
+pub(crate) fn parser_records(vm: &mut Vm, changes: Vec<crate::html::ParserChange>) -> JsResult<()> {
+    use crate::html::ParserChange as C;
+    for change in changes {
+        if !js(vm).observing {
+            return Ok(());
+        }
+        let (kind, target, added, removed, prev, next, attr, old) = match &change {
+            C::Added { parent, node, prev, next } => ("childList", *parent, Some(*node), None, *prev, *next, None, None),
+            C::Removed { parent, node, prev, next } => ("childList", *parent, None, Some(*node), *prev, *next, None, None),
+            C::Text { node, old } => ("characterData", *node, None, None, None, None, None, Some(old.as_str())),
+            C::Attribute { node, ns, name } => ("attributes", *node, None, None, None, None, Some((&**ns, &**name)), None),
+        };
+        count_text(vm, old)?;
+        mutation_record(vm, kind, target, added.as_slice(), removed.as_slice(), prev, next, attr, old)?;
     }
     Ok(())
 }
@@ -1778,9 +1814,10 @@ fn current_script(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 
 fn ready_state(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     let doc = this_doc(vm, this)?;
-    // A document that the page does not show has no load: it is complete.
+    // A document that the page does not show has no load: it is complete, if `document.open` did not open it.
     if !vm.doc_data(doc).shown {
-        return Ok(vm.str("complete"));
+        let opened = vm.doc_data(doc).opened.is_some();
+        return Ok(vm.str(if opened { "loading" } else { "complete" }));
     }
     Ok(vm.str(match vm.doc_data(doc).ready_state {
         ReadyState::Loading => "loading",
@@ -1803,57 +1840,6 @@ fn content_type(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 fn doctype(vm: &mut Vm, this: Value, _: &[Value]) -> R {
     let doc = this_doc(vm, this)?;
     Ok(nv(vm.children(doc).find(|c| vm.kind(*c) == NodeKind::Doctype)))
-}
-
-/// `document.write`: the parser reads the text before the call returns, so the script sees the new nodes.
-/// An inline script in the text runs in the call. A script with `src` in the text stops the parser: it reads
-/// the rest of the text after the page ran that script.
-fn write(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let doc = this_doc(vm, this)?;
-    let mut text = String::new();
-    for a in args {
-        text.push_str(&string(vm, *a)?);
-    }
-    // A call after the end of the parse, or in a script that the parser did not start, would replace the
-    // document. This is not implemented: the call does nothing.
-    if doc != vm.document() || !super::core(vm).is_some_and(|c| c.parser.as_ref().is_some_and(|p| p.in_script())) {
-        return Ok(Value::UNDEFINED);
-    }
-    let mut first = true;
-    loop {
-        // The parser leaves the state of the page for the step: the step changes the tree through the VM.
-        let Some(mut parser) = super::core(vm).and_then(|c| c.parser.take()) else { break };
-        if std::mem::take(&mut first) {
-            parser.write(&text);
-        }
-        let script = parser.step_written(vm);
-        let blocks = script.is_some_and(|s| {
-            let ty = vm.attr(s, "type").map(|t| t.trim_ascii().to_ascii_lowercase());
-            let classic = ty.as_deref().is_none_or(|t| t.is_empty() || crate::net::mime::is_javascript_mime_type_essence_match(t));
-            classic && vm.has_attr(s, "src") && !vm.has_attr(s, "async") && !vm.has_attr(s, "defer") && vm.is_connected(s)
-        });
-        match script {
-            Some(s) if blocks => parser.block_on(s),
-            Some(_) => parser.enter_script(),
-            None => {}
-        }
-        if let Some(c) = super::core(vm) {
-            c.parser = Some(parser);
-        }
-        let Some(script) = script.filter(|_| !blocks) else { break };
-        let result = super::window::prepare_script(vm, script);
-        if let Some(p) = super::core(vm).and_then(|c| c.parser.as_mut()) {
-            p.leave_script();
-        }
-        result?;
-    }
-    Ok(Value::UNDEFINED)
-}
-
-fn writeln(vm: &mut Vm, this: Value, args: &[Value]) -> R {
-    let mut all = args.to_vec();
-    all.push(vm.str("\n"));
-    write(vm, this, &all)
 }
 
 // ---- The internal functions of the prelude ----
@@ -2246,8 +2232,6 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
             ("getElementsByTagNameNS", 2, get_elements_by_tag_name_ns),
             ("getElementsByClassName", 1, get_elements_by_class_name),
             ("getElementsByName", 1, get_elements_by_name),
-            ("write", 0, write),
-            ("writeln", 0, writeln),
         ],
         &[
             ("documentElement", document_element, None),

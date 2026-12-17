@@ -830,7 +830,11 @@ impl Page {
     /// Loads the document of the current entry again, with a `GET` request.
     pub fn reload(&mut self) {
         if !self.c.url.is_empty() {
-            let url = self.c.url.clone();
+            // A document that a script opened again loads the file that it had first.
+            let url = match &self.c.reload_url {
+                Some((shown, loaded)) if *shown == self.c.url => loaded.clone(),
+                _ => self.c.url.clone(),
+            };
             self.navigate_with(NavRequest::get(&url), NavKind::Reload);
         }
     }
@@ -1187,6 +1191,14 @@ impl Page {
             Some("about") => {
                 pending.status = 200;
                 pending.headers.push(("content-type".to_string(), "text/html;charset=utf-8".to_string()));
+                // A reload and the session history show the text of the `iframe` element again. The text belongs to the
+                // document around the frame, so the new document has its origin, whoever asked.
+                let element = self.c.frames.iter().find(|f| f.id == self.frame).map(|f| f.element);
+                let text = element.filter(|_| crate::frames::without_fragment(&url) == "about:srcdoc").and_then(|e| self.dom.attr(e, "srcdoc"));
+                if let Some(text) = text {
+                    pending.data = text.as_bytes().to_vec();
+                    self.about_asker = None;
+                }
                 self.document_done(pending);
                 self.about_asker = None;
             }

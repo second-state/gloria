@@ -674,6 +674,8 @@ pub(crate) enum Action {
     Reload,
     /// `window.stop()`.
     Stop,
+    /// `document.open()`: the navigation that waits for its response ends.
+    EndNavigation,
     /// `history.go(delta)`.
     Traverse(i32),
     /// The `content` of a `meta` element with `http-equiv="refresh"` that a script put into the document.
@@ -955,6 +957,11 @@ frame_core! {
     manual_scroll: bool = false,
     clipboard_writes: u32 = 0,
     print_asked: bool = false,
+    ignore_writes: u32 = 0,
+    ignore_opens: bool = false,
+    opens: u64 = 0,
+    report_load: bool = false,
+    reload_url: Option<(String, String)> = None,
     constructing: Vec<(NodeId, u64)> = Vec::new(),
     submitting: Vec<(NodeId, u64)> = Vec::new(),
     clicking: Vec<(NodeId, u64)> = Vec::new(),
@@ -1330,6 +1337,17 @@ pub(crate) struct Core {
     pub(crate) clipboard_writes: u32,
     /// A script called `window.print()`, and the host did not get the request.
     pub(crate) print_asked: bool,
+    /// Not 0 while a script runs that cannot write into a document whose parser ended: a script with a file that did not
+    /// block the parser, or a module (HTML Standard, the "ignore-destructive-writes counter").
+    pub(crate) ignore_writes: u32,
+    /// The page leaves the document: `document.open` does nothing in its listeners.
+    pub(crate) ignore_opens: bool,
+    /// The number of calls of `document.open` that had an effect. Code that dispatched an event compares it.
+    pub(crate) opens: u64,
+    /// The `iframe` element of this document gets a `load` event after the task (`js/open.rs`).
+    pub(crate) report_load: bool,
+    /// `document.open` gave the document the URL of its caller: that URL, and the URL that a reload loads.
+    pub(crate) reload_url: Option<(String, String)>,
     /// The forms whose `formdata` event runs now, with the number of the task (`js::net::constructing`).
     pub(crate) constructing: Vec<(NodeId, u64)>,
     /// The same for the events of a submission before `formdata` (`forms::submit`).
@@ -1985,6 +2003,39 @@ impl Core {
     /// True if the document has all its resources. The icons that the host asked for are not resources of the document.
     pub(crate) fn loads_done(&self) -> bool {
         self.dynamic_scripts.is_empty() && self.loads.values().all(|load| matches!(load.what, Pending::Icon(_)))
+    }
+
+    /// True while the parser waits for the file of a script.
+    pub(crate) fn waits_for_script(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    /// True if no script waits for the end of the parse.
+    pub(crate) fn no_script_waits(&self) -> bool {
+        self.deferred.is_empty() && self.module_wait.is_none() && self.dynamic_scripts.is_empty()
+    }
+
+    /// Makes the style and the layout current, and says if the document has all its resources and no element waits for
+    /// the event of its resource.
+    pub(crate) fn settled(&mut self, dom: &mut Dom) -> bool {
+        self.update_layout(dom);
+        self.loads_done() && self.sheet_done.is_empty() && self.image_done.is_empty() && self.resource_events.is_empty() && self.resource_dispatch.is_empty()
+    }
+
+    /// Ends the parse and the load of the document, for `document.open`. The scripts of the old parser do not run.
+    pub(crate) fn forget_parse(&mut self) {
+        self.opens += 1;
+        self.phase = Phase::Parsing;
+        self.load_reported = false;
+        self.report_load = false;
+        self.waiting = None;
+        self.module_wait = None;
+        for index in std::mem::take(&mut self.deferred) {
+            self.scripts[index].state = ScriptState::Done;
+        }
+        if let Some(spare) = self.parser.take().and_then(|mut p| p.take_spare()) {
+            self.keep_spare(spare);
+        }
     }
 
     fn cancel_loads(&mut self) {
@@ -3928,6 +3979,11 @@ impl Page {
             manual_scroll: false,
             clipboard_writes: 0,
             print_asked: false,
+            ignore_writes: 0,
+            ignore_opens: false,
+            opens: 0,
+            report_load: false,
+            reload_url: None,
             constructing: Vec::new(),
             submitting: Vec::new(),
             clicking: Vec::new(),
@@ -4444,10 +4500,9 @@ impl Page {
         self.frame_work();
     }
 
-    /// The work for one frame after a task, and in each `pump`: a script of another frame can ask for it.
-    pub(crate) fn frame_work(&mut self) {
-        self.sync_focus();
-        self.flush_requests();
+    /// Starts the scripts that a script put into the document, and the scripts of `document.write` that do not block the
+    /// parser.
+    fn start_dynamic_scripts(&mut self) {
         // A script with a `data:` URL runs at once, in a task that ends here again: the outer loop starts the scripts
         // that it adds. A script that adds a script again and again does not stop the page: the rest waits.
         if !std::mem::replace(&mut self.c.starting_scripts, true) {
@@ -4455,11 +4510,20 @@ impl Page {
                 let Some(node) = self.c.dynamic_scripts.pop_front() else { break };
                 // A script that moved to another document does not run.
                 if self.dom.document_of(node) == self.dom.document() {
-                    self.start_script(node, false);
+                    // `prepare_script` marks the script of a script. The other scripts are in the text of `document.write`.
+                    let written = js::node::slot(&self.dom, node.value(), js::node::SLOT_STARTED) != Value::TRUE;
+                    self.start_script(node, written);
                 }
             }
             self.c.starting_scripts = false;
         }
+    }
+
+    /// The work for one frame after a task, and in each `pump`: a script of another frame can ask for it.
+    pub(crate) fn frame_work(&mut self) {
+        self.sync_focus();
+        self.flush_requests();
+        self.start_dynamic_scripts();
         // A navigation keeps the index of its entry while it dispatches `beforeunload`, `pagehide`, and `unload`.
         // Thus the session history does not change in these events: the page does the changes of the session
         // history after the events, or never if the document goes away. The actions from before the events wait too.
@@ -4503,6 +4567,7 @@ impl Page {
                 }
                 Action::Reload => self.reload(),
                 Action::Stop => self.stop_loading(),
+                Action::EndNavigation => self.stop(),
                 Action::Traverse(delta) => self.traverse_by(delta),
                 Action::Refresh(content) => {
                     if let Some(refresh) = crate::net::http::parse_refresh(&content) {
@@ -4531,12 +4596,14 @@ impl Page {
     /// that did not run go away: a listener must not navigate later, when the navigation of the user runs.
     pub(crate) fn unload_events(&mut self, events: &[&str]) -> bool {
         self.nav.unloading = true;
+        self.c.ignore_opens = true;
         self.c.older_actions = self.c.actions.len();
         let mut canceled = false;
         for event in events {
             canceled |= self.state_event(&[event]);
         }
         self.nav.unloading = false;
+        self.c.ignore_opens = false;
         let mut older = std::mem::take(&mut self.c.older_actions);
         self.c.actions.retain(|a| {
             let keep = older > 0 || matches!(a, Action::PushState { .. });
@@ -4924,6 +4991,9 @@ impl Page {
         core.activated = f64::NEG_INFINITY;
         core.clipboard_writes = 0;
         core.print_asked = false;
+        core.ignore_writes = 0;
+        core.report_load = false;
+        core.reload_url = None;
         core.realm = 0;
         core.cancel_loads();
         core.cancel_fetches();
@@ -5226,6 +5296,9 @@ impl Page {
         if let Some(p) = self.c.parser.as_mut().filter(|_| parser) {
             p.enter_script();
         }
+        // Such a script cannot replace the document with `document.write`, except if it calls `document.open`.
+        let late = external || module;
+        self.c.ignore_writes += late as u32;
         if module {
             // The engine loads the graph of the module through the module loader of the page. The link and the
             // evaluation run in a job: in this task if the page has each file, or after the last file came.
@@ -5261,9 +5334,11 @@ impl Page {
                 Ok(())
             });
         }
+        self.c.ignore_writes = self.c.ignore_writes.saturating_sub(late as u32);
         self.dom.document_data_mut().current_script = None;
         if let Some(p) = self.c.parser.as_mut().filter(|_| parser) {
             p.leave_script();
+            p.end_open();
             // The text of `document.write` had a script that must load: the parser waits for it.
             if let Some(written) = p.take_blocked() {
                 self.c.waiting = self.start_script(written, true);
@@ -5292,7 +5367,33 @@ impl Page {
                         self.c.phase = Phase::Complete;
                         continue;
                     };
-                    match parser.step(&mut self.dom) {
+                    // A script with a file in the text of `document.write` blocks the parser of `document.open`.
+                    if let Some(written) = parser.take_blocked() {
+                        self.c.parser = Some(parser);
+                        self.c.waiting = self.start_script(written, true);
+                        continue;
+                    }
+                    parser.observe(js::js(&self.dom).observing);
+                    let step = parser.step(&mut self.dom);
+                    let changes = parser.take_changes();
+                    if !changes.is_empty() {
+                        self.c.parser = Some(parser);
+                        // The observers run before the script, and they can open the document again.
+                        let opens = self.c.opens;
+                        self.task(|vm| js::node::parser_records(vm, changes));
+                        match self.c.parser.take() {
+                            Some(p) if self.c.opens == opens => parser = p,
+                            p => {
+                                self.c.parser = p;
+                                continue;
+                            }
+                        }
+                    }
+                    match step {
+                        ParseStep::Input if parser.is_open() => {
+                            self.c.parser = Some(parser);
+                            return;
+                        }
                         ParseStep::Script(node) => {
                             self.c.parser = Some(parser);
                             self.c.waiting = self.start_script(node, true);
@@ -5312,6 +5413,13 @@ impl Page {
                 // The deferred scripts run in the order of the document. A module script runs after the page
                 // has each file of its graph.
                 Phase::Deferred if self.c.module_wait.is_some_and(|record| self.dom.engine().vm().module_is_loading(record)) => return,
+                // `document.write` gave the document scripts with `defer`, and the page did not start them.
+                Phase::Deferred if !self.c.dynamic_scripts.is_empty() && !self.c.starting_scripts => {
+                    self.start_dynamic_scripts();
+                    if !self.c.dynamic_scripts.is_empty() {
+                        return;
+                    }
+                }
                 Phase::Deferred => match self.c.deferred.front().copied() {
                     Some(i) if matches!(self.c.scripts[i].state, ScriptState::Loading) => return,
                     Some(i) => {
@@ -5342,8 +5450,15 @@ impl Page {
                     self.c.fonts_changed = true;
                     self.dom.document_data_mut().ready_state = ReadyState::Complete;
                     let document = self.dom.document();
+                    let opens = self.c.opens;
                     self.dispatch_event(document, DomEvent::new("readystatechange", false, false));
-                    self.dispatch_window_event(DomEvent::new("load", false, false));
+                    if self.c.opens == opens {
+                        self.dispatch_window_event(DomEvent::new("load", false, false));
+                    }
+                    // A listener opened the document again: the new text has its own events.
+                    if self.c.opens != opens {
+                        continue;
+                    }
                     self.dispatch_window_event(DomEvent::new("pageshow", false, false));
                     self.ask_print();
                     if self.frame != 0 && !std::mem::replace(&mut self.c.load_reported, true) {
@@ -5351,7 +5466,12 @@ impl Page {
                         self.frame_loaded.push(self.frame);
                     }
                 }
-                Phase::Complete => return,
+                Phase::Complete => {
+                    if std::mem::take(&mut self.c.report_load) {
+                        self.frame_loaded.push(self.frame);
+                    }
+                    return;
+                }
             }
         }
     }
@@ -5385,7 +5505,7 @@ impl Page {
                     files.files.insert(asked, result);
                 }
                 // The engine asks again for each module that waits. It links and evaluates a graph that is complete.
-                self.task(|vm| vm.continue_module_loads());
+                self.continue_modules();
                 // The frames have one module map: a module of another frame can wait for the same file.
                 self.modules_came = !self.c.frames.is_empty();
             }
@@ -5395,6 +5515,13 @@ impl Page {
             }
             Pending::Sheet { .. } | Pending::Image | Pending::Font(_) => self.c.finish(load, ok),
         }
+    }
+
+    /// Evaluates the modules whose files are there now.
+    fn continue_modules(&mut self) {
+        self.c.ignore_writes += 1;
+        self.task(|vm| vm.continue_module_loads());
+        self.c.ignore_writes = self.c.ignore_writes.saturating_sub(1);
     }
 
     /// The CORS check for the file of a module script (Fetch Standard, section 4.9, with the credentials mode
@@ -5459,7 +5586,7 @@ impl Page {
         }
         if std::mem::take(&mut self.modules_came) {
             self.each_frame(false, |page| {
-                page.task(|vm| vm.continue_module_loads());
+                page.continue_modules();
             });
         }
         self.fullscreen_steps();
@@ -6913,7 +7040,7 @@ pub(crate) fn held_nodes(
             Action::Activate(n) | Action::ShowPicker(n) | Action::ReportValidity(n, ..) => held.push(*n),
             // A new node must not get the identity of the form while the request waits.
             Action::Send { form, .. } => held.push(*form),
-            Action::SaveBlob(_) | Action::Navigate { .. } | Action::Reload | Action::Stop | Action::Traverse(_) | Action::Refresh(_) | Action::PushState { .. } | Action::Open(..) | Action::NavigateFrame { .. } | Action::Close | Action::Print => {}
+            Action::SaveBlob(_) | Action::Navigate { .. } | Action::Reload | Action::Stop | Action::EndNavigation | Action::Traverse(_) | Action::Refresh(_) | Action::PushState { .. } | Action::Open(..) | Action::NavigateFrame { .. } | Action::Close | Action::Print => {}
         }
     }
     held.extend(dynamic_scripts.iter().copied());

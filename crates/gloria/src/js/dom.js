@@ -1730,6 +1730,14 @@
     hashchangeevent: 'HashChangeEvent', beforeunloadevent: 'BeforeUnloadEvent', dragevent: 'DragEvent', textevent: 'TextEvent' };
   // These two have no public constructor.
   const PRIVATE_EVENTS = ['beforeunloadevent', 'textevent'];
+  // The result of the functions of `js/open.rs`: the name of an exception, or undefined.
+  const written = (problem) => { if (problem !== undefined) fail(problem, 'The document cannot change its content with this method'); };
+  const joined = (d, parts, end) => {
+    docThis(d);
+    let text = '';
+    for (let i = 0; i < parts.length; i++) text += str(parts[i]);
+    return text + end;
+  };
   const docThis = (v) => { if (!isNode(v) || $.kind(v) !== 9) throw new TypeError('Illegal invocation'); return v; };
   const rootElementOf = (d) => documentElementOf.call(docThis(d));
   const bodyOf = (d) => Object.getOwnPropertyDescriptor(P('Document'), 'body').get.call(docThis(d));
@@ -1769,8 +1777,20 @@
       if (!C) fail('NotSupportedError', 'The event interface is not supported');
       return $.blankEvent(new C(PRIVATE_EVENTS.includes(name) ? secret : ''));
     },
-    open() { return this; },
-    close() {},
+    open() {
+      // Three arguments: `window.open` (HTML, "The document.open() method").
+      if (arguments.length >= 3) {
+        if (docThis(this) !== doc) fail('InvalidAccessError', 'The document has no window');
+        return S.openWindow(arguments[0], arguments[1], arguments[2]);
+      }
+      written($.docOpen(this));
+      return this;
+    },
+    close() { written($.docClose(this)); },
+    // The members call the native functions themselves: `js/open.rs` finds the document of the script behind one
+    // function of the bindings (`Vm::cross_realm_caller`).
+    write() { const text = joined(this, arguments, ''); written($.docWrite(this, text)); },
+    writeln() { const text = joined(this, arguments, '\n'); written($.docWrite(this, text)); },
     get forms() { return sameList(docThis(this), 'forms'); },
     get images() { return sameList(docThis(this), 'images'); },
     get links() { return sameList(docThis(this), 'links'); },

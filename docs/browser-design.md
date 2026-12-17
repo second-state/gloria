@@ -367,6 +367,32 @@ attributes, and the selected options with a walk of the tree (`dom::check_tree_t
   with a queue of its own in front. A script with `src` in the text stops the parser (`block_on`): the text that
   is not read goes to the front of the input when the script that wrote it ends, and the page loads and runs
   the script before the parser reads more.
+- **`document.open` and a parser that a script controls** (`js/open.rs`; tests: `tests/document_open.rs`,
+  `tests/document_open_review.rs`, `document-open.html` and `parser-records.html` of `crates/gloria-ref/tests/chrome`).
+  - `document.write` without a parser of the page opens the document, as the standard says. `open()` removes the nodes, the
+    listeners of the window, of the document, and of the old nodes, and the parse that waits. The window, its variables, and
+    its timers stay. It cancels the navigation of the document, but not its requests.
+  - `DocumentParser::opened` makes the new parser. It has no end of its input: `step` gives `ParseStep::Input`, and
+    `Page::advance` waits. `close()` ends it. If nothing loads, `close()` dispatches `readystatechange`, `DOMContentLoaded`,
+    `load`, and the `load` of the `iframe` element in the call (`open::complete`); else the page does it when the resources
+    are there.
+  - A script with a file in the text blocks the parser until it ran. A script with `defer`, `async`, or `type=module`
+    does not block it.
+  - A script with a file that did not block the parser, and a module, cannot replace the document with `write`
+    (`FrameCore::ignore_writes`). A listener of `beforeunload`, `pagehide`, or `unload` cannot open the document
+    (`ignore_opens`). `open()` does nothing while a script of a parser runs.
+  - A script of another document of the same origin can open the document of a frame. The document gets the URL and the
+    base URL of the caller, and a reload loads its old URL (`FrameCore::reload_url`). The function runs in the realm of the
+    document that it changes. A caller of another origin gets a `SecurityError`, and a document that went away does not change.
+  - The text that the parser cannot read yet counts in the budget of the messages. Above the limit `write` does nothing.
+  - A document without a window (`createHTMLDocument`) has its parser in `DocumentData::opened`. Its scripts do not run.
+  - Each event in these functions can open the document again. The code compares `FrameCore::opens` after each event.
+  - The differences from Chrome: the document around a frame gets its own `load` after the task, not in the call of `close()`;
+    the URL of the document of the top frame does not change; an image that loads delays `close()`; a script with a `data:` URL
+    in the text runs after the task; html5ever reads a character reference with a semicolon only with the next character.
+- **The records of the parser.** The sink notes each change of the tree while a script has a `MutationObserver`
+  (`ParserChange`), and `node::parser_records` makes the records after the step. Text that the tokenizer gives in
+  parts is one record.
 - html5ever gives the sink only a shared reference to itself, so the sink must own the VM that it changes, but
   a native function has only `&mut Vm`. A step of the parser swaps the VM of the page with a second VM that the
   parser owns (`std::mem::swap`), and swaps them back after the step. The page makes the second VM one time.
@@ -7550,9 +7576,6 @@ Not implemented:
   the preflight cache (each request that needs a preflight sends one); the `Referrer-Policy` header
   of a redirect; `statusText` of a network response (the host interface has no status text).
 - The names in the column "absent on purpose" of the table below.
-- `document.write` after the end of the parse, or in a script that the parser did not start (a timer, a listener,
-  an `async` script): the call does nothing. The standard replaces the document in that case (`document.open`).
-  A script with `defer` that `document.write` adds runs when its file is complete, not after the parse.
 - Documents of a script: an XML document has no `CDATASection` nodes (a CDATA section is a text node), and no
   validation.
 - `adoptNode` of an `Attr` object of an element does not change its node document: the node document of such an

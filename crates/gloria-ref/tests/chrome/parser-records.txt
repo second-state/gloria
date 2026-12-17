@@ -1,0 +1,40 @@
+-- loading true
+childList HEAD +TITLE - SCRIPT null null null
+childList TITLE +#text - null null null null
+childList HTML +BODY - HEAD null null null
+childList BODY +P - null null null null
+childList P +#text - null null null null
+childList P +B - #text null null null
+childList B +#text - null null null null
+childList B +I - #text null null null
+childList I +#text - null null null null
+childList P +I - B null null null
+childList I +#text - null null null null
+childList BODY +SCRIPT - P null null null
+childList SCRIPT +#text - null null null null
+script 1
+-- loading true
+childList BODY +#text - SCRIPT null null null
+childList BODY +TABLE - #text null null null
+characterData #text + - null null null "\n"
+childList TABLE +TBODY - null null null null
+childList TBODY +TR - null null null null
+childList TR +TD - null null null null
+childList TD +#text - null null null null
+childList BODY +TEMPLATE - TABLE null null null
+attributes HTML + - null null lang null
+childList BODY +DIV - TEMPLATE null null null
+childList DIV +#text - null null null null
+childList BODY +SCRIPT - DIV null null null
+childList SCRIPT +#text - null null null null
+written
+-- loading false
+childList BODY +U - SCRIPT null null null
+childList U +#text - null null null null
+-- loading true
+childList BODY +P - U null null null
+childList P +#text - null null null null
+childList P +SCRIPT - #text null null null
+childList SCRIPT +#text - null null null null
+-- loading true
+childList P +#text - SCRIPT null null null

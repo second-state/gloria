@@ -251,7 +251,7 @@
   });
   // The page has one view. The host gets the URL (`PageEvent::OpenUrlRequest`) and decides; the script gets no window.
   // A name of a frame navigates that frame, and the result is its window.
-  expose('open', (url = '', name = '', features = '') => {
+  const openWindow = { open: (url = '', name = '', features = '') => {
     url = usv(url);
     name = str(name);
     // The page has no window features. The argument is converted only.
@@ -259,6 +259,8 @@
     const frame = name === '' || name.toLowerCase() === '_blank' ? null : $.frameTarget(name);
     if (frame !== null ? url !== '' : url !== '' && url !== 'about:blank') $.state('open', url, name);
     return frame;
-  });
+  } }.open;
+  expose('open', openWindow);
+  S.openWindow = openWindow;
   mix(win, { close() { $.state('close'); }, print() { $.state('print'); } });
 })

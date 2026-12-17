@@ -541,6 +541,14 @@ var members = () => {
   const text = own(document.createEvent('TextEvent')), composed = own(document.createEvent('CompositionEvent'));
   text.initTextEvent('textInput', true, true, window, 'abc');
   composed.initCompositionEvent('compositionstart', true, true, window, 'de');
+  const written = own(document.implementation.createHTMLDocument('w'));
+  written.open(); written.write('<p>a', 1); written.writeln('b'); written.close();
+  const openFrame = own(document.createElement('iframe'));
+  document.body.append(openFrame);
+  const inner = own(openFrame.contentDocument);
+  inner.open(); inner.write('<b>c'); inner.writeln('d'); inner.close();
+  say('members write ' + written.readyState + written.documentElement.innerHTML + inner.readyState + inner.documentElement.innerHTML);
+  openFrame.remove();
   say('members init ' + mouse.clientX + mouse.ctrlKey + mouse.shiftKey + mouse.layerX + mouse.which + ' ' + key.key + key.ctrlKey + ' ' + ui.detail + ' ' + custom.detail + ' ' + message.data + message.origin + ' ' + stored.key + stored.newValue + ' ' + text.data + composed.data);
   const wheel = own(new WheelEvent('wheel', D({ deltaY: 3, deltaMode: 1 }))), pointer = own(new PointerEvent('pointermove', D({ tiltX: 10, predictedEvents: L(new PointerEvent('a')) })));
   const over = own(new MouseEvent('mouseover', D({ relatedTarget: document.body })));

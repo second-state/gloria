@@ -88,7 +88,7 @@ fn the_document_goes_away_in_its_action() {
     ] {
         let mut h = page("<iframe id=f srcdoc='<button id=b>b</button><input type=checkbox id=c><label id=l for=c>l</label>'></iframe><input type=checkbox id=k><label id=m for=k>m</label>");
         h.settle();
-        let run = format!("const d = $('f').contentDocument, w = $('f').contentWindow; d.getElementById('c').onclick = w.Function(\"{}\"); d.getElementById('l').click(); $('m').click(); d.getElementById('l').click();", code.replace('"', "\\\""));
+        let run = format!("const d = $('f').contentDocument, w = $('f').contentWindow; d.getElementById('c').onclick = w.Function(\"{}\"); const l = d.getElementById('l'); l.click(); $('m').click(); l.click();", code.replace('"', "\\\""));
         eval(&mut h, &run);
         h.settle();
         h.page.gc();

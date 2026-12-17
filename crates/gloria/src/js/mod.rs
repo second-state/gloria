@@ -35,6 +35,7 @@ pub(crate) mod net;
 pub(crate) mod state;
 mod svg;
 pub(crate) mod node;
+mod open;
 pub(crate) mod pointer;
 pub(crate) mod offscreen;
 pub(crate) mod shadow;
@@ -813,6 +814,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     // The prelude is a function that takes the internal functions and returns the functions that Rust calls.
     let internal = vm.new_object();
     node::install_internal(vm, internal);
+    open::install_internal(vm, internal);
     members::install_internal(vm, internal);
     events::install_internal(vm, internal);
     collections::install_internal(vm, internal);

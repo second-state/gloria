@@ -1,0 +1,174 @@
+== write into a frame
+complete
+BackCompat
+about:blank
+true
+loading
+none
+0
+<html><head><title>T</title></head><body><p id="p">one</p></body></html>
+CSS1Compat
+loading
+<html><head><title>T</title></head><body><p id="p">one two</p><b>x</b></body></html>
+frame load complete
+closed
+complete
+<html><head><title>T</title></head><body><p id="p">one two</p><b>x</b></body></html>
+true
+true
+complete
+true
+T
+true
+true
+== write without open
+<html><head></head><body><i>new</i></body></html>
+loading
+BackCompat
+"newa\nbc1"
+<html><head></head><body>again</body></html>
+== no close
+<html><head></head><body><p>text</p></body></html>
+loading
+300
+== scripts in the text
+inline loading 1 true
+5
+<html><head><script>parentLog.push("inline " + document.readyState + " " + document.scripts.length + " " + (document.currentScript !== null)); var v = 5; document.write("<u>w</u>"); document.write("<s>2</s>")</script></head><body><u>w</u><s>2</s><em>after</em></body></html>
+before close
+state interactive
+parsed interactive
+state complete
+window load complete
+after close
+== a script with src
+true
+1
+1
+loading
+file 48loading
+second
+complete
+awbparentLog.push("second")c
+3
+== defer and async
+inline
+defer interactive
+complete
+== the listeners and the window
+1
+2
+3
+null
+null
+false
+true
+false
+timer
+true
+== old listeners without open
+load after open
+== a document without a window
+true
+none
+loading
+<html><head></head><body><p>a</p></body></html>
+<html><head></head><body><p>a</p></body></html>
+complete
+about:blank
+InvalidStateError
+InvalidStateError
+InvalidStateError
+== a frame with a file
+frame load
+<html><head></head><body><b>late</b></body></html>
+loading
+about:srcdoc
+frame load
+complete
+about:srcdoc
+== the sheets and the layout
+5,5,50,20
+1
+0
+0,0,9,7
+0
+BackCompat
+== the order of text in scripts
+1|2|3456<b>7</b>
+567
+&.
+0
+0
+== open in its own script
+true
+1
+loading
+<html><head><script>parentLog.push(document.open() === document, document.scripts.length); document.close(); parentLog.push(document.readyState)</script></head><body><p>rest</p></body></html>
+complete
+== a listener writes
+<i>clicked</i>
+loading
+null
+false
+true
+<html><head></head><body><i>clicked</i></body></html>
+complete
+== a removed frame
+<html><head></head><body></body></html>
+true
+undefined
+undefined
+<html><head></head><body>a</body></html>
+== the window opens
+true
+true
+0
+0
+0
+undefined
+== custom elements and shadow trees
+connected true
+disconnected
+opened
+connected true
+== the mutation records
+records #document+0-1
+opened
+records #document+1-0 HTML+1-0 HTML+1-0 BODY+1-0 P+1-0
+written
+== a frame whose file did not load
+frame load
+<html><head></head><body><p>mine</p></body></html>
+true
+frame load
+<html><head></head><body><p>again</p></body></html>
+true
+== a parser with observers
+childList #document + null null
+childList #document +html null null
+childList #document +HTML html null
+childList HTML +HEAD null null
+childList HEAD +TITLE null null
+childList TITLE +#text null null
+childList HTML +BODY HEAD null
+childList BODY +P null null
+childList P +#text null null
+childList P +B #text null
+childList B +#text null null
+childList BODY +TABLE P null
+childList BODY +#text P TABLE
+childList TABLE +TBODY null null
+childList TBODY +TR null null
+childList TR +TD null null
+childList TD +#text null null
+attributes BODY + null null
+--
+childList BODY +#text TABLE null
+characterData #text + null null
+childList BODY +#comment #text null
+--
+== the hash and the history
+about:blank#x
+true
+0

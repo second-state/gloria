@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>document.open(), document.write(), and document.close() after the parse</title>
+<style>@font-face { font-family: blocks; src: url(../../pages/blocks.ttf) }</style>
+<script src="lib.js"></script>
+<body>
+<script>
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+const frame = (attrs = '') => { const h = document.createElement('div'); h.innerHTML = `<iframe ${attrs}></iframe>`; document.body.append(h); return h.firstChild; };
+const html = (d) => d.documentElement ? d.documentElement.outerHTML : 'none';
+const log = [];
+const cases = {
+    async 'write into a frame'() {
+        const i = frame(), w = i.contentWindow, d = w.document;
+        i.onload = () => log.push('frame load ' + d.readyState);
+        log.push(d.readyState, d.compatMode, d.URL);
+        log.push(d.open() === d, d.readyState, html(d), d.childNodes.length);
+        d.write('<!DOCTYPE html><title>T</title><p id=p>one');
+        log.push(html(d), d.compatMode, d.readyState);
+        d.write(' two</p><b>x');
+        log.push(html(d));
+        d.close();
+        log.push('closed', d.readyState, html(d), w.document === d, i.contentWindow === w);
+        await wait(50);
+        log.push(d.readyState, d.URL === document.URL, d.title, d.baseURI === document.baseURI, w.location.href === location.href);
+    },
+    async 'write without open'() {
+        const d = frame().contentDocument;
+        d.body.innerHTML = 'old';
+        d.write('<i>new</i>');
+        log.push(html(d), d.readyState, d.compatMode);
+        d.writeln('a');
+        d.write('b', 'c', 1);
+        log.push(JSON.stringify(d.body.textContent));
+        d.close();
+        d.write('again');
+        log.push(html(d));
+        d.close();
+    },
+    async 'no close'() {
+        const i = frame(), d = i.contentDocument;
+        i.onload = () => log.push('frame load');
+        d.write('<p>text</p>');
+        await wait(50);
+        log.push(html(d), d.readyState, i.contentWindow.innerWidth);
+    },
+    async 'scripts in the text'() {
+        const i = frame(), w = i.contentWindow, d = w.document;
+        w.parentLog = log;
+        d.open();
+        d.write('<script>parentLog.push("inline " + document.readyState + " " + document.scripts.length + " " + (document.currentScript !== null)); var v = 5; document.write("<u>w</u>"); document.write("<s>2</s>")<\/script><em>after</em>');
+        log.push(w.v, html(d));
+        d.write('<script>addEventListener("DOMContentLoaded", () => parentLog.push("parsed " + document.readyState)); addEventListener("load", () => parentLog.push("window load " + document.readyState)); document.onreadystatechange = () => parentLog.push("state " + document.readyState);<\/script>');
+        log.push('before close'); d.close(); log.push('after close');
+        await wait(50);
+    },
+    async 'a script with src'() {
+        const i = frame(), w = i.contentWindow, d = w.document;
+        w.parentLog = log;
+        d.open();
+        d.write('<p>a</p><script src="document-open.js"><\/script><p>b</p><script>parentLog.push("second")<\/script>');
+        log.push(html(d).length > 0, d.querySelectorAll('p').length);
+        d.write('<p>c</p>');
+        d.close();
+        log.push(d.querySelectorAll('p').length, d.readyState);
+        await wait(150);
+        log.push(d.readyState, d.body.textContent, d.querySelectorAll('p').length);
+    },
+    async 'defer and async'() {
+        const i = frame(), w = i.contentWindow, d = w.document;
+        w.parentLog = log;
+        d.write('<script defer src="data:text/javascript,parentLog.push(%22defer%20%22%2Bdocument.readyState)"><\/script><p>x</p><script>parentLog.push("inline")<\/script>');
+        d.close();
+        await wait(150);
+        log.push(d.readyState);
+    },
+    async 'the listeners and the window'() {
+        const i = frame(), w = i.contentWindow, d = w.document;
+        w.x = 1; w.eval('var y = 2; let z = 3; globalThis.f = () => z;');
+        const old = d.body, hit = (n) => () => log.push(n);
+        w.addEventListener('custom', hit('window custom')); d.addEventListener('custom', hit('document custom')); old.addEventListener('custom', hit('body custom'));
+        w.onhashchange = hit('handler'); d.onclick = hit('click');
+        let timer = 0; w.setTimeout(() => { log.push('timer'); }, 10);
+        w.setInterval(() => { timer++; }, 5);
+        d.open();
+        log.push(w.x, w.y, w.f(), w.onhashchange, d.onclick, old.isConnected, old.ownerDocument === d, old.parentNode === null);
+        w.dispatchEvent(new w.Event('custom')); d.dispatchEvent(new w.Event('custom')); old.dispatchEvent(new w.Event('custom'));
+        d.write('<p>'); d.close();
+        await wait(60);
+        log.push(timer > 0);
+    },
+    async 'old listeners without open'() {
+        const i = frame(), w = i.contentWindow, d = w.document;
+        w.addEventListener('load', () => log.push('old load'));
+        d.write('x'); d.close();
+        await wait(30);
+        w.addEventListener('load', () => log.push('new load'));
+        d.open(); w.addEventListener('load', () => log.push('load after open')); d.write('x'); d.close();
+        await wait(30);
+    },
+    async 'a document without a window'() {
+        const d = document.implementation.createHTMLDocument('t');
+        log.push(d.open() === d, html(d), d.readyState);
+        d.write('<p>a'); log.push(html(d)); d.close(); log.push(html(d), d.readyState, d.URL);
+        const x = document.implementation.createDocument(null, 'a');
+        for (const run of [() => x.open(), () => x.write('a'), () => x.close()]) try { run(); log.push('ok'); } catch (e) { log.push(e.name); }
+    },
+    async 'a frame with a file'() {
+        const i = frame('srcdoc="<title>s</title><script>addEventListener(\'load\', () => { setTimeout(() => { document.write(\'<b>late</b>\'); }, 20) })<\/script><p>old</p>"');
+        i.onload = () => log.push('frame load');
+        await wait(150);
+        const d = i.contentDocument;
+        log.push(html(d), d.readyState, d.URL);
+        d.close(); log.push(d.readyState);
+        await wait(30);
+        log.push(d.URL);
+    },
+    async 'the sheets and the layout'() {
+        const i = frame('width=200 height=100 style="border:0"'), d = i.contentDocument;
+        d.write('<!DOCTYPE html><style>body { margin: 0 } p { width: 50px; height: 20px; margin: 5px }</style><p>');
+        log.push(box(d.querySelector('p').getBoundingClientRect()), d.styleSheets.length);
+        d.close();
+        d.open(); log.push(d.styleSheets.length); d.write('<body style="margin:0"><div style="width:9px;height:7px"></div><p>'); d.close();
+        log.push(box(d.querySelector('div').getBoundingClientRect()), d.styleSheets.length, d.compatMode);
+    },
+    async 'the order of text in scripts'() {
+        const i = frame(), w = i.contentWindow, d = w.document;
+        d.open();
+        d.write('1<script>document.write("2<script>document.write(3)<\\/script>4")<\/script>5');
+        d.write('6<');
+        d.write('b>7</b>'); log.push(d.body.innerHTML.replace(/<script>.*?<\/script>/g, '|'));
+        d.write('&am'); log.push(d.body.textContent.slice(-3)); d.write('p;.'); log.push(d.body.textContent.slice(-2));
+        d.write('<p title="q'); log.push(d.querySelectorAll('p').length); d.close(); log.push(d.querySelectorAll('p').length);
+    },
+    async 'open in its own script'() {
+        const i = frame(), w = i.contentWindow, d = w.document;
+        w.parentLog = log;
+        d.write('<script>parentLog.push(document.open() === document, document.scripts.length); document.close(); parentLog.push(document.readyState)<\/script><p>rest</p>');
+        log.push(html(d));
+        d.close();
+        await wait(30); log.push(d.readyState);
+    },
+    async 'a listener writes'() {
+        const i = frame(), w = i.contentWindow, d = w.document;
+        w.parentLog = log;
+        d.write('<button id=b onclick="document.write(\'<i>clicked</i>\'); parentLog.push(document.body.innerHTML, document.readyState, document.getElementById(\'b\'), this.isConnected, event.target === this); document.close()">x</button>');
+        d.close();
+        await wait(30);
+        d.getElementById('b').click();
+        log.push(html(d));
+        await wait(30); log.push(d.readyState);
+    },
+    async 'a removed frame'() {
+        const i = frame(), d = i.contentDocument;
+        i.remove();
+        log.push(html(d));
+        for (const run of [() => d.open() === d, () => d.write('a'), () => d.close()]) try { log.push(run()); } catch (e) { log.push(e.name); }
+        log.push(html(d));
+    },
+    async 'the window opens'() {
+        const i = frame(), w = i.contentWindow, d = w.document;
+        let opened; try { opened = d.open('', '_self', 'x'); log.push(opened === w); } catch (e) { log.push(e.name); }
+        log.push(d.open('text/html', 'replace') === d, d.open.length, d.write.length, d.close.length);
+        try { log.push(d.write()); } catch (e) { log.push(e.name); }
+    },
+    async 'custom elements and shadow trees'() {
+        const i = frame(), w = i.contentWindow, d = w.document;
+        w.parentLog = log;
+        w.eval('customElements.define("x-a", class extends HTMLElement { connectedCallback() { parentLog.push("connected " + this.isConnected); } disconnectedCallback() { parentLog.push("disconnected"); } })');
+        d.body.innerHTML = '<x-a></x-a>';
+        d.open(); log.push('opened');
+        d.write('<x-a>1</x-a><div><template shadowrootmode=open><b>s</b></template></div>');
+        d.close();
+    },
+    async 'the mutation records'() {
+        const i = frame(), w = i.contentWindow, d = w.document;
+        const o = new w.MutationObserver((r) => log.push('records ' + r.map((x) => x.target.nodeName + '+' + x.addedNodes.length + '-' + x.removedNodes.length).join(' ')));
+        o.observe(d, { childList: true, subtree: true });
+        d.open(); await 0; log.push('opened');
+        d.write('<p>a</p>'); await 0; log.push('written'); d.close(); await 0;
+    },
+    async 'a frame whose file did not load'() {
+        const i = frame('src="lib.js"'), d = i.contentDocument;
+        i.onload = () => log.push('frame load');
+        d.open(); d.write('<p>mine'); d.close();
+        await wait(100);
+        log.push(html(i.contentDocument), i.contentDocument === d);
+        i.src = 'lib.js?2'; i.contentDocument.write('<p>again'); i.contentDocument.close();
+        await wait(100);
+        log.push(html(i.contentDocument), i.contentDocument === d);
+    },
+    async 'a parser with observers'() {
+        const i = frame(), w = i.contentWindow, d = w.document;
+        w.parentLog = log;
+        const o = new w.MutationObserver((r) => { for (const x of r) log.push(`${x.type} ${x.target.nodeName} +${[...x.addedNodes].map((n) => n.nodeName)} ${x.previousSibling && x.previousSibling.nodeName} ${x.nextSibling && x.nextSibling.nodeName}`); });
+        o.observe(d, { childList: true, subtree: true, characterData: true, attributes: true });
+        d.write('<!DOCTYPE html><title>t</title><body class=a><p>one<b>two</b></p><table>x<tr><td>y</table><body id=z>'); await 0; log.push('--');
+        d.write('tail'); d.write(' more<!-- c -->'); await 0; log.push('--');
+        d.close(); await 0;
+    },
+    async 'the hash and the history'() {
+        const i = frame('src="about:blank#x"'); await wait(50);
+        const w = i.contentWindow, d = w.document;
+        const before = history.length;
+        log.push(d.URL); d.open(); log.push(d.URL === document.URL); d.write('x'); d.close(); await wait(20); log.push(history.length - before);
+    },
+};
+test(async () => {
+    for (const name in cases) {
+        log.length = 0;
+        try { await cases[name](); } catch (e) { log.push('! ' + e.name + ' ' + e.message); }
+        out('== ' + name);
+        for (const l of log) out(String(l).replaceAll('\n', '\\n'));
+    }
+});
+</script>

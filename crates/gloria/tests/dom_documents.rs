@@ -24,7 +24,7 @@ fn a_script_makes_documents() {
         "const d = document.implementation.createHTMLDocument('T');
          const x = document.implementation.createDocument('urn:x', 'x:root', null);
          const t = document.implementation.createDocumentType('svg', 'pub', 'sys');
-         return [d !== document, d instanceof Document, d.title, d.documentElement.outerHTML, d.doctype.name, d.defaultView, d.location, d.URL === document.URL,
+         return [d !== document, d instanceof Document, d.title, d.documentElement.outerHTML, d.doctype.name, d.defaultView, d.location, d.URL === 'about:blank',
                  d.readyState, d.contentType, d.body.ownerDocument === d, d.createElement('DIV').tagName, d.implementation === d.implementation,
                  x instanceof XMLDocument, x.contentType, x.documentElement.tagName, x.documentElement.namespaceURI, x.createElement('Div').tagName,
                  x.createElement('Div').namespaceURI, [t.name, t.publicId, t.systemId, t.nodeType, t.ownerDocument === document],
