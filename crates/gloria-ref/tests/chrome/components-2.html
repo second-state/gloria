@@ -64,6 +64,9 @@ button, input, select { font: inherit; margin: 0 }
 <div class=case id=columnsrule><div style="column-count:2;column-gap:20px;column-rule:1px solid"><p>AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA</p><p>A</p></div></div>
 <div class=case id=inset style="height:70px"><div style="position:absolute;top:5px;right:5px;bottom:5px;width:100px;display:flex;flex-direction:column"><div style="flex:1;min-height:0;overflow:auto"><div style="height:200px"></div></div><div>A</div></div></div>
 <div class=case id=emptyline><div><br></div><div>&nbsp;</div><div><span></span></div><div style="min-height:1em"></div></div>
+<div class=case id=tablecard><table style="width:100%;border-collapse:collapse"><thead><tr><th style="text-align:left;padding:4px;border-bottom:1px solid">AA</th><th style="padding:4px;border-bottom:1px solid">AAAA</th><th style="width:60px;padding:4px;border-bottom:1px solid">A</th></tr></thead><tbody><tr><td style="padding:4px;border-bottom:1px solid">AAAAAA AAA</td><td style="padding:4px;border-bottom:1px solid;text-align:right">AA</td><td style="padding:4px;border-bottom:1px solid"><button style="padding:1px 4px;border:1px solid">A</button></td></tr></tbody></table></div>
+<div class=case id=checkboxlist><label style="display:flex;gap:8px"><input type=checkbox style="width:13px;height:13px;margin:0"><span>AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA AA</span></label></div>
+<div class=case id=floatlabel><div style="position:relative;padding-top:15px"><input style="width:100%;height:30px;border:0;border-bottom:1px solid;padding:0"><label style="position:absolute;left:0;top:22px;pointer-events:none">AAAA</label></div></div>
 <script>
 test(() => document.querySelectorAll('.case').forEach((c) => {
     const base = c.getBoundingClientRect();
