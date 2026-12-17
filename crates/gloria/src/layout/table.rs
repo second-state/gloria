@@ -40,6 +40,8 @@ pub(super) struct Sizes {
     /// The smallest and the largest width of the content box of the grid.
     min: f32,
     max: f32,
+    /// The largest width without the percentages of the columns.
+    plain: f32,
     /// The smallest width of the margin boxes of the captions.
     caption: f32,
 }
@@ -244,7 +246,8 @@ fn cell_need<'a>(cx: &mut LayoutCx<'a>, cell: &Cell<'a>, fixed_layout: bool) -> 
     let extra = cell.dims(cx, 0.0).bp_h();
     let outer = |v: f32| outer_size(style, v, extra);
     let (width, percent) = given(&style.width);
-    let (least, most) = (given(&style.min_width).0.filter(|_| !fixed_layout).map(outer), given(&style.max_width).0.map(outer));
+    let least = given(&style.min_width).0.map(outer);
+    let most = given(&style.max_width).0.map(|v| outer(v).max(least.unwrap_or(0.0)));
     let (mut min, content) = if fixed_layout {
         (0.0, 0.0)
     } else {
@@ -258,7 +261,7 @@ fn cell_need<'a>(cx: &mut LayoutCx<'a>, cell: &Cell<'a>, fixed_layout: bool) -> 
     if let Some(most) = most {
         (min, max) = (min.min(most), max.min(most));
     }
-    if let Some(least) = least {
+    if let Some(least) = least.filter(|_| !fixed_layout) {
         (min, max) = (min.max(least), max.max(least));
     }
     if fixed_layout && width.is_some() {
@@ -410,12 +413,25 @@ fn sizes<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox) -> Sizes {
         Some(t) => {
             let (min, max) = t.columns.sums(true);
             let gaps = t.gaps();
-            Sizes { border: t.border, min: min + gaps, max: max + gaps, caption: t.grid.captions.iter().map(|c| cx.outer_intrinsic(c).0).fold(0.0, f32::max) }
+            Sizes { border: t.border, min: min + gaps, max: max + gaps, plain: t.columns.sums(false).1 + gaps, caption: t.grid.captions.iter().map(|c| cx.outer_intrinsic(c).0).fold(0.0, f32::max) }
         }
-        None => Sizes { border: Edges::default(), min: 0.0, max: 0.0, caption: 0.0 },
+        None => Sizes { border: Edges::default(), min: 0.0, max: 0.0, plain: 0.0, caption: 0.0 },
     };
     cx.tables.insert(key, s);
     s
+}
+
+/// The widths for the size of the box around the table. In a cell, a flex container, or a grid, the percentages of the
+/// columns do not make the table larger.
+fn outward<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox) -> Sizes {
+    let s = sizes(cx, table);
+    let by_percent = matches!(&table.style.width, Size::Lp(lp) if lp.has_percent());
+    let max = match () {
+        _ if is_fixed(&table.style) && by_percent => columns::LARGEST,
+        _ if cx.in_item => s.plain,
+        _ => s.max,
+    };
+    Sizes { max, ..s }
 }
 
 /// The padding of a table: the collapsing border model has none.
@@ -427,7 +443,7 @@ fn used_padding(style: &ComputedStyle, dims: &Dims) -> Edges {
 /// table without the border and the padding of its style.
 pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox) -> (f32, f32) {
     let dims = cx.dims(&table.style, 0.0);
-    let s = sizes(cx, table);
+    let s = outward(cx, table);
     let (min, max) = s.outer(s.border.horizontal() + used_padding(&table.style, &dims).horizontal());
     (min - dims.bp_h(), max - dims.bp_h())
 }
@@ -441,7 +457,8 @@ fn width_of(style: &ComputedStyle, size: &Size, s: &Sizes, dims: &Dims, cb_width
         Size::Lp(lp) if !lp.has_percent() || cb_width.is_some() => Some(outer_size(style, lp.resolve(cb_width.unwrap_or(0.0)).max(0.0), extra)),
         Size::Stretch => cb_width.map(|w| LayoutCx::stretch_width(style, w, dims) + dims.bp_h()),
         Size::MinContent => Some(min),
-        Size::MaxContent => Some(max),
+        // The percentages of the columns do not count here.
+        Size::MaxContent => Some((s.plain + extra).max(s.caption).max(min)),
         Size::FitContent => Some(min.max(fit).min(max)),
         Size::FitContentFn(lp) if !lp.has_percent() || cb_width.is_some() => Some(min.max(outer_size(style, lp.resolve(cb_width.unwrap_or(0.0)), extra)).min(max)),
         _ => None,
@@ -452,7 +469,7 @@ fn width_of(style: &ComputedStyle, size: &Size, s: &Sizes, dims: &Dims, cb_width
 /// border and the padding of the style. `available` is the width that the margin box can have.
 pub(super) fn used_width<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, cb_width: Option<f32>, available: f32, dims: &Dims) -> f32 {
     let style = &table.style;
-    let s = sizes(cx, table);
+    let s = if cb_width.is_none() { outward(cx, table) } else { sizes(cx, table) };
     let (min, max) = s.outer(s.border.horizontal() + used_padding(style, dims).horizontal());
     let fit = available - dims.margin.horizontal();
     let of = |size: &Size| width_of(style, size, &s, dims, cb_width, fit);
@@ -613,7 +630,7 @@ impl Lines {
             lines.groups.push((y, end));
             y += end;
         }
-        lines.height = if y > 0.0 { y + gap } else { 0.0 };
+        lines.height = if groups.is_empty() { 0.0 } else { y + gap };
         lines
     }
 
@@ -643,6 +660,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
     let start = if gaps > 0.0 { t.gap.0 } else { 0.0 };
     let places = Places::new(&t.columns.list, &widths, start, t.gap.0, false);
     let ncols = places.at.len();
+    let cell_cb = Cb { width: inner_w, height: None };
+    // The columns with `visibility: collapse` make the table narrower after the layout of the cells.
+    let narrow = t.columns.list.iter().any(|c| c.collapsed).then(|| Places::new(&t.columns.list, &widths, start, t.gap.0, true));
+    let outer_w = narrow.as_ref().map_or(outer_w, |n| (outer_w - (places.total - n.total)).max(s.caption));
+    let inner_w = outer_w - used.bp_h();
 
     // The captions at the top.
     let mut children = Vec::new();
@@ -678,7 +700,6 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
     let sized = !style.height.is_auto();
 
     // The first layout of the cells gives the heights of the rows.
-    let cell_cb = Cb { width: inner_w, height: None };
     let quirks = cx.in_quirks();
     let mut done: Vec<Done<'a>> = Vec::with_capacity(t.grid.cells.len());
     let mut rows: Vec<RowSize> = Vec::with_capacity(t.grid.rows.len());
@@ -748,28 +769,30 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
         }
         (_, h) => h.unwrap_or(natural),
     };
+    let grows = wanted > natural + rows.iter().filter(|r| r.collapsed).map(|r| r.height + gap).sum::<f32>();
     if height.value().is_some() || given_h.is_some() || wanted > natural {
         let spaces = gap * (sections.len() + 1) as f32;
         rows::grow_sections(&mut sections, &mut rows, wanted - used.bp_v() - spaces, gap);
     }
     let lines = Lines::new(&rows, &sections, gap, ncols == 0);
     let hides = rows.iter().any(|r| r.collapsed);
-    let grid_h = (lines.height + used.bp_v()).max(if hides { 0.0 } else { wanted });
+    // The rows that do not show take their height from a table with a height, but each row group keeps its spacing.
+    let grid_h = if grows && hides {
+        let rows = if ncols == 0 { gap * rows.iter().filter(|r| !r.collapsed).count().saturating_sub(1) as f32 } else { 0.0 };
+        used.bp_v() + rows + lines.groups.iter().map(|g| g.1).sum::<f32>() + gap * (lines.groups.len() + 1) as f32
+    } else {
+        (lines.height + used.bp_v()).max(if hides { 0.0 } else { wanted })
+    };
 
-    // The columns with `visibility: collapse` make the table narrower.
-    let narrow = t.columns.list.iter().any(|c| c.collapsed).then(|| Places::new(&t.columns.list, &widths, start, t.gap.0, true));
     let places = narrow.as_ref().unwrap_or(&places);
-    let lost = widths.iter().sum::<f32>() - places.at.iter().map(|p| p.1).sum::<f32>();
-    let outer_w = outer_w - lost;
-    let inner_w = inner_w - lost;
     // The place of a box in the content box of the grid.
     let x_of = |x: f32, w: f32| if rtl { inner_w - x - w } else { x };
 
     // The fragments. The positions in a row are relative to the row, and the ones of a row to its row group.
     let (ox, oy) = (used.content_x(), top + used.content_y());
-    let group_x = x_of(start, places.total);
-    // The columns are as high as the row groups. A row group without rows and without a height does not count.
-    let shown = || sections.iter().zip(&lines.groups).filter(|(s, g)| s.end > s.start || g.1 > 0.0).map(|(_, g)| *g);
+    let group_w = (inner_w - 2.0 * start).max(0.0);
+    // The columns are as high as the row groups. A row group without a height does not count.
+    let shown = || lines.groups.iter().filter(|g| g.1 > 0.0);
     let bounds = (shown().next().map_or(0.0, |g| g.0), shown().next_back().map_or(0.0, |g| g.0 + g.1));
     let last_col = t.columns.list.iter().rposition(|c| !c.redundant).map_or(0, |i| i + 1);
     let mut group: (Range<usize>, Rect) = (0..0, Rect::default());
@@ -781,7 +804,8 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
             let w = last.0 + last.1 - first.0;
             rect.x = ox + x_of(first.0, w);
             if w > 0.01 {
-                rect = Rect::new(rect.x, oy + bounds.0, w, bounds.1 - bounds.0);
+                let h = bounds.1 - bounds.0;
+                rect = Rect::new(rect.x, if h > 0.0 { oy + bounds.0 } else { 0.0 }, w, h);
             }
         }
         if c.group {
@@ -795,19 +819,26 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
     for (gi, g) in t.grid.groups.iter().enumerate() {
         let (gy, gh) = lines.groups[gi];
         let group_mark = cx.abs.len();
-        let group_rect = Rect::new(ox + group_x, oy + gy, places.total, gh);
+        let group_rect = Rect::new(ox + start, oy + gy, group_w, gh);
         let mut group = g.b.map(|b| part(b, group_rect, "row-group"));
         for ri in g.rows.clone() {
             let row = &t.grid.rows[ri];
             let (ry, rh) = (lines.rows[ri].0, lines.rows[ri].1.max(0.0));
             let row_mark = cx.abs.len();
-            let mut rf = part(row.b, Rect::new(0.0, ry, places.total, rh), "row");
+            let mut rf = part(row.b, Rect::new(0.0, ry, group_w, rh), "row");
             let cells = &t.grid.cells[row.cells.clone()];
             let mut list: Vec<Done> = done.by_ref().take(cells.len()).collect();
             let mut line = Baseline::default();
             for (cell, d) in cells.iter().zip(&mut list) {
-                let h = lines.span(ri, ri + cell.rowspan);
-                d.finish(cx, cell, cell_cb, h, sized);
+                if narrow.is_some() {
+                    let w = (places.span(cell.cols(ncols)).1 - d.dims.bp_h()).max(0.0);
+                    if w != d.inner_w {
+                        *d = Done::new(cx, cell, cell_cb, d.dims, w, d.given);
+                    }
+                }
+                if !rows[ri].collapsed || given(&cell.b.style.height).0.is_some() {
+                    d.finish(cx, cell, cell_cb, lines.span(ri, ri + cell.rowspan), sized);
+                }
                 line.add(d.baseline().filter(|_| on_baseline(&cell.b.style)), d.natural(), cell.rowspan > 1, d.dims.border.bottom + d.dims.padding.bottom);
             }
             for (cell, mut d) in cells.iter().zip(list) {
@@ -829,7 +860,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
                     bf.last_baseline = bf.last_baseline.map(|v| v + shift);
                 }
                 let (dx, dy) = cx.relative(&mut f, cs, cb_grid, rtl);
-                (f.rect.x, f.rect.y) = (x_of(x, w) - group_x + dx, dy);
+                (f.rect.x, f.rect.y) = (x_of(x, w) - start + dx, dy);
                 for mut e in d.abs {
                     (e.pos.x, e.pos.y) = (e.pos.x + f.rect.x, e.pos.y + f.rect.y);
                     cx.abs.push(e);

@@ -234,6 +234,8 @@ pub struct LayoutCx<'a> {
     quirks: QuirksMode,
     /// In quirks mode: the base of the percentage heights in the box in work comes from a box around it (`base_through`).
     base_passed: bool,
+    /// The box is in a cell, in a flex container, or in a grid, at some depth (`table::outward`).
+    in_item: bool,
     /// What the children of the cell in work read.
     cell: CellBase,
     /// The widths of each table.
@@ -306,6 +308,7 @@ pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn
         shape_work: SHAPE_WORK,
         quirks,
         base_passed: false,
+        in_item: false,
         cell: CellBase::default(),
         tables: HashMap::new(),
     };
@@ -1009,13 +1012,22 @@ impl<'a> LayoutCx<'a> {
         if let Some(v) = self.intrinsic.get(&key) {
             return *v;
         }
+        let in_item = self.enter_item(b);
         let mut v = self.compute_intrinsic(b, height);
+        self.in_item = in_item;
         if matches!(b.control, Some(Control::Content | Control::TextInput { cols: None })) {
             // An empty control has room for the caret.
             v = (v.0.max(1.0), v.1.max(1.0));
         }
         self.intrinsic.insert(key, v);
         v
+    }
+
+    /// Sets `in_item` for the content of a box. The result is the old value.
+    fn enter_item(&mut self, b: &LayoutBox) -> bool {
+        let old = self.in_item;
+        self.in_item |= matches!(b.kind, BoxKind::Cell | BoxKind::Flex | BoxKind::Grid);
+        old
     }
 
     fn compute_intrinsic(&mut self, b: &'a LayoutBox, height: Option<f32>) -> (f32, f32) {
@@ -1320,7 +1332,9 @@ impl<'a> LayoutCx<'a> {
         let (passed, cell) = (self.base_passed, std::mem::take(&mut self.cell));
         // A block container changes the flag for its content (`layout_block_root`).
         self.base_passed = passed && matches!(b.kind, BoxKind::Replaced(_) | BoxKind::Block);
+        let in_item = self.enter_item(b);
         let mut frag = self.layout_box_kind(b, content_w, cb, height);
+        self.in_item = in_item;
         self.spanners = spanners;
         (self.base_passed, self.cell) = (passed, cell);
         // The baselines of a scroll container are in its border box.

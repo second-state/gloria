@@ -532,35 +532,38 @@ impl<'a> LayoutCx<'a> {
 
         // The horizontal margins (CSS 2.2 section 10.3.3).
         let band_w = band.1 - band.0;
-        let border_w = content_w + dims.bp_h();
         let (auto_l, auto_r) = (style.margin_left.is_auto(), style.margin_right.is_auto());
-        let free = band_w - border_w - dims.margin.horizontal();
-        let ml = match (auto_l, auto_r) {
-            (true, true) => (free / 2.0).max(0.0),
-            (true, false) => free.max(0.0),
-            _ => {
-                // `text-align: -webkit-center` (the `center` element) also centers block boxes.
-                let centered = parent.is_some_and(|p| p.text_align == TextAlign::WebkitCenter);
-                let side = parent.map_or(0.0, |p| match p.text_align {
-                    TextAlign::WebkitLeft if p.direction == Direction::Rtl => -free,
-                    TextAlign::WebkitRight if p.direction == Direction::Ltr => free,
-                    _ => 0.0,
-                });
-                // The box is over-constrained: the margin at the end of the containing block takes the free
-                // space. That is the left margin when the containing block is from right to left.
-                let rtl = parent.is_some_and(|p| p.direction == Direction::Rtl);
-                if side != 0.0 && free > 0.0 && !auto_l && !auto_r {
-                    dims.margin.left + side.max(0.0)
-                } else if centered && free > 0.0 {
-                    dims.margin.left + free / 2.0
-                } else if rtl && !auto_l {
-                    dims.margin.left + free
-                } else {
-                    dims.margin.left
+        let place = |border_w: f32| {
+            let free = band_w - border_w - dims.margin.horizontal();
+            let ml = match (auto_l, auto_r) {
+                (true, true) => (free / 2.0).max(0.0),
+                (true, false) => free.max(0.0),
+                _ => {
+                    // `text-align: -webkit-center` (the `center` element) also centers block boxes.
+                    let centered = parent.is_some_and(|p| p.text_align == TextAlign::WebkitCenter);
+                    let side = parent.map_or(0.0, |p| match p.text_align {
+                        TextAlign::WebkitLeft if p.direction == Direction::Rtl => -free,
+                        TextAlign::WebkitRight if p.direction == Direction::Ltr => free,
+                        _ => 0.0,
+                    });
+                    // The box is over-constrained: the margin at the end of the containing block takes the free
+                    // space. That is the left margin when the containing block is from right to left.
+                    let rtl = parent.is_some_and(|p| p.direction == Direction::Rtl);
+                    if side != 0.0 && free > 0.0 && !auto_l && !auto_r {
+                        dims.margin.left + side.max(0.0)
+                    } else if centered && free > 0.0 {
+                        dims.margin.left + free / 2.0
+                    } else if rtl && !auto_l {
+                        dims.margin.left + free
+                    } else {
+                        dims.margin.left
+                    }
                 }
-            }
+            };
+            (free, ml)
         };
-        let x = band.0 + ml;
+        let (mut free, mut ml) = place(content_w + dims.bp_h());
+        let mut x = band.0 + ml;
 
         let mut bottom_margin = self.own_bottom_margin(style, &dims);
         let mut through = false;
@@ -610,6 +613,11 @@ impl<'a> LayoutCx<'a> {
             }
             frag
         };
+        if c.kind == BoxKind::Table && frag.rect.width != content_w + dims.bp_h() {
+            // A table gets its width from its layout: a collapsed column makes it narrower.
+            (free, ml) = place(frag.rect.width);
+            x = band.0 + ml;
+        }
         if let Some(bf) = frag.as_box_mut() {
             // The used values of the `auto` margins.
             (bf.margin.left, bf.margin.right) = match (auto_l, auto_r) {

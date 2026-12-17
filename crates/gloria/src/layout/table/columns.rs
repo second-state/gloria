@@ -63,7 +63,7 @@ impl Column {
             // A cell without a width does not make a column with a width larger than its minimum.
             Some(max) if self.fixed && !need.fixed => max.max(need.min),
             Some(max) => max.max(need.max),
-            None => need.max,
+            None => need.max.max(self.least()),
         });
         if let Some(p) = need.percent.filter(|p| self.percent.is_none_or(|v| v < *p)) {
             (self.percent, self.extra) = (Some(p), need.extra);
@@ -102,7 +102,10 @@ impl Columns {
             self.list.resize(cells.len(), Column::plain(!fixed));
         }
         for w in &wide {
-            self.list[w.col].redundant = false;
+            // The first column of the cell is there, or the first one without `visibility: collapse`.
+            let mut range = w.col..(w.col + w.span).min(self.list.len());
+            let col = range.find(|i| !self.list[*i].collapsed).unwrap_or(w.col);
+            self.list[col].redundant = false;
         }
         for (column, need) in self.list.iter_mut().zip(cells) {
             if let Some(need) = need {
@@ -144,20 +147,16 @@ impl Columns {
     pub fn sums(&self, percentages: bool) -> (f32, f32) {
         let (mut min, mut max, mut rest, mut percent, mut by_percent) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
         for c in &self.list {
-            // The minimum of a column without cells counts, and its maximum does not.
             min += c.least();
-            if c.redundant {
-                continue;
-            }
-            max += c.most();
+            percent += c.percent.unwrap_or(0.0);
+            // A column without a cell and without a width has no maximum.
+            let Some(own) = c.max else { continue };
+            max += own;
             match c.percent {
-                Some(p) => {
-                    percent += p;
-                    if c.most() > 0.0 {
-                        by_percent = by_percent.max(if p > 0.0 { c.most() / p } else { LARGEST });
-                    }
-                }
-                None => rest += c.most(),
+                Some(p) if p > 0.0 => by_percent = by_percent.max(own / p),
+                Some(_) if own > 0.0 => by_percent = LARGEST,
+                Some(_) => {}
+                None => rest += own,
             }
         }
         if percent > 0.0 && percentages {
@@ -178,7 +177,7 @@ impl Columns {
 }
 
 /// The largest width that the percentages of columns can give to a table, as in Chrome.
-const LARGEST: f32 = 1_000_000.0;
+pub(super) const LARGEST: f32 = 1_000_000.0;
 
 /// Gives the needs of a cell to the columns that it spans (`table-layout: auto`).
 fn spread(columns: &mut [Column], need: &Need, gap: f32) {
@@ -225,7 +224,7 @@ fn spread_fixed(columns: &mut [Column], need: &Need, gap: f32) {
     for c in columns {
         c.redundant = false;
         if c.min.is_none() || (!c.fixed && c.percent.is_none()) {
-            c.min = Some(if need.fixed { min } else { 0.0 }.max(c.least()));
+            c.min = Some(if need.fixed { min } else { c.least() });
             c.max = Some(max);
             c.percent = need.percent.map(|p| p / count);
             c.fixed = need.fixed;
@@ -335,7 +334,6 @@ fn fixed_widths(columns: &[Column], total: f32) -> Vec<f32> {
 pub(super) struct Places {
     /// The place and the width of each column.
     pub at: Vec<(f32, f32)>,
-    shows: Vec<bool>,
     pub total: f32,
 }
 
@@ -345,9 +343,8 @@ impl Places {
     pub fn new(columns: &[Column], widths: &[f32], start: f32, gap: f32, collapse: bool) -> Places {
         let mut x = start;
         let mut end = start;
-        let shows: Vec<bool> = columns.iter().map(|c| !(c.redundant || (collapse && c.collapsed))).collect();
-        let at = shows.iter().zip(widths).map(|(shows, w)| {
-            if !shows {
+        let at = columns.iter().zip(widths).map(|(c, w)| {
+            if c.redundant || (collapse && c.collapsed) {
                 return (end, 0.0);
             }
             let place = (x, *w);
@@ -356,12 +353,12 @@ impl Places {
             place
         });
         let at = at.collect();
-        Places { at, shows, total: end - start }
+        Places { at, total: end - start }
     }
 
     /// The place and the width of a cell.
     pub fn span(&self, range: Range<usize>) -> (f32, f32) {
-        let x = self.at[range.clone()].iter().zip(&self.shows[range.clone()]).find(|c| *c.1).map_or(self.at[range.start].0, |c| c.0 .0);
+        let x = self.at[range.start].0;
         let end = self.at[range].iter().map(|c| c.0 + c.1).fold(x, f32::max);
         (x, end - x)
     }
