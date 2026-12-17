@@ -139,13 +139,12 @@ fn images_frames_and_svg_work_in_a_shadow_tree() {
         "GET",
         &url("/"),
         ScriptedResponse::html(
-            "<body><div id=host><template shadowrootmode=open>
+            "<body><script>window.loads = [];</script><div id=host><template shadowrootmode=open>
                <link rel=stylesheet href='/shadow.css'>
-               <img id=img src='/dot.gif'><iframe id=frame src='/inner' width=120 height=40></iframe>
+               <img id=img src='/dot.gif' onload='loads.push(this.id)'><iframe id=frame src='/inner' width=120 height=40 onload='loads.push(this.id)'></iframe>
                <svg id=svg width=30 height=20><rect width=30 height=20 fill=red /></svg><p id=styled>styled</p>
              </template></div>
-             <script>window.root = document.getElementById('host').shadowRoot; window.loads = [];
-               for (const id of ['img', 'frame']) root.getElementById(id).addEventListener('load', () => loads.push(id));</script>",
+             <script>window.root = document.getElementById('host').shadowRoot;</script>",
         ),
     );
     h.page.navigate(&url("/"));

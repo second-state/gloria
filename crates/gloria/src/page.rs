@@ -2699,7 +2699,7 @@ impl Core {
                     None => {
                         let media = media_list(&media);
                         let slot = self.new_slot(None);
-                        self.slots[slot].blocking = dom.document_data().ready_state == ReadyState::Loading && dom.source_line(n) > 0;
+                        self.slots[slot].blocking = self.phase <= Phase::Deferred && dom.source_line(n) > 0;
                         match link {
                             Some(l) => self.load_sheet_with(slot, &l.target, media, 0, ImportLayers::default(), l.options),
                             // A sheet that the policies do not permit keeps its empty slot.
