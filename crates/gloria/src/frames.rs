@@ -41,12 +41,17 @@ pub(crate) enum HandOff {
     OtherScheme { top: bool },
 }
 
-fn without_fragment(url: &str) -> &str {
+pub(crate) fn without_fragment(url: &str) -> &str {
     url.split('#').next().unwrap_or(url)
 }
 
 impl Core {
-    /// Keeps the place holder VM of a parser for the next parser.
+    /// The place holder VM for a new parser.
+    pub(crate) fn spare(&mut self) -> Box<Vm> {
+        self.spares.pop().unwrap_or_else(|| Box::new(Vm::new()))
+    }
+
+    /// Keeps a VM that a parser does not need any more.
     pub(crate) fn keep_spare(&mut self, vm: Box<Vm>) {
         if self.spares.len() < 2 {
             self.spares.push(vm);
@@ -517,6 +522,8 @@ pub(crate) fn ensure_initial_realm(vm: &mut Vm, core: &mut Core, at: usize, forc
         vm.append_child(html, element);
     }
     vm.document_data_mut().ready_state = ReadyState::Complete;
+    // The first document of a frame is in quirks mode (HTML Standard, "creating a new browsing context").
+    vm.set_quirks_mode_of(document, crate::dom::QuirksMode::Quirks);
     vm.leave_realm(from);
     Some(realm)
 }
@@ -1020,7 +1027,7 @@ impl Page {
         if made.is_none() {
             return self.block_frame(url, "the page cannot make the document of the frame");
         }
-        let spare = self.c.spares.pop().unwrap_or_else(|| Box::new(Vm::new()));
+        let spare = self.c.spare();
         let mut parser = DocumentParser::new(&self.dom, spare);
         parser.push(html);
         self.c.parser = Some(parser);

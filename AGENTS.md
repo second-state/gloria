@@ -168,6 +168,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `template` elements. Each node knows its owner document; `DomTree::is_connected` is true only in the document
   that the page shows. `Range` and `Selection` are in `js/documents.js`. `document.write` gives its text to the
   parser in the call (`html::DocumentParser`, `docs/browser-design.md`, section 4).
+  `document.open`, `write`, and `close` after the load are in `js/open.rs` (the same section; tests: `tests/document_open.rs`,
+  `tests/document_open_review.rs`). A script can open the document in each event: code that dispatches an event in the
+  parse or at the end of the load compares `FrameCore::opens` after it. The binding must call the native function itself,
+  not through a second function: `Vm::cross_realm_caller` sees only one.
+  A new change of the tree in the sink of the parser needs a note for the observers (`ParserChange`).
   Autonomous custom elements and customized built-in elements are in `js/custom.js` (`docs/browser-design.md`,
   section 12; tests: `tests/dom_custom_elements.rs`, `tests/custom_builtin.rs`). An element
   keeps its "is value" in Rust (`dom::is_value`); the lookup of a definition reads it there, never from the `is`

@@ -843,13 +843,13 @@ fn s09_blob_url_of_the_page_does_not_load_in_a_frame_of_another_origin() {
     assert_eq!(blocked(&mut h).len(), 1);
 }
 
-// `document.write`, `open`, and `close` of the document of a frame from the page do nothing: the document,
-// its URL, and its origin stay.
+// `document.open` of the document of a frame from a page of the same origin: the document gets the URL of the page, and its
+// origin stays. A document of another origin cannot do it.
 #[test]
-fn s10_document_write_into_another_document_changes_nothing() {
+fn s10_document_write_into_another_document_needs_its_origin() {
     let mut h = page("<iframe id=f src='/inner'></iframe>", &[(&format!("{A}/inner"), ScriptedResponse::html(&doc("<p id=p>inner</p>")))]);
     let out = eval(&mut h, "const d = frames[0].document; d.open(); d.write('<script>window.w = 1<\\/script><p id=q>'); d.close(); return [frames[0].w, d.URL, frames[0].origin, d.getElementById('p') !== null, d.getElementById('q')]");
-    assert_eq!(out, r#"[null,"http://a.test/inner","http://a.test",true,null]"#);
+    assert_eq!(out, r#"[1,"http://a.test/","http://a.test",false,{}]"#);
     let mut h = pair("");
     assert_eq!(top_try(&mut h, "frames[0].document.write('x')"), "throws SecurityError");
     assert_eq!(frame_try(&mut h, 0, "parent.document.open()"), "throws SecurityError");

@@ -58,6 +58,8 @@ struct Sink<A> {
     shadow: bool,
     /// The shadow root that each such `template` element made. The parser puts the content of the element there.
     shadow_roots: RefCell<HashMap<NodeId, NodeId>>,
+    /// The changes of the tree, if an observer of a script wants them (`DocumentParser::observe`).
+    changes: RefCell<Option<Vec<ParserChange>>>,
 }
 
 /// The values of the fields of a sink that are the same for each parser.
@@ -72,6 +74,7 @@ macro_rules! sink {
             limit: Default::default(),
             shadow: $shadow,
             shadow_roots: Default::default(),
+            changes: Default::default(),
         }
     };
 }
@@ -150,6 +153,31 @@ impl<A: Access> Sink<A> {
         (place, None)
     }
 
+    /// Notes that a node has its new place now.
+    fn note_added(&self, dom: &Dom, n: NodeId) {
+        if let (Some(changes), Some(parent)) = (self.changes.borrow_mut().as_mut(), dom.parent(n)) {
+            changes.push(ParserChange::Added { parent, node: n, prev: dom.prev_sibling(n), next: dom.next_sibling(n) });
+        }
+    }
+
+    /// Notes that a node leaves its place now, if it has one.
+    fn note_removed(&self, dom: &Dom, n: NodeId) {
+        if let (Some(changes), Some(parent)) = (self.changes.borrow_mut().as_mut(), dom.parent(n)) {
+            changes.push(ParserChange::Removed { parent, node: n, prev: dom.prev_sibling(n), next: dom.next_sibling(n) });
+        }
+    }
+
+    /// Notes that a text node gets more text now. The tokenizer gives one text in more than one part: the parts are one
+    /// change.
+    fn note_text(&self, dom: &Dom, n: NodeId) {
+        if let Some(changes) = self.changes.borrow_mut().as_mut() {
+            let same = matches!(changes.last(), Some(ParserChange::Added { node, .. } | ParserChange::Text { node, .. }) if *node == n);
+            if !same {
+                changes.push(ParserChange::Text { node: n, old: dom.text(n).unwrap_or_default().to_string() });
+            }
+        }
+    }
+
     /// Appends a node or text to `parent` before `before`. Text joins the text node that is before the position.
     fn insert(&self, parent: NodeId, child: NodeOrText<NodeId>, before: Option<NodeId>) {
         self.access.with(|dom| match child {
@@ -159,7 +187,9 @@ impl<A: Access> Sink<A> {
                     self.limit.last.set(None);
                 }
                 let (parent, before) = self.limited(dom, parent, before);
-                dom.insert_before(parent, n, before)
+                self.note_removed(dom, n);
+                dom.insert_before(parent, n, before);
+                self.note_added(dom, n);
             }
             NodeOrText::AppendText(text) => {
                 let prev = match before {
@@ -167,11 +197,15 @@ impl<A: Access> Sink<A> {
                     None => dom.last_child(parent),
                 };
                 match prev.filter(|p| dom.kind(*p) == NodeKind::Text) {
-                    Some(p) => dom.append_text(p, &text),
+                    Some(p) => {
+                        self.note_text(dom, p);
+                        dom.append_text(p, &text)
+                    }
                     None => {
                         let n = dom.create_text_in(self.owner, &text);
                         self.made(dom, n);
                         dom.insert_before(parent, n, before);
+                        self.note_added(dom, n);
                     }
                 }
             }
@@ -247,6 +281,7 @@ impl<A: Access> TreeSink for Sink<A> {
             let n = dom.create_doctype_in(self.owner, &name, &public_id, &system_id);
             self.made(dom, n);
             dom.append_child(self.document, n);
+            self.note_added(dom, n);
         })
     }
 
@@ -310,19 +345,30 @@ impl<A: Access> TreeSink for Sink<A> {
     }
 
     fn add_attrs_if_missing(&self, target: &NodeId, attrs: Vec<Attribute>) {
-        self.access.with(|dom| dom.add_attrs_if_missing(*target, convert(attrs)));
+        self.access.with(|dom| {
+            if let Some(changes) = self.changes.borrow_mut().as_mut() {
+                let new = attrs.iter().filter(|a| dom.element(*target).is_some_and(|e| e.attr_ns(&a.name.ns, &a.name.local).is_none()));
+                changes.extend(new.map(|a| ParserChange::Attribute { node: *target, ns: a.name.ns.clone(), name: a.name.local.clone() }));
+            }
+            dom.add_attrs_if_missing(*target, convert(attrs))
+        });
     }
 
     fn remove_from_parent(&self, target: &NodeId) {
         self.limit.last.set(None);
-        self.access.with(|dom| dom.remove(*target));
+        self.access.with(|dom| {
+            self.note_removed(dom, *target);
+            dom.remove(*target)
+        });
     }
 
     fn reparent_children(&self, node: &NodeId, new_parent: &NodeId) {
         self.limit.last.set(None);
         self.access.with(|dom| {
             while let Some(c) = dom.first_child(*node) {
+                self.note_removed(dom, c);
                 dom.append_child(*new_parent, c);
+                self.note_added(dom, c);
             }
         });
     }
@@ -411,9 +457,38 @@ pub struct DocumentParser {
     /// reference to itself, so the sink must own the VM that it changes. The parser gets only a reference to the
     /// VM of the page (a native function has no more). Thus a step swaps the two VMs, and swaps them back.
     spare: Option<Box<Vm>>,
+    /// `document.open` made the parser, and `document.close` did not end it. The first queue of `writes` is the
+    /// place for the text of `document.write` while no script of the parser runs.
+    opened: bool,
+    /// `document.close` ran in a script of the parser: the parser ends after the script.
+    closing: bool,
+    /// The number of bytes of `document.write` that can be in the parser: the text that waits, and the text of a token
+    /// that has no end. It is zero when the parser read all the text and the text changed the tree.
+    held: usize,
+    /// The bytes that the parser of a script holds: the text that waits, and the token that has no end.
+    charge: Option<crate::budget::Charge>,
+}
+
+/// A change that a step of the parser made, for the `MutationObserver` objects.
+pub(crate) enum ParserChange {
+    Added { parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId> },
+    Removed { parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId> },
+    /// Text came to the end of a text node. `old` is the text before the step.
+    Text { node: NodeId, old: String },
+    Attribute { node: NodeId, ns: Namespace, name: LocalName },
 }
 
 impl DocumentParser {
+    /// The changes of the steps since the last call, if `observe` was true before the steps.
+    pub(crate) fn take_changes(&mut self) -> Vec<ParserChange> {
+        self.tokenizer.sink.sink.changes.take().unwrap_or_default()
+    }
+
+    /// Says if the parser keeps its changes: a script has an observer.
+    pub(crate) fn observe(&mut self, on: bool) {
+        *self.tokenizer.sink.sink.changes.borrow_mut() = on.then(Vec::new);
+    }
+
     /// Makes a parser for the document of the VM. Scripting is on: the content of `<noscript>` is text.
     /// `spare` is a VM that the parser uses as a place holder (see the field). `into_spare` gives it back.
     pub fn new(vm: &Vm, spare: Box<Vm>) -> DocumentParser {
@@ -426,7 +501,73 @@ impl DocumentParser {
             writes: Vec::new(),
             blocked: None,
             spare: Some(spare),
+            opened: false,
+            closing: false,
+            held: 0,
+            charge: None,
         }
+    }
+
+    /// Makes the parser of `document.open` for a document. `scripting`: a page shows the document, so its scripts run.
+    /// `shadow` says if a `template` element of the text makes a shadow root. The parser needs `set_spare` before a step.
+    pub(crate) fn opened(document: NodeId, scripting: bool, shadow: bool) -> DocumentParser {
+        let sink = sink!(Lent(RefCell::new(None)), document, document, true, shadow);
+        let opts = options(scripting);
+        DocumentParser {
+            tokenizer: Tokenizer::new(TreeBuilder::new(sink, opts.tree_builder), opts.tokenizer),
+            input: BufferQueue::default(),
+            writes: vec![BufferQueue::default()],
+            blocked: None,
+            spare: None,
+            opened: true,
+            closing: false,
+            held: 0,
+            charge: None,
+        }
+    }
+
+    /// True until `document.close` ends a parser that `document.open` made: the parser waits for more text.
+    pub(crate) fn is_open(&self) -> bool {
+        self.opened
+    }
+
+    /// `document.close`: the parser gets no more text. While a script of the parser runs, the parser ends after it.
+    pub(crate) fn close(&mut self) {
+        if self.opened {
+            self.closing = true;
+            self.end_open();
+        }
+    }
+
+    /// Ends the place for the text of `document.write` after `document.close`, if no script of the parser runs: the
+    /// rest of the text goes to the input.
+    pub(crate) fn end_open(&mut self) {
+        if self.closing && !self.script_runs() {
+            (self.opened, self.closing) = (false, false);
+            self.leave_script();
+        }
+    }
+
+    /// Counts the bytes that the parser holds, with `more` new bytes. False: the budget has no room for them.
+    pub(crate) fn hold(&mut self, budget: &std::rc::Rc<crate::budget::Budget>, more: usize, foreign: bool) -> bool {
+        let bytes = self.held + more;
+        // A short text has no charge: most calls give one.
+        if self.charge.as_ref().map_or(0, |c| c.bytes()) == bytes || (self.charge.is_none() && bytes < 1024) {
+            return true;
+        }
+        self.charge = None;
+        self.charge = crate::budget::Charge::take(budget, bytes, foreign);
+        self.charge.is_some()
+    }
+
+    /// Gives the parser the VM that it needs for its steps (see the field).
+    pub(crate) fn set_spare(&mut self, spare: Box<Vm>) {
+        self.spare = Some(spare);
+    }
+
+    /// Takes that VM. The parser makes no step before `set_spare`.
+    pub(crate) fn take_spare(&mut self) -> Option<Box<Vm>> {
+        self.spare.take()
     }
 
     pub fn into_spare(self) -> Box<Vm> {
@@ -453,18 +594,30 @@ impl DocumentParser {
 
     /// Reads one queue until a script ends or the queue is empty.
     fn feed(&mut self, vm: &mut Vm, queue: &BufferQueue) -> ParseStep {
-        self.lend(vm, |p| loop {
+        let version = vm.version();
+        let step = self.lend(vm, |p| loop {
             match p.tokenizer.feed(queue) {
                 TokenizerResult::Script(node) => break ParseStep::Script(node),
                 TokenizerResult::Done => break ParseStep::Input,
                 // The input is text that is already decoded: a `meta` element does not change the encoding.
                 TokenizerResult::EncodingIndicator(_) => {}
             }
-        })
+        });
+        if matches!(step, ParseStep::Input) && vm.version() != version {
+            self.held = 0;
+        }
+        step
     }
 
-    /// Parses until a script ends or the input is empty.
+    /// Parses until a script ends or the input is empty. The parser of `document.open` reads the text of
+    /// `document.write` that waited for a script.
     pub fn step(&mut self, vm: &mut Vm) -> ParseStep {
+        if self.opened {
+            let queue = self.writes.pop().expect("an open parser has a place for the text");
+            let step = self.feed(vm, &queue);
+            self.writes.push(queue);
+            return step;
+        }
         let input = std::mem::take(&mut self.input);
         let step = self.feed(vm, &input);
         self.input = input;
@@ -498,7 +651,13 @@ impl DocumentParser {
         }
     }
 
-    /// True while a script of the parser runs: `document.write` adds text for the parser.
+    /// True if a script of the parser runs now.
+    pub(crate) fn script_runs(&self) -> bool {
+        self.writes.len() > self.opened as usize
+    }
+
+    /// True while a script of the parser runs, and for an open parser of `document.open`: `document.write` adds text
+    /// for the parser.
     pub fn in_script(&self) -> bool {
         !self.writes.is_empty()
     }
@@ -507,6 +666,7 @@ impl DocumentParser {
     pub fn write(&mut self, text: &str) {
         if let (Some(queue), false) = (self.writes.last(), text.is_empty()) {
             queue.push_back(StrTendril::from_slice(text));
+            self.held += text.len();
         }
     }
 
@@ -528,6 +688,11 @@ impl DocumentParser {
     /// Stops the parser until the page ran this script (see `blocked`).
     pub fn block_on(&mut self, script: NodeId) {
         self.blocked = Some(script);
+    }
+
+    /// True if a script blocks the parser.
+    pub(crate) fn is_blocked(&self) -> bool {
+        self.blocked.is_some()
     }
 
     /// Takes the script that blocks the parser.

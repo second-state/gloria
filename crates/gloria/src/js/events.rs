@@ -544,6 +544,18 @@ fn handler(vm: &mut Vm, target: Value, kind: &str) -> JsResult<Value> {
     Ok(f)
 }
 
+/// The event handler attributes of an element give no handler any more, until a script sets one (`document.open`).
+pub(crate) fn drop_handler_attributes(vm: &mut Vm, el: NodeId) {
+    let kinds: Vec<String> = vm.element(el).map_or(Vec::new(), |e| {
+        e.attrs.iter().filter(|a| a.name.ns.is_empty()).filter_map(|a| a.name.local.strip_prefix("on")).map(str::to_string).collect()
+    });
+    for kind in kinds {
+        if handler_source(vm, el.value(), &kind).is_some() {
+            set_handler(vm, el.value(), &kind, Value::NULL, true);
+        }
+    }
+}
+
 fn set_handler(vm: &mut Vm, target: Value, kind: &str, f: Value, first: bool) {
     let passive = default_passive(vm, target, kind);
     let Some(data) = dom::js_data_mut(vm, target) else { return };

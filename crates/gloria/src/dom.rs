@@ -593,6 +593,8 @@ pub struct DocumentData {
     /// The document that owns the content of the `template` elements of this document. The page does not show it.
     template_owner: Option<NodeId>,
     pub ready_state: ReadyState,
+    /// The parser of `document.open` for a document that no page shows (`js/open.rs`).
+    pub(crate) opened: Option<Box<crate::html::DocumentParser>>,
     /// The elements that have the hover chain, the active chain, and the focus.
     pub hover: Option<NodeId>,
     pub active: Option<NodeId>,
@@ -1184,6 +1186,7 @@ impl DocumentData {
             shown: false,
             template_owner: None,
             ready_state: ReadyState::Loading,
+            opened: None,
             hover: None,
             active: None,
             focus: None,
@@ -1307,6 +1310,13 @@ pub(crate) fn frame_document(vm: &Vm, realm: u16) -> Option<NodeId> {
     } else {
         s.frames.get(&realm).map(|e| e.document)
     }
+}
+
+/// True if a frame of the page shows a document.
+pub(crate) fn is_shown_document(vm: &Vm, document: NodeId) -> bool {
+    let s = state(vm);
+    (s.document == document && s.page.as_ref().is_some_and(|c| !c.dead))
+        || s.frames.iter().any(|(realm, e)| *realm != s.current && e.document == document && !e.core.dead)
 }
 
 /// Makes a VM that has an empty document and no bindings.

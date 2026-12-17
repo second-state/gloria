@@ -1,0 +1,6 @@
+<!DOCTYPE html><html><head><script>
+const r=[];const o=new MutationObserver((l)=>{r.push('-- '+document.readyState+' '+(document.currentScript===null));for(const x of l)r.push(`${x.type} ${x.target.nodeName} +${[...x.addedNodes].map((n)=>n.nodeName)} -${[...x.removedNodes].map((n)=>n.nodeName)} ${x.previousSibling&&x.previousSibling.nodeName} ${x.nextSibling&&x.nextSibling.nodeName} ${x.attributeName} ${JSON.stringify(x.oldValue)}`)});
+o.observe(document,{childList:true,subtree:true,characterData:true,characterDataOldValue:true,attributes:true});
+</script><title>t</title></head><body><p>one<b>two<i>x</b>y</i></p><script>r.push('script '+document.querySelectorAll('p').length)</script>
+<table>foster<tr><td>c</table><template><b>in</b></template><html lang=en><div>a</div><script>document.write('<u>w</u>');r.push('written')</script><p>end
+<script>onload=()=>{const t=r.join('\n');const p=document.createElement('pre');p.id='out';p.textContent=t;document.body.append(p)}</script>

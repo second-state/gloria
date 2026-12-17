@@ -50,7 +50,6 @@
       const type = ns === HTML ? 'application/xhtml+xml' : ns === 'http://www.w3.org/2000/svg' ? 'image/svg+xml' : 'application/xml';
       if (doctype !== null) node(doctype);
       const d = $.createDocument(false, type);
-      urls.set(d, this.#document.URL);
       // `createElementNS` checks the name ("validate and extract") before the document takes the doctype.
       const root = name !== '' ? d.createElementNS(ns, name) : null;
       if (doctype !== null) d.appendChild(doctype);
@@ -60,7 +59,6 @@
     createHTMLDocument(title = undefined) {
       if (title !== undefined) title = str(title);
       const d = $.createDocument(true, 'text/html');
-      urls.set(d, this.#document.URL);
       d.appendChild($.createDoctype(d, 'html', '', ''));
       const html = d.appendChild(d.createElement('html'));
       const head = html.appendChild(d.createElement('head'));
