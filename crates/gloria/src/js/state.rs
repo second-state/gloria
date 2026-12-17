@@ -2,7 +2,7 @@
 //! (`history.pushState`), `localStorage` and `sessionStorage`, `document.referrer`, the visibility, `window.open`,
 //! and `window.close`. `state.js` has the classes.
 
-use super::{arg, core, string, R};
+use super::{arg, core, string, with_core, R};
 use crate::budget::Charge;
 use crate::navigate::{EntryFacts, HistoryEntry, HistoryState, MAX_HISTORY_ENTRIES, MAX_HISTORY_TEXT_BYTES, MAX_STATE_BYTES};
 use crate::net::url::Url;
@@ -29,11 +29,11 @@ pub(crate) fn opt_string(vm: &mut Vm, v: Value) -> gloria_js::JsResult<Option<St
 /// The document has its new entry at once, so the action goes before the traversals that the task started (HTML Standard,
 /// "session history synchronous navigation steps queue jumping"). Otherwise a replacement would change the entry that the
 /// traversal goes to. The first `older` actions are not actions of this task.
-fn queue_state(actions: &mut VecDeque<Action>, older: usize, entry: Rc<HistoryEntry>, replace: bool, fragment: bool) {
+fn queue_state(actions: &mut VecDeque<Action>, older: usize, entry: Rc<HistoryEntry>, replace: bool, fragment: bool, reveal: bool) {
     let own = actions.split_off(older.min(actions.len()));
     let (mut later, mut kept): (VecDeque<Action>, VecDeque<Action>) = own.into_iter().partition(is_traversal);
     actions.append(&mut kept);
-    put_state(actions, entry, replace, fragment);
+    put_state(actions, entry, replace, fragment, reveal);
     if !replace {
         // A step counts from the entry that was the current one. The entries after it went away.
         if let Some(Action::Traverse(delta)) = later.front_mut() {
@@ -51,10 +51,10 @@ fn is_traversal(a: &Action) -> bool {
     matches!(a, Action::TraverseTo(..)) || matches!(a, Action::Traverse(delta) if *delta != 0)
 }
 
-fn put_state(actions: &mut VecDeque<Action>, entry: Rc<HistoryEntry>, replace: bool, fragment: bool) {
+fn put_state(actions: &mut VecDeque<Action>, entry: Rc<HistoryEntry>, replace: bool, fragment: bool, reveal: bool) {
     if replace && !fragment {
         match actions.back_mut() {
-            Some(Action::PushState { entry: last, replace: true, fragment: false }) => {
+            Some(Action::PushState { entry: last, replace: true, fragment: false, .. }) => {
                 *last = entry;
                 return;
             }
@@ -63,7 +63,7 @@ fn put_state(actions: &mut VecDeque<Action>, entry: Rc<HistoryEntry>, replace: b
             _ => {}
         }
     }
-    actions.push_back(Action::PushState { entry, replace, fragment });
+    actions.push_back(Action::PushState { entry, replace, fragment, reveal });
     let run = actions.iter().rev().take_while(|a| matches!(a, Action::PushState { .. })).count();
     let start = actions.len() - run;
     let mut pushes = actions.range(start..).filter(|a| matches!(a, Action::PushState { replace: false, .. })).count();
@@ -142,15 +142,28 @@ pub(crate) fn hold_state(c: &mut crate::page::Core, text: Option<String>, foreig
     }
 }
 
+/// Sets the target of the fragment of the URL of the document and scrolls to it. The result is true if the target is in
+/// content that an element hides, and the work in steps.
+fn fragment_target(vm: &mut Vm, c: &mut crate::page::Core) -> (bool, u64) {
+    let url = c.url.clone();
+    c.set_target(vm, crate::navigate::fragment_of(&url));
+    if c.target.is_some_and(|n| !crate::find::hidden_around(vm, n).is_empty()) {
+        return (true, 0);
+    }
+    c.update_layout(vm);
+    (false, c.scroll_to_fragment(vm))
+}
+
 /// `$.state(what, ...)`.
 /// - `push`, state, url, replace, same, nav state, fragment: `history.pushState`, `history.replaceState`, and the
-///   navigations in the document of the Navigation API (`nav state` is the state for `getState()`; with `fragment` the
-///   page scrolls to the fragment). `same` is false if the
+///   navigations in the document (`nav state` is the state for `getState()`; `fragment`: a navigation to a fragment,
+///   which changes `:target` and scrolls in the call). `same` is false if the
 ///   prelude found that the document cannot have the URL. The URL of the document changes at once. The page
 ///   changes the session history after the task. The result is `undefined`, or the reason of an error: `size`
 ///   (the state is larger than `MAX_STATE_BYTES`), `memory` (the budget of the session history has no room for
 ///   the states of the current document and this state), or `url` (`same` is false). The size comes first: the
 ///   HTML Standard serializes the state before it parses the URL.
+/// - `fragment`, url: true if a navigation to the URL is a navigation to a fragment of the document (`navigation.js`).
 /// - `initial`: the state of the history entry of this document (JSON text), or null.
 /// - `referrer`, `visible`: `document.referrer` and the visibility of the page.
 /// - `open`, url: `window.open`. `close`: `window.close`. `print`: `window.print`. The page sends an event to the host after the task.
@@ -208,15 +221,32 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
                 document: c.history.document,
                 referrer: String::new(),
                 about_origin: current.and_then(|e| e.about_origin.clone()),
+                step: 0,
+                saved: 0,
             });
-            if c.history.entries.is_empty() {
-                c.history_length = if replace { c.history_length } else { (c.history_length + 1).min(MAX_HISTORY_ENTRIES) };
-            } else {
+            if !c.history.entries.is_empty() {
                 c.history.push(entry.clone(), replace);
-                c.history_length = c.history.entries.len();
             }
-            queue_state(&mut c.actions, c.older_actions, entry, replace, fragment);
+            // A new entry removes the steps after the current step of the joint session history (`crate::joint`).
+            if !replace {
+                c.history_place = (c.history_place + 1).min(MAX_HISTORY_ENTRIES - 1);
+                c.history_length = c.history_place + 1;
+            }
+            // A navigation to a fragment changes `:target` and scrolls in the call (HTML Standard, "navigate to a
+            // fragment"). A target in content that an element hides waits for the page: `beforematch` is an event.
+            let reveal = fragment && with_core(vm, fragment_target).is_some_and(|(reveal, steps)| {
+                let _ = vm.tick(steps);
+                reveal
+            });
+            if let Some(c) = core(vm) {
+                queue_state(&mut c.actions, c.older_actions, entry, replace, fragment, reveal);
+            }
             Ok(Value::UNDEFINED)
+        }
+        "fragment" => {
+            // True if a navigation to this URL is a navigation to a fragment of the document, which the bindings do.
+            let url = string(vm, arg(args, 1))?;
+            Ok(Value::bool(core(vm).is_some_and(|c| c.fragment_navigation_ok(&url))))
         }
         "initial" => match core(vm).and_then(|c| c.nav_state.clone()) {
             Some(state) => Ok(vm.str(&state.text())),

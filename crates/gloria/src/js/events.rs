@@ -2,7 +2,7 @@
 //!
 //! `Event` is a host object. The interfaces that extend it (`MouseEvent`, `KeyboardEvent`) are classes of the prelude.
 
-use super::{arg, core, define, dom_err, hook, js, string, R};
+use super::{arg, core, define, dom_err, hook, js, string, with_core, R};
 use crate::dom::{self, DomTree, ElementState, Listener, NodeId, NodeKind};
 use crate::scroll::{Around, Behavior, Intent};
 use gloria_js::heap::WEC;
@@ -1116,6 +1116,14 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
                     if !with_event(vm, event, |e| e.trusted) && activate_form_part(vm, a, form, checkpoint)? {
                         return Ok(true);
                     }
+                    // A link to a fragment of the document navigates in the call, as `location.hash` does.
+                    if !with_event(vm, event, |e| e.trusted) {
+                        if let Some(url) = fragment_link(vm, a) {
+                            let url = vm.str(&url);
+                            hook(vm, "fragmentNavigation", &[url, Value::FALSE, Value::FALSE, a.value(), Value::TRUE])?;
+                            return Ok(true);
+                        }
+                    }
                     // The other default actions (a link, a picker) belong to the page.
                     vm.document_data_mut().pinned.push(a);
                     // A script often revokes a `blob:` URL after `click()`: the page reads the file now.
@@ -1131,6 +1139,22 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
         }
     }
     Ok(!canceled)
+}
+
+/// The URL of a link that navigates the frame of its document to a fragment of the document (`Page::follow_link` does the
+/// other links).
+fn fragment_link(vm: &mut Vm, a: NodeId) -> Option<String> {
+    let href = crate::navigate::link_href(vm, a)?.to_string();
+    if vm.has_attr(a, "download") || crate::editing::is_editable(vm, a) || !vm.is_connected(a) || vm.document_of(a) != vm.document() {
+        return None;
+    }
+    let target = vm.attr(a, "target").unwrap_or("").to_string();
+    with_core(vm, |vm, c| {
+        let frame = crate::frames::target_frame(vm, c, &target);
+        let url = crate::navigate::resolve(&c.base_url, crate::ascii::trim_c0_space(&href));
+        (frame.is_none_or(|f| f == c.frame_id) && c.fragment_navigation_ok(&url)).then_some(url)
+    })
+    .flatten()
 }
 
 /// The activation behavior of a submit button, of a reset button, and of a label for a click of a script. The result is

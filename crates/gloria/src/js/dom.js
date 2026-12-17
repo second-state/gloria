@@ -1663,13 +1663,16 @@
 
   // ---- Location ----
 
-  // The page navigates after the current task (`Page::navigate_with`). A URL that does not parse is a
+  // A navigation to a fragment of the document is done in the call (`S.fragmentNavigation`). The page does each other
+  // navigation after the current task (`Page::navigate_with`). A URL that does not parse is a
   // SyntaxError (HTML Standard, `Location`). A document whose base URL is not a URL (the path of a local file)
   // gives the text to the page.
   // `from`: the result of `$.caller()` in the member that the script called (`policy::caller_permits_url`).
   const go = (url, from, replace = false, hash = false) => {
     const text = usv(url);
-    if ($.url(text) === null && $.url('') !== null) fail('SyntaxError', 'The URL is not valid');
+    const parsed = $.url(text);
+    if (parsed === null && $.url('') !== null) fail('SyntaxError', 'The URL is not valid');
+    if (parsed !== null && S.fragmentNavigation(parsed[0], replace, hash)) return;
     $.page('navigate', text, replace, hash, from);
   };
   S.goTo = go;

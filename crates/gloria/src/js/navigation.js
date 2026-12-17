@@ -414,6 +414,53 @@
   };
   const enterTaken = (n) => enter(n.destination.url, n.type === 'replace', n.destination.text, false);
 
+  // A navigation to a fragment of this document (HTML Standard, "navigate to a fragment"). `navigate`, the new entry, the
+  // URL, `:target`, the scroll offset, and `popstate` come in the call, and `hashchange` comes in a task of its own, as
+  // in Chrome. `o` has `url`, `replace`, `text` (the state of `navigation.navigate()`), `user`, `source`, `ask` (the
+  // document gets the event `navigate`), and `tracker`.
+  const toFragment = (o) => {
+    const here = $.documentURL();
+    const type = o.replace ? 'replace' : 'push', hash = o.url !== here;
+    if (!used) {
+      S.pushEntry(null, o.url, o.replace, true, null, true);
+      S.clearState();
+    } else {
+      let n = null;
+      if (o.ask) {
+        const verdict = fire({ type, url: o.url, same: true, hash, text: o.text, cancelable: true, user: o.user, source: o.source, tracker: o.tracker, commit: enterTaken });
+        n = ongoing;
+        if (verdict === TAKEN) {
+          try { enterTaken(n); } catch (e) { stopNow(n, e); return; }
+          after(n.type);
+          return;
+        }
+        if (verdict !== GO) return;
+      }
+      try { enter(o.url, o.replace, o.text, true); } catch (e) { if (n === null) throw e; stopNow(n, e); return; }
+      after(type);
+    }
+    S.popstate(null);
+    if (hash) S.soon(() => S.hashchange(here, o.url));
+  };
+  const bare = (u) => u.split('#', 1)[0];
+  const fragmentOf = (u) => { const i = u.indexOf('#'); return i < 0 ? '' : u.slice(i + 1); };
+  // `Location` navigates to a URL (`go` in `dom.js`). The result is false if the URL is not a fragment of this document:
+  // the page navigates after the task. `hashOnly`: the setter of `location.hash`, which does nothing for the same fragment.
+  S.fragmentNavigation = (url, replace, hashOnly) => {
+    const here = $.documentURL();
+    if (!url.includes('#') || bare(url) !== bare(here)) return false;
+    if (S.unloading || (hashOnly && fragmentOf(url) === fragmentOf(here))) return true;
+    if (!$.state('fragment', url)) return false;
+    toFragment({ url, replace: replace || url === here, text: null, user: false, source: null, ask: true, tracker: null });
+    return true;
+  };
+  // The page navigates to a fragment of this document: a link that the user activated, the host, or another document
+  // (`Page::navigate_with`).
+  hooks.fragmentNavigation = (url, replace, user, source, ask) => {
+    if (S.unloading || !$.state('fragment', url)) return;
+    toFragment({ url, replace: replace || url === $.documentURL(), text: null, user, source, ask, tracker: null });
+  };
+
   // Rust calls this function for a navigation that the bindings did not start (`Page::navigate_event`). `hash`: only the
   // fragment changes. `key` names the entry of a traversal. `post`: a form sends its entries in the body.
   hooks.navigateEvent = (type, url, same, hash, key, cancelable, user, source, post, download) => {
@@ -554,19 +601,17 @@
         checkActive();
         const t = newTracker(info);
         const replace = history === 'replace' || (history === 'auto' && target === here);
-        const bare = (u) => u.split('#', 1)[0];
         const same = at >= 0 && target.includes('#') && bare(target) === bare(here);
-        const type = replace ? 'replace' : 'push', hash = same && target !== here;
-        const verdict = fire({ type, url: target, same, hash, text, cancelable: true, user: false, tracker: t, commit: enterTaken });
+        if (same && $.state('fragment', target)) {
+          toFragment({ url: target, replace, text, user: false, source: null, ask: true, tracker: t });
+          return resultOf(t);
+        }
+        const type = replace ? 'replace' : 'push';
+        const verdict = fire({ type, url: target, same, hash: false, text, cancelable: true, user: false, tracker: t, commit: enterTaken });
         const n = ongoing;
         if (verdict === TAKEN) {
           try { enterTaken(n); } catch (e) { stopNow(n, e); return resultOf(t); }
           after(type);
-        } else if (verdict === GO && same) {
-          try { enter(target, replace, text, true); } catch (e) { stopNow(n, e); return resultOf(t); }
-          after(type);
-          S.popstate(null);
-          if (hash) S.soon(() => S.hashchange(here, target));
         } else if (verdict === GO) {
           try { sentOrFail($.nav('go', target, replace, text)); } catch (e) { if (n === null) throw e; stopNow(n, e); }
         }

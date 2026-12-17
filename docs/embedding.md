@@ -1232,7 +1232,9 @@ fn read_events(page: &mut Page) -> bool {
 ```
 
 The session history: `can_go_back`, `can_go_forward`, `go_back`, `go_forward`, `reload`, `stop`, and
-`history() -> (Vec<&str>, usize)` (the URLs and the index of the current entry).
+`history() -> (Vec<&str>, usize)` (the URLs of the entries of the top frame and the index of the current entry).
+`go_back` and `go_forward` move through the joint session history of the page: one step can change the top frame, a
+frame, or more than one frame. Thus `can_go_back` can be true when `history()` has one entry.
 
 ### 6.1 Find in page
 

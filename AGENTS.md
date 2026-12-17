@@ -422,9 +422,15 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   documents and their workers get one half of each.
   A new queue of messages, and a new thing of Rust that holds bytes of a script, must own a `budget::Charge`.
   A `blob:` URL goes away with the global scope that made it (`Core::release`).
-  The session history of a frame keeps at most 50 entries with at most 2 MiB of URLs and referrers, and a state has
-  at most 16 MiB (`navigate::MAX_HISTORY_ENTRIES`, `MAX_HISTORY_TEXT_BYTES`, `MAX_STATE_BYTES`); each new entry
-  goes through `Page::add_entry`, and each change of the URL of an entry calls `Page::limit_history_text`. The session
+  The joint session history of a page keeps at most 50 steps, the session history of a frame has at most 2 MiB of
+  URLs and referrers, and a state has at most 16 MiB (`navigate::MAX_HISTORY_ENTRIES`, `MAX_HISTORY_TEXT_BYTES`,
+  `MAX_STATE_BYTES`); each new entry goes through `Page::add_entry` (it gets its step there), and each change of the
+  URL of an entry calls `Page::limit_history_text`. The top frame and its frames share one list of steps
+  (`crates/gloria/src/joint.rs`; `docs/browser-design.md`, section 9, "The joint session history"; tests:
+  `tests/joint_history.rs`): a new traversal goes through `Page::apply_step`, code that removes the entries of a frame
+  uses `navigate::remove_from`, and `history.length` is `Core::history_length`. A navigation to a fragment of the
+  document is done in the call by the bindings (`toFragment` in `js/navigation.js`; tests: `tests/fragment_navigation.rs`):
+  a new way to navigate to a fragment calls it, not `Action::Navigate`. The session
   history stays when the page navigates, so its states have their own budget: a push without room removes the
   oldest entries of other documents of its frame (`make_room` in `js/state.rs`, `Page::drop_discarded_entries`).
   The heap has its own limit ("The heap limit" in the same section).

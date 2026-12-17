@@ -408,6 +408,8 @@ fn cases() -> Vec<(&'static str, String)> {
         // A chunk goes through 2000 transform streams: each stream gives it to the next one in one chain of calls.
         ("streams-pipe-chain", js("var s=new Blob([new Uint8Array(70000)]).stream();for(var i=0;i<2000;i++)s=s.pipeThrough(new TransformStream());s=s.pipeThrough(new CompressionStream('gzip')).pipeThrough(new DecompressionStream('gzip'));var n=0;(async()=>{for await(var c of s)n+=c.length})().catch(e=>{n=e.name});n".to_string())),
         ("streams-in-recursion", js("function f(){try{return [0].map(f)[0]}catch(e){try{var c=new CompressionStream('deflate'),w=c.writable.getWriter(),r=c.readable.getReader();r.read().catch(()=>{});w.write(new Uint8Array(5000)).catch(()=>{});w.close().catch(()=>{});var d=new DecompressionStream('deflate');d.writable.getWriter().write(Uint8Array.of(120,156,3,0,0,0,0,1)).catch(()=>{});d.readable.getReader().read().catch(()=>{});var t=new ReadableStream({start(x){x.enqueue(1)}}).tee();new Response(new Blob(['x']).stream()).text().catch(()=>{});return t.length}catch(e2){return e2.name}}} try{f()}catch(e){e.name}".to_string())),
+        // A navigation to a fragment gives `popstate` in the call: a listener that navigates again calls itself.
+        ("fragment-popstate", js("var n=0;addEventListener('popstate',()=>{n++;location.hash='#p'+n});try{location.hash='#a'}catch(e){} n>2".to_string())),
         ("css-deep-var", format!("html:<style>:root{{--v0:1px;{}}}</style><div style='width:var(--v999)'>x", (1..1000).map(|i| format!("--v{i}:var(--v{});", i - 1)).collect::<String>())),
     ]
 }

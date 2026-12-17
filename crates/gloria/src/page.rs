@@ -701,8 +701,10 @@ pub(crate) enum Action {
     NavSettled { scroll: Option<bool>, focus: bool },
     /// `window.stop()`.
     Stop,
-    /// `history.pushState`, `history.replaceState`, and the navigations in the document of the Navigation API.
-    PushState { entry: Rc<crate::navigate::HistoryEntry>, replace: bool, fragment: bool },
+    /// `history.pushState`, `history.replaceState`, and the navigations to a fragment and in the document of the
+    /// Navigation API. `reveal`: the target of the fragment is in content that an element hides, and the page shows it
+    /// and scrolls to it after the task (`Page::reveal`).
+    PushState { entry: Rc<crate::navigate::HistoryEntry>, replace: bool, fragment: bool, reveal: bool },
     /// `window.open(url, name)`. The sandbox is the sandbox of the entry document if a script of another frame
     /// called the function (`parent.open()`).
     Open(String, String, Option<Sandbox>),
@@ -927,6 +929,9 @@ pub(crate) struct FrameRec {
     /// The policies and the identity of the document of the parent: `frame-src` decides about each URL of the frame.
     pub(crate) parent_csp: Rc<crate::csp::Policies>,
     pub(crate) parent_home: crate::worker::Home,
+    /// The number of the frame in the frames that its parent document made, in the order in which they came. A
+    /// traversal to the document gives the frame of the same slot its session history again (`navigate::SavedFrame`).
+    pub(crate) slot: u32,
 }
 
 /// The largest number of frames around a frame.
@@ -1078,6 +1083,7 @@ frame_core! {
     next_encoding: Option<&'static str> = None,
     nav_state: Option<Rc<crate::navigate::HistoryState>> = None,
     history: crate::navigate::HistoryView = Default::default(),
+    target: Option<NodeId> = None,
     navigation_spent: f64 = f64::NEG_INFINITY,
     navigation: crate::navigate::Navigation = Default::default(),
     history_old: Vec<std::rc::Weak<crate::navigate::HistoryState>> = Vec::new(),
@@ -1570,8 +1576,10 @@ pub(crate) struct Core {
     /// The document, the version of its tree, and its URL when `refresh_base` ran last.
     base_seen: Option<(u64, u64, String)>,
     pub(crate) task: Option<Task>,
-    /// The number of entries of the session history. The page writes it before each task.
+    /// The number of steps of the joint session history (`history.length`) and the place of the current step in them.
+    /// The page writes them before each task (`crate::joint`), and `history.pushState` changes them.
     pub(crate) history_length: usize,
+    pub(crate) history_place: usize,
     /// The cookies of the page. Scripts read them (`document.cookie`, `fetch`), so they are here.
     pub(crate) cookies: crate::net::cookie::CookieJar,
     /// The documents that get the changes of their cookies, and the changes that wait (`js::cookies`).
@@ -1660,6 +1668,8 @@ pub(crate) struct Core {
     pub(crate) nav_state: Option<Rc<crate::navigate::HistoryState>>,
     /// The session history of the frame for the scripts of the document (`js::state`, `js::navigation`).
     pub(crate) history: crate::navigate::HistoryView,
+    /// The element that the fragment of the URL names (`:target`). A navigation to a fragment changes it in the call.
+    pub(crate) target: Option<NodeId>,
     /// `activated` at the last traversal that a listener of `navigate` canceled (`Page::navigate_event`).
     pub(crate) navigation_spent: f64,
     /// The navigation that made the document, for `PerformanceNavigationTiming`.
@@ -4013,6 +4023,10 @@ pub struct Page {
     pub(crate) frame_stack: Vec<(u32, u16, usize)>,
     /// The interaction state and the navigation state of the frames that are not the current frame.
     pub(crate) sides: HashMap<u32, (InputState, NavState)>,
+    /// The session histories of the frames of the documents that went away, by the number in `HistoryEntry::saved`
+    /// (`crate::joint`).
+    pub(crate) saved: HashMap<u64, Vec<crate::navigate::SavedFrame>>,
+    pub(crate) next_saved: u64,
     /// The file controls that asked the host for files, with `Core::doc_id` of their documents. The last one is first.
     pub(crate) file_requests: Vec<crate::input::picker::FileRequest>,
     /// The drag and drop operation that runs now (`crate::input::drag`).
@@ -4205,6 +4219,7 @@ impl Page {
             base_seen: None,
             task: None,
             history_length: 0,
+            history_place: 0,
             cookies: crate::net::cookie::CookieJar::new(),
             cookie_watchers: Vec::new(),
             cookie_notes: Vec::new(),
@@ -4246,6 +4261,7 @@ impl Page {
             next_encoding: None,
             nav_state: None,
             history: Default::default(),
+            target: None,
             navigation_spent: f64::NEG_INFINITY,
             navigation: Default::default(),
             history_old: Vec::new(),
@@ -4306,6 +4322,8 @@ impl Page {
             icons: Default::default(),
             find: None,
             sides: HashMap::new(),
+            saved: HashMap::new(),
+            next_saved: 1,
             frame_loaded: Vec::new(),
             frame_blocked: Vec::new(),
             modules_came: false,
@@ -4456,7 +4474,7 @@ impl Page {
         held.extend(c.motion.nodes());
         held.extend(c.svgs.borrow().nodes());
         held.extend(self.input.nodes());
-        held.extend(self.nav.target);
+        held.extend(c.target);
         held.extend(c.fullscreen.nodes());
         held.extend(self.dnd.iter().flat_map(|d| d.nodes()));
         held.extend(self.file_requests.iter().filter(|r| !r.old_heap).map(|r| r.node));
@@ -4482,7 +4500,7 @@ impl Page {
     pub(crate) fn lend(&mut self) {
         self.pin_held_nodes();
         self.nav.show(&mut self.c.history);
-        self.c.history_length = self.nav.entries.len();
+        (self.c.history_length, self.c.history_place) = self.joint_place();
         self.c.history_old = self.nav.old_states();
         self.c.enter_modules();
         let core = self.c.0.take().expect("the page holds its state: a task does not start in a task");
@@ -4696,7 +4714,7 @@ impl Page {
             self.c.acting = level;
             match action {
                 action @ Action::PushState { .. } if unloading => kept.push_back(action),
-                Action::PushState { entry, replace, fragment } => self.push_state(entry, replace, fragment),
+                Action::PushState { entry, replace, fragment, reveal } => self.push_state(entry, replace, fragment, reveal),
                 Action::TraverseTo(key, announced) => self.traverse_to(key, announced),
                 Action::NavSettled { scroll, focus } => self.nav_settled(scroll, focus),
                 Action::Stop => self.stop_loading(),
@@ -4783,8 +4801,8 @@ impl Page {
         };
         let select = self.input.popup.as_ref().map(|p| p.select).filter(gone);
         self.input.forget(&gone);
-        if self.nav.target.as_ref().is_some_and(gone) {
-            self.nav.target = None;
+        if self.c.target.as_ref().is_some_and(gone) {
+            self.c.target = None;
         }
         let waiting = self.c.older_actions;
         let (mut at, mut older) = (0, waiting);
@@ -5234,7 +5252,7 @@ impl Page {
         self.c.module_wait = None;
         // The state of the interaction has nodes of the old document.
         self.input.reset();
-        self.nav.target = None;
+        self.c.target = None;
 
         let engine = new_engine(&mut self.c, &mut self.engine_setup, self.step_budget, self.heap_limit);
         self.dom = Doc(Some(engine));
