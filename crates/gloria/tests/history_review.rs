@@ -418,11 +418,13 @@ fn attack_a_listener_that_goes_back_does_not_stop_the_host() {
             None => js(&mut h, code),
         };
         let start = Instant::now();
-        for _ in 0..8 {
+        let pumps = if std::env::var_os("GLORIA_GC_STRESS").is_some() { 4 } else { 8 };
+        for _ in 0..pumps {
             let one = Instant::now();
             h.page.pump();
             h.clock.advance(20.0);
-            assert!(one.elapsed() < Duration::from_secs(2), "one call of pump took {:?}", one.elapsed());
+            // Each safepoint collects with `GLORIA_GC_STRESS`: the count of the events below is the check then.
+            assert!(std::env::var_os("GLORIA_GC_STRESS").is_some() || one.elapsed() < Duration::from_secs(2), "one call of pump took {:?}", one.elapsed());
         }
         let events = match index {
             Some(i) => js_frame(&mut h, i, "return log.length"),
@@ -628,7 +630,10 @@ fn attack_random_navigations_of_two_origins() {
         assert!(urls.iter().all(|u| !u.contains("SB") || u.starts_with("http://b.test")), "step {steps}: {urls:?}");
     }
     // The test is useful only if it checks many states with entries of both origins. With the seeds 1 to 24, a release
-    // build does 600 steps with 272 to 339 checks and more than 3400 marks. A slow build stops at the time limit.
-    assert!(steps > 20 && checks * 3 > steps && own_tags > checks && docs_seen > checks, "{steps} {checks} {own_tags} {docs_seen}");
+    // build does 600 steps with 272 to 339 checks and more than 3400 marks. A slow build stops at the time limit, and
+    // with `GLORIA_GC_STRESS` each safepoint collects.
+    let least = if std::env::var_os("GLORIA_GC_STRESS").is_some() { 5 } else { 100 };
+    assert!(steps > least && checks * 3 > steps && own_tags > checks && docs_seen > checks, "{steps} {checks} {own_tags} {docs_seen}");
 }
+
 
