@@ -137,14 +137,14 @@
     }
     const here = $.urlParse($.documentURL());
     const [target, same] = url === undefined || url === null ? [here ? here[0] : $.documentURL(), true] : rewrite(url);
-    const commit = () => {
-      push(text, target, replace, same, null, false);
+    const commit = (to, over, navText) => {
+      push(text, to, over, same, navText, false);
       current = copy;
       loaded = true;
     };
     // The listeners of `navigate` can cancel the change (`navigation.js`).
     if (same) S.classicEntry(target, replace, commit);
-    else commit();
+    else commit(target, replace, null);
   };
   const mine = (v) => { if (v !== S.history) throw new TypeError('Illegal invocation'); };
   mix(win.History.prototype, {

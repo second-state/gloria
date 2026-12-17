@@ -1029,7 +1029,8 @@ fn send_form(vm: &mut Vm, form: NodeId, submitter: Option<NodeId>, point: (i32, 
         let result = js::opt_str(vm, result.as_deref());
         return js::hook(vm, "closeDialog", &[dialog.value(), result, js::nv(submitter)]).map(|_| ());
     }
-    js::with_core(vm, |dom, c| {
+    let own = js::with_core(vm, |dom, c| {
+        let mut own = false;
         if let Some(mut request) = form_request(dom, c, form, submitter, &entries) {
             request.start = crate::navigate::NavStart { source: submitter.or(Some(form)), user, post: request.method.eq_ignore_ascii_case("POST"), ..Default::default() };
             let target = submitter.and_then(|s| dom.attr(s, "formtarget")).or_else(|| dom.attr(form, "target")).unwrap_or("").to_string();
@@ -1039,9 +1040,14 @@ fn send_form(vm: &mut Vm, form: NodeId, submitter: Option<NodeId>, point: (i32, 
             if let Some(at) = c.actions.iter().skip(older).position(|a| matches!(a, Action::Send { form: f, .. } if *f == form)) {
                 c.actions.remove(older + at);
             }
+            own = target.is_none_or(|id| id == c.frame_id);
             c.actions.push_back(Action::Send { form, target, request: Box::new(request) });
         }
+        own
     });
+    if own == Some(true) {
+        js::hook(vm, "formSent", &[])?;
+    }
     Ok(())
 }
 

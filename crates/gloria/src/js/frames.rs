@@ -113,6 +113,12 @@ fn frame_caller(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
     }
 }
 
+/// `$.caller()`: the number of the realm whose script called the function that runs now, or `undefined` for a script of this
+/// realm. It is only for `policy::caller_permits_url`.
+fn caller(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
+    Ok(vm.cross_realm_caller().map_or(Value::UNDEFINED, |r| Value::num(r as f64)))
+}
+
 /// `$.ownOrigin()`: the serialization of the origin of the document (`window.origin`, and `MessageEvent.origin`
 /// of a message that this document sends).
 fn own_origin(vm: &mut Vm, _this: Value, _args: &[Value]) -> R {
@@ -280,6 +286,7 @@ pub(crate) fn install(vm: &mut Vm, protos: &HashMap<&'static str, ObjId>) {
 pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
     vm.method(internal, "frameCount", 0, length);
     vm.method(internal, "frameCaller", 0, frame_caller);
+    vm.method(internal, "caller", 0, caller);
     vm.method(internal, "ownOrigin", 0, own_origin);
     vm.method(internal, "frameTarget", 1, frame_target);
     vm.method(internal, "windowName", 0, window_name);

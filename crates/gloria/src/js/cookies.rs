@@ -13,7 +13,8 @@ use crate::worker::Home;
 use gloria_js::{JsResult, Value, Vm};
 use std::collections::{HashMap, HashSet};
 
-/// The largest number of changes of cookies that wait for their event. The page drops the changes above it.
+/// The largest number of changes of cookies that wait for their event. The page drops the changes above it. The documents
+/// whose origin is not the origin of the page have at most one half, so they cannot hide a change from the page.
 const MAX_COOKIE_CHANGES: usize = 1000;
 
 /// A document that read `cookieStore`, and the cookies that its scripts saw.
@@ -21,6 +22,8 @@ pub(crate) struct Watcher {
     home: Home,
     url: Url,
     same_site: bool,
+    /// The origin of the document is not the origin of the page.
+    foreign: bool,
     seen: Vec<Cookie>,
 }
 
@@ -57,7 +60,7 @@ impl Core {
     }
 
     /// Starts to look for the changes of the cookies of the current document.
-    fn watch_cookies(&mut self) {
+    fn watch_cookies(&mut self, foreign: bool) {
         let (home, same_site) = (self.home(), !self.third_party);
         if self.cookie_watchers.iter().any(|w| w.home == home) {
             return;
@@ -65,7 +68,7 @@ impl Core {
         let Some(url) = self.cookie_url() else { return };
         let now = self.hosts.clock.unix_time();
         let seen = self.cookies.script_cookies(&url, same_site, now);
-        self.cookie_watchers.push(Watcher { home, url, same_site, seen });
+        self.cookie_watchers.push(Watcher { home, url, same_site, foreign, seen });
     }
 
     /// The steps of a change of the jar: each watcher reads the full jar.
@@ -80,6 +83,7 @@ impl Core {
             return;
         }
         let now = self.hosts.clock.unix_time();
+        let foreign: Vec<Home> = self.cookie_watchers.iter().filter(|w| w.foreign).map(|w| w.home).collect();
         for w in &mut self.cookie_watchers {
             let new = self.cookies.script_cookies(&w.url, w.same_site, now);
             if new == w.seen {
@@ -90,7 +94,11 @@ impl Core {
             let after: HashSet<_> = new.iter().map(key).collect();
             let gone = old.iter().filter(|c| !after.contains(&key(c))).map(|c| Note::Deleted(Box::new(c.clone())));
             let changed = new.iter().filter(|c| !before.get(&key(c)).is_some_and(|o| same_cookie(o, c))).map(|c| Note::Changed(Box::new(c.clone())));
-            let room = MAX_COOKIE_CHANGES.saturating_sub(self.cookie_notes.len());
+            let mut room = MAX_COOKIE_CHANGES.saturating_sub(self.cookie_notes.len());
+            if w.foreign {
+                let held = self.cookie_notes.iter().filter(|(home, _)| foreign.contains(home)).count();
+                room = room.min((MAX_COOKIE_CHANGES / 2).saturating_sub(held));
+            }
             self.cookie_notes.extend(gone.chain(changed).take(room).map(|note| (w.home, note)));
             drop(after);
             w.seen = new;
@@ -259,9 +267,10 @@ fn cookie_set(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 
 /// `$.cookieWatch()`: the document starts to get the changes of its cookies (`hooks.cookieNote`).
 fn cookie_watch(vm: &mut Vm, _: Value, _: &[Value]) -> R {
-    if let Some(c) = core(vm) {
-        c.watch_cookies();
-    }
+    super::with_core(vm, |vm, c| {
+        let foreign = crate::frames::foreign_core(vm, c);
+        c.watch_cookies(foreign);
+    });
     Ok(Value::UNDEFINED)
 }
 

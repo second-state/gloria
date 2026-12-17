@@ -334,7 +334,7 @@ impl std::fmt::Debug for HistoryState {
 
 /// The names and the states of a history entry. The entry of the page and the copy for the scripts (`HistoryView`) share
 /// them.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct EntryFacts {
     /// The names of the place in the session history and of the entry in it (`NavigationHistoryEntry.key`, `id`).
     /// 0: no script read the name until now.
@@ -1100,15 +1100,15 @@ impl Page {
             })
         });
         match out {
-            Some(1.0) => {
+            // 3: a listener has work before the navigation (`precommitHandler`). The bindings go on later, or never, so
+            // this holds the user too.
+            Some(1.0 | 3.0) => {
                 if matches!(kind, NavKind::Traverse(_)) {
                     self.c.navigation_spent = self.c.activated;
                 }
                 Verdict::Stop
             }
             Some(2.0) => Verdict::Intercepted,
-            // A listener has work before the navigation (`precommitHandler`). The bindings go on later.
-            Some(3.0) => Verdict::Stop,
             _ => Verdict::Go,
         }
     }
@@ -1184,6 +1184,13 @@ impl Page {
         let changed = current.url != url;
         let mut entry = HistoryEntry { document: self.nav.document, referrer: self.c.referrer.clone(), about_origin: current.about_origin.clone(), ..(*entry).clone() };
         if replace {
+            // An action of the page before this one made a new entry (a navigation to a fragment, or an entry of a listener
+            // of the Navigation API). The script knew only the old one. Two entries never have one key, and the copy of the
+            // scripts gets a new entry object (a new id).
+            if !Rc::ptr_eq(&entry.facts.key, &current.facts.key) {
+                let facts = EntryFacts { key: current.facts.key.clone(), id: Cell::new(0), ..(*entry.facts).clone() };
+                entry.facts = Rc::new(facts);
+            }
             (entry.scroll, entry.manual_scroll) = (current.scroll, current.manual_scroll);
             *self.nav.entry_mut(self.nav.index) = entry;
         } else {
@@ -1977,7 +1984,16 @@ impl Page {
 
     /// Selects what the page shows for a complete response.
     fn document_done(&mut self, mut pending: PendingNav) {
-        self.nav.next_state = pending.request.start.state.take();
+        // A script wrote the state of the new entry: a document of another origin does not get it.
+        let url = &pending.request.url;
+        let stays = without_fragment(url) == "about:blank" || (!pending.opaque && state_stays(&pending.initiator, url));
+        self.nav.next_state = pending.request.start.state.take().filter(|_| stays);
+        self.show_response(pending);
+        // Without a new document, the state is not for the next one.
+        self.nav.next_state = None;
+    }
+
+    fn show_response(&mut self, mut pending: PendingNav) {
         let url = pending.request.url.clone();
         let status = pending.status;
         if matches!(status, 204 | 205) {
@@ -2093,6 +2109,9 @@ impl Page {
             }
         }
         self.save_scroll();
+        // The names of an entry stay only with their origin (HTML Standard, "finalize a cross-document navigation").
+        let new_origin = if crate::policy::is_local(url) { self.about_asker.as_ref().map(|a| a.origin.clone()) } else { Some(DocOrigin::of_url(url, 0)) };
+        let same_origin = new_origin.is_some_and(|o| o.same(&self.c.origin)) || (!crate::policy::is_local(url) && without_fragment(url) == without_fragment(&self.c.url));
         let old_scroll = self.c.scroll;
         let old_title = std::mem::take(&mut self.c.title);
         let old_url = self.c.url.clone();
@@ -2162,7 +2181,8 @@ impl Page {
             }
             NavKind::Replace if !self.nav.entries.is_empty() => {
                 let old = self.nav.entry_mut(self.nav.index);
-                let facts = EntryFacts { key: old.facts.key.clone(), ..EntryFacts::new(state, api_state) };
+                let key = if same_origin { old.facts.key.clone() } else { Rc::default() };
+                let facts = EntryFacts { key, ..EntryFacts::new(state, api_state) };
                 *old = HistoryEntry { facts: Rc::new(facts), url: url.to_string(), scroll: Point::default(), manual_scroll: false, document, referrer, about_origin: None };
             }
             _ => self.add_entry(HistoryEntry { facts: Rc::new(EntryFacts::new(state, api_state)), url: url.to_string(), scroll: Point::default(), manual_scroll: false, document, referrer, about_origin: None }),
