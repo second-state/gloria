@@ -1731,6 +1731,11 @@ says.
 It makes anonymous boxes:
 
 - A block container that has block-level children and inline-level children wraps each run of inline-level children in an anonymous block box.
+- A block in an inline box splits the inline box into parts (`Builder::split_inline`; CSS 2.2, section 9.2.1.1). The first
+  part has the margin, the border, and the padding of the start, and the last part has those of the end
+  (`LayoutBox::cut`); with `box-decoration-break: clone` each part has both. A first or last part without content stays
+  only if its side has an edge: then it makes a line. An inline box that ends directly after a forced line break ends on the
+  line of the break. The page `inline-split.html` of `crates/gloria-ref/tests/chrome` has the cases.
 - A table gets the anonymous row groups, rows, and cells that CSS 2.2 section 17.2.1 requires.
 - The text of a flex container becomes an anonymous flex item.
 - `::before` and `::after` with a `content` list make a box. Each run of text is a text box and each image is a replaced box.
