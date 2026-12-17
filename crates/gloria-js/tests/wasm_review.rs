@@ -151,3 +151,61 @@ fn the_cases_give_the_results_of_v8() {
         assert_eq!(have, want, "{case}");
     }
 }
+
+/// A handler of WebAssembly does not catch the step limit or the heap limit, and the engine works after them.
+#[test]
+fn a_handler_does_not_catch_the_limits() {
+    let mut e = engine();
+    run(&mut e, r#"var x = instance(`(module (memory 1 65536) (table 1 externref)
+        (func $spin (loop $l (br $l)))
+        (func $eat (loop $l (br_if $l (i32.ne (memory.grow (i32.const 256)) (i32.const -1)))))
+        (func $tables (loop $l (br_if $l (i32.ne (table.grow (ref.null extern) (i32.const 1000000)) (i32.const -1)))))
+        (func (export "spin") (block $h (try_table (catch_all $h) (call $spin))))
+        (func (export "eat") (block $h (try_table (catch_all $h) (call $eat))))
+        (func (export "tables") (block $h (try_table (catch_all $h) (call $tables))))
+        (func (export "size") (result i32) (memory.size))
+        (func (export "length") (result i32) (table.size)))`)"#);
+    e.set_step_limit(2_000_000);
+    assert!(matches!(e.eval_script("try { x.spin() } catch (e) { 'caught' }"), Err(EngineError::StepLimit)));
+    e.set_step_limit(0);
+    // Above the limit, a grow fails or ends the run. The memory and the table stay below the limit.
+    e.set_heap_limit(64 << 20);
+    for (call, size) in [("x.eat()", "x.size() * 65536"), ("x.tables()", "x.length() * 8")] {
+        match e.eval_script(&format!("try {{ {call}; 'done' }} catch (e) {{ 'caught ' + e }}")) {
+            Ok(v) => assert_eq!(v, "done"),
+            Err(error) => assert!(matches!(error, EngineError::OutOfMemory), "{error:?}"),
+        }
+        let bytes: f64 = run(&mut e, size).parse().unwrap();
+        assert!(bytes <= (64 << 20) as f64, "{call}: {bytes} bytes");
+    }
+    e.set_heap_limit(0);
+    assert_eq!(run(&mut e, "x.spin.name"), "3");
+}
+
+/// The code of a function needs at most 16 bytes for each byte of its body, and the heap counts it. With a limit,
+/// the compilation of a large function ends with `OutOfMemory` before it allocates its code.
+#[test]
+fn the_code_of_a_large_function_is_in_the_heap_limit() {
+    let mut e = engine();
+    // A body of 4 MiB with one instruction for each byte: (i32.eqz (i32.eqz ... (local.get 0))).
+    let n = 4 << 20;
+    run(&mut e, &format!(
+        "var size = n => {{ var l = []; do {{ l.push(n >= 128 ? (n & 127) | 128 : n); n = Math.floor(n / 128); }} while (n); return l; }};
+         var body = new Uint8Array({n} + 5); body.set([0, 0x20, 0]); body.fill(0x45, 3, {n} + 3); body.set([0x1a, 0x0b], {n} + 3);
+         var section = [10, ...size(body.length + size(body.length).length + 1), 1, ...size(body.length)];
+         var head = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 5, 1, 0x60, 1, 0x7f, 0, 3, 2, 1, 0, 7, 5, 1, 1, 102, 0, 0];
+         var bytes = new Uint8Array(head.length + section.length + body.length);
+         bytes.set(head); bytes.set(section, head.length); bytes.set(body, head.length + section.length);
+         var big = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports.f; body = bytes = null"
+    ));
+    e.gc();
+    let before = e.heap_bytes();
+    e.set_heap_limit(before + (32 << 20));
+    assert!(matches!(e.eval_script("try { big(1) } catch (e) { 'caught' }"), Err(EngineError::OutOfMemory)));
+    e.set_heap_limit(0);
+    e.gc();
+    assert!(e.heap_bytes() < before + (1 << 20), "the code was made: {} bytes", e.heap_bytes() - before);
+    run(&mut e, "big(1)");
+    let code = e.heap_bytes() - before;
+    assert!(code <= 17 * n, "{code} bytes of code for a body of {n} bytes");
+}

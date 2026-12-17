@@ -29,6 +29,8 @@ const ENTER: u32 = u32::MAX;
 
 /// The steps between two looks at the limits of the engine.
 const FUEL: i64 = 1 << 18;
+/// The most bytes of code for one byte of a body: an instruction of one byte can make one `Ins` of 16 bytes.
+const CODE_PER_BYTE: usize = 17;
 
 const INTERNAL: &str = "internal error";
 const MEMORY: &str = "memory access out of bounds";
@@ -1145,7 +1147,7 @@ fn drive(vm: &mut Vm, floor: usize) -> JsResult<()> {
         vm.wasm.top = cur.base as usize + extent(&vm.heap, &cur);
         // The steps count for the limit of the engine, also before a call of a script.
         let used = FUEL - fuel;
-        let grows = matches!(step, Step::Slow(Ins { op: Op::MemGrow, .. }));
+        let grows = matches!(step, Step::Slow(Ins { op: Op::MemGrow, .. }) | Step::Compile);
         fuel = FUEL;
         let r = match vm.tick(used.max(0) as u64) {
             Ok(()) => engine_step(vm, step, cur, floor),
@@ -1233,6 +1235,13 @@ fn compile(vm: &mut Vm, f: Frame) -> JsResult<()> {
     let m = instance(&vm.heap, f.instance).module.clone();
     let Some(body) = m.bodies.get(f.func as usize).map(|b| b.body.len()) else { return vm.wasm_trap(INTERNAL) };
     vm.tick(body as u64)?;
+    // The code can need 16 bytes for each byte of the body. The heap must have room for it before the compiler
+    // allocates it.
+    let most = body.saturating_mul(CODE_PER_BYTE);
+    vm.make_room(most, &[]);
+    if vm.heap.no_room(most) {
+        return vm.out_of_memory();
+    }
     match m.compile(f.func as usize) {
         Ok(bytes) => {
             vm.heap.charge(bytes);
