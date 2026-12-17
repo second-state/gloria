@@ -176,7 +176,9 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
             vm.tick(queue as u64 / 8)?;
             let text = opt_string(vm, arg(args, 1))?;
             let url = string(vm, arg(args, 2))?;
-            let replace = vm.to_boolean(arg(args, 3));
+            // The first `about:blank` document of a frame has no entry: each change of its URL is a replacement (HTML
+            // Standard, "URL and history update steps").
+            let replace = vm.to_boolean(arg(args, 3)) || core(vm).is_some_and(|c| c.history.entries.is_empty());
             let nav_text = opt_string(vm, arg(args, 5))?;
             let fragment = vm.to_boolean(arg(args, 6));
             if text.iter().chain(&nav_text).any(|t| t.len() > MAX_STATE_BYTES) {

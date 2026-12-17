@@ -830,6 +830,8 @@ try {
   document.body.append(fragmentLink);
   fragmentLink.click();
   fragmentLink.remove();
+  location.href = '#ha';
+  location.assign('#hb');
   location.replace('#hz');
   say('fragment ' + location.hash + ' ' + history.state);
   // Custom elements and shadow trees.

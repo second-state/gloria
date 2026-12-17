@@ -75,6 +75,9 @@ const CASES: &[Case] = &[
     Case { name: "a sheet in a shadow tree", html: "<div id=x></div><div id=b></div>", act: |h| { js(h, "for (const e of [x, b]) e.attachShadow({ mode: 'open' }).innerHTML = `<style>p { color: red } :host { left: 0 }</style><p>${e.id}</p>`"); }, node: "x" },
     Case { name: "a frame with shadow trees that goes on", html: "<iframe id=x srcdoc='<div id=b></div>'></iframe>", act: |h| { js(h, "{ const w = x.contentWindow; const r = w.document.getElementById('b').attachShadow({ mode: 'open' }); r.innerHTML = '<style>p { color: red }</style><p>a</p>'; w.getComputedStyle(r.lastChild).color; x.srcdoc = '<p>b</p>'; }"); }, node: "none" },
     Case { name: "an adopted sheet", html: "<div id=x></div>", act: |h| { js(h, "{ const s = new CSSStyleSheet(); s.replaceSync('p { color: red }'); const r = x.attachShadow({ mode: 'open' }); r.innerHTML = '<p>a</p>'; r.adoptedStyleSheets = [s]; }"); }, node: "x" },
+    Case { name: "the target of a fragment", html: "<p id=x>a</p><p id=y>b</p>", act: |h| { js(h, "location.hash = 'x'; document.querySelector(':target').id"); }, node: "x" },
+    Case { name: "the target of a fragment in a frame", html: "<iframe id=x srcdoc='<p id=t>a</p>'></iframe>", act: |h| { js(h, "x.contentWindow.location.hash = 't'; x.contentWindow.document.querySelector(':target').id"); }, node: "x" },
+    Case { name: "a frame of a waiting traversal", html: "<iframe id=x srcdoc='<p>a</p>'></iframe>", act: |h| { js(h, "x.contentWindow.location.hash = 'a'; x.contentWindow.location.hash = 'b'; history.back(); x.contentWindow.history.back()"); }, node: "x" },
     Case { name: "an access by a selector", html: "<p id=x class=k>a</p>", act: |h| { js(h, "document.getElementsByClassName('k').length; document.querySelectorAll('.k').length; document.evaluate('//p', document, null, 7).snapshotLength"); }, node: "x" },
 ];
 
