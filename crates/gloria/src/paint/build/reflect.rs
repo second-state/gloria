@@ -38,11 +38,12 @@ impl Builder<'_> {
             self.seen += 1;
             self.items.push(DisplayItem::PopEffect);
         }
-        self.full();
+        // A few items can have many bytes, and each level makes a copy of them.
+        let full = self.full();
         let mut inner = std::mem::replace(&mut self.items, outer);
         self.seen = self.items.len();
         self.reflected = self.reflected.saturating_add(inner.len());
-        if self.reflected <= MAX_REFLECTED {
+        if self.reflected <= MAX_REFLECTED && !full {
             let masked = reflect.mask.source != BgImage::None;
             let layer = if masked { self.box_image_layer(b, &reflect.mask, rect) } else { Vec::new() };
             // A mask that covers nothing hides the mirror image.

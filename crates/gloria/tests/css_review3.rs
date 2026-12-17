@@ -351,3 +351,20 @@ fn the_rules_between_many_rows_of_columns_stay_in_the_limit() {
     assert_eq!(js(&mut h, "String(a.offsetHeight)"), "40000");
     assert!(h.page.layout_memory().0 > 0);
 }
+
+#[test]
+fn nested_reflections_of_a_large_shape_stop_at_the_limit() {
+    // Each level makes a copy of the items in it. The number of the items is small, and their bytes are not: the copies
+    // went on after the builder had more than its limit. The process had 4.2 GB for this page, and it has 0.6 GB now. A test
+    // cannot read this number, so it examines only the result and the time.
+    let points = list(250_000, ",", |i| format!("{}px 0", i % 10));
+    let (open, close) = ("<div class=r>".repeat(13), "</div>".repeat(13));
+    let mut h = harness(&format!(
+        "<style>.r {{ -webkit-box-reflect: below }} .p {{ clip-path: polygon({points}); background: red; width: 9px; height: 9px }}</style>
+        {open}<div class=p>x</div>{close}"
+    ));
+    let start = Instant::now();
+    h.settle();
+    assert_eq!(h.page.display_list().items.len(), 0);
+    assert!(start.elapsed() < limit(1), "{:?}", start.elapsed());
+}

@@ -624,12 +624,13 @@ fn item_bytes(item: &DisplayItem) -> usize {
             DisplayItem::Text { text, .. } => text.capacity(),
             DisplayItem::Gradient { gradient, .. } => std::mem::size_of_val(gradient.stops.as_slice()),
             DisplayItem::PushClipPolygon { points, .. } => std::mem::size_of_val(points.as_slice()),
-            DisplayItem::PushEffect { filters, backdrop, .. } => {
+            DisplayItem::PushEffect { filters, backdrop, mask, .. } => {
                 let bytes = |list: &[Filter]| {
                     let own = |f: &Filter| if let Filter::Svg { filter, .. } = f { filter.bytes() } else { 0 };
                     std::mem::size_of_val(list) + list.iter().map(own).sum::<usize>()
                 };
-                bytes(filters) + backdrop.as_ref().map_or(0, |b| std::mem::size_of::<super::Backdrop>() + bytes(&b.filters))
+                let mask = mask.iter().flat_map(|m| &m.layers).flat_map(|l| &l.items).map(item_bytes).sum::<usize>();
+                bytes(filters) + backdrop.as_ref().map_or(0, |b| std::mem::size_of::<super::Backdrop>() + bytes(&b.filters)) + mask
             }
             _ => 0,
         }
