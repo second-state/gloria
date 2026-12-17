@@ -19,11 +19,14 @@ Gloria uses only these third-party crates:
 | html5ever | HTML parser |
 | cssparser | CSS tokenizer and parser |
 | selectors | CSS selector matching |
-| wasmtime | WebAssembly. Its Cranelift is also the code generator of the baseline JIT. |
+| wasmtime | Not in use now. Its Cranelift is the code generator of the baseline JIT, if the JIT comes (section 4). |
 | zune-* | Image decoders |
 | cosmic-text | Text shaping and layout. Only the reference backend uses it. |
 | tiny-skia | Rasterizer. Only the reference backend uses it. |
 
+- The interpreter for WebAssembly is part of `gloria-js` (`docs/js-engine-design.md`, section 5c). wasmtime does not run WebAssembly
+  here, because it keeps a linear memory in a store of its own: an `ArrayBuffer` with the same bytes needs `unsafe` code or a copy at
+  each call. Also, the collector of Gloria does not see an `externref` in that store.
 - Crates that contain only data tables are an exception, for example `encoding_rs` and the Unicode tables.
 - The `gloria` and `gloria-js` crates do not depend on cosmic-text or tiny-skia.
 - Gloria does not use Boa, Stylo, taffy, blitz-dom, or regress.

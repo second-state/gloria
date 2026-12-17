@@ -384,6 +384,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   stream (`Network::open_stream`, `write_stream`; the default refuses it), and the page does the WebSocket protocol. An
   `EventSource` is a request of `fetching` in `net.js` with `stream: true`: it does not count for `Page::is_loading`
   (`js::net::fetching`). The two share the limit of 64 connections (`Sockets::connect`). A new path that ends a global scope must call `Core::close_sockets`.
+- WebAssembly is done (`crates/gloria-js/src/wasm/`, `builtins/webassembly.rs`; `docs/js-engine-design.md`, section 5c, has the rules, the limits,
+  and the proposals that are not done; tests: `crates/gloria-js/tests/wasm.rs`, `wasm_spec.rs` after `scripts/get-wasm-tests.sh`). The bytes of
+  a memory are the bytes of its ArrayBuffer (`BufferData::wasm`): new code that detaches a buffer or takes its bytes must refuse such a buffer. A new instruction
+  needs its rule and its code in the one pass of `compile.rs`, an index check in `interp.rs`, and fuel if its work has no limit. A new place that can run a
+  script or allocate leaves the loop with a `Step`. A module that uses a missing proposal is a `CompileError` that names it, not `Unsupported`. The web parts are in `js/wasm.rs`
+  and `js/net.js` (`docs/browser-design.md`, section 9, "WebAssembly"; tests: `crates/gloria/tests/wasm_page.rs`).
 - The security policies are done: `Content-Security-Policy` (headers and `meta`), mixed content, the blocked ports,
   `X-Content-Type-Options: nosniff`, and `Cross-Origin-Resource-Policy` (`crates/gloria/src/csp.rs`, `policy.rs`;
   `docs/browser-design.md`, section 9, "The security policies"; tests: `tests/csp.rs`, `tests/csp_security.rs`,

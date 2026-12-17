@@ -993,3 +993,26 @@ reported as about 40 s before, and that number was not measured again.
 
 The next costs of this page: the collector marks the full heap in each collection (the engine has no young
 generation), and the page formats and prints 100 errors with their stacks in each call of `pump`.
+
+## WebAssembly
+
+2026-12-17. Apple M2 Ultra, rustc 1.100.1. The programs are in `benches/wasm`: each algorithm is there as a module and, with the
+name `-js`, in JavaScript. The checksums of the two are equal, and Node.js gives the same ones.
+
+```sh
+cargo run --release -p gloria-js --example bench -- --dir benches/wasm --runs 10
+```
+
+Other programs used the machine (a load average of 19 to 29). The table has the best of 30 runs.
+
+| Program | JavaScript in Gloria (ms) | WebAssembly in Gloria (ms) | Ratio |
+|---|---:|---:|---:|
+| `fib`: `fib(30)`, recursive calls | 117.0 | 45.3 | 2.6 |
+| `memory-loop`: loads and stores of 32 bits over 64 KiB | 204.3 | 23.2 | 8.8 |
+| `sha256`: the compression function over 1 MiB | 1286.1 | 106.3 | 12.1 |
+
+- The time of a run includes the parser and the compiler.
+- A module with 10 000 copies of the function of `sha256` has 4.73 MB. The decoder and the validator need 25 ms for it, which is
+  about 190 MB/s. A function compiles at its first call, so a large module does not wait for the compiler.
+- The program `gloria-ref` (release) grew from 36 418 680 to 36 862 632 bytes: 444 KB, or 1.2 %.
+- A document that does not use `WebAssembly` has 24 bytes more in its heap: the property of the global object and its name.

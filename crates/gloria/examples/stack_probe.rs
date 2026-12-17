@@ -43,6 +43,8 @@ fn cases() -> Vec<(&'static str, String)> {
         ("call-replace-recursion", js("function f(){return 'a'.replace(/a/,f)} try{f()}catch(e){e.name}".to_string())),
         ("call-json-reviver-recursion", js("function f(){return JSON.parse('[1]',f)} try{f()}catch(e){e.name}".to_string())),
         ("call-promise-then-chain", js("var p=Promise.resolve(1);for(var i=0;i<100000;i++)p=p.then(x=>x);1".to_string())),
+        ("call-wasm-recursion", js("var i,n=0,m=new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,96,0,0,2,7,1,1,109,1,102,0,0,3,2,1,0,7,5,1,1,114,0,1,10,6,1,4,0,16,0,11]));i=new WebAssembly.Instance(m,{m:{f(){n++;i.exports.r()}}});try{i.exports.r()}catch(e){e.name+(n>5)}".to_string())),
+        ("wasm-deep-blocks", js("var u=(n,w)=>Array.from({length:w},(_,i)=>(n>>7*i)&127|(i<w-1?128:0)),d=200000,b=[0];for(var k=0;k<d;k++)b.push(2,64);for(var k=0;k<=d;k++)b.push(11);b=[1].concat(u(b.length,4),b);new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,7,5,1,1,114,0,0,10].concat(u(b.length,4),b)))).exports.r()+''".to_string())),
         ("data-proto-chain", js("var o={};for(var i=0;i<200000;i++)o=Object.create(o); try{o.nothing}catch(e){e.name}".to_string())),
         ("data-nested-array-join", js("var a=[];for(var i=0;i<100000;i++)a=[a]; try{String(a).length}catch(e){e.name}".to_string())),
         ("data-nested-array-flat", js("var a=[];for(var i=0;i<100000;i++)a=[a]; try{a.flat(Infinity).length}catch(e){e.name}".to_string())),
