@@ -1335,8 +1335,8 @@ impl<'a> LayoutCx<'a> {
         self.in_item = in_item;
         self.spanners = spanners;
         (self.base_passed, self.cell) = (passed, cell);
-        // The baselines of a scroll container are in its border box.
-        if b.style.scrolls() {
+        // The baselines of a scroll container are in its border box. A text field keeps the baseline of its text, as in Chrome.
+        if b.style.scrolls() && !matches!(b.control, Some(Control::TextInput { .. })) {
             let h = frag.rect.height.max(0.0);
             if let Some(bf) = frag.as_box_mut() {
                 bf.first_baseline = bf.first_baseline.map(|v| v.clamp(0.0, h));

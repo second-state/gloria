@@ -665,10 +665,10 @@ impl<'a> LayoutCx<'a> {
         }
         let mut first = flow.first_baseline.map(|v| v + oy);
         let mut last = flow.last_baseline.map(|v| v + oy);
-        let end = flow.end_baseline.map(|v| v + oy);
+        let mut end = flow.end_baseline.map(|v| v + oy);
         if matches!(b.control, Some(Control::TextInput { .. })) {
             let (top, baseline) = self.field_place(&b.style, content);
-            (first, last) = (Some(oy + baseline), Some(oy + baseline));
+            (first, last, end) = (Some(oy + baseline), Some(oy + baseline), None);
             oy += top;
         }
         for mut f in flow.fragments {
