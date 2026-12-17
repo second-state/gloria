@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<title>Media elements</title>
+<style>
+  body { font: 14px/20px sans-serif; margin: 12px; color: #222; }
+  h2 { font-size: 14px; margin: 10px 0 6px; }
+  video { background: #222; }
+  .row { display: flex; gap: 10px; align-items: flex-start; }
+</style>
+<h2>A video with a control bar and a cue</h2>
+<div class=row>
+  <video id=v controls muted loop width=240 height=180></video>
+  <video id=w muted width=160 height=90 style="object-fit:cover;border-radius:12px"></video>
+</div>
+<h2>audio controls</h2>
+<audio id=a controls></audio>
+<h2>No source that the host plays</h2>
+<video id=none controls width=200 height=60><source src="none.mp4" type="video/mp4">This text does not show.</video>
+<p id=log></p>
+<script>
+  // The format of the test host of `gloria-ref` (`src/media.rs`): no codec is necessary, so the page makes its files.
+  function file(width, height, frames, ms, pixel) {
+    const head = new DataView(new ArrayBuffer(20));
+    [0x314D5247, width, height, frames, ms].forEach((n, i) => head.setUint32(i * 4, n, true));
+    const body = new Uint8Array(width * height * frames * 3);
+    for (let f = 0, at = 0; f < frames; f++) {
+      for (let y = 0; y < height; y++) for (let x = 0; x < width; x++, at += 3) body.set(pixel(x, y, f), at);
+    }
+    return URL.createObjectURL(new Blob([head, body], { type: width ? 'video/x-gloria-raw' : 'audio/x-gloria-raw' }));
+  }
+  const ball = (x, y, f) => Math.hypot(x - 4 - f, y - 24) < 6 ? [255, 193, 7] : [20 + x, 60 + y, 140];
+  v.src = file(64, 48, 56, 50, ball);
+  w.src = file(64, 48, 56, 50, ball);
+  a.src = file(0, 0, 90, 1000);
+  const track = v.addTextTrack('captions');
+  track.mode = 'showing';
+  track.addCue(new VTTCue(0, 2, 'A cue with <b>tags</b> &amp; references'));
+  v.onplaying = () => { document.getElementById('log').textContent = `${v.videoWidth}x${v.videoHeight}, ${v.duration} s`; };
+</script>

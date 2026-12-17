@@ -169,6 +169,7 @@ fn main() -> ExitCode {
         page.set_color_scheme(ColorScheme::Dark);
     }
     page.set_wide_fallback(wide);
+    page.set_media_host(Box::new(gloria_ref::media::RawMedia::new(Box::new(clock.clone()))));
     if touch {
         page.set_touch_points(5);
     }
