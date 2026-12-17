@@ -1,0 +1,32 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<!-- The places of `sub` and `super`, and of a box with `baseline-source`. The two engines round a baseline at a fraction of a
+pixel in different ways, so the sizes are whole. -->
+<style>
+p { margin: 0; width: 300px }
+</style>
+<body>
+<div id=r></div>
+<script src=lib.js></script>
+<script>
+test(() => {
+    for (const font of [10, 20, 30]) {
+        for (const size of [10, 20]) {
+            for (const shift of ['sub', 'super']) {
+                for (const height of ['normal', '14px', '40px']) {
+                    r.innerHTML = `<p style="font-size:${font}px;line-height:${height}">A<b class=t style="font-size:${size}px;vertical-align:${shift}">A</b></p>`;
+                    out(font, size, shift, height, rect('p'), rect('.t'));
+                }
+            }
+        }
+    }
+    for (const source of ['auto', 'first', 'last']) {
+        for (const align of ['baseline', 'top', 'bottom', 'middle', 'sub', 'super', 'text-top', 'text-bottom', '3px', '-20%']) {
+            for (const display of ['inline-block', 'inline-flex', 'inline-grid', 'inline-table', 'inline-block;overflow:hidden', 'inline-flex;flex-direction:column', 'inline-block;writing-mode:vertical-rl', 'inline-block;contain:layout']) {
+                const css = `display:${display};baseline-source:${source};vertical-align:${align}`;
+                r.innerHTML = `<p style="line-height:14px">AA <b class=t style="${css}">A<br>BB<br>A</b> <i class=t style="${css}">B</i> B</p>`;
+                out(css, rect('p'), ...[...r.querySelectorAll('.t')].map(rect));
+            }
+        }
+    }
+});
+</script>

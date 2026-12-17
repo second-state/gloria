@@ -18,7 +18,7 @@ viewport <anon> 0,0 400x300
           inline <big#g> 65,20.5 20x20
             text "EF" 65,20.5 20x20
           text " x" 85,28.5 10x10
-          inline <sub#sub> 95,34.5 2.5x5
-            text "1" 95,34.5 2.5x5
-          inline <sup#sup> 97.5,29.1 2.5x5
-            text "2" 97.5,29.1 2.5x5
+          inline <sub#sub> 95,35.5 2.5x5
+            text "1" 95,35.5 2.5x5
+          inline <sup#sup> 97.5,28.17 2.5x5
+            text "2" 97.5,28.17 2.5x5

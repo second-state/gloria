@@ -711,12 +711,22 @@ fn leaded(m: &FontMetrics, line_height: f32) -> (f32, f32) {
     (m.ascent + half, m.descent + half)
 }
 
+/// How far `sub` moves a box down, for the font size of its parent. The numbers are the ones of Chrome.
+fn sub_shift(parent_size: f32) -> f32 {
+    parent_size / 5.0 + 1.0
+}
+
+/// How far `super` moves a box up.
+fn super_shift(parent_size: f32) -> f32 {
+    parent_size / 3.0 + 1.0
+}
+
 /// How far the baseline of a box is above the baseline of its parent.
 fn baseline_shift(style: &ComputedStyle, own: &FontMetrics, own_lh: f32, parent: &FontMetrics, parent_size: f32) -> f32 {
     match &style.vertical_align {
         VerticalAlign::Baseline | VerticalAlign::Top | VerticalAlign::Bottom => 0.0,
-        VerticalAlign::Sub => -0.2 * parent_size,
-        VerticalAlign::Super => 0.34 * parent_size,
+        VerticalAlign::Sub => -sub_shift(parent_size),
+        VerticalAlign::Super => super_shift(parent_size),
         VerticalAlign::Middle => parent.x_height / 2.0 - (own.ascent - own.descent) / 2.0,
         VerticalAlign::TextTop => parent.ascent - leaded(own, own_lh).0,
         VerticalAlign::TextBottom => leaded(own, own_lh).1 - parent.descent,
@@ -1686,8 +1696,8 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 let align = &ab.style.vertical_align;
                 let above = match align {
                     VerticalAlign::Baseline => Some(pshift + own_baseline),
-                    VerticalAlign::Sub => Some(pshift - 0.2 * psize + own_baseline),
-                    VerticalAlign::Super => Some(pshift + 0.34 * psize + own_baseline),
+                    VerticalAlign::Sub => Some(pshift - sub_shift(psize) + own_baseline),
+                    VerticalAlign::Super => Some(pshift + super_shift(psize) + own_baseline),
                     VerticalAlign::Length(lp) => Some(pshift + lp.resolve(cx.line_height(&ab.style)) + own_baseline),
                     VerticalAlign::Middle => Some(pshift + pm.x_height / 2.0 + h / 2.0),
                     VerticalAlign::TextTop => Some(pshift + pm.ascent),
