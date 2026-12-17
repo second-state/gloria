@@ -1,0 +1,8 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<!-- The space that styled scroll bars take in a box. -->
+<body><script src=lib.js></script><style>.o{width:100px;height:60px}.i{height:200px;width:50px}</style><div id=r></div><script>test(() => {
+const base='.o::-webkit-scrollbar{width:12px;height:8px}';
+for (const ov of ['auto','scroll','hidden','hidden scroll','scroll hidden','overlay','clip']) for (const css of [base, '.o::-webkit-scrollbar{width:12px}', '.o::-webkit-scrollbar{height:12px}','.o::-webkit-scrollbar{}','.o::-webkit-scrollbar{display:none}','.o::-webkit-scrollbar{width:20%;height:1em}','.o::-webkit-scrollbar{width:0;height:0}','.o::-webkit-scrollbar{width:calc(5px + 1em)}','.o::-webkit-scrollbar{width:-5px}',base+'.o{scrollbar-width:none}',base+'.o{scrollbar-width:thin}',base+'.o{scrollbar-color:red blue}',base+'.o{scrollbar-gutter:stable}',base+'.o{scrollbar-gutter:stable both-edges}',base+'.o{direction:rtl}',base+'.o{writing-mode:vertical-rl}',base+'.o{width:fit-content;height:fit-content;max-height:60px}',base+'.o{display:flex}',base+'.o{display:grid}','.o::-webkit-scrollbar:horizontal{height:7px}.o::-webkit-scrollbar:vertical{width:9px}','.o::-webkit-scrollbar{min-width:15px;width:5px}','.o::-webkit-scrollbar{max-width:3px;width:5px}','.o::-webkit-scrollbar{width:5px;visibility:hidden}','.o::-webkit-scrollbar{width:5px;border:3px solid;padding:4px}']) {
+ for (const w of [50, 95, 300]) { r.innerHTML=`<style>.o{overflow:${ov}}${css}</style><div class=o><div class=i style="width:${w}px;max-width:${w==95?'100%':'none'};height:${w==95?'55px':'200px'}"></div></div>`; const e=el('.o'); out(ov,css,w,e.clientWidth,e.clientHeight,e.scrollWidth,e.scrollHeight,e.offsetWidth,e.offsetHeight,e.clientLeft,rect('.i')); }
+}
+})</script>

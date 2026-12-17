@@ -1,0 +1,21 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<!-- A popover and a modal dialog that close with transitions of `display` and `overlay`. -->
+<body><script src=lib.js></script><div id=r></div><script>const ol=e=>{const s=getComputedStyle(e);return s.overlay+' '+s.display+' '+s.opacity+' '+s.left};
+const n=(h)=>{r.innerHTML=h;return r.querySelector('.t')};
+const log=(...a)=>out(a.join(' | '));
+const tick=ms=>new Promise(f=>setTimeout(f,ms));
+(async()=>{
+for(const kind of ['popover','dialog'])for(const tr of ['none','opacity 100ms','opacity 100ms, display 100ms allow-discrete','opacity 100ms, display 100ms allow-discrete, overlay 100ms allow-discrete','all 100ms','all 100ms allow-discrete','overlay 100ms allow-discrete','overlay 300ms allow-discrete, display 100ms allow-discrete','display 300ms allow-discrete, overlay 100ms allow-discrete']){
+ const t=n(`<style>.t{outline:none!important;opacity:0;transition:${tr}}.t:is(:popover-open,[open]){opacity:1}@starting-style{.t:is(:popover-open,[open]){opacity:.5}}</style>`+(kind=='popover'?'<div class=t popover>x</div>':'<dialog class=t>x</dialog>'));
+ const open=()=>kind=='popover'?t.showPopover():t.showModal(),close=()=>kind=='popover'?t.hidePopover():t.close();
+ log(kind,tr);
+ open();log('open',ol(t));
+ t.getAnimations().forEach(a=>a.finish());log('end',ol(t));
+ close();const an=t.getAnimations().map(a=>a.transitionProperty+':'+a.effect.getKeyframes().map(k=>k[a.transitionProperty]).join('>')).sort().join(',');
+ for(const a of t.getAnimations()){a.pause();a.currentTime=50}
+ log('close',ol(t),an);
+ open();log('open again',ol(t),t.getAnimations().map(a=>a.transitionProperty).sort().join());close();
+ t.getAnimations().forEach(a=>a.finish());log('closed',ol(t));
+}
+for(const css of ['overlay:auto','overlay:none!important','overlay:auto!important','overlay:inherit'])log(css,ol(n(`<style>.t{${css}}</style><div class=t popover>x</div>`)),CSS.supports(css.replace('!important','')));
+test(()=>{})})()</script>

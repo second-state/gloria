@@ -1,0 +1,14 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<!-- The values of border-image, reading-flow, and reading-order. -->
+<body><script src=lib.js></script><div id=r></div><script>test(() => {
+const bs=['border-image','border-image-source','border-image-slice','border-image-width','border-image-outset','border-image-repeat'];
+r.innerHTML='<div id=b style="border:3px solid"></div>';
+for(const v of ['url(a.png) 30','url(a.png) 30 / 10px','url(a.png) 30 fill / 10px / 2px round','linear-gradient(red,blue) 30% / 1 2 3 4 / 5px','none','30 fill url(a.png)','url(a.png) / 10px','url(a.png) 30 / / 2px','url(a.png) 30 /  10px /','round url(a.png) stretch','round space url(a.png)','round space stretch url(a.png)','url(a.png) -3','url(a.png) 3px','url(a.png) 1 / -1px','fill','fill 1 fill','1 fill 2','0','url(a.png) 1 1 1 1 1','url(a.png) 10 / auto','url(a.png) 10 / 10% auto / 0','conic-gradient(red,blue) 1','image-set("a.png" 1x) 1','inherit','url(a.png) calc(1 + 2) / calc(1px + 1%)','url(a.png) infinite','URL(a.png) 1 STRETCH']){b.style.cssText='border:3px solid;border-image:'+v;out(v,'=>',b.style.borderImage.replace(/file:.*\//,''),'|',bs.slice(2).map(p=>getComputedStyle(b)[p.replace(/-./g,m=>m[1].toUpperCase())]).join(' | '))}
+for(const p of bs)for(const v of ['10','10px','10%','10 20','10 20 30 40 50','auto','auto 10px','fill 10','10 fill','stretch','repeat round','round space stretch','-1','calc(-1px)','none','inherit','1e30']){b.style.cssText='';b.style.setProperty(p,v);out(p,v,'=>',b.style.getPropertyValue(p),getComputedStyle(b).getPropertyValue(p))}
+b.style.cssText='border-image:url(a.png) 3;border:1px solid';out(b.style.borderImageSource,b.style.cssText);
+b.style.cssText='border-image:linear-gradient(red,red) 3;border-top:1px solid';out(b.style.borderImageSource,b.style.cssText);
+// reading-flow
+const walk=(css,html)=>{r.innerHTML=`<style>${css}</style><a id=start href=#>s</a>${html}<a id=end href=#>e</a>`;};
+const P=['reading-flow','reading-order'];
+for(const [p,vs] of [['reading-flow',['normal','flex-visual','flex-flow','grid-rows','grid-columns','grid-order','source-order','auto','flex-visual flex-flow']],['reading-order',['0','-3','2.5','calc(2.5)','1 2','auto','99999999999']]])for(const v of vs){r.innerHTML='<div id=b></div>';b.style.setProperty(p,v);out(p,v,'=>',b.style.getPropertyValue(p),getComputedStyle(b).getPropertyValue(p))}
+})</script>

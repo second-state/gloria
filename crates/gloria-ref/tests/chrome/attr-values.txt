@@ -1,0 +1,171 @@
+h "7"  9px 3 "7" 7px 30px | "7-" counter(x) "3" 3px | k "7"  9px 0 '' "7" 5px 9px 4px
+data-a "7px"
+h "7px" 7px 7px 3 "7px" 11px 30px | "7px-" counter(x) "3" 3px | k "7px" 7px 7px 0 '' "7px" 7px 7px 4px
+data-a "2em"
+h "2em" 2em 20px 3 "2em" 11px 30px | "2em-" counter(x) "3" 3px | k "2em" 2em 20px 0 '' "2em" 20px 20px 4px
+data-a "var(--q,4px)"
+h "var(--q,4px)" 4px 4px 3 "var(--q,4px)" 11px 30px | "var(--q,4px)-" counter(x) "3" 3px | k "var(--q,4px)" 4px 4px 0 '' "var(--q,4px)" 4px 4px 4px
+data-a "attr(data-n type(*))"
+h "attr(data-n type(*))"  9px 3 "attr(data-n type(*))" 11px 30px | "attr(data-n type(*))-" counter(x) "3" 3px | k "attr(data-n type(*))"  9px 0 '' "attr(data-n type(*))" 5px 9px 4px
+data-a ""
+h ""  9px 3 "" 11px 30px | "-" counter(x) "3" 3px | k ""  9px 0 '' "" 5px 9px 4px
+data-a " 5 "
+h " 5 "  9px 3 " 5 " 11px 30px | " 5 -" counter(x) "3" 3px | k " 5 "  9px 0 '' " 5 " 5px 9px 4px
+data-a "5%"
+h "5%"  9px 3 "5%" 11px 30px | "5%-" counter(x) "3" 3px | k "5%"  9px 0 '' "5%" 5px 9px 4px
+data-a "\"x\""
+h "\"x\""  9px 3 "\"x\"" 11px 30px | "\"x\"-" counter(x) "3" 3px | k "\"x\""  9px 0 '' "\"x\"" 5px 9px 4px
+data-a "a\"b\\"
+h "a\"b\\"  9px 3 "a\"b\\" 11px 30px | "a\"b\\-" counter(x) "3" 3px | k "a\"b\\"  9px 0 '' "a\"b\\" 5px 9px 4px
+data-n "1e2"
+h "a\"b\\"  9px 100 "a\"b\\" 11px 1000px | "a\"b\\-" counter(x) "1e2" 100px | k "a\"b\\"  9px 0 '' "a\"b\\" 5px 9px 4px
+data-n "+5"
+h "a\"b\\"  9px 5 "a\"b\\" 11px 50px | "a\"b\\-" counter(x) "+5" 5px | k "a\"b\\"  9px 0 '' "a\"b\\" 5px 9px 4px
+data-n "5px"
+h "a\"b\\"  9px 0 "a\"b\\" 11px 10px | "a\"b\\-" counter(x) "5px" auto | k "a\"b\\"  9px 0 '' "a\"b\\" 5px 9px 4px
+data-n "nan"
+h "a\"b\\"  9px 0 "a\"b\\" 11px 10px | "a\"b\\-" counter(x) "nan" auto | k "a\"b\\"  9px 0 '' "a\"b\\" 5px 9px 4px
+data-n "infinity"
+h "a\"b\\"  9px 0 "a\"b\\" 11px 10px | "a\"b\\-" counter(x) "infinity" auto | k "a\"b\\"  9px 0 '' "a\"b\\" 5px 9px 4px
+data-n "0x10"
+h "a\"b\\"  9px 0 "a\"b\\" 11px 10px | "a\"b\\-" counter(x) "0x10" auto | k "a\"b\\"  9px 0 '' "a\"b\\" 5px 9px 4px
+h ''  9px 0  11px 10px | "-" counter(x) "0x10" auto | k ''  9px 0 ''  5px 9px 4px
+h ''  9px 0  11px 10px | "-" counter(x) "" auto | k ''  9px 0 ''  5px 9px 4px
+px 3 => 3px attr(data-z px, fb)
+px red => fb attr(data-z px, fb)
+px 3px 4px => fb attr(data-z px, fb)
+em 3 => 3em attr(data-z em, fb)
+em red => fb attr(data-z em, fb)
+em 3px 4px => fb attr(data-z em, fb)
+rem 3 => 3rem attr(data-z rem, fb)
+rem red => fb attr(data-z rem, fb)
+rem 3px 4px => fb attr(data-z rem, fb)
+% 3 => 3% attr(data-z %, fb)
+% red => fb attr(data-z %, fb)
+% 3px 4px => fb attr(data-z %, fb)
+deg 3 => 3deg attr(data-z deg, fb)
+deg red => fb attr(data-z deg, fb)
+deg 3px 4px => fb attr(data-z deg, fb)
+turn 3 => 3turn attr(data-z turn, fb)
+turn red => fb attr(data-z turn, fb)
+turn 3px 4px => fb attr(data-z turn, fb)
+s 3 => 3s attr(data-z s, fb)
+s red => fb attr(data-z s, fb)
+s 3px 4px => fb attr(data-z s, fb)
+ms 3 => 3ms attr(data-z ms, fb)
+ms red => fb attr(data-z ms, fb)
+ms 3px 4px => fb attr(data-z ms, fb)
+fr 3 => 3fr attr(data-z fr, fb)
+fr red => fb attr(data-z fr, fb)
+fr 3px 4px => fb attr(data-z fr, fb)
+vw 3 => 3vw attr(data-z vw, fb)
+vw red => fb attr(data-z vw, fb)
+vw 3px 4px => fb attr(data-z vw, fb)
+ic 3 => 3ic attr(data-z ic, fb)
+ic red => fb attr(data-z ic, fb)
+ic 3px 4px => fb attr(data-z ic, fb)
+foo 3 => fb attr(data-z foo, fb)
+foo red => fb attr(data-z foo, fb)
+foo 3px 4px => fb attr(data-z foo, fb)
+number 3 => 3 attr(data-z number, fb)
+number red => fb attr(data-z number, fb)
+number 3px 4px => fb attr(data-z number, fb)
+raw-string 3 => "3" attr(data-z raw-string, fb)
+raw-string red => "red" attr(data-z raw-string, fb)
+raw-string 3px 4px => "3px 4px" attr(data-z raw-string, fb)
+string 3 => fb attr(data-z string, fb)
+string red => fb attr(data-z string, fb)
+string 3px 4px => fb attr(data-z string, fb)
+ident 3 => fb attr(data-z ident, fb)
+ident red => fb attr(data-z ident, fb)
+ident 3px 4px => fb attr(data-z ident, fb)
+url 3 => fb attr(data-z url, fb)
+url red => fb attr(data-z url, fb)
+url 3px 4px => fb attr(data-z url, fb)
+color 3 => fb attr(data-z color, fb)
+color red => fb attr(data-z color, fb)
+color 3px 4px => fb attr(data-z color, fb)
+type(<color>) 3 => fb attr(data-z type(<color>), fb)
+type(<color>) red => red attr(data-z type(<color>), fb)
+type(<color>) 3px 4px => fb attr(data-z type(<color>), fb)
+type(<integer>) 3 => 3 attr(data-z type(<integer>), fb)
+type(<integer>) red => fb attr(data-z type(<integer>), fb)
+type(<integer>) 3px 4px => fb attr(data-z type(<integer>), fb)
+type(<length>+) 3 => fb attr(data-z type(<length>+), fb)
+type(<length>+) red => fb attr(data-z type(<length>+), fb)
+type(<length>+) 3px 4px => 3px 4px attr(data-z type(<length>+), fb)
+type(<custom-ident>) 3 => fb attr(data-z type(<custom-ident>), fb)
+type(<custom-ident>) red => red attr(data-z type(<custom-ident>), fb)
+type(<custom-ident>) 3px 4px => fb attr(data-z type(<custom-ident>), fb)
+type(<string>) 3 => fb attr(data-z type(<string>), fb)
+type(<string>) red => fb attr(data-z type(<string>), fb)
+type(<string>) 3px 4px => fb attr(data-z type(<string>), fb)
+type(<url>) 3 => fb attr(data-z type(<string>), fb)
+type(<url>) red => fb attr(data-z type(<string>), fb)
+type(<url>) 3px 4px => fb attr(data-z type(<string>), fb)
+type(<image>) 3 => fb attr(data-z type(<image>), fb)
+type(<image>) red => fb attr(data-z type(<image>), fb)
+type(<image>) 3px 4px => fb attr(data-z type(<image>), fb)
+type(auto | <length>) 3 => fb attr(data-z type(auto | <length>), fb)
+type(auto | <length>) red => fb attr(data-z type(auto | <length>), fb)
+type(auto | <length>) 3px 4px => fb attr(data-z type(auto | <length>), fb)
+type(*) 3 => 3 attr(data-z type(*), fb)
+type(*) red => red attr(data-z type(*), fb)
+type(*) 3px 4px => 3px 4px attr(data-z type(*), fb)
+type() 3 => 3 attr(data-z type(*), fb)
+type() red => red attr(data-z type(*), fb)
+type() 3px 4px => 3px 4px attr(data-z type(*), fb)
+type(<foo>) 3 => 3 attr(data-z type(*), fb)
+type(<foo>) red => red attr(data-z type(*), fb)
+type(<foo>) 3px 4px => 3px 4px attr(data-z type(*), fb)
+type("<length>") 3 => 3 attr(data-z type(*), fb)
+type("<length>") red => red attr(data-z type(*), fb)
+type("<length>") 3px 4px => 3px 4px attr(data-z type(*), fb)
+attr() => 
+ content 
+ width 
+attr(a b c) => 
+ content 
+ width 
+attr(a,) => 
+ content attr(a,)
+ width attr(a,)
+attr(a,,) => ,
+ content attr(a,,)
+ width attr(a,,)
+attr(a px,) => 
+ content attr(a px,)
+ width attr(a px,)
+attr(a|b) => 
+ content 
+ width 
+attr(|data-z) => 
+ content 
+ width 
+attr(*|data-z) => 
+ content 
+ width 
+attr("a") => 
+ content 
+ width 
+attr(1) => 
+ content 
+ width 
+attr(data-z) attr(data-z) => "3px 4px" "3px 4px"
+ content attr(data-z) attr(data-z)
+ width attr(data-z) attr(data-z)
+attr(var(--x)) => 
+ content 
+ width 
+ATTR(data-z) => "3px 4px"
+ content ATTR(data-z)
+ width ATTR(data-z)
+attr(DATA-Z) => "3px 4px"
+ content attr(DATA-Z)
+ width attr(DATA-Z)
+attr(data-z , a) => "3px 4px"
+ content attr(data-z , a)
+ width attr(data-z , a)
+attr( data-z  ) => "3px 4px"
+ content attr( data-z  )
+ width attr( data-z  )

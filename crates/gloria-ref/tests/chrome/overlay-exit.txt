@@ -1,0 +1,112 @@
+popover | none
+open | auto block 1 0px
+end | auto block 1 0px
+close | none none 0 0px | 
+open again | auto block 1 0px | 
+closed | none none 0 0px
+popover | opacity 100ms
+open | auto block 0.5 0px
+end | auto block 1 0px
+close | none none 0 0px | 
+open again | auto block 0.5 0px | opacity
+closed | none none 0 0px
+popover | opacity 100ms, display 100ms allow-discrete
+open | auto block 0.5 0px
+end | auto block 1 0px
+close | none block 0.197597 0px | display:block>none,opacity:1>0
+open again | auto block 0.197597 0px | opacity
+closed | none none 0 0px
+popover | opacity 100ms, display 100ms allow-discrete, overlay 100ms allow-discrete
+open | auto block 0.5 0px
+end | auto block 1 0px
+close | auto block 0.197597 0px | display:block>none,opacity:1>0,overlay:auto>none
+open again | auto block 0.197597 0px | opacity
+closed | none none 0 0px
+popover | all 100ms
+open | auto block 0.5 0px
+end | auto block 1 0px
+close | none none 0 0px | 
+open again | auto block 0.5 0px | opacity
+closed | none none 0 0px
+popover | all 100ms allow-discrete
+open | auto block 0.5 0px
+end | auto block 1 0px
+close | auto block 0.197597 0px | display:block>none,opacity:1>0,overlay:auto>none
+open again | auto block 0.197597 0px | opacity
+closed | none none 0 0px
+popover | overlay 100ms allow-discrete
+open | auto block 1 0px
+end | auto block 1 0px
+close | none none 0 0px | 
+open again | auto block 1 0px | 
+closed | none none 0 0px
+popover | overlay 300ms allow-discrete, display 100ms allow-discrete
+open | auto block 1 0px
+end | auto block 1 0px
+close | auto block 0 0px | display:block>none,overlay:auto>none
+open again | auto block 1 0px | 
+closed | none none 0 0px
+popover | display 300ms allow-discrete, overlay 100ms allow-discrete
+open | auto block 1 0px
+end | auto block 1 0px
+close | auto block 0 0px | display:block>none,overlay:auto>none
+open again | auto block 1 0px | 
+closed | none none 0 0px
+dialog | none
+open | auto block 1 0px
+end | auto block 1 0px
+close | none none 0 0px | 
+open again | auto block 1 0px | 
+closed | none none 0 0px
+dialog | opacity 100ms
+open | auto block 0.5 0px
+end | auto block 1 0px
+close | none none 0 0px | 
+open again | auto block 0.5 0px | opacity
+closed | none none 0 0px
+dialog | opacity 100ms, display 100ms allow-discrete
+open | auto block 0.5 0px
+end | auto block 1 0px
+close | none block 0.197597 0px | display:block>none,opacity:1>0
+open again | auto block 0.197597 0px | opacity
+closed | none none 0 0px
+dialog | opacity 100ms, display 100ms allow-discrete, overlay 100ms allow-discrete
+open | auto block 0.5 0px
+end | auto block 1 0px
+close | auto block 0.197597 0px | display:block>none,opacity:1>0,overlay:auto>none
+open again | auto block 0.197597 0px | opacity
+closed | none none 0 0px
+dialog | all 100ms
+open | auto block 0.5 0px
+end | auto block 1 0px
+close | none none 0 0px | 
+open again | auto block 0.5 0px | opacity
+closed | none none 0 0px
+dialog | all 100ms allow-discrete
+open | auto block 0.5 0px
+end | auto block 1 0px
+close | auto block 0.197597 0px | display:block>none,opacity:1>0,overlay:auto>none
+open again | auto block 0.197597 0px | opacity
+closed | none none 0 0px
+dialog | overlay 100ms allow-discrete
+open | auto block 1 0px
+end | auto block 1 0px
+close | none none 0 0px | 
+open again | auto block 1 0px | 
+closed | none none 0 0px
+dialog | overlay 300ms allow-discrete, display 100ms allow-discrete
+open | auto block 1 0px
+end | auto block 1 0px
+close | auto block 0 0px | display:block>none,overlay:auto>none
+open again | auto block 1 0px | 
+closed | none none 0 0px
+dialog | display 300ms allow-discrete, overlay 100ms allow-discrete
+open | auto block 1 0px
+end | auto block 1 0px
+close | auto block 0 0px | display:block>none,overlay:auto>none
+open again | auto block 1 0px | 
+closed | none none 0 0px
+overlay:auto | none none 1 0px | true
+overlay:none!important | none none 1 0px | true
+overlay:auto!important | none none 1 0px | true
+overlay:inherit | none none 1 0px | true
