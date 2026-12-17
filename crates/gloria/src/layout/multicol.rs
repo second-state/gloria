@@ -19,7 +19,7 @@
 
 use super::float::FloatCtx;
 use super::fragment::{BoxContent, FragKind, Fragment};
-use super::gaps::{EDGE, Gaps, Piece};
+use super::gaps::{EDGE, Gaps, MAX_CELLS, Piece};
 use super::tree::{BoxKind, Fieldset, LayoutBox};
 use super::{BoxHeight, meter, Cb, LayoutCx};
 use crate::geom::{Point, Rect, Size as GSize};
@@ -708,6 +708,10 @@ fn gaps(style: &ComputedStyle, rows: &[Row], (count, width, gap): (usize, f32, f
     let wide = rows.iter().map(|r| r.columns).max().unwrap_or(0);
     // These two have a rule next to a column without content too.
     let wide = if matches!(style.rules.column.items, RuleItems::All | RuleItems::Around) { wide.max(count) } else { wide };
+    // Each box with `column-span: all` starts a row, so a page decides the two numbers.
+    if rows.len().saturating_mul(wide) > MAX_CELLS {
+        return out;
+    }
     // The number of the gap before each row.
     let mut n = 0;
     let before: Vec<u32> = rows

@@ -337,3 +337,17 @@ fn nested_limits_with_the_height_of_the_content_take_little_time() {
         }
     }
 }
+
+#[test]
+fn the_rules_between_many_rows_of_columns_stay_in_the_limit() {
+    // Each box with `column-span: all` starts a row, and each row had a piece of each of the 1000 gaps before the limit
+    // of the page counted them.
+    let rows = "<b></b><p></p>".repeat(20_000);
+    let mut h = harness(&format!(
+        "<style>#a {{ columns: 1px; column-gap: 0.1px; width: 1100px; column-rule: 1px solid; column-rule-visibility-items: all }}
+        b {{ display: block; column-span: all; height: 1px }} p {{ margin: 0; height: 1px }}</style><div id=a>{rows}</div>"
+    ));
+    h.settle();
+    assert_eq!(js(&mut h, "String(a.offsetHeight)"), "40000");
+    assert!(h.page.layout_memory().0 > 0);
+}

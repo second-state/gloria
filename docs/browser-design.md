@@ -2251,7 +2251,8 @@ the rules between rows. Each has `width`, `style`, `color`, `break`, `visibility
   `overlap-join` puts the end into the middle of the crossing gap, and it adds one half of the width of the crossing rule.
 - `width`, `style`, and `color` are lists with `repeat(N, ...)` and one `repeat(auto, ...)` (`GapList`). `GapList::values` gives the values for
   all gaps in one pass. A list has at most 10000 values, and an interpolation makes at most 1000.
-- A grid with more than 2^18 cells has no rules (`MAX_CELLS`).
+- A grid with more than 2^18 cells has no rules (`MAX_CELLS`). The same is true for a multi-column container: the number of its
+  rows multiplied by the number of its columns.
 
 A gap without a distance has no rule in a grid and in a flex container, as in Chrome. The differences from Chrome: the last row of columns
 that forced breaks fill, the rows before a spanning box that starts the next row (Chrome makes the rules longer), and a hidden track of `auto-fit`.
