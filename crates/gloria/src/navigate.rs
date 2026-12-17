@@ -917,10 +917,10 @@ impl Core {
     }
 
     /// True if a navigation of the frame to a URL is a navigation to a fragment of its document, which the bindings
-    /// do in the call: the document is the document of the current entry, and the URL differs from its URL only in the
-    /// fragment.
+    /// do in the call: the document is the document of the current entry, or the first `about:blank` document of a
+    /// frame (it has no entry), and the URL differs from its URL only in the fragment.
     pub(crate) fn fragment_navigation_ok(&self, url: &str) -> bool {
-        let here = self.history.entries.get(self.history.index).is_some_and(|e| e.document == self.history.document);
+        let here = self.history.entries.is_empty() || self.history.entries.get(self.history.index).is_some_and(|e| e.document == self.history.document);
         here && fragment_of(url).is_some() && without_fragment(url) == without_fragment(&self.url) && self.url_has_own_origin(url)
     }
 
@@ -1521,7 +1521,8 @@ impl Page {
         if self.nav.unloading {
             return;
         }
-        let same = matches!(kind, NavKind::New | NavKind::Replace) && is_get && !self.nav.entries.is_empty() && fragment_of(&url).is_some() && without_fragment(&url) == without_fragment(&self.c.url);
+        // The first `about:blank` document of a frame has no entry, and it navigates to a fragment too.
+        let same = matches!(kind, NavKind::New | NavKind::Replace) && is_get && (!self.nav.entries.is_empty() || self.frame != 0) && fragment_of(&url).is_some() && without_fragment(&url) == without_fragment(&self.c.url);
         let start = std::mem::take(&mut request.start);
         // A navigation to a fragment does not end the navigation to another document. The bindings do it, as for
         // `location.hash` (`fragmentNavigation` in `navigation.js`): the URL, the entry, `:target`, the scroll offset,

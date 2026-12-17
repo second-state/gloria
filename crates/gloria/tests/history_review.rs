@@ -2,12 +2,17 @@
 //! `Page::set_history_limit`, the removal of the entries whose state a `pushState` discarded) and of the bodies
 //! of requests in the budget of the messages.
 //!
+//! The second part has the attack tests of an independent review of the navigation to a fragment in the call and of
+//! the joint session history (`crate::joint`, `toFragment` in `js/navigation.js`). The expected lines of the tests
+//! that compare with a browser are the lines of Chrome 159 for the same page.
+//!
 //! The page is at `http://a.test`. The other origin is `http://b.test`.
 
 mod common;
 
 use common::{empty, Harness};
 use gloria::host::ScriptedResponse;
+use std::time::{Duration, Instant};
 
 const A: &str = "http://a.test";
 const B: &str = "http://b.test";
@@ -342,4 +347,88 @@ fn the_urls_of_the_session_history_have_a_limit() {
     eval(&mut h, "for (let i = 0; i < 60; i++) history.pushState(null, '', '/t' + i); 0");
     run(&mut h);
     assert_eq!(h.page.history().0.len(), 50);
+}
+
+// ============ The joint session history and the navigation to a fragment in the call ============
+
+fn js(h: &mut Harness, code: &str) -> String {
+    h.page.eval(&format!("JSON.stringify((() => {{ {code} }})())")).unwrap_or_else(|e| panic!("{code}: {e}"))
+}
+
+fn js_frame(h: &mut Harness, index: usize, code: &str) -> String {
+    h.page.eval_in_frame(index, &format!("JSON.stringify((() => {{ {code} }})())")).unwrap_or_else(|e| panic!("{code}: {e}"))
+}
+
+fn settle_all(h: &mut Harness) {
+    for _ in 0..8 {
+        h.clock.advance(20.0);
+        h.settle();
+    }
+}
+
+/// A frame writes its events into `log`.
+const CHILD: &str = "<!doctype html><script>
+var log = [];
+const here = () => location.pathname.slice(1) + location.search + location.hash;
+addEventListener('popstate', (e) => log.push(here() + ' popstate ' + JSON.stringify(e.state)));
+addEventListener('hashchange', () => log.push(here() + ' hashchange'));
+</script><p id=x>x</p>";
+
+fn site(top: &str) -> Harness {
+    let mut h = empty();
+    h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(top));
+    for url in [format!("{A}/child"), format!("{A}/child?2"), format!("{A}/mid"), format!("{B}/child"), format!("{B}/child?2")] {
+        h.net.respond("GET", &url, ScriptedResponse::html(CHILD));
+    }
+    h.page.navigate(&format!("{A}/"));
+    settle_all(&mut h);
+    h
+}
+
+/// The first `about:blank` document of a frame has no entry. Its navigations to a fragment and `history.pushState` replace
+/// the entry (HTML Standard, "URL and history update steps": the initial `about:blank` document), and they are done in
+/// the call. Before, `location.hash` loaded a new document after the task: the script lost its document.
+#[test]
+fn the_first_document_of_a_frame_navigates_to_a_fragment_in_the_call() {
+    let mut h = site("<!doctype html><iframe></iframe>");
+    let code = "window.mark = 1; window.seen = []; window.before = history.length;
+        addEventListener('popstate', () => seen.push('popstate')); addEventListener('hashchange', () => seen.push('hashchange'));
+        history.pushState(1, '', 'about:blank#p'); const a = [location.hash, history.length - before, history.state];
+        location.hash = 'q'; const b = [location.hash, history.length - before];
+        location.href = 'about:blank#r';
+        return [a, b, location.hash, history.length - before, seen]";
+    assert_eq!(js_frame(&mut h, 0, code), r##"[["#p",0,1],["#q",0],"#r",0,["popstate","popstate"]]"##);
+    settle_all(&mut h);
+    assert_eq!(js_frame(&mut h, 0, "return [location.href, window.mark, history.length - before, seen]"), r##"["about:blank#r",1,0,["popstate","popstate","hashchange","hashchange"]]"##);
+}
+
+/// The `hashchange` event of a navigation to a fragment is a task of its own, and each task runs the actions of its
+/// document after it. A `popstate` listener that goes back and navigates to a fragment makes two traversals for each
+/// traversal. Without a limit for one call of `pump`, the work of each call grew 30 times (5 s in the second call).
+#[test]
+fn attack_a_listener_that_goes_back_does_not_stop_the_host() {
+    for (top, index) in [
+        ("<!doctype html><script>addEventListener('popstate', () => frames[0].location.hash = 'q' + Math.random());</script><iframe src=child></iframe>".to_string(), Some(0)),
+        ("<!doctype html><script>var log = [];</script><p id=x>x</p>".to_string(), None),
+    ] {
+        let mut h = site(&top);
+        let code = "addEventListener('popstate', () => { log.push(1); history.back(); location.hash = 'again'; }); location.hash = 'x'; return 0";
+        match index {
+            Some(i) => js_frame(&mut h, i, code),
+            None => js(&mut h, code),
+        };
+        let start = Instant::now();
+        for _ in 0..8 {
+            let one = Instant::now();
+            h.page.pump();
+            h.clock.advance(20.0);
+            assert!(one.elapsed() < Duration::from_secs(2), "one call of pump took {:?}", one.elapsed());
+        }
+        let events = match index {
+            Some(i) => js_frame(&mut h, i, "return log.length"),
+            None => js(&mut h, "return log.length"),
+        };
+        let events: usize = events.parse().unwrap();
+        assert!(events < 40_000, "{events} events in {:?}", start.elapsed());
+    }
 }

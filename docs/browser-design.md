@@ -8172,12 +8172,16 @@ Implemented:
   after the task, and then the page scrolls. A link of the user, a navigation of the host, and a navigation that
   another document asks for go through the same function in a task of the page (`Page::navigate_with`). A
   navigation to a fragment does not end a navigation to another document, and it gives no `beforeunload`, as in
-  Chrome. A traversal to an entry of the same document stays asynchronous. The tests are
+  Chrome. A traversal to an entry of the same document stays asynchronous. The first `about:blank` document of a
+  frame has no entry: its navigations to a fragment and its `history.pushState` replace the entry, as in Chrome (HTML
+  Standard, "URL and history update steps"). The tests are
   `crates/gloria/tests/fragment_navigation.rs`; the lines of Chrome are in the test.
 - A `popstate` listener that navigates to a fragment calls itself, as in Chrome. The limit of nested native calls ends
   that recursion with a `RangeError` (`tests/input_review.rs`). Another navigation that a listener of these events
   asks for runs after both events, not in them (`Core::acting`). The page does at most 100 actions
-  (`MAX_ACTIONS`) after one task, and the others wait for the next `pump`. The actions of a listener of `beforeunload`,
+  (`MAX_ACTIONS`) after one task, and at most 1000 in one call of `pump` (`MAX_PUMP_ACTIONS`); the others wait for the
+  next `pump`. The second limit is necessary because an action can make a task (the `hashchange` event of a navigation
+  to a fragment), and each task does the actions after it (`tests/history_review.rs`). The actions of a listener of `beforeunload`,
   `pagehide`, or `unload` run in the event, in one loop, and a navigation has no effect then (`Page::unload_events`).
   The actions from before the event wait, so the last navigation of a script wins (tests:
   `crates/gloria/tests/actions_review.rs`). A method that dispatches a

@@ -1117,6 +1117,11 @@ const MAX_IMPORT_DEPTH: u32 = 8;
 /// The largest number of actions (`Action`) that the page does after one task. The others wait for the next `pump`:
 /// a listener that navigates to a fragment for each `popstate` event would not let the page end.
 const MAX_ACTIONS: usize = 100;
+/// The largest number of actions in one call of `pump`. Each task does the actions of its document after it, and an
+/// action can make a task: the `hashchange` event of a navigation to a fragment is a task of its own. A `popstate`
+/// listener that goes back and navigates to a fragment makes two actions for each one, so without this limit the work
+/// of each call grows by the factor of `MAX_ACTIONS` / 3.
+const MAX_PUMP_ACTIONS: usize = 10 * MAX_ACTIONS;
 
 /// The default number of interpreter steps for one task (one script, one callback of a timer, one event).
 pub const DEFAULT_STEP_BUDGET: u64 = 200_000_000;
@@ -4027,6 +4032,9 @@ pub struct Page {
     /// (`crate::joint`).
     pub(crate) saved: HashMap<u64, Vec<crate::navigate::SavedFrame>>,
     pub(crate) next_saved: u64,
+    /// The actions that `frame_work` can still do in this call of `pump` (`MAX_PUMP_ACTIONS`). Outside of `pump` there
+    /// is no limit: no timer runs there.
+    actions_left: usize,
     /// The file controls that asked the host for files, with `Core::doc_id` of their documents. The last one is first.
     pub(crate) file_requests: Vec<crate::input::picker::FileRequest>,
     /// The drag and drop operation that runs now (`crate::input::drag`).
@@ -4324,6 +4332,7 @@ impl Page {
             sides: HashMap::new(),
             saved: HashMap::new(),
             next_saved: 1,
+            actions_left: usize::MAX,
             frame_loaded: Vec::new(),
             frame_blocked: Vec::new(),
             modules_came: false,
@@ -4708,8 +4717,12 @@ impl Page {
         let outer = self.c.acting;
         let mut kept = VecDeque::new();
         for _ in 0..MAX_ACTIONS {
+            if self.actions_left == 0 {
+                break;
+            }
             let older = self.c.older_actions;
             let Some(action) = self.c.actions.remove(older) else { break };
+            self.actions_left -= 1;
             // An action can give the frame another document, with another `Core`.
             self.c.acting = level;
             match action {
@@ -5763,6 +5776,7 @@ impl Page {
     pub fn pump(&mut self) -> Pump {
         debug_assert!(self.frame == 0 && self.frame_stack.is_empty(), "the host calls pump when the page is in no frame");
         self.metrics_before();
+        self.actions_left = MAX_PUMP_ACTIONS;
         self.run_later();
         self.drag_tick();
         self.touch_tick();
@@ -5884,6 +5898,7 @@ impl Page {
         // rest of a text search, and a navigation to a `javascript:` URL that such a URL started wait for the next call.
         let next_timer = if self.later.is_empty() && self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && !self.c.locks.has_work() && self.c.violations.is_empty() && self.c.cookie_notes.is_empty() && !self.c.fullscreen.waits() && !self.find_waits() && !wants_paint { next_timer } else { Some(self.c.clock_now()) };
         let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer(), self.dnd.as_ref().map(|d| d.next), self.touch_next()].into_iter().flatten().reduce(f64::min);
+        self.actions_left = usize::MAX;
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
 
