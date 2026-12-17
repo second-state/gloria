@@ -107,7 +107,8 @@ impl FloatCtx {
                 if r - l >= width {
                     return Some(at);
                 }
-                at += step;
+                // A step that is smaller than the precision of the place moves nothing.
+                at = (at + step).max(at.next_up());
             }
         }
         Some(bottom)

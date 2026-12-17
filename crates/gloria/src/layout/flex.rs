@@ -144,6 +144,8 @@ fn item_cross<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, container: &ComputedS
     let size = match given {
         Some(v) => v,
         None if !stretches => return None,
+        // The limits need the content, and the width of the content is not known.
+        _ if row && super::reads_content(cs) && cx.ratio(b).is_none() => return None,
         None if row => (cb.height? - dims.margin.vertical() - dims.bp_v()).max(0.0),
         None => (cb.width - dims.margin.horizontal() - dims.bp_h()).max(0.0),
     };
@@ -449,7 +451,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         None => {
             // A column with `height: auto`: the content gives the height. `min-height` and `max-height` apply.
             let total = sum_hyp(&items);
-            cx.auto_height(b, total, cb.height, &dims)
+            cx.content_height(b, height, total, cb.height, &dims)
         }
     };
     let mut lines: Vec<(usize, usize)> = Vec::new();
@@ -612,7 +614,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             line_cross[0] = c;
         } else if row {
             // `min-height` and `max-height` of the container limit the line.
-            line_cross[0] = cx.auto_height(b, line_cross[0], cb.height, &dims);
+            line_cross[0] = cx.content_height(b, height, line_cross[0], cb.height, &dims);
         }
     }
     let cross_gaps = cross_gap * lines.len().saturating_sub(1) as f32;
@@ -621,7 +623,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         Some(c) => c,
         // The one line of a container that does not wrap has the height of the container already.
         None if lines.len() == 1 && !wrap => lines_total,
-        None => cx.auto_height(b, lines_total, cb.height, &dims),
+        None => cx.content_height(b, height, lines_total, cb.height, &dims),
     };
     let free_cross = cross_size - lines_total;
     if matches!(style.align_content.kind, AlignKind::Normal | AlignKind::Stretch) && free_cross > 0.0 && !lines.is_empty() {
@@ -660,7 +662,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 let idims = item.dims;
                 // `calc-size(auto, ...)`: `size` is the height of the stretch.
                 let fill = calc.used((target_border - idims.bp_v()).max(0.0), item_cb.height, idims.bp_v(), cs.box_sizing);
-                let h = cx.clamp_height(cs, fill, item_cb.height, &idims);
+                let h = cx.clamp_forced(item.b, fill, item.main, item_cb, &idims);
                 if item.stretched.is_some_and(|s| (s - h).abs() < 0.01) {
                     continue;
                 }

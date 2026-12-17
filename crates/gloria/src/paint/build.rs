@@ -14,6 +14,7 @@ use crate::matrix::Matrix4;
 use super::space::Plane;
 use crate::shape::{Boxes, Outline, Shape};
 use crate::style::*;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -225,7 +226,7 @@ struct HitState<'a> {
     found: Vec<Found>,
     all: bool,
     /// The number of the fragments that the builder visited.
-    visited: u64,
+    visited: Cell<u64>,
     /// The viewport fragment, if the document can have inert elements: the search does not find them.
     root: Option<&'a Fragment>,
     inert: crate::toplayer::InertNodes,
@@ -233,12 +234,40 @@ struct HitState<'a> {
     owners: Option<HashMap<*const Fragment, NodeId>>,
     /// The search for a scroll bar or for a resize handle. `None`: the hit test does not look for them.
     parts: Option<parts::PartSearch>,
+    /// The last polygon of a box clip at each depth of `clips`, with the point and the answer: each entry in a box has the
+    /// clip of the box.
+    last_clips: Vec<Option<(Rc<Polygon>, Point, bool)>>,
 }
 
 impl<'a> HitState<'a> {
+    fn add_clip(&mut self, inside: bool) {
+        self.clips.push(inside);
+        self.outside += usize::from(!inside);
+    }
+
+    /// True if the polygon of a box clip contains the point.
+    fn clip_has(&mut self, polygon: &Rc<Polygon>, p: Point) -> bool {
+        let depth = self.clips.len();
+        if self.last_clips.len() <= depth {
+            self.last_clips.resize(depth + 1, None);
+        }
+        if let Some((_, _, inside)) = self.last_clips[depth].as_ref().filter(|(of, at, _)| Rc::ptr_eq(of, polygon) && *at == p) {
+            return *inside;
+        }
+        let inside = self.polygon_has(polygon, p);
+        self.last_clips[depth] = Some((polygon.clone(), p, inside));
+        inside
+    }
+
+    /// The same for each polygon. Its points are work of the hit test.
+    fn polygon_has(&self, (points, even_odd): &Polygon, p: Point) -> bool {
+        self.visited.set(self.visited.get() + points.len() as u64 / 8);
+        polygon_contains(points, *even_odd, p)
+    }
+
     fn new(root: &'a Fragment, input: &PaintInput, x: f32, y: f32) -> HitState<'a> {
         let root = crate::toplayer::can_have_inert(input.dom).then_some(root);
-        HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: Vec::new(), all: false, visited: 0, root, inert: Default::default(), owners: None, parts: None }
+        HitState { points: vec![Some(Point::new(x, y))], clips: Vec::new(), outside: 0, found: Vec::new(), all: false, visited: Cell::new(0), root, inert: Default::default(), owners: None, parts: None, last_clips: Vec::new() }
     }
 
     /// Records the results for what paints now.
@@ -277,7 +306,7 @@ pub fn hit_test<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, x: f32, y: f3
 /// `hit_test`, and the number of the fragments that the search visited.
 pub(crate) fn hit_path<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, x: f32, y: f32) -> (Vec<&'f Fragment>, Option<NodeId>, u64) {
     let state = run_hit(root, input, HitState::new(root, input, x, y));
-    let visited = state.as_ref().map_or(0, |h| h.visited);
+    let visited = state.as_ref().map_or(0, |h| h.visited.get());
     let mut path = Vec::new();
     let Some(&(target, shape)) = state.as_ref().and_then(|h| h.found.last()) else { return (path, None, visited) };
     find_path(root, target, &mut path);
@@ -298,7 +327,7 @@ pub(crate) fn hit_list(root: &Fragment, input: &PaintInput, x: f32, y: f32) -> (
     // of the next child of the viewport.
     let mut at: HashMap<*const Fragment, (Option<NodeId>, bool)> = state.found.iter().map(|f| (f.0, (None, false))).collect();
     let (owners, mut visited) = owners(root, dom);
-    visited += state.visited;
+    visited += state.visited.get();
     let mut stack = vec![root];
     while let Some(f) = stack.pop() {
         visited += 1;
@@ -356,7 +385,7 @@ impl HitState<'_> {
         // its element is in the top layer, over the boxes that a modal dialog blocks.
         let owners = self.owners.get_or_insert_with(|| {
             let (owners, visited) = owners(root, dom);
-            self.visited += visited;
+            self.visited.set(self.visited.get() + visited);
             owners
         });
         let owner = owners.get(&(f as *const Fragment)).copied();
@@ -628,12 +657,13 @@ fn item_bytes(item: &DisplayItem) -> usize {
             DisplayItem::Text { text, .. } => text.capacity(),
             DisplayItem::Gradient { gradient, .. } => std::mem::size_of_val(gradient.stops.as_slice()),
             DisplayItem::PushClipPolygon { points, .. } => std::mem::size_of_val(points.as_slice()),
-            DisplayItem::PushEffect { filters, backdrop, .. } => {
+            DisplayItem::PushEffect { filters, backdrop, mask, .. } => {
                 let bytes = |list: &[Filter]| {
                     let own = |f: &Filter| if let Filter::Svg { filter, .. } = f { filter.bytes() } else { 0 };
                     std::mem::size_of_val(list) + list.iter().map(own).sum::<usize>()
                 };
-                bytes(filters) + backdrop.as_ref().map_or(0, |b| std::mem::size_of::<super::Backdrop>() + bytes(&b.filters))
+                let mask = mask.iter().flat_map(|m| &m.layers).flat_map(|l| &l.items).map(item_bytes).sum::<usize>();
+                bytes(filters) + backdrop.as_ref().map_or(0, |b| std::mem::size_of::<super::Backdrop>() + bytes(&b.filters)) + mask
             }
             _ => 0,
         }
@@ -992,8 +1022,7 @@ impl<'a> Builder<'a> {
     fn push_clip(&mut self, rect: Rect, radii: Radii) {
         if let Some(h) = &mut self.hit {
             let inside = h.points.last().copied().flatten().is_some_and(|p| rounded_contains(&rect, &radii, p));
-            h.clips.push(inside);
-            h.outside += usize::from(!inside);
+            h.add_clip(inside);
             return;
         }
         self.items.push(DisplayItem::PushClip { rect, radii });
@@ -1002,16 +1031,21 @@ impl<'a> Builder<'a> {
     fn push_box_clip(&mut self, clip: &BoxClip) {
         match &clip.polygon {
             None => self.push_clip(clip.rect, clip.radii),
-            Some(polygon) => self.push_polygon(polygon.as_ref().clone()),
+            Some(polygon) => match &mut self.hit {
+                None => self.push_polygon(polygon.as_ref().clone()),
+                Some(h) => {
+                    let inside = h.points.last().copied().flatten().is_some_and(|p| h.clip_has(polygon, p));
+                    h.add_clip(inside);
+                }
+            },
         }
     }
 
     fn push_polygon(&mut self, (points, even_odd): Polygon) {
         match &mut self.hit {
             Some(h) => {
-                let inside = h.points.last().copied().flatten().is_some_and(|p| polygon_contains(&points, even_odd, p));
-                h.clips.push(inside);
-                h.outside += usize::from(!inside);
+                let inside = h.points.last().copied().flatten().is_some_and(|p| h.polygon_has(&(points, even_odd), p));
+                h.add_clip(inside);
             }
             None => self.items.push(DisplayItem::PushClipPolygon { points, even_odd }),
         }
@@ -1052,7 +1086,7 @@ impl<'a> Builder<'a> {
     /// Records a fragment for the hit test if the point is in the rectangle.
     fn region(&mut self, f: &Fragment, rect: Rect, radii: Radii, edge: Option<&Edge>, style: &ComputedStyle) {
         let Some(h) = &mut self.hit else { return };
-        h.visited += 1;
+        h.visited.set(h.visited.get() + 1);
         let inside = |p: &Point| match edge {
             None => rounded_contains(&rect, &radii, *p),
             Some(edge) => rect.contains(p.x, p.y) && {
@@ -1087,6 +1121,13 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// The work of the polygons of an edge counts in the hit test.
+    fn count_steps(&self, edge: &Edge) {
+        if let Some(h) = &self.hit {
+            h.visited.set(h.visited.get() + edge.steps());
+        }
+    }
+
     /// The clip of a box for its content, in page coordinates: the padding box, or the edge that
     /// `overflow-clip-margin` gives to `overflow: clip` and to paint containment (CSS Overflow 4, section 3.2).
     fn clip_of(&self, f: &Fragment, pos: Point) -> Option<BoxClip> {
@@ -1099,7 +1140,12 @@ impl<'a> Builder<'a> {
         let radii = border_radii(&b.style, &border_box);
         let (padding_box, inner) = (border_box.inset(&b.border), radii.shrink(&b.border));
         let edge = Edge::of(b, border_box, radii);
-        let polygon = |extra: Edges, rect: &Rect| edge.as_ref().map(|e| Rc::new(e.clip(&extra, rect)));
+        let polygon = |extra: Edges, rect: &Rect| {
+            let edge = edge.as_ref()?;
+            let polygon = edge.clip(&extra, rect);
+            self.count_steps(edge);
+            Some(Rc::new(polygon))
+        };
         if b.style.scrolls() {
             return Some(BoxClip { rect: padding_box, radii: inner, polygon: polygon(Edges::default(), &padding_box) });
         }
@@ -1515,7 +1561,9 @@ impl<'a> Builder<'a> {
                 let padding_box = border_box.inset(&b.border);
                 let content = padding_box.inset(&b.padding);
                 let radii = border_radii(&b.style, &border_box);
-                let polygon = Edge::of(b, border_box, radii).map(|e| Rc::new(e.clip(&Edges::default(), &padding_box)));
+                let edge = Edge::of(b, border_box, radii);
+                let polygon = edge.as_ref().map(|e| Rc::new(e.clip(&Edges::default(), &padding_box)));
+                edge.iter().for_each(|e| self.count_steps(e));
                 self.push_box_clip(&BoxClip { rect: padding_box, radii: radii.shrink(&b.border), polygon });
                 for item in items {
                     self.items.push(crate::input::text::translate(item, content.x, content.y));
@@ -1942,9 +1990,12 @@ impl<'a> Builder<'a> {
         let style = &b.style;
         let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
         let radii = border_radii(style, &rect);
-        let edge = Edge::of(b, rect, radii);
+        // A hit test needs the polygon only for a point in the box.
+        let misses = self.hit.as_ref().is_some_and(|h| h.point().is_none_or(|p| !rect.contains(p.x, p.y)));
+        let edge = if misses { None } else { Edge::of(b, rect, radii) };
         if self.hit.is_some() {
             self.region(f, rect, radii, edge.as_deref(), style);
+            edge.iter().for_each(|e| self.count_steps(e));
             return;
         }
         if style.visibility != Visibility::Visible || b.role == "viewport" {
@@ -2158,6 +2209,10 @@ impl<'a> Builder<'a> {
         let outer = edge.outer(0.0);
         let shadows = |inset: bool| style.box_shadow.iter().rev().filter(move |s| s.inset == inset);
         for s in shadows(false) {
+            // Each shadow has two copies of the polygon: the walk of the fragments asks too late.
+            if self.full() {
+                return;
+            }
             let mut shape = edge.outer(s.spread);
             shape.0.iter_mut().for_each(|p| *p = Point::new(p.x + s.x, p.y + s.y));
             let area = reach(&shape, 2.0 * s.blur + 1.0);
@@ -2168,6 +2223,9 @@ impl<'a> Builder<'a> {
         }
         self.background(f, b, rect, Radii::ZERO, Some((edge, reach(&outer, 0.0))));
         for s in shadows(true) {
+            if self.full() {
+                return;
+            }
             let mut hole = edge.inner(&Edges::new(s.spread, s.spread, s.spread, s.spread));
             hole.0.iter_mut().for_each(|p| *p = Point::new(p.x + s.x, p.y + s.y));
             let area = reach(&outer, 2.0 * s.blur + s.x.abs().max(s.y.abs()) + 1.0);
@@ -2355,6 +2413,10 @@ impl<'a> Builder<'a> {
         }
         // The first layer of the list is the top layer.
         for i in (0..layers).rev() {
+            // Each layer of a box with an `Edge` has a copy of its polygon.
+            if edge.is_some() && self.full() {
+                return;
+            }
             let Some(source) = self.tile(&style.background_image.0[i]) else { continue };
             let (mut clip, mut clip_radii) = box_of(*style.background_clip.get(i));
             let origin = origin_of(*style.background_origin.get(i));

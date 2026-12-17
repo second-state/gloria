@@ -1,0 +1,276 @@
+10 10 sub normal 0,0,300,13 10,3,10,10
+10 10 sub 14px 0,0,300,17 10,5,10,10
+10 10 sub 40px 0,0,300,43 10,18,10,10
+10 10 super normal 0,0,300,14.3 10,0,10,10
+10 10 super 14px 0,0,300,18.3 10,2,10,10
+10 10 super 40px 0,0,300,44.3 10,15,10,10
+10 20 sub normal 0,0,300,20 10,0,20,20
+10 20 sub 14px 0,0,300,14 10,-3,20,20
+10 20 sub 40px 0,0,300,40 10,10,20,20
+10 20 super normal 0,0,300,22.3 10,0,20,20
+10 20 super 14px 0,0,300,21.3 10,-3,20,20
+10 20 super 40px 0,0,300,47.3 10,10,20,20
+20 10 sub normal 0,0,300,23 20,13,10,10
+20 10 sub 14px 0,0,300,22 20,10,10,10
+20 10 sub 40px 0,0,300,48 20,23,10,10
+20 10 super normal 0,0,300,20 20,0.3,10,10
+20 10 super 14px 0,0,300,18.7 20,2,10,10
+20 10 super 40px 0,0,300,44.7 20,15,10,10
+20 20 sub normal 0,0,300,25 20,5,20,20
+20 20 sub 14px 0,0,300,19 20,2,20,20
+20 20 sub 40px 0,0,300,45 20,15,20,20
+20 20 super normal 0,0,300,27.7 20,0,20,20
+20 20 super 14px 0,0,300,21.7 20,-3,20,20
+20 20 super 40px 0,0,300,47.7 20,10,20,20
+30 10 sub normal 0,0,300,33 30,23,10,10
+30 10 sub 14px 0,0,300,27 30,15,10,10
+30 10 sub 40px 0,0,300,53 30,28,10,10
+30 10 super normal 0,0,300,30 30,5,10,10
+30 10 super 14px 0,0,300,19 30,2,10,10
+30 10 super 40px 0,0,300,45 30,15,10,10
+30 20 sub normal 0,0,300,35 30,15,20,20
+30 20 sub 14px 0,0,300,24 30,7,20,20
+30 20 sub 40px 0,0,300,50 30,20,20,20
+30 20 super normal 0,0,300,33 30,0,20,20
+30 20 super 14px 0,0,300,22 30,-3,20,20
+30 20 super 40px 0,0,300,48 30,10,20,20
+display:inline-block;baseline-source:auto;vertical-align:baseline 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:auto;vertical-align:baseline 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-grid;baseline-source:auto;vertical-align:baseline 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-table;baseline-source:auto;vertical-align:baseline 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;overflow:hidden;baseline-source:auto;vertical-align:baseline 0,0,300,46 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:auto;vertical-align:baseline 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:auto;vertical-align:baseline 0,0,300,24 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:auto;vertical-align:baseline 0,0,300,46 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:auto;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-flex;baseline-source:auto;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-grid;baseline-source:auto;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-table;baseline-source:auto;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;overflow:hidden;baseline-source:auto;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-flex;flex-direction:column;baseline-source:auto;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:auto;vertical-align:top 0,0,300,20 25,0,42,20 72,0,14,10
+display:inline-block;contain:layout;baseline-source:auto;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;baseline-source:auto;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:auto;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-grid;baseline-source:auto;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-table;baseline-source:auto;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-block;overflow:hidden;baseline-source:auto;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:auto;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:auto;vertical-align:bottom 0,0,300,20 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:auto;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:auto;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-flex;baseline-source:auto;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-grid;baseline-source:auto;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-table;baseline-source:auto;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-block;overflow:hidden;baseline-source:auto;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-flex;flex-direction:column;baseline-source:auto;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:auto;vertical-align:middle 0,0,300,20 25,0,42,20 72,5,14,10
+display:inline-block;contain:layout;baseline-source:auto;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-block;baseline-source:auto;vertical-align:sub 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:auto;vertical-align:sub 0,0,300,45 25,3,20,42 50,3,10,14
+display:inline-grid;baseline-source:auto;vertical-align:sub 0,0,300,45 25,3,20,42 50,3,10,14
+display:inline-table;baseline-source:auto;vertical-align:sub 0,0,300,45 25,3,20,42 50,3,10,14
+display:inline-block;overflow:hidden;baseline-source:auto;vertical-align:sub 0,0,300,43 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:auto;vertical-align:sub 0,0,300,45 25,3,20,42 50,3,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:auto;vertical-align:sub 0,0,300,21 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:auto;vertical-align:sub 0,0,300,43 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:auto;vertical-align:super 0,0,300,46.3 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:auto;vertical-align:super 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-grid;baseline-source:auto;vertical-align:super 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-table;baseline-source:auto;vertical-align:super 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;overflow:hidden;baseline-source:auto;vertical-align:super 0,0,300,50.3 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:auto;vertical-align:super 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:auto;vertical-align:super 0,0,300,28.3 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:auto;vertical-align:super 0,0,300,50.3 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:auto;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-flex;baseline-source:auto;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-grid;baseline-source:auto;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-table;baseline-source:auto;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-block;overflow:hidden;baseline-source:auto;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-flex;flex-direction:column;baseline-source:auto;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:auto;vertical-align:text-top 0,0,300,22 25,2,42,20 72,2,14,10
+display:inline-block;contain:layout;baseline-source:auto;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-block;baseline-source:auto;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:auto;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-grid;baseline-source:auto;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-table;baseline-source:auto;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-block;overflow:hidden;baseline-source:auto;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:auto;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:auto;vertical-align:text-bottom 0,0,300,22 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:auto;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:auto;vertical-align:3px 0,0,300,45 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:auto;vertical-align:3px 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-grid;baseline-source:auto;vertical-align:3px 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-table;baseline-source:auto;vertical-align:3px 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;overflow:hidden;baseline-source:auto;vertical-align:3px 0,0,300,49 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:auto;vertical-align:3px 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:auto;vertical-align:3px 0,0,300,27 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:auto;vertical-align:3px 0,0,300,49 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:auto;vertical-align:-20% 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:auto;vertical-align:-20% 0,0,300,44.8 25,2.8,20,42 50,2.8,10,14
+display:inline-grid;baseline-source:auto;vertical-align:-20% 0,0,300,44.8 25,2.8,20,42 50,2.8,10,14
+display:inline-table;baseline-source:auto;vertical-align:-20% 0,0,300,44.8 25,2.8,20,42 50,2.8,10,14
+display:inline-block;overflow:hidden;baseline-source:auto;vertical-align:-20% 0,0,300,43.2 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:auto;vertical-align:-20% 0,0,300,44.8 25,2.8,20,42 50,2.8,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:auto;vertical-align:-20% 0,0,300,21.2 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:auto;vertical-align:-20% 0,0,300,43.2 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:first;vertical-align:baseline 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:first;vertical-align:baseline 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-grid;baseline-source:first;vertical-align:baseline 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-table;baseline-source:first;vertical-align:baseline 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;overflow:hidden;baseline-source:first;vertical-align:baseline 0,0,300,46 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:first;vertical-align:baseline 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:first;vertical-align:baseline 0,0,300,24 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:first;vertical-align:baseline 0,0,300,46 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:first;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-flex;baseline-source:first;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-grid;baseline-source:first;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-table;baseline-source:first;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;overflow:hidden;baseline-source:first;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-flex;flex-direction:column;baseline-source:first;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:first;vertical-align:top 0,0,300,20 25,0,42,20 72,0,14,10
+display:inline-block;contain:layout;baseline-source:first;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;baseline-source:first;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:first;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-grid;baseline-source:first;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-table;baseline-source:first;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-block;overflow:hidden;baseline-source:first;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:first;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:first;vertical-align:bottom 0,0,300,20 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:first;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:first;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-flex;baseline-source:first;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-grid;baseline-source:first;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-table;baseline-source:first;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-block;overflow:hidden;baseline-source:first;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-flex;flex-direction:column;baseline-source:first;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:first;vertical-align:middle 0,0,300,20 25,0,42,20 72,5,14,10
+display:inline-block;contain:layout;baseline-source:first;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-block;baseline-source:first;vertical-align:sub 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:first;vertical-align:sub 0,0,300,45 25,3,20,42 50,3,10,14
+display:inline-grid;baseline-source:first;vertical-align:sub 0,0,300,45 25,3,20,42 50,3,10,14
+display:inline-table;baseline-source:first;vertical-align:sub 0,0,300,45 25,3,20,42 50,3,10,14
+display:inline-block;overflow:hidden;baseline-source:first;vertical-align:sub 0,0,300,43 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:first;vertical-align:sub 0,0,300,45 25,3,20,42 50,3,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:first;vertical-align:sub 0,0,300,21 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:first;vertical-align:sub 0,0,300,43 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:first;vertical-align:super 0,0,300,46.3 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:first;vertical-align:super 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-grid;baseline-source:first;vertical-align:super 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-table;baseline-source:first;vertical-align:super 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;overflow:hidden;baseline-source:first;vertical-align:super 0,0,300,50.3 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:first;vertical-align:super 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:first;vertical-align:super 0,0,300,28.3 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:first;vertical-align:super 0,0,300,50.3 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:first;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-flex;baseline-source:first;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-grid;baseline-source:first;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-table;baseline-source:first;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-block;overflow:hidden;baseline-source:first;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-flex;flex-direction:column;baseline-source:first;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:first;vertical-align:text-top 0,0,300,22 25,2,42,20 72,2,14,10
+display:inline-block;contain:layout;baseline-source:first;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-block;baseline-source:first;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:first;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-grid;baseline-source:first;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-table;baseline-source:first;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-block;overflow:hidden;baseline-source:first;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:first;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:first;vertical-align:text-bottom 0,0,300,22 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:first;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:first;vertical-align:3px 0,0,300,45 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:first;vertical-align:3px 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-grid;baseline-source:first;vertical-align:3px 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-table;baseline-source:first;vertical-align:3px 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;overflow:hidden;baseline-source:first;vertical-align:3px 0,0,300,49 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:first;vertical-align:3px 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:first;vertical-align:3px 0,0,300,27 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:first;vertical-align:3px 0,0,300,49 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:first;vertical-align:-20% 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:first;vertical-align:-20% 0,0,300,44.8 25,2.8,20,42 50,2.8,10,14
+display:inline-grid;baseline-source:first;vertical-align:-20% 0,0,300,44.8 25,2.8,20,42 50,2.8,10,14
+display:inline-table;baseline-source:first;vertical-align:-20% 0,0,300,44.8 25,2.8,20,42 50,2.8,10,14
+display:inline-block;overflow:hidden;baseline-source:first;vertical-align:-20% 0,0,300,43.2 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:first;vertical-align:-20% 0,0,300,44.8 25,2.8,20,42 50,2.8,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:first;vertical-align:-20% 0,0,300,21.2 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:first;vertical-align:-20% 0,0,300,43.2 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:last;vertical-align:baseline 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:last;vertical-align:baseline 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-grid;baseline-source:last;vertical-align:baseline 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-table;baseline-source:last;vertical-align:baseline 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;overflow:hidden;baseline-source:last;vertical-align:baseline 0,0,300,46 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:last;vertical-align:baseline 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:last;vertical-align:baseline 0,0,300,24 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:last;vertical-align:baseline 0,0,300,46 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:last;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-flex;baseline-source:last;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-grid;baseline-source:last;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-table;baseline-source:last;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;overflow:hidden;baseline-source:last;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-flex;flex-direction:column;baseline-source:last;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:last;vertical-align:top 0,0,300,20 25,0,42,20 72,0,14,10
+display:inline-block;contain:layout;baseline-source:last;vertical-align:top 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;baseline-source:last;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:last;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-grid;baseline-source:last;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-table;baseline-source:last;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-block;overflow:hidden;baseline-source:last;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:last;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:last;vertical-align:bottom 0,0,300,20 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:last;vertical-align:bottom 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:last;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-flex;baseline-source:last;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-grid;baseline-source:last;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-table;baseline-source:last;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-block;overflow:hidden;baseline-source:last;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-flex;flex-direction:column;baseline-source:last;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:last;vertical-align:middle 0,0,300,20 25,0,42,20 72,5,14,10
+display:inline-block;contain:layout;baseline-source:last;vertical-align:middle 0,0,300,42 25,0,20,42 50,14,10,14
+display:inline-block;baseline-source:last;vertical-align:sub 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:last;vertical-align:sub 0,0,300,45 25,3,20,42 50,3,10,14
+display:inline-grid;baseline-source:last;vertical-align:sub 0,0,300,45 25,3,20,42 50,3,10,14
+display:inline-table;baseline-source:last;vertical-align:sub 0,0,300,45 25,3,20,42 50,3,10,14
+display:inline-block;overflow:hidden;baseline-source:last;vertical-align:sub 0,0,300,43 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:last;vertical-align:sub 0,0,300,45 25,3,20,42 50,3,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:last;vertical-align:sub 0,0,300,21 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:last;vertical-align:sub 0,0,300,43 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:last;vertical-align:super 0,0,300,46.3 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:last;vertical-align:super 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-grid;baseline-source:last;vertical-align:super 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-table;baseline-source:last;vertical-align:super 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;overflow:hidden;baseline-source:last;vertical-align:super 0,0,300,50.3 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:last;vertical-align:super 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:last;vertical-align:super 0,0,300,28.3 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:last;vertical-align:super 0,0,300,50.3 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:last;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-flex;baseline-source:last;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-grid;baseline-source:last;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-table;baseline-source:last;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-block;overflow:hidden;baseline-source:last;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-flex;flex-direction:column;baseline-source:last;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:last;vertical-align:text-top 0,0,300,22 25,2,42,20 72,2,14,10
+display:inline-block;contain:layout;baseline-source:last;vertical-align:text-top 0,0,300,44 25,2,20,42 50,2,10,14
+display:inline-block;baseline-source:last;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:last;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-grid;baseline-source:last;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-table;baseline-source:last;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-block;overflow:hidden;baseline-source:last;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:last;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:last;vertical-align:text-bottom 0,0,300,22 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:last;vertical-align:text-bottom 0,0,300,44 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:last;vertical-align:3px 0,0,300,45 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:last;vertical-align:3px 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-grid;baseline-source:last;vertical-align:3px 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-table;baseline-source:last;vertical-align:3px 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;overflow:hidden;baseline-source:last;vertical-align:3px 0,0,300,49 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:last;vertical-align:3px 0,0,300,42 25,0,20,42 50,0,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:last;vertical-align:3px 0,0,300,27 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:last;vertical-align:3px 0,0,300,49 25,0,20,42 50,28,10,14
+display:inline-block;baseline-source:last;vertical-align:-20% 0,0,300,42 25,0,20,42 50,28,10,14
+display:inline-flex;baseline-source:last;vertical-align:-20% 0,0,300,44.8 25,2.8,20,42 50,2.8,10,14
+display:inline-grid;baseline-source:last;vertical-align:-20% 0,0,300,44.8 25,2.8,20,42 50,2.8,10,14
+display:inline-table;baseline-source:last;vertical-align:-20% 0,0,300,44.8 25,2.8,20,42 50,2.8,10,14
+display:inline-block;overflow:hidden;baseline-source:last;vertical-align:-20% 0,0,300,43.2 25,0,20,42 50,28,10,14
+display:inline-flex;flex-direction:column;baseline-source:last;vertical-align:-20% 0,0,300,44.8 25,2.8,20,42 50,2.8,10,14
+display:inline-block;writing-mode:vertical-rl;baseline-source:last;vertical-align:-20% 0,0,300,21.2 25,0,42,20 72,10,14,10
+display:inline-block;contain:layout;baseline-source:last;vertical-align:-20% 0,0,300,43.2 25,0,20,42 50,28,10,14

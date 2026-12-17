@@ -21,7 +21,7 @@ pub(crate) const EDGE: u32 = u32::MAX;
 /// The place of a flex line on the cross axis, and the gaps between its items on the main axis: the start and the size.
 pub(super) type FlexLine = ((f32, f32), Vec<(f32, f32)>);
 
-/// The largest number of cells of a grid whose rules show.
+/// The largest number of cells of a grid, or of a multi-column container, whose rules show.
 pub const MAX_CELLS: usize = 1 << 18;
 
 /// The part of a gap between two gaps of the other axis.

@@ -1,0 +1,13 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css><body><script src=lib.js></script><div id=r></div><script>test(() => {
+// anchored popovers that close with transitions, and reflections of entry
+const st=(e)=>{const s=getComputedStyle(e);return [s.display,s.overlay,s.opacity,s.translate,rect(e)].join(' ')};
+for (const tr of ['opacity 100ms','opacity 100ms, display 100ms allow-discrete, overlay 100ms allow-discrete','translate 100ms, display 100ms allow-discrete, overlay 100ms allow-discrete, left 100ms, position-area 100ms allow-discrete'])
+for (const area of ['bottom','top','right span-all','bottom right'])
+for (const inner of ['','<div id=q popover>Q</div>']) {
+ r.innerHTML=`<style>#a{anchor-name:--a;margin:60px 100px;width:50px;height:20px}#p,#q{margin:0;border:0;padding:0;width:40px;height:30px;position-anchor:--a;position-area:${area};opacity:0;translate:0 20px;transition:${tr}}:popover-open{opacity:1!important;translate:0 0!important}@starting-style{:popover-open{opacity:0!important;translate:0 -20px!important}}</style><div id=a></div><div id=p popover>A${inner}</div>`;
+ const all=()=>[p,...(inner?[q]:[])], seek=t=>document.getAnimations().forEach(a=>{a.pause();a.currentTime=t});
+ const log=w=>out(tr,area,inner?'two':'one',w,...all().map(st),document.elementFromPoint(120,90)?.id||'-');
+ p.showPopover();if(inner)q.showPopover();seek(50);log('opening');document.getAnimations().forEach(a=>a.finish());log('open');
+ p.hidePopover();seek(50);log('closing');a.style.marginLeft='130px';log('moved');document.getAnimations().forEach(a=>a.finish());log('closed');
+}
+})</script>

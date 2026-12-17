@@ -14,11 +14,19 @@ use crate::layout::meter;
 use cssparser::{ParseError, Parser, ParserInput, Token};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hasher};
 use std::rc::Rc;
 
 /// The largest number of functions and attributes whose evaluation waits for another one. A function that calls itself is
 /// not valid, as in Chrome.
 const MAX_CALLS: usize = 32;
+
+/// The largest number of local properties and parameters of functions whose value waits for another one. Each of them is on
+/// the stack.
+const MAX_LOCALS: usize = 128;
+
+/// The bytes that one operation counts in `meter::text` when a substitution in a function stops and starts again.
+const OP_WORK: usize = 16;
 
 /// The bytes that the evaluation of one function counts in `meter::text`: the work of small functions has a limit too.
 const CALL_WORK: usize = 256;
@@ -27,15 +35,23 @@ const CALL_WORK: usize = 256;
 const MAX_NAMES: usize = 4096;
 
 thread_local! {
-    /// The names of the attributes that the texts of the thread read with `attr()`, as the page wrote them and in lower case.
-    static ATTRS: RefCell<HashSet<Rc<str>>> = RefCell::new(HashSet::new());
+    /// The hashes of the names of the attributes that the texts of the thread read with `attr()`, as the page wrote them
+    /// and in lower case. The table stays after the page, so it has no text of a page. Two names with one hash make work,
+    /// and they change no result.
+    static ATTRS: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
     /// A text of CSS of the thread has a function that reads the element.
     static IN_USE: Cell<bool> = const { Cell::new(false) };
 }
 
+pub(super) fn hash(name: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    h.write(name.as_bytes());
+    h.finish()
+}
+
 /// True if a text of CSS of the thread reads an attribute with this name.
 pub(crate) fn reads_attribute(name: &str) -> bool {
-    ATTRS.with_borrow(|a| !a.is_empty() && (a.len() >= MAX_NAMES || a.contains(name)))
+    ATTRS.with_borrow(|a| !a.is_empty() && (a.len() >= MAX_NAMES || a.contains(&hash(name))))
 }
 
 /// Records that the cascade needs the facts of each element.
@@ -171,7 +187,7 @@ impl AttrRef {
             Ok(_) => return None,
         };
         let lower: Rc<str> = name.to_ascii_lowercase().into();
-        ATTRS.with_borrow_mut(|a| if a.len() < MAX_NAMES { a.extend([name.clone(), lower.clone()]); });
+        ATTRS.with_borrow_mut(|a| if a.len() < MAX_NAMES { a.extend([hash(&name), hash(&lower)]); });
         Some(AttrRef { name, lower, kind })
     }
 
@@ -193,6 +209,9 @@ fn type_argument(input: &mut Parser) -> Option<Syntax> {
 }
 
 // ---- if() ----
+
+/// The values of the texts with references in a condition, by the address of the text.
+pub(super) type Texts = HashMap<*const VarText, Option<Rc<str>>>;
 
 /// The condition of a branch of `if()`.
 #[derive(Debug)]
@@ -289,19 +308,19 @@ impl Condition {
     }
 
     /// The answer. `None`: the condition has a part that the engine does not know. The nesting has the limit of a value.
-    fn eval(&self, run: &Env, custom: &CustomMap) -> Option<bool> {
+    fn eval(&self, run: &Env, custom: &CustomMap, texts: &Texts) -> Option<bool> {
         Some(match self {
-            Condition::Style(q) => q.matches(custom, run),
+            Condition::Style(q) => q.matches(custom, run, texts),
             Condition::Media(list) => run.facts.is_some_and(|f| list.matches(&f.device)),
             Condition::Supports(b) => *b,
             Condition::Unknown => return None,
-            Condition::Not(c) => !c.eval(run, custom)?,
+            Condition::Not(c) => !c.eval(run, custom, texts)?,
             Condition::All(list) => {
-                let all: Vec<Option<bool>> = list.iter().map(|c| c.eval(run, custom)).collect();
+                let all: Vec<Option<bool>> = list.iter().map(|c| c.eval(run, custom, texts)).collect();
                 if all.contains(&Some(false)) { false } else if all.contains(&None) { return None } else { true }
             }
             Condition::Any(list) => {
-                let all: Vec<Option<bool>> = list.iter().map(|c| c.eval(run, custom)).collect();
+                let all: Vec<Option<bool>> = list.iter().map(|c| c.eval(run, custom, texts)).collect();
                 if all.contains(&Some(true)) { true } else if all.contains(&None) { return None } else { false }
             }
         })
@@ -412,7 +431,13 @@ impl Param {
         let (ty, syntax) = input.try_parse(|i| css_type(i).ok_or(())).unwrap_or(("*".to_string(), Syntax::ANY));
         let mut default = None;
         if input.try_parse(|i| i.expect_colon()).is_ok() {
-            default = Some(VarText::new(&argument(input)?)?);
+            let text = VarText::new(&argument(input)?)?;
+            // The type of the parameter must accept its default value.
+            if !text.has_references() && !syntax.is_any() {
+                let read = || syntax.value(&text, &Ctx::new(16.0, 16.0, 0.0, 0.0));
+                super::math::with_element("result", Some(Place::default()), read).0?;
+            }
+            default = Some(text);
         }
         let state = input.state();
         let end = matches!(input.next(), Err(_) | Ok(Token::Comma));
@@ -423,31 +448,24 @@ impl Param {
 
 /// The text of an argument up to the comma after it: a text without a comma, or a text in braces. `None`: not valid.
 pub(super) fn argument(input: &mut Parser) -> Option<String> {
-    input.skip_whitespace();
-    let start = input.position();
-    if input.try_parse(|i| i.expect_curly_bracket_block()).is_ok() {
-        let inner: Result<String, ParseError<()>> = input.parse_nested_block(|i| {
-            i.skip_whitespace();
-            let start = i.position();
-            while i.next().is_ok() {}
-            Ok(i.slice_from(start).trim_ascii().to_string())
-        });
-        return inner.ok().filter(|t| !t.is_empty());
-    }
-    loop {
-        let state = input.state();
-        match input.next_including_whitespace() {
-            Err(_) => break,
-            Ok(Token::Comma) => {
-                input.reset(&state);
-                break;
-            }
-            Ok(Token::CurlyBracketBlock | Token::Delim('!') | Token::Semicolon) => return None,
-            Ok(_) => {}
+    // A `;` or a `!` outside of the blocks makes the text invalid, also in the braces.
+    let read = |i: &mut Parser, braces: bool| {
+        i.skip_whitespace();
+        let start = i.position();
+        let mut ok = true;
+        while let Ok(token) = i.next() {
+            ok &= !matches!(token, Token::Delim('!') | Token::Semicolon) && (braces || *token != Token::CurlyBracketBlock);
         }
-    }
-    let text = input.slice_from(start).trim_ascii();
-    (!text.is_empty()).then(|| text.to_string())
+        let text = i.slice_from(start).trim_ascii();
+        (ok && !text.is_empty()).then(|| text.to_string())
+    };
+    input.skip_whitespace();
+    let text: Result<Option<String>, ParseError<()>> = if input.try_parse(|i| i.expect_curly_bracket_block()).is_ok() {
+        input.parse_nested_block(|i| Ok(read(i, true)))
+    } else {
+        input.parse_until_before(cssparser::Delimiter::Comma, |i| Ok(read(i, false)))
+    };
+    text.ok().flatten()
 }
 
 /// A declaration in the body of a function: `result` or a local custom property.
@@ -507,11 +525,13 @@ enum Value {
     Busy,
 }
 
-/// A running function. Its names hide the names of the function that called it and the custom properties of the element.
+/// The names of a running function. They hide the names of the function that called it and the custom properties of the
+/// element. A call has two frames: one with the parameters, whose default values do not see the body, and one in it with the body.
 pub(super) struct Frame<'f> {
     body: HashMap<&'f str, &'f VarText>,
     params: HashMap<&'f str, (&'f Param, Option<Rc<str>>)>,
     values: RefCell<HashMap<String, Value>>,
+    /// The frame around this one. For the body, it is the frame of the parameters.
     caller: Option<&'f Frame<'f>>,
 }
 
@@ -530,16 +550,27 @@ impl Frame<'_> {
                 None => find(name),
             };
         }
+        if env.locals.get() >= MAX_LOCALS || crate::guard::stack_low() {
+            return Found::Cycle;
+        }
+        env.locals.set(env.locals.get() + 1);
         self.values.borrow_mut().insert(name.to_string(), Value::Busy);
+        let is = |text: &VarText, words: &[&str]| words.iter().any(|w| text.eq_ignore_ascii_case(w));
         let value = match local {
             // A CSS-wide keyword: `initial` is the argument, and `inherit` is the value outside of the function.
-            Some(text) if text.eq_ignore_ascii_case("inherit") => match self.caller {
+            Some(text) if is(text, &["inherit"]) => match self.caller.and_then(|params| params.caller) {
                 Some(c) => c.find(name, env, find),
                 None => find(name),
             },
-            Some(text) if !text.eq_ignore_ascii_case("initial") => env.run(text, find, Some(self)),
-            _ => self.argument(name, env, find),
+            Some(text) if is(text, &["initial"]) => match self.caller.filter(|c| c.params.contains_key(name)) {
+                Some(c) => c.find(name, env, find),
+                None => Found::Value(None),
+            },
+            Some(text) if is(text, &["unset", "revert", "revert-layer"]) => Found::Value(None),
+            Some(text) => env.run(text, find, Some(self)),
+            None => self.argument(name, env, find),
         };
+        env.locals.set(env.locals.get() - 1);
         let mut values = self.values.borrow_mut();
         match value {
             Found::Value(v) => {
@@ -629,6 +660,8 @@ pub(super) struct Env<'e> {
     /// `ctx` has the font size of the element. If not, a typed value keeps its relative units.
     pub units: bool,
     pub calls: Cell<usize>,
+    /// The number of the local properties that wait.
+    pub locals: Cell<usize>,
 }
 
 impl Env<'_> {
@@ -636,8 +669,13 @@ impl Env<'_> {
         if !text.has_references() {
             return Found::Value(text.shared());
         }
+        if meter::text_room() < vars::MAX_VALUE_BYTES {
+            return Found::Value(None);
+        }
         let mut work = vars::Substitution::default();
         if !work.run(text, find, self, frame) {
+            // The next run starts again: a text with many names that have no value yet makes many runs.
+            meter::text(work.work(OP_WORK));
             return Found::Later;
         }
         Found::Value(work.end(text).0)
@@ -710,18 +748,16 @@ impl Env<'_> {
 
     /// The answer of a condition, and true if it read data of an attribute. `None`: a custom property has no value yet.
     pub(super) fn test(&self, condition: &Condition, find: &mut dyn FnMut(&str) -> Found, frame: Option<&Frame>) -> Option<(bool, bool)> {
-        // The values of the names that the condition reads.
+        // A test after the limit has no answer: the work of the names before the limit has an end too.
+        if meter::text_room() < vars::MAX_VALUE_BYTES {
+            return Some((false, false));
+        }
         let mut names = Vec::new();
         condition.names(&mut names);
-        let mut texts = Vec::new();
-        condition.texts(&mut texts);
-        for t in texts {
-            t.each_name(&mut |n| names.push(n));
-        }
         let mut custom = CustomMap::new();
         let mut tainted = false;
         for name in names {
-            meter::text(name.len());
+            meter::text(name.len() + 4 * OP_WORK);
             let value = match frame {
                 Some(f) => f.find(name, self, find),
                 None => find(name),
@@ -735,18 +771,32 @@ impl Env<'_> {
                 }
             }
         }
-        // A function in a value of the condition is a text of its own.
-        let mut texts = Vec::new();
+        // The texts get their values here, not in the query: a function in them can read other properties, it counts in
+        // the depth of the calls, and the mark of an attribute shows in the value.
+        let (mut texts, mut values) = (Vec::new(), Texts::new());
         condition.texts(&mut texts);
-        tainted |= texts.iter().any(|t| t.has_attributes());
-        Some((condition.eval(self, &custom) == Some(true), tainted))
+        for text in texts.into_iter().filter(|t| t.has_references()) {
+            let value = match self.run(text, find, frame) {
+                Found::Later => return None,
+                Found::Cycle => None,
+                Found::Value(v) => v,
+            };
+            tainted |= value.as_deref().is_some_and(is_tainted);
+            let value = value.filter(|v| v.len() <= meter::text_room()).map(|v| if is_tainted(&v) { without_marks(&v).into() } else { v });
+            // The query parses the value.
+            meter::text(value.as_ref().map_or(0, |v| v.len()));
+            values.insert(std::ptr::from_ref(text), value);
+        }
+        Some((condition.eval(self, &custom, &values) == Some(true), tainted))
     }
 
     /// Calls a function of `@function`. `Value(None)` or `Cycle`: the text is not valid.
     pub(super) fn function(&self, name: &str, args: &[VarText], find: &mut dyn FnMut(&str) -> Found, caller: Option<&Frame>) -> Answer {
         let Some(rule) = self.facts.and_then(|f| f.functions.iter().find_map(|set| set.get(name))) else { return Found::Value(None) };
         let (rule, device) = (&rule.1, self.facts.map(|f| f.device).unwrap_or_default());
-        if args.len() > rule.signature.params.len() {
+        // Each parameter without a default value needs an argument.
+        let params = &rule.signature.params;
+        if args.len() > params.len() || params[args.len()..].iter().any(|p| p.default.is_none()) {
             return Found::Value(None);
         }
         self.call(|| {
@@ -758,12 +808,14 @@ impl Env<'_> {
                     Found::Value(v) => given.push(v),
                 }
             }
-            meter::text(rule.body.len() * 16);
+            let media: usize = rule.body.iter().map(|l| l.media.len()).sum();
+            meter::text((rule.body.len() + rule.signature.params.len() + 4 * media) * OP_WORK);
             let body: HashMap<&str, &VarText> = rule.body.iter().filter(|l| l.media.iter().all(|m| m.matches(&device))).map(|l| (&*l.name, &l.text)).collect();
             let Some(&result) = body.get("result") else { return Found::Value(None) };
             let mut given = given.into_iter();
             let params = rule.signature.params.iter().map(|p| (&*p.name, (p, given.next().flatten()))).collect();
-            let frame = Frame { body, params, values: RefCell::new(HashMap::new()), caller };
+            let params = Frame { body: HashMap::new(), params, values: RefCell::new(HashMap::new()), caller };
+            let frame = Frame { body, params: HashMap::new(), values: RefCell::new(HashMap::new()), caller: Some(&params) };
             match self.run(result, find, Some(&frame)) {
                 Found::Value(Some(v)) => Found::Value(self.typed(&rule.signature.syntax, v)),
                 other => other,

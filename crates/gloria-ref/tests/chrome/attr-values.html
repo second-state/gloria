@@ -1,0 +1,16 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<!-- attr() with each type, through inheritance, a pseudo-element, and registered properties, after changes of the attributes. -->
+<body><script src=lib.js></script><div id=r></div><script>test(() => {
+// attr() through inheritance, pseudo-elements, shadow trees and changes
+const g=(e,p,ps)=>getComputedStyle(e,ps).getPropertyValue(p);
+r.innerHTML=`<style>@property --reg{syntax:'<length>';inherits:true;initial-value:0px}@property --n{syntax:'<number>';inherits:false;initial-value:0}
+#h{--a:attr(data-a);--t:attr(data-a type(<length>));--reg:attr(data-a type(<length>),9px);--n:attr(data-n type(<number>));--raw:attr(data-a raw-string);width:attr(data-a px,11px);height:attr(data-n em)}
+#h::before{content:attr(data-a) attr(none,"-") attr(none) counter(x) attr(data-n);width:attr(data-n px)}#k{width:var(--t,5px);padding-left:var(--reg);--a2:attr(data-a);margin-left:calc(attr(data-n type(<number>),2)*1px)}</style><div id=h data-a=7 data-n=3><div id=k data-n=4></div></div>`;
+const st=()=>{out('h',...['--a','--t','--reg','--n','--raw','width','height'].map(p=>g(h,p)),'|',g(h,'content','::before'),g(h,'width','::before'),'| k',...['--a','--t','--reg','--n','--a2','--raw','width','padding-left','margin-left'].map(p=>g(k,p)))};
+st();
+for(const [a,v] of [['data-a','7px'],['data-a','2em'],['data-a','var(--q,4px)'],['data-a','attr(data-n type(*))'],['data-a',''],['data-a',' 5 '],['data-a','5%'],['data-a','"x"'],['data-a','a"b\\'],['data-n','1e2'],['data-n','+5'],['data-n','5px'],['data-n','nan'],['data-n','infinity'],['data-n','0x10']]){h.setAttribute(a,v);out(a,JSON.stringify(v));st();}
+h.removeAttribute('data-a');st();h.removeAttribute('data-n');st();
+const units=['px','em','rem','%','deg','turn','s','ms','fr','vw','ic','foo','number','raw-string','string','ident','url','color','type(<color>)','type(<integer>)','type(<length>+)','type(<custom-ident>)','type(<string>)','type(<url>)','type(<image>)','type(auto | <length>)','type(*)','type()','type(<foo>)','type("<length>")'];
+for(const u of units)for(const v of ['3','red','3px 4px']){h.setAttribute('data-z',v);k.style.cssText='';h.style.setProperty('--z',`attr(data-z ${u}, fb)`);out(u,v,'=>',g(h,'--z'),h.style.getPropertyValue('--z'));}
+for(const d of ['attr()','attr(a b c)','attr(a,)','attr(a,,)','attr(a px,)','attr(a|b)','attr(|data-z)','attr(*|data-z)','attr("a")','attr(1)','attr(data-z) attr(data-z)','attr(var(--x))','ATTR(data-z)','attr(DATA-Z)','attr(data-z , a)','attr( data-z  )']){h.style.cssText='--z:'+d;out(d,'=>',g(h,'--z'));h.style.cssText='content:'+d;out(' content',h.style.content);h.style.cssText='width:'+d;out(' width',h.style.width)}
+})</script>

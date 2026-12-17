@@ -19,6 +19,9 @@ pub type CustomMap = HashMap<Rc<str>, Rc<str>>;
 /// same number.
 pub const MAX_VALUE_BYTES: usize = 2 << 20;
 
+/// The bytes of text that one operation counts as: an operation can add no byte.
+const OP_BYTES: usize = 4;
+
 /// One operation of a substitution.
 #[derive(Clone, Debug)]
 enum Op {
@@ -140,11 +143,6 @@ impl VarText {
                 _ => {}
             }
         }
-    }
-
-    /// True if the text has `attr()`.
-    pub(super) fn has_attributes(&self) -> bool {
-        self.ops.iter().any(|op| matches!(op, Op::Attr(..)) || matches!(op, Op::Call(_, args) if args.iter().any(VarText::has_attributes)))
     }
 
     /// True if the text has a function whose result can depend on the font of the element, also without a unit in the text.
@@ -358,6 +356,11 @@ pub(super) struct Substitution {
 impl Substitution {
     /// Runs up to the end or up to a reference that has no value yet. Returns false for the second.
     pub(super) fn run(&mut self, text: &VarText, find: &mut dyn FnMut(&str) -> Found, env: &Env, frame: Option<&Frame>) -> bool {
+        // After the limit of the pass a long list of operations has no value, as a long text has none.
+        if OP_BYTES * text.ops.len() > meter::text_room() {
+            self.failed = true;
+            return true;
+        }
         while let Some(op) = text.ops.get(self.at) {
             match op {
                 Op::Text(from, to) => self.push(&text.text[*from as usize..*to as usize]),
@@ -445,9 +448,14 @@ impl Substitution {
         self.seam = false;
     }
 
+    /// The work up to the place where the substitution stopped. One operation counts as `each` bytes.
+    pub(super) fn work(&self, each: usize) -> usize {
+        (self.at + 1) * each + self.out.len()
+    }
+
     /// The result at the end, and the bytes of the new text. `None`: the text has no value.
     pub(super) fn end(self, text: &VarText) -> (Option<Rc<str>>, usize) {
-        meter::text(text.ops.len() + self.out.len());
+        meter::text(OP_BYTES * text.ops.len() + self.out.len());
         match self.whole {
             _ if self.failed => (None, 0),
             Some(value) => (Some(value), 0),
@@ -500,7 +508,7 @@ mod tests {
 
     fn run(text: &str, values: &[(&str, &str)]) -> Option<String> {
         let values = values.iter().map(|(n, v)| (Rc::from(*n), Rc::from(*v))).collect();
-        let env = Env { facts: None, registry: &Default::default(), ctx: &super::super::values::Ctx::new(16.0, 16.0, 800.0, 600.0), parent: &CustomMap::new(), units: true, calls: Cell::new(0) };
+        let env = Env { facts: None, registry: &Default::default(), ctx: &super::super::values::Ctx::new(16.0, 16.0, 800.0, 600.0), parent: &CustomMap::new(), units: true, calls: Cell::new(0), locals: Cell::new(0) };
         substitute(&VarText::new(text)?, &values, &env).map(|t| t.to_string())
     }
 

@@ -8,12 +8,17 @@ use crate::shape::{self, Form, Outline, Shape};
 use crate::style::Curve;
 use crate::svg::path::{self, Sub};
 use crate::svg::stroke;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
 /// The largest number of points of the line of one box. The text of a page controls the number of its curves.
 const MAX_POINTS: usize = 1 << 13;
-/// The largest contour in which `untangle` looks for loops: each step compares each line with each other line.
+/// The largest contour in which `untangle` looks for loops: each step compares each line with each other line. The second
+/// number is the largest number of comparisons for one polygon.
 const MAX_TANGLED: usize = 256;
+const MAX_COMPARED: usize = 1 << 20;
+/// The largest number of contours that move into the shape.
+const MAX_MOVED: usize = 64;
 /// A corner that is longer than this number of line widths gets a cut (the initial value of `stroke-miterlimit`).
 const MITER_LIMIT: f32 = 4.0;
 
@@ -37,6 +42,10 @@ pub(super) struct Edge {
     line: Vec<Contour>,
     even_odd: bool,
     form: EdgeForm,
+    /// For each contour of `line`: true if it is a hole.
+    holes: OnceCell<Vec<bool>>,
+    /// The work of the polygons that this value made, in points.
+    work: Cell<usize>,
 }
 
 enum EdgeForm {
@@ -64,7 +73,7 @@ impl Edge {
                 }
                 None => EdgeForm::Line(border.top),
             };
-            return Some(Rc::new(Edge { rect, border, line, even_odd, form }));
+            return Some(Rc::new(Edge { rect, border, line, even_odd, form, holes: OnceCell::new(), work: Cell::new(0) }));
         }
         let curves = style.curves();
         if curves == [Curve::ROUND; 4] || radii.is_zero() {
@@ -77,7 +86,7 @@ impl Edge {
             let length = v.x.hypot(v.y);
             (p, if length > 0.0 { Point::new(v.x / length, v.y / length) } else { n })
         });
-        Some(Rc::new(Edge { rect, border, line: vec![line], even_odd: false, form: EdgeForm::Corners(middles) }))
+        Some(Rc::new(Edge { rect, border, line: vec![line], even_odd: false, form: EdgeForm::Corners(middles), holes: OnceCell::new(), work: Cell::new(0) }))
     }
 
     /// The outer edge of the border, larger by `grow` on each side.
@@ -86,7 +95,7 @@ impl Edge {
             EdgeForm::Line(width) => grow + width / 2.0,
             _ => grow,
         };
-        let polygon = moved(&self.line, &|_, _| -out);
+        let polygon = self.moved(&|_, _| -out);
         (join(polygon), self.even_odd)
     }
 
@@ -97,9 +106,9 @@ impl Edge {
         let same = [extra.right, extra.bottom, extra.left].iter().all(|v| *v == extra.top);
         let more = if same { extra.top } else { 0.0 };
         let (lines, even_odd) = match &self.form {
-            EdgeForm::Corners(_) => (moved(&self.line, &|n, hollow| across(&inset, n, hollow)), false),
-            EdgeForm::Line(width) => (moved(&self.line, &|_, _| width / 2.0 + more), self.even_odd),
-            EdgeForm::Ring(inner, even_odd) => (moved(inner, &|_, _| more), *even_odd),
+            EdgeForm::Corners(_) => (self.moved(&|n, hollow| across(&inset, n, hollow)), false),
+            EdgeForm::Line(width) => (self.moved(&|_, _| width / 2.0 + more), self.even_odd),
+            EdgeForm::Ring(inner, even_odd) => (moved(inner, &OnceCell::new(), &self.work, &|_, _| more), *even_odd),
         };
         if same && !self.has_sides() {
             return (join(lines), even_odd);
@@ -114,9 +123,19 @@ impl Edge {
         (if self.has_sides() { points } else { cut(points, rect) }, even_odd)
     }
 
+    /// The contours of `line` after each line moved into the shape by `distance`.
+    fn moved(&self, distance: &dyn Fn(Point, bool) -> f32) -> Vec<Vec<Point>> {
+        moved(&self.line, &self.holes, &self.work, distance)
+    }
+
+    /// The work of the polygons up to now, in the steps of a hit test. One fragment is one step.
+    pub(super) fn steps(&self) -> u64 {
+        (self.work.get() / 2) as u64
+    }
+
     /// The line at the part `t` of the width of the border.
     fn between(&self, t: f32) -> Vec<Vec<Point>> {
-        moved(&self.line, &|n, hollow| across(&self.border, n, hollow) * t)
+        self.moved(&|n, hollow| across(&self.border, n, hollow) * t)
     }
 
     /// The area between two polygons, for the fill rule `evenodd`.
@@ -179,7 +198,8 @@ impl Edge {
         };
         let mut budget = MAX_POINTS * 4;
         let mut points = Vec::new();
-        for line in self.between(0.5) {
+        // A border that is wider than its box has no line in its middle.
+        for line in self.between(0.5).into_iter().filter(|l| !l.is_empty()) {
             let length: f32 = lines(&line).map(|(a, b)| (b.x - a.x).hypot(b.y - a.y)).sum();
             let (mark, step) = if dots { (0.0, 2.0 * width) } else { (2.0 * width, 3.0 * width) };
             // A whole number of steps, so that the last mark is not cut.
@@ -309,19 +329,26 @@ fn join(contours: Vec<Vec<Point>>) -> Vec<Point> {
 
 /// The contours after each line moved into the shape by the distance that `distance` gives for its direction and for
 /// `Contour::hollow`. A contour in another contour is a hole.
-fn moved(contours: &[Contour], distance: &dyn Fn(Point, bool) -> f32) -> Vec<Vec<Point>> {
-    contours
-        .iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let Some(first) = c.points.first().filter(|_| contours.len() <= 64) else { return c.points.clone() };
-            let hole = contours.iter().enumerate().filter(|(j, o)| *j != i && super::build::polygon_contains(&o.points, true, *first)).count() % 2 == 1;
-            move_contour(c, distance, hole)
-        })
-        .collect()
+fn moved(contours: &[Contour], holes: &OnceCell<Vec<bool>>, work: &Cell<usize>, distance: &dyn Fn(Point, bool) -> f32) -> Vec<Vec<Point>> {
+    let points: usize = contours.iter().map(|c| c.points.len()).sum();
+    let count = |n: usize| work.set(work.get().saturating_add(n));
+    count(points);
+    if contours.len() > MAX_MOVED {
+        return contours.iter().map(|c| c.points.clone()).collect();
+    }
+    let is_hole = |i: usize| {
+        count(points);
+        let Some(first) = contours[i].points.first() else { return false };
+        contours.iter().enumerate().filter(|(j, o)| *j != i && super::build::polygon_contains(&o.points, true, *first)).count() % 2 == 1
+    };
+    let hole = |i: usize| holes.get_or_init(|| (0..contours.len()).map(is_hole).collect())[i];
+    let mut room = MAX_COMPARED;
+    let out = contours.iter().enumerate().map(|(i, c)| move_contour(c, distance, &|| hole(i), &mut room)).collect();
+    count(MAX_COMPARED - room);
+    out
 }
 
-fn move_contour(contour: &Contour, distance: &dyn Fn(Point, bool) -> f32, hole: bool) -> Vec<Point> {
+fn move_contour(contour: &Contour, distance: &dyn Fn(Point, bool) -> f32, hole: &dyn Fn() -> bool, room: &mut usize) -> Vec<Point> {
     let mut p: Vec<Point> = Vec::with_capacity(contour.points.len());
     let mut hollow: Vec<bool> = Vec::with_capacity(contour.hollow.len());
     let near = |a: Point, b: Point| (a.x - b.x).hypot(a.y - b.y) <= 1e-3;
@@ -345,14 +372,18 @@ fn move_contour(contour: &Contour, distance: &dyn Fn(Point, bool) -> f32, hole: 
         p.reverse();
     }
     // Each line with its direction into the contour and its distance.
-    let sides: Vec<(Point, f32)> = lines(&p)
+    let mut sides: Vec<(Point, f32)> = lines(&p)
         .zip(&hollow)
         .map(|((a, b), hollow)| {
             let length = (b.x - a.x).hypot(b.y - a.y);
             let n = Point::new((a.y - b.y) / length, (b.x - a.x) / length);
-            (n, if hole { -distance(Point::new(-n.x, -n.y), *hollow) } else { distance(n, *hollow) })
+            (n, distance(n, *hollow))
         })
         .collect();
+    // A contour that does not move needs no look at the other contours.
+    if sides.iter().zip(&hollow).any(|((n, d), hollow)| *d != 0.0 || distance(Point::new(-n.x, -n.y), *hollow) != 0.0) && hole() {
+        sides.iter_mut().zip(&hollow).for_each(|((n, d), hollow)| *d = -distance(Point::new(-n.x, -n.y), *hollow));
+    }
     let mut out;
     if sides.iter().all(|s| s.1 == 0.0) {
         out = p;
@@ -370,7 +401,7 @@ fn move_contour(contour: &Contour, distance: &dyn Fn(Point, bool) -> f32, hole: 
                 None => out.extend([Point::new(q.x + n.x * d, q.y + n.y * d), Point::new(q.x + m.x * e, q.y + m.y * e)]),
             }
         }
-        out = untangle(out);
+        out = untangle(out, room);
     }
     if turned {
         out.reverse();
@@ -378,14 +409,17 @@ fn move_contour(contour: &Contour, distance: &dyn Fn(Point, bool) -> f32, hole: 
     out
 }
 
-/// Removes the loops that go the other way. They come from a part of the line that is smaller than the distance.
-fn untangle(mut p: Vec<Point>) -> Vec<Point> {
+/// Removes the loops that go the other way. They come from a part of the line that is smaller than the distance. `room` is
+/// the number of comparisons that the polygon can still make.
+fn untangle(mut p: Vec<Point>, room: &mut usize) -> Vec<Point> {
     if p.len() > MAX_TANGLED {
         return p;
     }
     let mut keep = 0;
     'next: for _ in 0..16 {
         let n = p.len();
+        let Some(left) = room.checked_sub(n * n / 2) else { break };
+        *room = left;
         let mut seen = 0;
         for i in 0..n {
             for j in i + 2..n {

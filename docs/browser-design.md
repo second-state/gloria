@@ -1334,10 +1334,16 @@ substitution of `var()`. `vars::VarText` compiles them one time into its flat li
 - `attr(<name> <type>?, <fallback>?)` has the types `raw-string`, `number`, `%`, each unit, and `type(<syntax>)`. Without a
   type the value is a string, and an attribute that is not there is the empty string. An attribute with a `type()` can have
   `var()` and `attr()`; a cycle has no value. A name with a namespace is not valid.
+- The work has limits for each kind: 32 calls and 128 locals in each other (`MAX_CALLS`, `MAX_LOCALS`), and the counts
+  `CALL_WORK`, `OP_WORK`, and `OP_BYTES` in the meter. After the limit of the meter the functions have no value.
+- The table of the attribute names that the sheets read is a table of the thread, so it has hashes and no text of a page.
 - `if(<condition>: <value>; else: <value>)` has the conditions `style()`, `media()`, and `supports()` with `not`, `and`, and
-  `or`. A `style()` condition reads the custom properties of the element itself. Only the branch that applies runs.
+  `or`. A `style()` condition reads the custom properties of the element itself. Only the branch that applies runs. The
+  marks of the URL rule go from the condition to the value. In a range, a zero without a unit is a number and a length.
 - `@function --name(--a <type>: <default>, ...) returns <type> { ... }` has local custom properties, `result`, `@media`, and
-  `@supports`. A function sees the parameters and the locals of its callers (the dynamic scope). An `@container` in the
+  `@supports`. A function sees the parameters and the locals of its callers (the dynamic scope). A default value sees the
+  other parameters, but not the locals of its function: a call has one `Frame` for the parameters and one in it for the
+  body. A call without an argument for a parameter that has no default value is not valid. An `@container` in the
   block is skipped. A function belongs to the tree of its sheet: a shadow tree sees also the functions of the trees around it.
 - **The URL rule** (CSS Values 5, "attr() security"). The data of an attribute must not go into a URL, or a sheet sends the
   secrets of a page to a server. `functions::mark` puts a mark around the data: a comment with the character U+FFFF. A text of
@@ -2294,7 +2300,8 @@ the rules between rows. Each has `width`, `style`, `color`, `break`, `visibility
   `overlap-join` puts the end into the middle of the crossing gap, and it adds one half of the width of the crossing rule.
 - `width`, `style`, and `color` are lists with `repeat(N, ...)` and one `repeat(auto, ...)` (`GapList`). `GapList::values` gives the values for
   all gaps in one pass. A list has at most 10000 values, and an interpolation makes at most 1000.
-- A grid with more than 2^18 cells has no rules (`MAX_CELLS`).
+- A grid with more than 2^18 cells has no rules (`MAX_CELLS`). The same is true for a multi-column container: the number of its
+  rows multiplied by the number of its columns.
 
 A gap without a distance has no rule in a grid and in a flex container, as in Chrome. The differences from Chrome: the last row of columns
 that forced breaks fill, the rows before a spanning box that starts the next row (Chrome makes the rules longer), and a hidden track of `auto-fit`.
@@ -2736,8 +2743,10 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
 - On the block axis a keyword is the height of the content. For `height` and for `flex-basis` in a column this is `auto`, but
   the computed value stays the keyword, so a flex item or a grid item with `height: min-content` does not stretch.
   `min-height` and `max-height` read the height of the content in `LayoutCx::clamp_height_in`, as in Chrome.
-  `fit-content()` is the initial value there. A flex container, a grid, and a stretched item with a definite height do not read the
-  content for these two properties.
+  `fit-content()` is the initial value there. A box whose container decides its height
+  (the stretch, two offsets), and a container that needs its height before its content, make one more layout for the content
+  (`LayoutCx::clamp_forced`): `BoxHeight::Content` gives it without the limits. With a ratio, the keyword names the height
+  from the ratio. A grid with a definite height differs from Chrome, which takes the stretched rows as the content.
 - `stretch` (CSS Sizing 4, also for `height`, `min-height`, and `max-height`; `-webkit-fill-available` is an alias)
   gives the margin box the size of the containing block. An `auto` margin is zero, and the collapse of margins has
   no effect on the size. The size is definite when the containing block has a definite size on the axis, so a
@@ -3689,7 +3698,9 @@ A box without them, or with `corner-shape` and no `border-radius`, has the usual
   area between them. The color is the one of the top border, and the line is solid, as in Chrome. The layout does not read
   the shape.
 - The clip of `overflow` and the hit test read the polygons. The hit test does not go over the border box.
-- The limits: a line has at most 8192 points.
+- The limits: a line has at most 8192 points. `untangle` makes at most 2^20 comparisons for one line (`MAX_COMPARED`). The work
+  of the polygons counts as steps of the hit test (`Edge::steps`), and each shadow and each layer asks for the limit of the
+  display list.
 - Not done: the reference boxes of `clip-path` and `shape-outside` with a `corner-shape` (they have round corners); the styles
   `groove`, `ridge`, `inset`, and `outset` are solid on such a box; `border-image` has no clip.
 

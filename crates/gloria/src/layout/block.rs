@@ -578,10 +578,14 @@ impl<'a> LayoutCx<'a> {
             self.base_passed = inner_h.is_none() && base.is_some() && !self.fills(c) && (!anonymous || passed);
             let flow = self.layout_contents(c, content_w, base, floats, content_origin, collapse_top, collapse_bottom);
             self.base_passed = passed;
-            // The height from `aspect-ratio` is not less than the content, unless the box clips its content.
-            let grow = if ratio_h.is_some() && !style.scrolls() { self.contained(c).1.unwrap_or(flow.height) } else { 0.0 };
+            // The automatic minimum of a height from `aspect-ratio` is the content, unless the box clips its content.
+            let grow = if ratio_h.is_some() && !style.scrolls() && style.min_height.is_auto() { self.contained(c).1.unwrap_or(flow.height) } else { 0.0 };
             let content_h = match inner_h {
-                Some(h) => Self::clamp_height_in(style, h.max(grow), Some(self.contained(c).1.unwrap_or(flow.height)), cb.height, &dims),
+                Some(h) => {
+                    // The height from the ratio is the height that a content keyword names.
+                    let content = ratio_h.unwrap_or_else(|| self.contained(c).1.unwrap_or(flow.height));
+                    Self::clamp_height_in(style, h.max(grow), Some(content), cb.height, &dims)
+                }
                 None => {
                     // The body fills the root element, with its margins and the margins that collapse with them.
                     let fill = cb.height.filter(|_| self.fills(c)).map_or(0.0, |h| {
@@ -763,12 +767,16 @@ impl<'a> LayoutCx<'a> {
         }
         let content_h = match inner_h {
             Some(h) if height.value().is_some() => h,
-            // The height from `aspect-ratio` is not less than the content, unless the box clips its content.
-            Some(h) if ratio_h.is_some() && !style.scrolls() => {
-                let content = self.contained(b).1.unwrap_or(flow.height);
-                Self::clamp_height_in(style, h.max(content), Some(content), cb.height, &dims)
+            Some(h) if ratio_h.is_some() => {
+                // The automatic minimum of the height from `aspect-ratio` is the content, unless the box clips its content.
+                let least = if style.scrolls() || !style.min_height.is_auto() { 0.0 } else { self.contained(b).1.unwrap_or(flow.height) };
+                // The height from the ratio is the height that a content keyword names.
+                if height == BoxHeight::Content { h.max(least) } else { Self::clamp_height_in(style, h.max(least), Some(h), cb.height, &dims) }
             }
-            Some(h) => Self::clamp_height_in(style, h, Some(self.contained(b).1.unwrap_or(flow.height)), cb.height, &dims),
+            Some(h) => {
+                let content = self.control_size(b).1.or(self.contained(b).1).unwrap_or(flow.height.max(floats.bottom()));
+                Self::clamp_height_in(style, h, Some(content), cb.height, &dims)
+            }
             None => {
                 let mut h = if flow.clamped { flow.height } else { flow.height.max(floats.bottom()) };
                 // A form control has the height of its rows. Content that is higher scrolls in the control.

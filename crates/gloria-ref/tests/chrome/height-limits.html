@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<!-- The limits of the height that name the height of the content. -->
+<style>
+  body { margin: 0; font: 16px/20px monospace; width: 600px }
+  .p { position: relative }
+  i { display: block; width: 90px; height: 40px }
+  canvas, svg { display: block }
+</style>
+<div id="r"></div>
+<pre id="out"></pre>
+<script>
+  const lines = [];
+  const at = (e) => { const b = e.getBoundingClientRect(), p = e.parentNode.getBoundingClientRect(); return [b.x - p.x, b.y - p.y, b.width, b.height].map((v) => Math.round(v * 4) / 4).join(' '); };
+  const test = (css, html) => {
+    r.innerHTML = `<style>${css}</style>${html}`;
+    lines.push(`${css}: ${[...r.querySelectorAll('.t')].map(at).join(' | ')}`);
+  };
+  const box = '<div class="p"><div class="t"><i></i></div></div>', two = '<div class="p"><div class="t"><i></i><i></i></div></div>';
+  for (const limit of ['max-height: min-content', 'min-height: max-content', 'max-height: calc-size(max-content, size / 2)', 'min-height: calc-size(min-content, size * 2)']) {
+    for (const display of ['flex', 'grid']) {
+      test(`.p { display: ${display}; height: 120px } .t { ${limit} }`, box);
+      test(`.p { display: ${display}; height: 120px } .t { ${limit}; align-self: center }`, box);
+      test(`.p { display: ${display}; height: 20px } .t { ${limit}; height: 10px }`, box);
+    }
+    test(`.p { display: flex; flex-direction: column; height: 30px } .t { ${limit} }`, box);
+    test(`.p { display: flex; flex-direction: column; height: 300px } .t { ${limit}; flex: 1 }`, box);
+    test(`.p { height: 120px } .t { ${limit}; position: absolute; inset: 5px }`, box);
+    test(`.p { height: 120px } .t { ${limit}; position: absolute; inset: 5px; margin: auto }`, box);
+    for (const display of ['block', 'flow-root', 'flex', 'flex; flex-direction: column', 'block; columns: 2']) {
+      test(`.t { ${limit}; display: ${display}; width: 200px; height: 100px }`, two);
+      // Chrome gives columns with a height of 9 pixels that height as the height of the content.
+      if (!display.includes('columns')) test(`.t { ${limit}; display: ${display}; width: 200px; height: 9px; max-height: 30px }`, two);
+    }
+    for (const size of ['', 'width: 60px', 'height: 100px', 'height: 5px', 'width: 60px; height: 5px', 'aspect-ratio: 3', 'max-width: 15px']) {
+      test(`.t { ${limit}; ${size} }`, '<canvas class="t" width="30" height="20"></canvas><svg class="t" viewBox="0 0 2 1" width="50"></svg>');
+    }
+  }
+  // The content is the minimum of a height from a ratio only if `min-height` is `auto`.
+  for (const rest of ['', 'min-height: 0', 'min-height: 10px', 'min-height: min-content', 'max-height: min-content', 'max-height: 60px']) {
+    for (const display of ['block', 'flow-root', 'flex', 'grid', 'block; overflow: hidden']) {
+      test(`.t { width: 50px; aspect-ratio: 1; display: ${display}; ${rest} }`, two);
+      test(`.t { width: 150px; aspect-ratio: 1; display: ${display}; ${rest} }`, two);
+    }
+  }
+  out.textContent = lines.join('\n');
+</script>
