@@ -428,6 +428,10 @@ fn resolve_path(base: &str, reference: &str) -> String {
     format!("{}{rest}", out.join("/"))
 }
 
+pub(crate) fn is_javascript(url: &str) -> bool {
+    Url::parse(url, None).is_ok_and(|u| u.scheme() == "javascript")
+}
+
 fn without_fragment(url: &str) -> &str {
     url.split('#').next().unwrap_or(url)
 }
@@ -840,6 +844,27 @@ impl Page {
         }
     }
 
+    /// `window.stop()`: ends the navigations and the requests of the scripts of the document and of the frames in it.
+    /// The other loads go on.
+    pub(crate) fn stop_loading(&mut self) {
+        let me = self.frame;
+        // A frame that the script added starts its request first, as in Chrome.
+        self.sync_frames();
+        let frames: Vec<u32> = self.frame_ids().into_iter().filter(|id| *id == me || self.c.ancestors(*id).contains(&me)).collect();
+        for id in frames {
+            self.later.retain(|l| l.frame != id);
+            self.in_frame(id, |page| {
+                page.stop();
+                let mut requests = page.c.open_fetches();
+                requests.sort_unstable_by_key(|r| r.0);
+                for request in requests {
+                    page.c.hosts.network.cancel(request);
+                    page.network_event(request, NetworkEvent::Error("The document stopped the request".to_string()));
+                }
+            });
+        }
+    }
+
     /// The URLs of the session history, and the index of the current entry.
     pub fn history(&self) -> (Vec<&str>, usize) {
         (self.nav.entries.iter().map(|e| e.url.as_str()).collect(), self.nav.index)
@@ -849,7 +874,8 @@ impl Page {
         let entry = self.nav.entries[index].clone();
         // One more guard: the document gets the URL of the entry, and its cookies come from its URL.
         if entry.document == self.nav.document && self.nav.entries[self.nav.index].document == entry.document && self.c.url_has_own_origin(&entry.url) {
-            // The entry is another fragment of the document that the page shows.
+            // The entry is another fragment of the document that the page shows. A form submission still goes.
+            self.end_pending();
             self.save_scroll();
             let old_url = self.c.url.clone();
             self.nav.index = index;
@@ -1097,8 +1123,8 @@ impl Page {
         if self.nav.unloading {
             return;
         }
+        // A navigation to a fragment does not end the navigation to another document.
         if matches!(kind, NavKind::New | NavKind::Replace) && is_get && !self.nav.entries.is_empty() && fragment_of(&url).is_some() && without_fragment(&url) == without_fragment(&self.c.url) {
-            self.cancel_navigation();
             self.save_scroll();
             let document = self.nav.document;
             let old_url = self.c.url.clone();
@@ -1186,6 +1212,11 @@ impl Page {
 
     /// Stops the navigation that waits for its response, and a `Refresh` that waits for its time.
     fn cancel_navigation(&mut self) {
+        self.drop_planned(self.frame);
+        self.end_pending();
+    }
+
+    fn end_pending(&mut self) {
         self.nav.refresh = None;
         if let Some(pending) = self.nav.pending.take() {
             self.c.hosts.network.cancel(pending.id);

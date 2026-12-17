@@ -152,6 +152,11 @@ impl Core {
         }
     }
 
+    /// The requests of scripts that are not complete.
+    pub(crate) fn open_fetches(&self) -> Vec<RequestId> {
+        self.fetches.keys().copied().collect()
+    }
+
     /// Stops all requests of scripts. The document goes away. A `keepalive` request goes on (`end_fetch`).
     pub(crate) fn cancel_fetches(&mut self) {
         let fetches: Vec<(RequestId, FetchLoad)> = self.fetches.drain().collect();

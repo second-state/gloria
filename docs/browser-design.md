@@ -5224,9 +5224,15 @@ impl Page {
 - **A submission runs in the call of the script** (`forms::submit`; tests: `crates/gloria/tests/form_submit_call.rs`,
   `crates/gloria-ref/tests/chrome/form-events.html`). `form.submit()`, `form.requestSubmit()`, and `click()` of a submit
   button dispatch the events, construct the entry list, and make the request before they return. Only the navigation
-  waits for the end of the task (`Action::Send`). Thus a script can remove the form or clear a password after the call. A
-  second submission of the same form in the task replaces the first one. The request counts in the budget of the messages
-  while it waits.
+  waits for the end of the task (`Action::Send`). Thus a script can remove the form or clear a password after the call.
+  The request counts in the budget of the messages while it waits.
+- **One task can navigate more than one time** (`Page::plan_navigation`; tests: `crates/gloria/tests/navigation_order.rs`,
+  with the requests of Chrome). A submission is a planned navigation of its target frame: a newer submission, a newer
+  navigation of the frame, and `window.stop()` take it away before it sends a request. Thus a button whose listener calls
+  `form.submit()` sends the form one time. `location.href` and a link start their request, and a newer navigation cancels it.
+  A navigation to a fragment and a `javascript:` URL end no other navigation.
+- **`window.stop()`** ends the navigations, the planned submissions, `fetch`, and `XMLHttpRequest` of the document and of
+  the frames in it (`Page::stop_loading`). The images, the style sheets, the scripts, and the parser go on.
 - **The target of a navigation** is the frame that has the name at the time of the call (`frames::target_frame`). It reads
   the `iframe` elements of now, because a script often adds a frame and navigates it in the same task.
 - **The text of a `Selection`** is the text that the user sees, as in Chrome (`editing::shown_text`): with the line breaks of

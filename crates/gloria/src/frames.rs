@@ -1137,7 +1137,7 @@ impl Page {
 
     /// Starts a navigation of another frame from the current frame, after the checks. A `javascript:` URL
     /// would run in the document of the other frame: it runs only if the two documents have the same origin.
-    fn navigate_other(&mut self, id: u32, request: NavRequest, kind: NavKind) {
+    pub(crate) fn navigate_other(&mut self, id: u32, request: NavRequest, kind: NavKind) {
         if let Err(reason) = self.may_navigate(id) {
             self.c.log(LogLevel::Warn, format!("The page did not navigate a frame to {}: {reason}.", request.url));
             return;
@@ -1146,7 +1146,7 @@ impl Page {
         if crate::navigate::goes_to_host(&request.url, id) {
             return self.hand_to_host(request.url, HandOff::OtherScheme { top: id == 0 }, self.c.sandbox);
         }
-        if Url::parse(&request.url, None).is_ok_and(|u| u.scheme() == "javascript") {
+        if crate::navigate::is_javascript(&request.url) {
             let same = self.peek(id, |c| c.origin.same(&self.c.origin)).unwrap_or(false);
             if !same {
                 self.c.log(LogLevel::Warn, "The page does not run a javascript: URL in a document of another origin.".to_string());
@@ -1162,7 +1162,10 @@ impl Page {
         if let Some(at) = self.c.frames.iter().position(|f| f.id == id && f.realm.is_none()) {
             ensure_initial_realm(&mut self.dom, &mut self.c, at, true);
         }
-        self.later.push(Later { frame: id, request, kind, asker: self.asker(), own: false });
+        if !crate::navigate::is_javascript(&request.url) {
+            self.drop_planned(id);
+        }
+        self.later.push(Later { frame: id, request, kind, asker: self.asker(), own: false, planned: false });
     }
 
     /// Starts a navigation in the frame that a target names. A target that names no frame (`_blank`, or a name

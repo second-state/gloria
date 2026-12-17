@@ -672,6 +672,8 @@ pub(crate) enum Action {
     /// which does nothing if the document has the fragment already.
     Navigate { url: String, replace: bool, hash: bool },
     Reload,
+    /// `window.stop()`.
+    Stop,
     /// `history.go(delta)`.
     Traverse(i32),
     /// The `content` of a `meta` element with `http-equiv="refresh"` that a script put into the document.
@@ -809,6 +811,8 @@ pub(crate) struct Later {
     pub(crate) asker: Asker,
     /// True if the document that asked is the document of the frame that navigates.
     pub(crate) own: bool,
+    /// A form submission: each newer navigation of the frame takes its place (HTML Standard, "plan to navigate").
+    pub(crate) planned: bool,
 }
 
 /// The identity of a document that asked for a navigation.
@@ -4298,7 +4302,7 @@ impl Page {
                 Action::Activate(n) => self.activate(n),
                 Action::SaveBlob(file) => self.save_blob(*file),
                 Action::ShowPicker(n) => self.show_picker(n),
-                Action::Send { target, request, .. } => self.navigate_to(target, *request),
+                Action::Send { target, request, .. } => self.plan_navigation(target, *request),
                 Action::Navigate { url, replace, hash } => {
                     let url = resolve(&self.c.base_url, &url);
                     if hash && crate::navigate::fragment_of(&url).unwrap_or("") == crate::navigate::fragment_of(&self.c.url).unwrap_or("") {
@@ -4307,6 +4311,7 @@ impl Page {
                     self.navigate_with(self.nav_request(&url), if replace { NavKind::Replace } else { NavKind::New });
                 }
                 Action::Reload => self.reload(),
+                Action::Stop => self.stop_loading(),
                 Action::Traverse(delta) => self.traverse_by(delta),
                 Action::Refresh(content) => {
                     if let Some(refresh) = crate::net::http::parse_refresh(&content) {
@@ -4563,7 +4568,7 @@ impl Page {
             (Some(Creator { origin, origin_url, csp }), Some(i)) => (Asker { doc: 0, origin, origin_url, url: i.url, policy: i.policy, csp, no_downloads: i.no_downloads, active: i.active }, false),
             _ => (self.asker(), true),
         };
-        self.later.push(Later { frame: self.frame, request: request.clone(), kind, asker, own });
+        self.later.push(Later { frame: self.frame, request: request.clone(), kind, asker, own, planned: false });
         true
     }
 
@@ -4575,9 +4580,54 @@ impl Page {
         Asker { doc: self.c.doc_id, origin: self.c.origin.clone(), origin_url: self.c.origin_url().to_string(), url, policy, csp: self.c.csp.clone(), no_downloads: self.c.sandbox.downloads, active: self.user_active() }
     }
 
+    /// Keeps the navigation of a form submission until the end of the task. `frame` is the target, `None` for the current
+    /// frame. A newer navigation of the frame, a newer submission, and `window.stop()` take it away.
+    fn plan_navigation(&mut self, frame: Option<u32>, request: NavRequest) {
+        match frame.filter(|id| *id != self.frame) {
+            Some(id) => {
+                let before = self.later.len();
+                self.navigate_other(id, request, NavKind::New);
+                if self.later.len() > before {
+                    self.later[before].planned = true;
+                }
+            }
+            None if self.nav.unloading => {}
+            None => {
+                self.drop_planned(self.frame);
+                self.later.push(Later { frame: self.frame, request, kind: NavKind::New, asker: self.asker(), own: true, planned: true });
+            }
+        }
+    }
+
+    /// Forgets the form submission that waits for a frame.
+    pub(crate) fn drop_planned(&mut self, frame: u32) {
+        self.later.retain(|l| l.frame != frame || !l.planned);
+    }
+
+    /// Starts the submission that waits for the current frame, if it sends a request: it does not change the document now.
+    fn send_planned(&mut self) {
+        let frame = self.frame;
+        let sends = |l: &Later| l.frame == frame && l.planned && l.own && Url::parse(&l.request.url, None).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+        if let Some(at) = self.later.iter().position(sends) {
+            let Later { request, kind, asker, .. } = self.later.remove(at);
+            if asker.doc == self.c.doc_id {
+                self.nav_initiator = Some(asker.initiator());
+                self.navigate_with(request, kind);
+                self.nav_initiator = None;
+            }
+        }
+    }
+
     pub(crate) fn run_later(&mut self) {
         if self.busy == 0 && self.frame_stack.is_empty() && self.worker.is_none() {
-            for Later { frame, request, kind, asker, own } in std::mem::take(&mut self.later) {
+            if self.later.iter().any(|l| l.planned) {
+                // The script can have removed the target frame, or navigated it through its element or its window.
+                self.sync_all_frames();
+                self.each_frame(false, |page| page.frame_work());
+            }
+            // A form submission is a task of its own, after the navigations that the script started.
+            self.later.sort_by_key(|l| l.planned);
+            for Later { frame, request, kind, asker, own, .. } in std::mem::take(&mut self.later) {
                 // The frame can have a new document since the request: an earlier navigation of this list, or a
                 // navigation that ended in the same `pump`. A document that went away navigates nothing.
                 if own && self.shown_document(frame).map(|d| d.0) != Some(asker.doc) {
@@ -5581,6 +5631,8 @@ impl Page {
             if self.frame_left() {
                 break;
             }
+            // A form that an earlier task submitted goes first.
+            self.send_planned();
             let Some(nesting) = self.take_timer(id, now) else { continue };
             self.c.timer_nesting = nesting;
             self.task(move |vm| {
@@ -6672,7 +6724,7 @@ pub(crate) fn held_nodes(
             Action::Activate(n) | Action::ShowPicker(n) | Action::ReportValidity(n, ..) => held.push(*n),
             // A new node must not get the identity of the form while the request waits.
             Action::Send { form, .. } => held.push(*form),
-            Action::SaveBlob(_) | Action::Navigate { .. } | Action::Reload | Action::Traverse(_) | Action::Refresh(_) | Action::PushState { .. } | Action::Open(..) | Action::NavigateFrame { .. } | Action::Close | Action::Print => {}
+            Action::SaveBlob(_) | Action::Navigate { .. } | Action::Reload | Action::Stop | Action::Traverse(_) | Action::Refresh(_) | Action::PushState { .. } | Action::Open(..) | Action::NavigateFrame { .. } | Action::Close | Action::Print => {}
         }
     }
     held.extend(dynamic_scripts.iter().copied());

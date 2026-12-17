@@ -924,6 +924,7 @@ impl Page {
         // A listener can remove the two elements, and the collector can run before the next step.
         let nodes: Vec<NodeId> = submitter.into_iter().chain([form]).collect();
         self.holding(&nodes, |page| page.task(move |vm| submit(vm, form, submitter, point, true, true)));
+        self.run_later();
     }
 
     /// Gives a control the focus and shows a validation message below it.
