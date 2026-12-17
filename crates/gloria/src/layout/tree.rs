@@ -84,6 +84,8 @@ pub enum Control {
     Button,
     /// `input type=file`: a button and a text.
     File,
+    /// The symbol of a list marker in a line (`super::marker`).
+    Symbol(Bullet),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -432,9 +434,6 @@ pub trait Resources {
     }
 }
 
-/// The text of `disclosure-open` and of `disclosure-closed`.
-const DISCLOSURE: [&str; 2] = ["\u{25BE}", "\u{25B8}"];
-
 pub struct NoResources;
 
 impl Resources for NoResources {
@@ -647,6 +646,8 @@ enum DerivedPart {
     Bars(Edges),
     /// The box of a `::first-letter` with `initial-letter` (`ComputedStyle::initial_box`).
     Initial,
+    /// The box of a symbol or of an image (`None`) that is the marker in a line.
+    Inside(Option<Bullet>),
 }
 
 impl Derived {
@@ -672,12 +673,13 @@ impl Derived {
             (s.height, s.min_height, s.max_height) = (px(of.height), Size::Auto, Size::Auto);
             // The border and the padding do not move the letter or the lines.
             let zero = LP::px(0.0);
+            let border = s.border_widths();
             let edge = |width: f32, padding: &LP| -(width + padding.resolve(0.0));
             if s.margin_top.is_auto() || matches!(&s.margin_top, Size::Lp(l) if *l == zero) {
-                s.margin_top = px(edge(s.border_top_width, &s.padding_top));
+                s.margin_top = px(edge(border.top, &s.padding_top));
             }
             if s.margin_bottom.is_auto() || matches!(&s.margin_bottom, Size::Lp(l) if *l == zero) {
-                s.margin_bottom = px(edge(s.border_bottom_width, &s.padding_bottom));
+                s.margin_bottom = px(edge(border.bottom, &s.padding_bottom));
             }
             return s;
         }
@@ -691,6 +693,15 @@ impl Derived {
             s.font_style = ms.font_style;
             s.letter_spacing = ms.letter_spacing;
             s.text_transform = ms.text_transform;
+        }
+        if let DerivedPart::Inside(symbol) = part {
+            let (start, end) = super::marker::inside_margins(symbol, &s);
+            let mode = crate::writing::Mode::of(s.writing_mode);
+            // The inline start is the side 3, and the inline end is the side 1.
+            for (side, v) in [(3, start), (1, end)] {
+                let margins = [&mut s.margin_top, &mut s.margin_right, &mut s.margin_bottom, &mut s.margin_left];
+                *margins.into_iter().nth(crate::writing::physical_side(mode, s.direction, side)).unwrap() = Size::Lp(LP::px(v));
+            }
         }
         s
     }
@@ -976,7 +987,7 @@ enum Start {
 /// A box that waits for the boxes of its children.
 struct Open {
     b: LayoutBox,
-    marker: Option<(Marker, Rc<ComputedStyle>, bool)>,
+    marker: Option<(Marker, Rc<ComputedStyle>)>,
 }
 
 impl Builder<'_> {
@@ -1059,11 +1070,28 @@ impl Builder<'_> {
         parts
     }
 
+    /// The box of a marker in the line of a list item.
+    fn inside_marker(&self, marker: Marker, style: &Rc<ComputedStyle>) -> LayoutBox {
+        let inline = self.anonymous(style, Display::Inline);
+        let atom = |symbol: Option<Bullet>, kind: BoxKind| {
+            LayoutBox::new(self.derive(style, Display::InlineBlock, None, DerivedPart::Inside(symbol)), None, kind)
+        };
+        match marker {
+            Marker::Bullet(b) => {
+                // The line gets the height of the font of the marker from the inline box.
+                let mut line = LayoutBox::new(inline, None, BoxKind::Inline);
+                let mut symbol = atom(Some(b), BoxKind::Block);
+                symbol.control = Some(Control::Symbol(b));
+                line.children.push(symbol);
+                line
+            }
+            Marker::Text(t) => LayoutBox::new(inline, None, BoxKind::Text(t)),
+            Marker::Image(info) => atom(None, BoxKind::Replaced(Replaced::Image { info: Some(info), density: 1.0 })),
+        }
+    }
+
     /// The marker of a list item and the style of its box. `node` is the list item.
-    /// The third value is true if a marker in the line has a space after its text: the text of the marker of a
-    /// counter style ended with a space, which is not in the text (a marker outside of the line has a gap).
-    fn marker(&self, node: NodeId, style: &Rc<ComputedStyle>) -> Option<(Marker, Rc<ComputedStyle>, bool)> {
-        let mut spaced = false;
+    fn marker(&self, node: NodeId, style: &Rc<ComputedStyle>) -> Option<(Marker, Rc<ComputedStyle>)> {
         let own = self.dom.pseudo_style(node, Pseudo::Marker);
         let marker_style = self.derive(style, Display::Block, Some(own.cloned()), DerivedPart::Anonymous);
         let marker = match own.map(|ms| &ms.content) {
@@ -1092,19 +1120,14 @@ impl Builder<'_> {
                             Some(b) => Marker::Bullet(b),
                             None => {
                                 let find = |name: &str| self.resources.counter_style(self.dom, node, name);
-                                let mut text = marker_text(&find, ty, n);
-                                spaced = text.ends_with(' ');
-                                if spaced {
-                                    text.pop();
-                                }
-                                Marker::Text(text)
+                                Marker::Text(marker_text(&find, ty, n))
                             }
                         }
                     }
                 }
             }
         };
-        Some((marker, marker_style, spaced))
+        Some((marker, marker_style))
     }
 
     /// Puts the first letter of the content of a block container into a box with the style of `::first-letter`.
@@ -1381,34 +1404,12 @@ impl Builder<'_> {
                 self.first_letter(&mut children, letter, dom.pseudo_style(node, Pseudo::LineLetter));
             }
         }
-        if let Some((marker, marker_style, spaced)) = marker {
+        if let Some((marker, marker_style)) = marker {
             match style.list_style_position {
                 ListStylePosition::Outside => {
                     children.insert(0, LayoutBox::new(marker_style, None, BoxKind::Marker(marker)));
                 }
-                ListStylePosition::Inside => {
-                    let inline = self.anonymous(&marker_style, Display::Inline);
-                    let text = |t: String| LayoutBox::new(inline.clone(), None, BoxKind::Text(t));
-                    // A marker in the line has the space of its suffix after it. A string marker, and a counter
-                    // style whose suffix has no space at its end, have only their own text.
-                    match marker {
-                        Marker::Bullet(b) => {
-                            let symbol = match b {
-                                Bullet::Disc => '\u{2022}',
-                                Bullet::Circle => '\u{25E6}',
-                                Bullet::Square => '\u{25AA}',
-                            };
-                            children.insert(0, text(format!("{symbol} ")))
-                        }
-                        Marker::Text(t) if !spaced => children.insert(0, text(t)),
-                        Marker::Text(t) => children.insert(0, text(format!("{t} "))),
-                        Marker::Image(info) => {
-                            let image = self.anonymous(&marker_style, Display::InlineBlock);
-                            children.insert(0, text(" ".to_string()));
-                            children.insert(0, LayoutBox::new(image, None, BoxKind::Replaced(Replaced::Image { info: Some(info), density: 1.0 })));
-                        }
-                    }
-                }
+                ListStylePosition::Inside => children.insert(0, self.inside_marker(marker, &marker_style)),
             }
         }
         if b.fieldset != Fieldset::No && matches!(b.kind, BoxKind::Block | BoxKind::Flex | BoxKind::Grid) {
@@ -1606,7 +1607,8 @@ impl Builder<'_> {
             out.extend(self.element(summary));
         } else {
             let mut b = LayoutBox::new(self.anonymous(style, Display::Block), None, BoxKind::Block);
-            b.children.push(self.text_box(style, None, &format!("{} Details", DISCLOSURE[if open { 0 } else { 1 }])));
+            b.children.push(self.inside_marker(Marker::Bullet(if open { Bullet::Open } else { Bullet::Closed }), style));
+            b.children.push(self.text_box(style, None, "Details"));
             out.push(b);
         }
         let Some(own) = dom.pseudo_style(node, Pseudo::DetailsContent).filter(|s| s.display != Display::None) else { return };

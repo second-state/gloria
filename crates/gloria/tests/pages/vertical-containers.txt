@@ -59,18 +59,18 @@ viewport <anon> 0,0 400x300
         block <div> 136,0 100x100
       block <ul> 172,0 24x300
         block <li> 184,20 12x280
-          marker <anon> 187.5,10.5 4x4
+          marker <anon> 188,8 3x3
           line 184,20 12x280
             text "一" 185,20 10x10
         block <li> 172,20 12x280
-          marker <anon> 175.5,10.5 4x4
+          marker <anon> 176,8 3x3
           line 172,20 12x280
             text "ab" 173,20 10x10
       block <p> 132,0 40x300
-        line 152,0 20x300
-          text "日" 153,0 10x10
-          replaced <img> 155,10 12x30
+        line 153,0 19x300
+          text "日" 158.5,0 10x10
+          replaced <img> 157.5,10 12x30
           replaced <input> 157,41 13x13
-          control <button> 153,57 10x12
-            line 153,57 10x12
-              text "ok" 153,58 10x10
+          control <button> 158.5,57 10x12
+            line 158.5,57 10x12
+              text "ok" 158.5,58 10x10

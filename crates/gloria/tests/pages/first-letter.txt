@@ -25,7 +25,7 @@ viewport <anon> 0,0 400x300
           text "img" 5,43 15x10
       block <ul> 0,54 400x15
         block <li#l> 40,54 360x15
-          marker <anon> 30.5,61.5 4x4
+          marker <anon> 28,62 3x3
           line 40,54 360x15
             inline <anon> 40,50 10x20
               text "i" 40,50 10x20

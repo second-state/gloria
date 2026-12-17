@@ -1,38 +1,38 @@
 viewport <anon> 0,0 400x300
-  block <html> 0,0 400x103.67
-    block <body> 0,0 400x103.67
+  block <html> 0,0 400x106
+    block <body> 0,0 400x106
       block <ul#ul> 0,0 400x24
         block <li#l1> 30,0 370x12
-          marker <anon> 20.5,4.5 4x4
+          marker <anon> 18,5 3x3
           line 30,0 370x12
             text "one" 30,1 15x10
         block <li#l2> 30,12 370x12
-          marker <anon> 20.5,16.5 4x4
+          marker <anon> 18,17 3x3
           line 30,12 370x12
             text "two" 30,13 15x10
       block <ol#ol> 0,24 400x24
         block <li#l3> 30,24 370x12
-          text "9." 17,25 10x10
+          text "9. " 15,25 15x10
           line 30,24 370x12
             text "nine" 30,25 20x10
         block <li#l4> 30,36 370x12
-          text "10." 12,37 15x10
+          text "10. " 10,37 20x10
           line 30,36 370x12
             text "ten" 30,37 15x10
-      block <form> 0,48 400x55.67
-        line 0,48 400x22
-          control <input#t> 0,48 139.33x17.33
-            line 3,50 133.33x13.33
-              text "abc" 3,50 20x13.33
-          replaced <input#cb> 143.33,51.33 13x13
-          replaced <input#rd> 163.33,51.33 13x13
-          control <button#bt> 179.33,52.67 27.33x17.33
-            line 186.33,54.67 13.33x13.33
-              text "OK" 186.33,54.67 13.33x13.33
-        line 0,70 400x33.67
-          control <select#sel> 0,83.33 93x17.33
-            line 5,85.33 67x13.33
-              text "short" 5,85.33 33.33x13.33
-          control <textarea#ta> 93,70 72.67x32.67
-            line 96,73 66.67x13.33
-              text "\u{200b}" 96,73 0x13.33
+      block <form> 0,48 400x58
+        line 0,48 400x23
+          control <input#t> 0,48 139.33x18
+            line 3,50 133.33x14
+              text "abc" 3,50 20x14
+          replaced <input#cb> 143.33,53 13x13
+          replaced <input#rd> 164.33,53 13x13
+          control <button#bt> 180.33,53 27.33x18
+            line 187.33,55 13.33x14
+              text "OK" 187.33,55 13.33x14
+        line 0,71 400x35
+          control <select#sel> 0,85 93x18
+            line 5,87 67x14
+              text "short" 5,87 33.33x14
+          control <textarea#ta> 93,71 72.67x34
+            line 96,74 66.67x14
+              text "\u{200b}" 96,74 0x14

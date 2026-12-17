@@ -333,7 +333,7 @@ fn text_box_trim_ends_at_the_text() {
     assert_eq!(height("text-box:trim-both cap alphabetic", "a<br>b"), 49.2);
     assert_eq!(height("text-box:trim-start", "a<br>b"), 57.0);
     // The x-height of `FixedText` is one half of the font size.
-    assert_eq!(height("text-box:ex text", "a"), 16.8);
+    assert_eq!(height("text-box:ex text", "a"), 17.0);
     // The trim goes through blocks, but not through a padding or a flex container.
     assert_eq!(height("text-box:cap alphabetic", "<div><p>a</p></div><p>b</p>"), 49.2);
     assert_eq!(height("text-box:cap alphabetic", "<p style='padding:1px 0'>a</p>"), 32.0);

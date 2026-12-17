@@ -431,15 +431,16 @@ pub(crate) struct LetterFont {
 
 impl InitialBox {
     /// `block` is the font of the block with its font size, `line` is the line height of the block, and `letter` has the
-    /// sizes of the font of the letter for a font size of 1.
-    pub(crate) fn new(v: InitialLetter, block: &LetterFont, line: f32, letter: &LetterFont) -> InitialBox {
+    /// sizes of the font of the letter for a font size of 1. `style` is the style of the block.
+    pub(crate) fn new(v: InitialLetter, block: &LetterFont, line: f32, letter: &LetterFont, style: &super::ComputedStyle) -> InitialBox {
         let font_size = (((v.size - 1.0) * line + block.cap) / letter.cap).clamp(0.0, MAX_LETTER);
         let lines = v.size.max(v.sink());
-        let baseline = (lines - 1.0) * line + block.ascent + (line - block.ascent - block.descent) / 2.0;
+        let metrics = |ascent: f32, descent: f32| crate::host::FontMetrics { ascent, descent, line_gap: 0.0, x_height: 0.0 };
+        let baseline = (lines - 1.0) * line + block.ascent + style.leading_above(&metrics(block.ascent, block.descent), line);
         // The half-leading puts the baseline of the one line of the box at its place.
-        let (ascent, descent) = (letter.ascent * font_size, letter.descent * font_size);
+        let m = style.line_metrics(metrics(letter.ascent * font_size, letter.descent * font_size));
         let of = |v: f32| crate::css::values::limit_px(v.max(0.0));
-        InitialBox { font_size, line_height: of(2.0 * baseline - ascent + descent), height: of(lines * line), raise: of((v.size - v.sink()) * line) }
+        InitialBox { font_size, line_height: of(2.0 * baseline - m.ascent + m.descent), height: of(lines * line), raise: of((v.size - v.sink()) * line) }
     }
 }
 

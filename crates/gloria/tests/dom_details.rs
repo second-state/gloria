@@ -4,6 +4,7 @@ mod common;
 
 use common::{harness, Harness, PLAIN};
 use gloria::dom::DomTree;
+use gloria::paint::DisplayItem;
 
 fn eval(h: &mut Harness, code: &str) -> String {
     h.page.eval(&format!("JSON.stringify((() => {{ {code} }})())")).unwrap_or_else(|e| panic!("{code}: {e}"))
@@ -69,19 +70,30 @@ fn the_content_of_a_closed_element_has_no_box() {
     h.page.check_incremental().unwrap();
 }
 
+/// The disclosure symbols of the page: the triangle of a closed element is higher than it is wide.
+fn marks(h: &Harness) -> Vec<&'static str> {
+    let triangle = |i: &DisplayItem| match i {
+        DisplayItem::PushClipPolygon { points, .. } if points.len() == 3 => {
+            let size = |f: fn(&gloria::geom::Point) -> f32| points.iter().map(f).fold(f32::MIN, f32::max) - points.iter().map(f).fold(f32::MAX, f32::min);
+            Some(if size(|p| p.x) > size(|p| p.y) { "open" } else { "closed" })
+        }
+        _ => None,
+    };
+    h.page.display_list().items.iter().filter_map(triangle).collect()
+}
+
 #[test]
 fn the_summary_has_a_disclosure_marker() {
     let mut h = harness(&format!(
         "{PLAIN}<style>.plain > summary {{ list-style: none }}</style><details id=d><summary id=s>More</summary>x</details>
          <details class=plain><summary id=n>None</summary></details><details id=two><summary>a</summary><summary id=s2>b</summary></details>"
     ));
-    let text = |h: &Harness| h.texts().join("|");
-    assert!(text(&h).contains("\u{25B8} "), "{}", text(&h));
-    assert_eq!(text(&h).matches('\u{25B8}').count(), 2, "the marker of `list-style: none` does not show: {}", text(&h));
+    // The marker of `list-style: none` does not show.
+    assert_eq!(marks(&h), ["closed", "closed"]);
     assert_eq!(eval(&mut h, "const s = (id) => getComputedStyle(document.getElementById(id)).display; return [s('s'), s('n'), s('s2')]"), r#"["list-item","list-item","block"]"#);
     eval(&mut h, "document.getElementById('d').open = true");
     h.settle();
-    assert!(text(&h).contains("\u{25BE} "), "{}", text(&h));
+    assert_eq!(marks(&h), ["open", "closed"]);
     // The marker does not change the number of a list item.
     let mut h = harness(&format!("{PLAIN}<ol><li>a</li><details open><summary>s</summary></details><li id=b>b</li></ol>"));
     assert!(h.texts().join("|").contains("2."), "{:?}", h.texts());
@@ -91,12 +103,13 @@ fn the_summary_has_a_disclosure_marker() {
 #[test]
 fn an_element_without_a_summary_shows_one() {
     let mut h = harness(&format!("{PLAIN}<details id=d><div id=p>content</div></details>"));
-    assert!(h.texts().iter().any(|t| t.contains("\u{25B8} Details")), "{:?}", h.texts());
+    assert!(h.texts().iter().any(|t| t == "Details"), "{:?}", h.texts());
+    assert_eq!(marks(&h), ["closed"]);
     assert!(h.page.dom().layout_rect(h.id("p")).is_none());
     // A click on the summary of the user agent has the `details` element as its target.
     h.click(30.0, 10.0);
     assert!(h.page.dom().has_attr(h.id("d"), "open"));
-    assert!(h.texts().iter().any(|t| t.contains("\u{25BE} Details")), "{:?}", h.texts());
+    assert_eq!(marks(&h), ["open"]);
     assert_eq!(h.rect("p").y, 20.0);
     // A click on the content does not close the element.
     h.click_id("p");

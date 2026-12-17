@@ -2028,6 +2028,11 @@ A line in a float, a flex container, a table, or another formatting context does
 - The initial containing block has the principal direction of the document ("Overflow and scrolling"): a root
   element that is narrower than the viewport is at the right, and the rules above apply to the boxes whose
   containing block is the viewport.
+- The symbols of list markers (`disc`, `circle`, `square`, `disclosure-open`, `disclosure-closed`) have the sizes and the
+  places of Chrome (`layout/marker.rs`; tests: `tests/list_markers.rs`). They come from the ascent of the font in whole device
+  pixels. The page paints them: no font needs a glyph. A disclosure symbol is a triangle that points to the block end (open)
+  or to the inline end (closed). A symbol in the line is a box (`Control::Symbol`) with the margins of Chrome. A marker with
+  text has its full text with the suffix, and an image has a space of 7 device pixels.
 - The text of a list marker outside of the list item is one paragraph with the direction of the marker
   (`inline::marker_runs`): each run of one level is a text fragment, and the fragments are in visual order. The
   marker `1.` of a list from right to left shows as `.1`. A marker in the line is text of the line.

@@ -37,11 +37,11 @@ fn an_initial_letter_has_the_height_of_its_lines() {
         assert_eq!(texts(&page(&format!("{LETTER}<style>p::first-letter {{ {css} }}</style><p>A bb cc</p>"))), expected, "{css}");
     };
     // The baseline of the letter is the one of the third line, and the capital has the height from there to the first line.
-    check("", "A 0,78 95; bb cc 47.5,21 20");
-    check("initial-letter: 2 raise", "A 0,48 57.5; bb cc 28.75,51 20");
-    check("initial-letter: 3 2", "A 0,78 95; bb cc 47.5,51 20");
+    check("", "A 0,81 95; bb cc 47.5,21 20");
+    check("initial-letter: 2 raise", "A 0,51 57.5; bb cc 28.75,51 20");
+    check("initial-letter: 3 2", "A 0,81 95; bb cc 47.5,51 20");
     check("initial-letter: normal", "A 0,21 20;  bb cc 10,21 20");
-    check("font-size: 5px; line-height: 900px; float: right", "A 152.5,78 95; bb cc 0,21 20");
+    check("font-size: 5px; line-height: 900px; float: right", "A 152.5,81 95; bb cc 0,21 20");
 }
 
 #[test]

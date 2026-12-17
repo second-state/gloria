@@ -36,14 +36,14 @@ viewport <anon> 0,0 400x325
         block-part <div#s1> 300,220 100x55
       multicol <ul> 0,285 400x40
         block <li> 40,285 170x20
-          marker <anon> 22,292.5 7x7
+          marker <anon> 23,294 5x5
           line 40,285 170x20
             text "one" 40,285 30x20
         block <li> 40,305 170x20
-          marker <anon> 22,312.5 7x7
+          marker <anon> 23,314 5x5
           line 40,305 170x20
             text "two" 40,305 30x20
         block <li> 230,285 170x20
-          marker <anon> 212,292.5 7x7
+          marker <anon> 213,294 5x5
           line 230,285 170x20
             text "three" 230,285 50x20

@@ -166,7 +166,15 @@ keywords!(TextWrapMode { Wrap = "wrap", Nowrap = "nowrap" });
 // The layout reads only `auto`: each other value lays out as `auto`.
 keywords!(TextWrapStyle { Auto = "auto", Balance = "balance", Stable = "stable", Pretty = "pretty" });
 // The marker of a list item that the paint draws as a shape. An `@counter-style` rule cannot define these names.
-keywords!(Bullet { Disc = "disc", Circle = "circle", Square = "square" });
+keywords!(Bullet {
+    Disc = "disc", Circle = "circle", Square = "square", Open = "disclosure-open", Closed = "disclosure-closed"
+});
+
+impl Bullet {
+    pub fn is_disclosure(self) -> bool {
+        matches!(self, Bullet::Open | Bullet::Closed)
+    }
+}
 
 /// A counter style in a value: the name of a style (a predefined one, or one of an `@counter-style` rule), or
 /// the style of `symbols()`. `crate::css::counter` makes the text of a counter value.

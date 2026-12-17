@@ -1,11 +1,12 @@
 //! Block layout: block formatting contexts, margin collapsing, and the place of floats.
 
 use super::float::FloatCtx;
-use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag};
+use super::fragment::{BoxContent, FragKind, Fragment, TextFrag};
+use super::marker;
 use super::tree::{BoxKind, Control, Fieldset, LayoutBox, Marker};
 use super::trim::Trim;
 use super::{inline, BoxHeight, Cb, Dims, LayoutCx};
-use crate::geom::{Edges, Point, Rect, Size as GSize};
+use crate::geom::{Point, Rect, Size as GSize};
 use crate::style::*;
 
 /// A set of margins that collapse: the largest positive one and the most negative one.
@@ -588,6 +589,7 @@ impl<'a> LayoutCx<'a> {
         let role = match b.kind {
             BoxKind::Cell => "cell",
             BoxKind::Caption => "caption",
+            _ if matches!(b.control, Some(Control::Symbol(_))) => "symbol",
             _ if b.control.is_some() => "control",
             _ if b.style.display == Display::RubyText => "ruby-text",
             _ => "block",
@@ -613,36 +615,48 @@ impl<'a> LayoutCx<'a> {
                 bf.content = BoxContent::SelectArrow;
             }
         }
-        if let Some(LayoutBox { kind: BoxKind::Marker(marker), style, .. }) = b.children.first() {
+        if let Some(Control::Symbol(ty)) = b.control {
+            let ascent = self.metrics(&b.style).ascent;
+            let baseline = Some(self.metrics_on(&b.style, inline::is_central(&b.style)).ascent);
+            let symbol = marker::Symbol::new(ty, &b.style, ascent);
+            frag.children.push(marker::fragment(symbol.rect, &b.style, BoxContent::Bullet(ty)));
+            if let Some(bf) = frag.as_box_mut() {
+                (bf.first_baseline, bf.last_baseline) = (baseline, baseline);
+            }
+        }
+        if let Some(LayoutBox { kind: BoxKind::Marker(kind), style, .. }) = b.children.first() {
             let m = self.metrics_on(style, inline::is_central(&b.style));
             let ascent = self.metrics(style).ascent;
+            let mirrored = b.style.space == crate::writing::Mode::Vlr;
             let baseline = match first {
                 Some(v) => v,
                 None => {
                     let lh = self.line_height(style);
-                    oy + style.leading_above(&m, lh) + m.ascent
+                    let over = style.leading_above(&m, lh) + m.ascent;
+                    oy + if mirrored { lh - over } else { over }
                 }
             };
+            // The top of a part of the marker. `over` is the distance from the baseline to its side over the text.
+            let top = |over: f32, height: f32| if mirrored { baseline + over - height } else { baseline - over };
             // The marker is outside the start side of the content box: at the right in a list item from right
             // to left.
             let rtl = b.style.direction == Direction::Rtl;
             let side = |w: f32, gap: f32| if rtl { ox + content.width + gap } else { ox - w - gap };
             // The number of the fragments of the marker that are in the box already.
             let mut marker_count = 0;
-            let marker_frag = match marker {
+            let marker_frag = match kind {
                 Marker::Text(text) => {
                     let w = self.measure(style, text);
-                    let gap = style.font_size * 0.3;
                     // The text is one paragraph with the direction of the marker. Each run of one level is a
                     // fragment, and the fragments are in visual order: "1." shows as ".1" from right to left.
                     let mut runs = inline::marker_runs(text, style.direction == Direction::Rtl);
                     let font = self.font(style);
-                    let mut x = side(w, gap);
+                    let mut x = side(w, 0.0);
                     let last = runs.pop();
                     let mut run_frag = |cx: &mut Self, (run, run_rtl): (String, bool)| {
                         let rw = cx.measure(style, &run);
                         let f = Fragment::new(
-                            Rect::new(x, baseline - m.ascent, rw, m.ascent + m.descent),
+                            Rect::new(x, top(m.ascent, m.ascent + m.descent), rw, m.ascent + m.descent),
                             FragKind::Text(Box::new(TextFrag {
                                 text: run,
                                 style: style.clone(),
@@ -670,60 +684,15 @@ impl<'a> LayoutCx<'a> {
                 }
                 Marker::Image(info) => {
                     let (w, h) = (info.width as f32 * style.used_zoom(), info.height as f32 * style.used_zoom());
-                    let gap = style.font_size * 0.3;
-                    let mut image = Fragment::new_box(
-                        Rect::new(side(w, gap), baseline - h, w, h),
-                        BoxFrag {
-                            style: style.clone(),
-                            node: None,
-                            border: Edges::default(),
-                            padding: Edges::default(),
-                            margin: Edges::default(),
-                            inset: Edges::default(),
-                            content: BoxContent::Image(info.id, 1.0),
-                            inline: false,
-                            first_baseline: None,
-                            last_baseline: None,
-        end_baseline: None,
-        flow_end: (0.0, 0.0),
-                            overflow: Rect::default(),
-                            sticky: Default::default(),
-                            flow: Default::default(),
-                            order: 0,
-                            slice: None,
-                            role: "marker",
-                        },
-                    );
+                    let rect = Rect::new(side(w, marker::image_space(style)), top(h, h), w, h);
+                    let mut image = marker::fragment(rect, style, BoxContent::Image(info.id, 1.0));
                     image.compute_overflow();
                     image
                 }
                 Marker::Bullet(ty) => {
-                    let size = (style.font_size * 0.35).round();
-                    let gap = style.font_size * 0.55;
-                    let center = baseline - m.x_height * 0.5;
-                    Fragment::new_box(
-                        Rect::new(side(size, gap), center - size / 2.0, size, size),
-                        BoxFrag {
-                            style: style.clone(),
-                            node: None,
-                            border: Edges::default(),
-                            padding: Edges::default(),
-                            margin: Edges::default(),
-                            inset: Edges::default(),
-                            content: BoxContent::Bullet(*ty),
-                            inline: false,
-                            first_baseline: None,
-                            last_baseline: None,
-        end_baseline: None,
-        flow_end: (0.0, 0.0),
-                            overflow: Rect::default(),
-                            sticky: Default::default(),
-                            flow: Default::default(),
-                            order: 0,
-                            slice: None,
-                            role: "marker",
-                        },
-                    )
+                    let s = marker::Symbol::new(*ty, style, ascent);
+                    let rect = s.rect.translate(side(s.width, s.offset - s.width), top(m.ascent - s.rect.y, s.rect.height) - s.rect.y);
+                    marker::fragment(rect, style, BoxContent::Bullet(*ty))
                 }
             };
             frag.children.insert(marker_count, marker_frag);

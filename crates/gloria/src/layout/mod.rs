@@ -14,6 +14,7 @@ pub mod grid;
 pub mod inline;
 mod kana;
 pub mod linebreak;
+mod marker;
 pub(crate) mod meter;
 pub mod multicol;
 mod ruby;
@@ -938,6 +939,10 @@ impl<'a> LayoutCx<'a> {
             // The width of 34 characters, as in Chrome.
             Some(Control::File) => (Some(34.0 * self.measure(style, "0")), None),
             Some(Control::Button | Control::Content) => (None, None),
+            Some(Control::Symbol(ty)) => {
+                let m = self.metrics(style);
+                (Some(marker::Symbol::new(*ty, style, m.ascent).width), Some(m.ascent + m.descent))
+            }
             None => (None, None),
         }
     }

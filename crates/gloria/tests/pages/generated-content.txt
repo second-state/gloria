@@ -77,7 +77,7 @@ viewport <anon> 0,0 400x300
       block <div#img> 0,160 400x16
         line 0,160 400x16
           inline <anon> 0,160 10x16
-            replaced <anon> 0,171.8 2x1
+            replaced <anon> 0,172 2x1
             text "x" 2,160 8x16
       block <div#none> 0,176 400x16
         line 0,176 400x16

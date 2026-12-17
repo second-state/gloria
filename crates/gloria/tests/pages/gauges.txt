@@ -17,6 +17,6 @@ viewport <anon> 0,0 400x300
           replaced <progress#auto> 0,39 100x10
       flex <div> 0,50 60x10
         replaced <progress#item> 0,50 100x10
-      block <div> 0,60 12x100
-        line 0,60 12x100
-          replaced <progress#vertical> 1,60 10x100
+      block <div> 0,60 13x100
+        line 0,60 13x100
+          replaced <progress#vertical> 0,60 10x100

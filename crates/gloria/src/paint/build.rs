@@ -960,6 +960,23 @@ fn defer_parts<'f>(f: &'f Fragment, pos: Point, from: usize, clips: &[BoxClip], 
     out.push(Entry { frag: f, off: pos, clips: clips.to_vec(), z, order, real: false, parts: true });
 }
 
+/// The triangle of a disclosure symbol. It points to the block end of the list item (open) or to the inline end (closed).
+fn disclosure(ty: Bullet, style: &ComputedStyle, r: Rect) -> Vec<Point> {
+    let side = if ty == Bullet::Open { 2 } else { 1 };
+    // The points of the triangle that points down. The tip has a distance of 0.14 from the side if it points to the inline end.
+    let (base, tip) = if ty == Bullet::Open { (0.07, 0.93) } else { (0.0, 0.86) };
+    let side = crate::writing::physical_side(crate::writing::Mode::of(style.writing_mode), style.direction, side);
+    [(0.0, base), (0.5, tip), (1.0, base)]
+        .map(|(a, b)| match side {
+            0 => (a, 1.0 - b),
+            1 => (b, a),
+            2 => (a, b),
+            _ => (1.0 - b, a),
+        })
+        .map(|(x, y)| Point::new(r.x + x * r.width, r.y + y * r.height))
+        .to_vec()
+}
+
 impl<'a> Builder<'a> {
     /// True if the items of the document have more bytes than the builder can make. The walk of the fragments
     /// asks at each fragment, and it stops then.
@@ -2099,16 +2116,22 @@ impl<'a> Builder<'a> {
             BoxContent::Bullet(ty) => {
                 let color = style.color;
                 let r = rect.width / 2.0;
+                let line = 1.0 / style.inherited.pixels;
                 match ty {
                     Bullet::Circle => self.items.push(DisplayItem::Border {
                         rect,
-                        widths: Edges::new(1.0, 1.0, 1.0, 1.0),
+                        widths: Edges::new(line, line, line, line),
                         colors: [color; 4],
                         styles: [BorderStyle::Solid; 4],
                         radii: Radii([(r, r); 4]),
                     }),
                     Bullet::Square => self.items.push(DisplayItem::Rect { rect, color, radii: Radii::ZERO }),
-                    _ => self.items.push(DisplayItem::Rect { rect, color, radii: Radii([(r, r); 4]) }),
+                    Bullet::Disc => self.items.push(DisplayItem::Rect { rect, color, radii: Radii([(r, r); 4]) }),
+                    Bullet::Open | Bullet::Closed => {
+                        self.items.push(DisplayItem::PushClipPolygon { points: disclosure(*ty, style, rect), even_odd: false });
+                        self.items.push(DisplayItem::Rect { rect, color, radii: Radii::ZERO });
+                        self.items.push(DisplayItem::PopClip);
+                    }
                 }
             }
         }

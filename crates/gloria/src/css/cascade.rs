@@ -1512,13 +1512,15 @@ impl<'a> Cx<'a> {
     fn initial_box(&self, letter: &ComputedStyle, block: &ComputedStyle) -> Option<InitialBox> {
         self.containers.reads_fonts.set(true);
         let text = &mut *self.fonts?.borrow_mut();
+        // The sizes of the font of the letter are not rounded: the font size of the letter comes from them.
+        const SIZE: f32 = 100.0;
         let mut sizes = |style: &ComputedStyle, size: f32| {
             let font = crate::font::font_of(text, style);
             let m = text.metrics(font, size);
+            let m = if size == SIZE { m } else { style.line_metrics(m) };
             (LetterFont { ascent: m.ascent, descent: m.descent, cap: text.cap_height(font, size) }, m.line_gap)
         };
         let (font, gap) = sizes(block, block.font_size);
-        const SIZE: f32 = 100.0;
         let (mut own, _) = sizes(letter, SIZE);
         if !(own.cap > 0.0 && own.cap.is_finite()) {
             return None;
@@ -1527,7 +1529,7 @@ impl<'a> Cx<'a> {
             *v /= SIZE;
         }
         let line = block.line_height_px(font.ascent + font.descent + gap);
-        Some(InitialBox::new(letter.initial_letter, &font, line, &own))
+        Some(InitialBox::new(letter.initial_letter, &font, line, &own, block))
     }
 
     /// `font_parts` for the root element.
@@ -2917,8 +2919,10 @@ impl<'a> Cx<'a> {
             }
         }
         ctx.dark = style.inherited.dark;
-        if is_root && style.inherited.pixels != self.rules.device.device_pixel_ratio {
-            style.inherited.pixels = self.rules.device.device_pixel_ratio;
+        // A ratio of the host out of this range has no sense, and the layout multiplies and divides by this number.
+        let pixels = self.rules.device.device_pixel_ratio.clamp(0.1, 100.0);
+        if is_root && style.inherited.pixels != pixels {
+            style.inherited.pixels = pixels;
         }
         // The flow-relative longhands, for the writing mode and the direction of the element.
         let mode = crate::writing::Mode::of(style.writing_mode);
