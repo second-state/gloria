@@ -1,6 +1,7 @@
 //! Pages whose scripts write lines about the layout and the styles. `tests/chrome/NAME.txt` has the lines of Chrome 159,
 //! and `tests/chrome/chrome.py` writes them. A page that waits for frames needs real time in Chrome and the steps of the
-//! clock here: `anchor-2.txt` and `metrics.txt` come from Chrome without a virtual time.
+//! clock here: `anchor-2.txt` and `metrics.txt` come from Chrome without a virtual time. Headless Chrome does not load lazily:
+//! `lazy.txt` comes from a window of Chromium 156 (a viewport of 610 by 967 pixels; the page does not depend on it).
 //!
 //! The text has the font "Gloria Blocks": `A` and `B` are 1 em wide, a space is 0.5 em wide, and a line is 1 em high.
 
@@ -11,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 /// The pages that need an HTTP URL: they change the URL of the document, or they use a feature of a secure context.
 /// `HTTP` of `chrome.py` has the same names.
-const HTTP: &[&str] = &["cookie-store", "navigation", "reporting", "trusted-types"];
+const HTTP: &[&str] = &["cookie-store", "lazy", "navigation", "reporting", "trusted-types"];
 
 /// The files of this crate under `http://localhost/`.
 struct Files {

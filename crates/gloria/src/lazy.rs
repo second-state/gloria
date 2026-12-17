@@ -118,9 +118,13 @@ impl Page {
         }
         let dom: &Dom = &self.dom;
         let (scroll, viewport) = (self.c.scroll, (self.c.viewport.width, self.c.viewport.height));
-        let ready = |list: &[NodeId]| -> Vec<NodeId> { list.iter().copied().filter(|n| crate::dom::is_live(dom, *n) && near(dom, *n, scroll, viewport)).collect() };
-        let images = ready(&self.c.lazy.images);
-        let frames = ready(&self.c.lazy.frames);
+        // The lists are not roots of the collector: `collect` and `sync_frames` write them again after each change of
+        // the tree, and the check reads only live nodes.
+        let ready = |list: &[NodeId], name: &str| -> Vec<NodeId> {
+            list.iter().copied().filter(|n| crate::dom::is_live(dom, *n) && dom.is_html(*n, name) && is_lazy(dom, *n) && near(dom, *n, scroll, viewport)).collect()
+        };
+        let images = ready(&self.c.lazy.images, "img");
+        let frames = ready(&self.c.lazy.frames, "iframe");
         if !images.is_empty() {
             self.c.lazy.images.retain(|n| !images.contains(n));
             for n in images {

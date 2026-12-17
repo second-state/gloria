@@ -1020,7 +1020,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `crates/gloria/tests/webp/` come from `make.py` of that directory (it needs `cwebp`, `dwebp`, and `webpmux`);
   the tests are `crates/gloria/tests/webp.rs`. The requests of the page name `image/webp` in `Accept`.
   `srcset.rs` selects the source of an `img` (`srcset`, `sizes`, `picture`); the page loads only that source
-  (`Core::element_source`). `docs/browser-design.md`, section 6, "Images", has the rules for the box of an image that
+  (`Core::element_source`). An `img` or an `iframe` with `loading="lazy"` loads when its box is within 1250 px of the
+  viewport (`lazy.rs`; `docs/browser-design.md`, section 6, "Images"; tests: `tests/lazy_loading.rs`): a new place that
+  loads the source of an `img` asks `Core::lazy_waits` first. `docs/browser-design.md`, section 6, "Images", has the rules for the box of an image that
   failed. The tests are `crates/gloria/tests/images.rs` and `crates/gloria-ref/pages/images.html`.
   A `video` shows its `poster` with `object-fit` until the first play (`crates/gloria/tests/poster.rs`).
   `crates/gloria-ref/pages/widgets.html` has the gauges, the legends, the border images, the text clips, and the posters.

@@ -1821,8 +1821,13 @@ fn media_list(media: &str) -> Vec<Rc<MediaList>> {
     if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(media))] }
 }
 
-/// True if a request of a document is open that the `load` event waits for.
+/// True if a request of a document is open. The requests of the media elements do not count.
 pub(crate) fn loads_wait(loads: &HashMap<RequestId, Load>) -> bool {
+    loads.values().any(|load| !load.what.is_media())
+}
+
+/// True if a load delays the `load` event of the document. The load of a lazy element does not (`crate::lazy`).
+pub(crate) fn loads_delay(loads: &HashMap<RequestId, Load>) -> bool {
     loads.values().any(|load| !load.what.is_media() && !load.lazy)
 }
 

@@ -1,0 +1,11 @@
+reflect lazy lazy lazy lazy
+at the load false,0,true false,0,true about:blank false
+start doc frame hidden near top
+waiting false,0,true false,0,true
+display doc frame hidden near none top
+box doc frame hidden inner near none top
+scroll doc far frame hidden inner near none top
+eager doc eager far frame hidden inner near none solo top
+eager true,2,false
+frame doc eager far farframe frame hidden inner near none solo top
+back doc eager far farframe frame hidden inner near none solo top

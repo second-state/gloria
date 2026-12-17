@@ -1105,7 +1105,7 @@ impl Page {
         let me = self.frame;
         self.c.frames.iter().filter(|f| f.parent == me).any(|f| {
             (f.key.is_none() && !self.c.lazy.frames.contains(&f.element)) || self.frame_loaded.contains(&f.id)
-                || self.peek(f.id, |c| c.phase != Phase::Complete || crate::page::loads_wait(&c.loads) || c.media_delays > 0).unwrap_or(false)
+                || self.peek(f.id, |c| c.phase != Phase::Complete || crate::page::loads_delay(&c.loads) || c.media_delays > 0).unwrap_or(false)
         })
     }
 

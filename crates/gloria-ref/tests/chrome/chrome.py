@@ -7,7 +7,8 @@ Each page has a script that writes lines of text (`lib.js`). `NAME.txt` has the 
 `chrome_pages.rs` compares the lines of Gloria with them.
 
 `anchor-2.html`, `cookie-store.html`, `metrics.html`, `navigation.html`, `reporting.html`, and `trusted-types.html` need real frames or real time, and this script has a virtual time:
-open the page in Chrome and copy its lines.
+open the page in Chrome and copy its lines. Headless Chrome loads each `loading="lazy"` element at once, so `lazy.html` needs
+a window of Chrome too.
 """
 import functools, glob, html, http.server, os, re, subprocess, sys, tempfile, threading
 
@@ -15,7 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CHROME = os.environ.get('CHROME', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
 
 # The pages that need an HTTP URL. `HTTP` of `chrome_pages.rs` has the same names.
-HTTP = ['cookie-store', 'navigation', 'reporting', 'trusted-types']
+HTTP = ['cookie-store', 'lazy', 'navigation', 'reporting', 'trusted-types']
 
 
 class Files(http.server.SimpleHTTPRequestHandler):
@@ -36,7 +37,7 @@ def lines_of(page, port):
 
 
 def main():
-    pages = [p for p in sorted(glob.glob(os.path.join(HERE, '*.html'))) if not p.endswith(('anchor-2.html', 'cookie-store.html', 'metrics.html', 'navigation.html', 'reporting.html', 'trusted-types.html'))]
+    pages = [p for p in sorted(glob.glob(os.path.join(HERE, '*.html'))) if not p.endswith(('anchor-2.html', 'cookie-store.html', 'lazy.html', 'metrics.html', 'navigation.html', 'reporting.html', 'trusted-types.html'))]
     server = http.server.ThreadingHTTPServer(('localhost', 0), functools.partial(Files, directory=os.path.dirname(os.path.dirname(HERE))))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     for page in sys.argv[1:] or pages:

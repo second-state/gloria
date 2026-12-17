@@ -3207,7 +3207,35 @@ hint). A box with a width from CSS and `height: auto` thus has its final height 
 If the `source` element that gives the image of a `picture` has `width` or `height`, its attributes are used in the
 place of the attributes of the `img` (`srcset::dimension_source`).
 
-`loading="lazy"` and `decoding` are read as attributes (`img.loading`, `img.decoding`), and each image loads at once.
+**Lazy loading** (`crates/gloria/src/lazy.rs`; HTML Standard, "lazy loading attributes"; tests:
+`crates/gloria/tests/lazy_loading.rs`, `lazy.html` of `crates/gloria-ref/tests/chrome`). An `img` or an `iframe` with
+`loading="lazy"` loads its source only when its box is within 1250 px of the viewport, on each side. This is the value of
+Chrome for a fast connection. A box around the element that clips its content (`ComputedStyle::clips_overflow`) must be
+within the same margin. The rules:
+
+- `Core::collect` lists the `img` elements of the document that wait, and `Page::sync_frames` lists the `iframe` elements.
+  The lists are not roots of the collector: they are written again after each change of the tree, and the check reads
+  only live nodes.
+- After the update of each frame, `Page::pump` calls `Page::lazy_loads`. It compares the boxes of the last layout with the
+  viewport only if the layout changed (`Core::layout_count`) or a scroll offset changed (`Core::scroll_node`,
+  `Core::scroll_to`). A scroll makes no layout. The transforms are not applied.
+- An element without a box (`display: none`, also in an element outside of the document) does not load. A box with
+  `visibility: hidden` loads.
+- An `img` element whose source the page has already loaded shows it at once (the list of available images). A new source
+  of a lazy element waits again. The element records the source that it may load (`ElementData::lazy_source`).
+- A waiting image is not complete, has no natural size, and has an empty `currentSrc`, as in Chrome. `decode()` waits for
+  the load; it does not start it. `drawImage` draws nothing and does not start the load.
+- A change of `loading` to another value starts the load of a waiting element, also outside of the document
+  (`Core::loading_changed`).
+- The load of a lazy image does not delay the `load` event of the document, as in Chrome (`Load::lazy`). A lazy frame that
+  waits does not delay it either, and its element gets no `load` event. A frame that loads delays it.
+- A frame with `srcdoc`, or without a URL, does not wait. A frame that loads later goes through `load_frame`, with the
+  checks of its URL and of its sandbox. A frame whose element left the document does not load.
+- `img.loading` reflects the attribute with the values `lazy` and `eager`. `iframe.loading` has the values of Chrome:
+  `auto`, `eager`, and `lazy`, with the default `auto`.
+- In a frame, the margin is around the viewport of the frame. The HTML Standard uses the viewport of the page.
+
+`decoding` is read as an attribute (`img.decoding`).
 
 `image-rendering` is an inherited property. `pixelated` and `crisp-edges` give `Sampling::Nearest` in the `Image`
 item; `auto`, `smooth`, and `high-quality` give `Sampling::Smooth`. It applies to `img`, to background images, to
@@ -7913,7 +7941,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   an animated PNG, and an animated WebP show one frame); AVIF (no published `zune-*` crate decodes it); JPEG XL and HEIC (browsers do
   not show them without a setting). An image of a format that is not supported shows as an image that failed, and a
   `source` with such a `type` is skipped.
-- Images, limits: color profiles are not applied. `loading="lazy"` loads at once. The `width` and `height`
+- Images, limits: color profiles are not applied. `loading="lazy"` has one margin of 1250 px; Chrome uses a larger one on a slow connection. The `width` and `height`
   attributes of a `source` do not give a ratio. The Exif orientation always applies. The decoder has a limit of 64 million pixels for one image, and it decodes each image at the load.
 - A URL in a declaration that has `var()` is resolved against the URL of the document, not of its style sheet.
 - The URL resolver is not the URL standard: it does no host parsing and no percent-encoding.
