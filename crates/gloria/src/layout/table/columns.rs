@@ -45,7 +45,7 @@ impl Column {
     /// The column of a `col` element with the minimum width `min` and the width `width`.
     pub fn of(min: f32, width: Option<f32>, percent: Option<f32>, fixed: bool, collapsed: bool) -> Column {
         let percent = percent.filter(|p| *p != 0.0);
-        Column { min: Some(min), max: width.map(|w| w.max(min)), percent, fixed, collapsed, redundant: width.is_none() && percent.is_none() }
+        Column { min: Some(min), max: width.map(|w| w.max(min)), percent, fixed, collapsed, redundant: width.unwrap_or(0.0) == 0.0 && percent.is_none() }
     }
 
     /// The column gets the needs of a cell. `first`: the first size wins (`table-layout: fixed`).
@@ -96,12 +96,6 @@ impl Columns {
         let fixed = self.fixed_layout;
         if self.list.len() < cells.len() {
             self.list.resize(cells.len(), Column::plain(!fixed));
-            if let Some(last) = self.list.last_mut() {
-                last.redundant = false;
-            }
-        } else if !fixed {
-            let last = self.list.iter().rposition(|c| !c.redundant).map_or(0, |i| i + 1);
-            self.list.truncate(last.max(cells.len()).max(1));
         }
         for w in &wide {
             self.list[w.col].redundant = false;
@@ -135,6 +129,12 @@ impl Columns {
         }
     }
 
+    /// Takes away the last columns if no `col` element gives them a width. `least` is the number of columns that stay.
+    pub fn trim(&mut self, least: usize) {
+        let last = self.list.iter().rposition(|c| !c.redundant).map_or(0, |i| i + 1);
+        self.list.truncate(last.max(least));
+    }
+
     /// The minimum and the maximum width of the columns together. `percentages`: the percentages of the columns make
     /// the maximum larger, so that each column has room for its content.
     pub fn sums(&self, percentages: bool) -> (f32, f32) {
@@ -145,8 +145,8 @@ impl Columns {
             match c.percent {
                 Some(p) => {
                     percent += p;
-                    if p > 0.0 && c.most() > 0.0 {
-                        by_percent = by_percent.max(c.most() / p);
+                    if c.most() > 0.0 {
+                        by_percent = by_percent.max(if p > 0.0 { c.most() / p } else { LARGEST });
                     }
                 }
                 None => rest += c.most(),
@@ -198,7 +198,7 @@ fn spread(columns: &mut [Column], need: &Need, gap: f32) {
     for c in columns.iter_mut() {
         (c.min, c.max) = (Some(c.least()), Some(c.most()));
     }
-    let widths = distribute(columns, (need.min - gaps).max(0.0), need.fixed);
+    let widths = distribute(columns, (need.min - gaps).max(0.0), true);
     for (c, w) in columns.iter_mut().zip(widths) {
         c.min = Some(c.least().max(w));
         c.max = Some(c.most());
@@ -340,7 +340,7 @@ impl Places {
         let shows: Vec<bool> = columns.iter().map(|c| !(c.redundant || (collapse && c.collapsed))).collect();
         let at = shows.iter().zip(widths).map(|(shows, w)| {
             if !shows {
-                return (x, 0.0);
+                return (end, 0.0);
             }
             let place = (x, *w);
             end = x + w;

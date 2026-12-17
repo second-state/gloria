@@ -78,7 +78,7 @@ pub(super) fn grow_rows(rows: &mut [RowSize], wanted: f32, spanned: bool, gap: f
     let lacks: Vec<f32> = rows.iter().map(missing).collect();
     let empty: Vec<bool> = rows.iter().zip(&lacks).map(|(r, lack)| r.height == 0.0 && *lack == 0.0).collect();
     // The rows that keep their height while there are other rows with content.
-    let fixed = |r: &RowSize| if r.percent.is_some() && base.is_some() { true } else { r.fixed };
+    let fixed = |r: &RowSize| if r.percent.is_some() { base.is_some() } else { r.fixed };
     // The rows with a percentage grow up to their percentage.
     let all: f32 = lacks.iter().sum();
     if all > 0.0 {

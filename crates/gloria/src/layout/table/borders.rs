@@ -159,14 +159,9 @@ impl Borders {
         Edges::new(line(rows.start), side(cols.end), line(rows.end), side(cols.start))
     }
 
-    /// The border of the table. Its sides are the ones of the first row.
+    /// The border of the table: a half of the widest border at each side of the grid.
     pub fn of_table(&self) -> Edges {
-        if self.rows == 0 || self.cols == 0 {
-            return Edges::default();
-        }
-        let all = self.of_cell(0..self.rows, 0..self.cols);
-        let first = self.of_cell(0..1, 0..self.cols);
-        Edges { left: first.left, right: first.right, ..all }
+        self.of_cell(0..self.rows, 0..self.cols)
     }
 
     /// The lines for the paint. `xs` has the places of the grid lines between the columns, and `ys` the ones between the
