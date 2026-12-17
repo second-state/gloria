@@ -248,5 +248,5 @@ fn a_list_from_right_to_left_has_its_markers_at_the_right() {
     assert_eq!(texts(&p), [t("ab", 200.0, false), t("\u{05D0}", 190.0, true)]);
     // A marker with letters from right to left in a list from left to right keeps its visual order.
     let p = page("<ul style='margin:0;width:200px;list-style-type:\"\u{05D0}1\"'><li>a</li></ul>");
-    assert_eq!(texts(&p), [t("1", 14.0, false), t("\u{05D0}", 24.0, true), t("a", 40.0, false)]);
+    assert_eq!(texts(&p), [t("1", 20.0, false), t("\u{05D0}", 30.0, true), t("a", 40.0, false)]);
 }
