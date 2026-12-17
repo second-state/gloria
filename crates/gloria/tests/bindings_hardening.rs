@@ -500,6 +500,9 @@ const platform = async () => {
     tf.srcdoc = th; tc.src = tu; tc.text = ts; tc.textContent = ts; tc.innerText = ts;
     say('trusted sinks ' + td.innerHTML + ' ' + tr.innerHTML + ' ' + tf.srcdoc + ' ' + tc.getAttribute('src') + tc.text + ' ' + new DOMParser().parseFromString(th, 'text/html').body.innerHTML);
   }
+  const up = own(new URLPattern(D({ pathname: '/:a/(\\d+)/*', baseURL: 'https://b.test' }), D({ ignoreCase: true })));
+  const ur = up.exec(D({ pathname: '/X/12/y', baseURL: 'https://b.test/z' }));
+  say('pattern ' + up.hostname + up.pathname + up.search + up.hasRegExpGroups + ' ' + ur.pathname.groups.a + ur.pathname.groups[0] + ur.hostname.input + ' ' + up.test('/x/a', 'https://b.test') + new URLPattern('/q', 'https://b.test').test('https://b.test/q'));
   performance.clearResourceTimings();
   performance.setResourceTimingBufferSize(0);
   performance.onresourcetimingbufferfull = (e) => {
@@ -541,7 +544,7 @@ const platform = async () => {
 "#;
 
 /// The lines of `PLATFORM_OPERATIONS`.
-const PLATFORM_LINES: &[&str] = &["permission persistent-storage denied", "priority background user-blocking background", "task yield", "tasks 12", "task over true", "priority event background", "trusted ops <i>t</i>u <i>t</i>u /data truefalsetrue 3 null", "trusted types TrustedScriptURL TrustedHTML TrustedHTML", "resource full true", "resource fetch200308text/plaintrue", "resource entries 1"];
+const PLATFORM_LINES: &[&str] = &["permission persistent-storage denied", "priority background user-blocking background", "task yield", "tasks 12", "task over true", "priority event background", "trusted ops <i>t</i>u <i>t</i>u /data truefalsetrue 3 null", "trusted types TrustedScriptURL TrustedHTML TrustedHTML", "pattern b.test/:a/(\\d+)/**true X12b.test falsetrue", "resource full true", "resource fetch200308text/plaintrue", "resource entries 1"];
 
 /// The operations. Each one puts a line into `out`. `P(...)` marks the callbacks of the page.
 /// A value that a function converts (js/convert.rs) has its members and its iterator as own properties:

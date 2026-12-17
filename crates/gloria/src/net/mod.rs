@@ -5,6 +5,7 @@
 //! `document.cookie`, `<a href>`, `<form>`) use this module.
 //!
 //! - [`url`]: the WHATWG URL Standard.
+//! - [`url_pattern`]: the URL Pattern Standard.
 //! - [`cookie`]: RFC 6265bis (cookies).
 //! - [`form`]: the form submission encodings of the HTML Standard.
 //! - [`mime`]: the MIME types of the MIME Sniffing Standard.
@@ -24,4 +25,5 @@ pub mod http;
 pub mod integrity;
 pub mod mime;
 pub mod url;
+pub mod url_pattern;
 pub mod websocket;

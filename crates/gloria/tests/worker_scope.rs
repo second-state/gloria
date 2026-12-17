@@ -43,7 +43,7 @@ fn the_name_and_the_query_of_the_url_come_from_the_constructor() {
 const FUNCTIONS: &str = "
     postMessage close importScripts addEventListener removeEventListener dispatchEvent
     setTimeout clearTimeout setInterval clearInterval queueMicrotask structuredClone reportError atob btoa
-    fetch XMLHttpRequest Headers Request Response FormData Blob File FileList FileReader URL URLSearchParams URL.createObjectURL
+    fetch XMLHttpRequest Headers Request Response FormData Blob File FileList FileReader URL URLSearchParams URLPattern URL.createObjectURL
     TextEncoder TextDecoder AbortController AbortSignal EventTarget Event CustomEvent ErrorEvent MessageEvent PromiseRejectionEvent ProgressEvent SecurityPolicyViolationEvent
     DOMException MessageChannel MessagePort BroadcastChannel Worker WebSocket EventSource CloseEvent
     IDBFactory IDBDatabase IDBTransaction IDBObjectStore IDBIndex IDBKeyRange IDBCursor IDBCursorWithValue IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBRecord DOMStringList Permissions PermissionStatus navigator.permissions.query Scheduler scheduler.postTask scheduler.yield TaskController TaskSignal TaskPriorityChangeEvent

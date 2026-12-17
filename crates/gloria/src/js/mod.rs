@@ -25,6 +25,7 @@ pub(crate) mod frames;
 pub(crate) mod globals;
 pub(crate) mod idb;
 mod platform;
+mod url_pattern;
 mod refs;
 mod timing;
 pub(crate) mod internals;
@@ -93,7 +94,7 @@ const WORKER_INTERFACES: &[(&str, &str)] = &[
 /// the page are not in the list.
 const WORKER_INTERNAL: &[&str] = &[
     "mix", "replaceable", "handlers", "handler", "setHandler", "fields", "dispatch", "setEvent", "setTimer", "clearTimer", "now", "timeOrigin", "log", "url", "documentURL", "originURL", "netCheck", "netStart", "netCancel", "netPull", "netSync",
-    "urlParse", "urlSet", "formDecode", "formEncode", "dataUrl", "utf8Encode", "encodingName", "decoderName", "textDecode", "textDecoder", "textDecoderRun", "integrity", "http", "mime",
+    "urlParse", "urlSet", "urlPattern", "urlPatternExec", "formDecode", "formEncode", "dataUrl", "utf8Encode", "encodingName", "decoderName", "textDecode", "textDecoder", "textDecoderRun", "integrity", "http", "mime",
     "multipartEncode", "multipartDecode", "blob", "blobHold", "realmBlob", "env", "sameSite", "moduleResolve", "scriptError", "errorSite", "stackNow", "randomBytes", "digest",
     "keyImport", "keyGenerate", "keyInfo", "keyCheck", "keyExport", "keyClone", "keyPack", "keyUnpack", "cipher", "sign", "verify", "derive", "deriveStep",
     "btoa", "atob", "workerCreate", "workerStart", "workerPost", "workerTerminate", "workerSend", "workerClose", "workerInfo", "workerRun", "scriptType",

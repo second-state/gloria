@@ -235,6 +235,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `tests/net_fetch_metadata.rs`). Rust writes them. A new place that builds a `host::Request` must call it.
   `TextDecoder` and `TextDecoderStream` decode each encoding of the Encoding Standard with `encoding_rs`; the state
   of a decoder is host data (`js/net.rs`; tests: `tests/net_text_decoder.rs`).
+  `URLPattern` is in `net/url_pattern.rs`: a new use of its match gives the steps of the task (`js/url_pattern.rs`, `run`).
   A script error that no code handles is a `PageEvent::ScriptError` with the URL, the line, the column, and the stack;
   the line of an inline script is a line of the document (`tests/dom_errors.rs`). `gloria-ref/tests/portal.rs` runs two network
   logins with scripts from the first request to the last page.

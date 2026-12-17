@@ -1300,6 +1300,8 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("netSync", 10, net_sync),
         ("urlParse", 2, url_parse),
         ("urlSet", 3, url_set),
+        ("urlPattern", 3, super::url_pattern::make),
+        ("urlPatternExec", 3, super::url_pattern::exec),
         ("linkPart", 2, link_part),
         ("setLinkPart", 3, set_link_part),
         ("formDecode", 1, form_decode),
