@@ -4178,7 +4178,7 @@ paints the cues of the tracks with the mode `showing` and the kind `captions` or
 | Thing | Limit |
 |---|---|
 | The players of a page | 64 (`media::MAX_PLAYERS`); the foreign documents have at most 32. An element above the limit waits as with `preload=none`, and its `play()` fails. |
-| The bytes of the files | 64 MiB (`Page::set_media_limit`, `Page::media_memory`); the foreign documents have at most one half. A file without room first forgets the parts that the host read, then the parts that it needs last, and then it fails with `error.code` 2. A file above 16 MiB forgets the parts before its position. |
+| The bytes of the files | 64 MiB (`Page::set_media_limit`, `Page::media_memory`); the foreign documents have at most one half. A file without room first forgets the parts before the places that the last poll of the host read. Then a server with ranges gets a new request when the host read a half of the bytes ahead; with another server the file forgets the parts that it needs last. Without room for one part, it fails with `error.code` 2. A file above 16 MiB forgets the parts before its position. |
 | The frames | The image budget |
 | The size of a frame | 16384 pixels for each side. The number of the bytes must be `width * height * 4`, or the page drops the frame. |
 | A time of the host | A position that is not finite or that is negative does not count. A duration that is NaN or negative is infinite: a stream without an end. |
