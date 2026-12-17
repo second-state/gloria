@@ -1600,7 +1600,7 @@ pub(crate) struct Core {
     /// The items of `localStorage` and of `sessionStorage`.
     pub(crate) storage: crate::storage::WebStorage,
     pub(crate) session_storage: crate::storage::WebStorage,
-    /// The images that a script asked for with `img.src = url`, and their URLs. The element gets the event.
+    /// The elements that wait for the `load` or the `error` event of their image, and its URL.
     pub(crate) image_waiters: Vec<(NodeId, String)>,
     /// The `load` (true) and `error` events that elements get at the next `pump`.
     pub(crate) resource_events: Vec<(NodeId, bool)>,
@@ -2271,14 +2271,42 @@ impl Core {
     /// `$.image('load', el)`: a script set the `src` or the `srcset` of an image. The image loads also when it is
     /// not in the tree (`new Image()`), and the element gets a `load` or an `error` event.
     pub(crate) fn script_image(&mut self, dom: &Dom, node: NodeId) {
-        self.image_waiters.retain(|(n, _)| *n != node);
-        let Some((target, _)) = self.element_source(dom, node) else { return };
-        self.load_image_with(&target, element_policy(dom, node), image_set(dom, node), "img");
-        self.image_urls.scripted.insert(self.image_urls.hash(&target));
-        match self.image_urls.get(&target) {
+        let source = self.element_source(dom, node).map(|s| s.0);
+        if let Some(target) = &source {
+            self.load_image_with(target, element_policy(dom, node), image_set(dom, node), "img");
+            self.image_urls.scripted.insert(self.image_urls.hash(target));
+        }
+        self.note_image(dom, node, source, true);
+    }
+
+    /// Gives an element that shows an image its `load` or `error` event for a source, one time. The event comes when the
+    /// image is complete. `None`: the element selects no source. It gets `error` if it has `src`. `again`: it gets the
+    /// event also if the source is the old one.
+    fn note_image(&mut self, dom: &Dom, node: NodeId, source: Option<String>, again: bool) {
+        let Some(e) = dom.element(node) else { return };
+        let number = match &source {
+            Some(target) => self.image_urls.hash(target) | 1,
+            None if dom.is_html(node, "img") && dom.has_attr(node, "src") => 2,
+            None => 0,
+        };
+        let old = e.image_source.replace(number);
+        if old == number && !again {
+            return;
+        }
+        if old != 0 {
+            // The event of the old source does not come.
+            self.image_waiters.retain(|(n, _)| *n != node);
+            self.resource_events.retain(|(n, _)| *n != node);
+            self.resource_dispatch.retain(|(n, _)| *n != node);
+        }
+        match source.as_ref().and_then(|target| self.image_urls.get(target)) {
             Some(ImageState::Ready(_)) => self.resource_events.push((node, true)),
             Some(ImageState::Failed) => self.resource_events.push((node, false)),
-            _ => self.image_waiters.push((node, target)),
+            _ => match source {
+                Some(target) => self.image_waiters.push((node, target)),
+                None if number != 0 => self.resource_events.push((node, false)),
+                None => {}
+            },
         }
     }
 
@@ -2505,6 +2533,11 @@ impl Core {
             } else if let Some((target, kind)) = self.picture_source(dom, n) {
                 let policy = if matches!(kind, "img" | "image") { element_policy(dom, n) } else { None };
                 self.load_image_with(&target, policy, kind == "img" && image_set(dom, n), kind);
+                if matches!(kind, "img" | "input") || crate::svg::inline::is_svg(dom, n, "image") {
+                    self.note_image(dom, n, Some(target), false);
+                }
+            } else if dom.is_html(n, "img") {
+                self.note_image(dom, n, None, false);
             }
         }
         // The sheets that a script gave to the document or to a shadow root (`adoptedStyleSheets`) come after the
@@ -5583,21 +5616,14 @@ impl Page {
         }
         let done = std::mem::take(&mut core.image_done);
         if !done.is_empty() {
-            // The elements of scripts first, then the images of the document with the same URL.
-            let waiters = std::mem::take(&mut core.image_waiters);
-            let (ready, waiting): (Vec<_>, Vec<_>) = waiters.into_iter().partition(|(_, url)| done.iter().any(|(u, _)| u == url));
-            core.image_waiters = waiting;
-            let dom: &Dom = &self.dom;
-            for (url, ok) in &done {
-                let mut nodes: Vec<NodeId> = ready.iter().filter(|(_, u)| u == url).map(|(n, _)| *n).collect();
-                for n in dom.composed_descendants(dom.document()) {
-                    let same = (dom.is_html(n, "img") || crate::svg::inline::is_svg(dom, n, "image")) && core.element_source(dom, n).is_some_and(|(source, _)| source == *url);
-                    if same && !nodes.contains(&n) {
-                        nodes.push(n);
-                    }
+            let done: HashMap<String, bool> = done.into_iter().collect();
+            core.image_waiters.retain(|(n, url)| match done.get(url) {
+                Some(ok) => {
+                    events.push((*n, *ok));
+                    false
                 }
-                events.extend(nodes.into_iter().map(|n| (n, *ok)));
-            }
+                None => true,
+            });
         }
         // The `iframe` elements of this document whose frame has a document that is complete, or shows nothing.
         let me = self.frame;

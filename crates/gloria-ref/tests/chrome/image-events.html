@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>The load and error events of images</title>
+<style>@font-face { font-family: blocks; src: url(../../pages/blocks.ttf) }</style>
+<script src="lib.js"></script>
+<script>
+// The events of each image, by the name in its `alt`.
+const seen = {}, note = (e, what) => { (seen[e.alt] ??= []).push(what); };
+const GOOD = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', BAD = 'data:image/gif;base64,AAAA';
+const html = (name, attrs) => `<img alt="${name}" ${attrs} onload="note(this, 'load')" onerror="note(this, 'error')">`;
+const listen = (e, name) => { e.alt = name; e.onload = () => note(e, 'load'); e.onerror = () => note(e, 'error'); return e; };
+let windowLoad = '';
+document.addEventListener('DOMContentLoaded', () => { windowLoad += 'parsed '; });
+addEventListener('load', () => { windowLoad += 'load ' + (seen['parser good'] ?? 'nothing') + ' ' + (seen['parser bad'] ?? 'nothing'); });
+</script>
+<body>
+<img alt="parser good" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" onload="note(this, 'load')" onerror="note(this, 'error')">
+<img alt="parser same" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" onload="note(this, 'load')" onerror="note(this, 'error')">
+<img alt="parser bad" src="data:image/gif;base64,AAAA" onload="note(this, 'load')" onerror="note(this, 'error')">
+<img alt="parser missing" src="missing.png" onload="note(this, 'load')" onerror="note(this, 'error')">
+<img alt="parser missing 2" src="missing.png" onload="note(this, 'load')" onerror="note(this, 'error')">
+<img alt="parser empty" src="" onload="note(this, 'load')" onerror="note(this, 'error')">
+<img alt="parser srcset" srcset="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7 1x" onload="note(this, 'load')" onerror="note(this, 'error')">
+<img alt="parser empty srcset" srcset="" onload="note(this, 'load')" onerror="note(this, 'error')">
+<img alt="parser none" onload="note(this, 'load')" onerror="note(this, 'error')">
+<picture><source srcset="data:image/gif;base64,AAAA"><img alt="parser picture" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" onload="note(this, 'load')" onerror="note(this, 'error')"></picture>
+<input type="image" alt="parser input" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" onload="note(this, 'load')" onerror="note(this, 'error')">
+<input type="image" alt="parser input bad" src="data:image/gif;base64,AAAA" onload="note(this, 'load')" onerror="note(this, 'error')">
+<div id="d"></div>
+<template id="t"></template>
+<script>
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+const run = async () => {
+    const names = [];
+    const add = (name, make) => { names.push(name); make(name); };
+    const away = (text) => { const e = document.createElement('div'); e.innerHTML = text; return e; };
+    add('inner good', (n) => { d.innerHTML += html(n, `src="${GOOD}"`); });
+    add('away good', (n) => away(html(n, `src="${GOOD}"`)));
+    add('away bad', (n) => away(html(n, `src="${BAD}"`)));
+    add('away missing', (n) => away(html(n, 'src="missing-2.png"')));
+    add('away empty', (n) => away(html(n, 'src=""')));
+    add('away then in', (n) => d.append(away(html(n, `src="${GOOD}"`))));
+    add('template', (n) => { t.innerHTML = html(n, `src="${GOOD}"`); });
+    add('template copy', (n) => { t.innerHTML = html(n, `src="${GOOD}"`); d.append(t.content.cloneNode(true)); });
+    add('parser document', (n) => new DOMParser().parseFromString(html(n, `src="${GOOD}"`), 'text/html'));
+    add('adjacent', (n) => d.insertAdjacentHTML('beforeend', html(n, `src="${GOOD}"`)));
+    add('script', (n) => { listen(document.createElement('img'), n).src = GOOD; });
+    add('script in', (n) => { const e = listen(new Image(), n); e.src = GOOD; d.append(e); });
+    add('script later', (n) => { const e = listen(new Image(), n); d.append(e); e.setAttribute('src', GOOD); });
+    add('script two', (n) => { const e = listen(new Image(), n); e.src = GOOD; e.src = BAD; });
+    add('script empty', (n) => { listen(new Image(), n).src = ''; });
+    add('listener after', (n) => { const e = new Image(); e.src = GOOD; listen(e, n); });
+    await wait(100);
+    const again = (name, change) => { seen[name] = ['|']; names.push(name); change([...document.images].find((e) => e.alt === name)); };
+    again('parser good', (e) => { e.src = e.src; });
+    again('parser same', (e) => { d.append(e); });
+    again('parser bad', (e) => { e.src = GOOD; });
+    again('parser empty', (e) => { e.removeAttribute('src'); });
+    again('parser none', (e) => { e.src = BAD; });
+    again('inner good', (e) => { e.remove(); d.append(e); });
+    again('script in', (e) => { e.style.display = 'none'; });
+    const copy = document.images[0].cloneNode(); copy.alt = 'copy'; names.push('copy'); d.append(copy);
+    const aside = document.images[0].cloneNode(); aside.alt = 'copy away'; names.push('copy away');
+    t.innerHTML = html('import away', `src="${GOOD}"`); names.push('import away'); document.importNode(t.content, true);
+    for (const [name, src] of [['good', GOOD], ['bad', BAD], ['missing', 'missing-3.png'], ['empty', '']]) {
+        const e = new Image(); e.src = src;
+        out('decode', name, await Promise.race([e.decode().then(() => 'yes', (x) => x.name), wait(200).then(() => 'never')]));
+        out('complete', name, e.complete, e.naturalWidth);
+    }
+    await wait(100);
+    for (const n of names) out(n + ':', (seen[n] ?? []).join(' '));
+    for (const n of Object.keys(seen).sort()) if (n.startsWith('parser') && !names.includes(n)) out(n + ':', seen[n].join(' '));
+    out(windowLoad);
+};
+let first;
+addEventListener('load', () => setTimeout(() => {
+    for (const n in seen) out('first', n + ':', seen[n].join(' '));
+    lines.sort();
+    test(run);
+}, 50));
+</script>

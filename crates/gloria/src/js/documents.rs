@@ -83,7 +83,9 @@ fn import_node(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         return dom_err(vm, "NotSupportedError", "A document cannot be imported");
     }
     let deep = vm.to_boolean(arg(args, 2));
-    Ok(vm.clone_node_in(n, deep, doc).value())
+    let copy = vm.clone_node_in(n, deep, doc);
+    super::node::load_images(vm, copy);
+    Ok(copy.value())
 }
 
 /// `$.adoptNode(document, node)`: removes the node from its parent and gives it to the document.

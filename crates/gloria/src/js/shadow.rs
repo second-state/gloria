@@ -168,6 +168,9 @@ fn set_html_unsafe(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let context = vm.shadow_host(n).unwrap_or(n);
     let fragment = crate::html::parse_fragment_with(vm, context, &text, true, true);
     super::node::stop_scripts(vm, fragment);
+    if !vm.is_html(context, "template") {
+        super::node::load_images(vm, fragment);
+    }
     let target = vm.template_contents(n).unwrap_or(n);
     super::node::replace_all(vm, target, Some(fragment))?;
     Ok(Value::UNDEFINED)

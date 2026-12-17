@@ -7294,7 +7294,9 @@ Implemented:
   that side is 0, as the standard says. A page that awaits a write before it reads thus waits without an end,
   in this page as in each browser.
 - Loading (the tests are `tests/dom_loading.rs`): `load` and `error` at a `link` with a style sheet and at an
-  `img`, also for elements that a script inserts; `new Image()`, `img.complete`, `naturalWidth`, `naturalHeight`,
+  `img`, also for elements that a script inserts; each `img` gets one event for each source (`Core::note_image`; the
+  comparison with Chrome is `crates/gloria-ref/tests/chrome/image-events.html`), and the images of `innerHTML` and of
+  `cloneNode` load also outside of the tree, but not the images of a paste before its clean-up; `new Image()`, `img.complete`, `naturalWidth`, `naturalHeight`,
   `img.decode()`; `img.currentSrc`, `srcset`, `sizes`, `loading`, and `decoding` (the tests are `tests/images.rs`); `base href` for the scripts of the parser; `noscript` is not shown (scripts are on); the
   content of a `template` is inert; module scripts with static imports, JSON modules, `import()`, and
   `import.meta.url`, `import.meta.resolve`, and import maps. The page asks for the file of a module one time.

@@ -716,7 +716,9 @@ fn clone_node(vm: &mut Vm, this: Value, args: &[Value]) -> R {
         return Ok(copy.value());
     }
     let deep = vm.to_boolean(arg(args, 0));
-    Ok(vm.clone_node(n, deep).value())
+    let copy = vm.clone_node(n, deep);
+    load_images(vm, copy);
+    Ok(copy.value())
 }
 
 fn contains(vm: &mut Vm, this: Value, args: &[Value]) -> R {
@@ -1369,12 +1371,39 @@ pub(crate) fn stop_scripts(vm: &mut Vm, fragment: NodeId) {
     }
 }
 
+/// As `parse_fragment_for`, for a script: the images of the fragment load. The nodes of a template go into its contents,
+/// which load nothing. The paste does not use this function: an element that `commands::sanitize` removes must get no
+/// event, because its event handler is a script of the clipboard.
+fn script_fragment(vm: &mut Vm, context: NodeId, text: &str) -> JsResult<NodeId> {
+    let fragment = parse_fragment_for(vm, context, text)?;
+    if !vm.is_html(context, "template") {
+        load_images(vm, fragment);
+    }
+    Ok(fragment)
+}
+
+/// The images of new nodes of the document that the page shows load, also if no script puts them into the tree.
+pub(crate) fn load_images(vm: &mut Vm, root: NodeId) {
+    if vm.document_of(root) != vm.document() {
+        return;
+    }
+    let mut nodes = vm.composed_descendants(root);
+    nodes.push(root);
+    for n in nodes {
+        if vm.is_html(n, "img") && (vm.has_attr(n, "src") || vm.has_attr(n, "srcset")) {
+            // The page holds the element until its event, as in `attribute_changed`.
+            vm.document_data_mut().pinned.push(n);
+            super::with_core(vm, |vm, c| c.script_image(vm, n));
+        }
+    }
+}
+
 fn set_inner_html(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let n = this_node(vm, this)?;
     let text = string_or_empty(vm, arg(args, 0))?;
     // The context of the parser for a shadow root is its host.
     let context = vm.shadow_host(n).unwrap_or(n);
-    let fragment = parse_fragment_for(vm, context, &text)?;
+    let fragment = script_fragment(vm, context, &text)?;
     let target = vm.template_contents(n).unwrap_or(n);
     replace_all(vm, target, Some(fragment))?;
     Ok(Value::UNDEFINED)
@@ -1392,7 +1421,7 @@ fn set_outer_html(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     if vm.kind(parent) == NodeKind::Document {
         return dom_err(vm, "NoModificationAllowedError", "The parent is a document");
     }
-    let fragment = parse_fragment_for(vm, parent, &text)?;
+    let fragment = script_fragment(vm, parent, &text)?;
     let next = vm.next_sibling(n);
     remove_node(vm, n)?;
     insert(vm, parent, fragment, next)?;
@@ -1409,7 +1438,7 @@ fn parse_fragment(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     if !vm.is_element(context) || (vm.doc_data(doc).html && vm.is_html(context, "html")) {
         context = vm.create_element_in(doc, QualName::new(None, html5ever::ns!(html), LocalName::from("body")), Vec::new());
     }
-    Ok(parse_fragment_for(vm, context, &text)?.value())
+    Ok(script_fragment(vm, context, &text)?.value())
 }
 
 fn class_list(vm: &mut Vm, this: Value, _: &[Value]) -> R {

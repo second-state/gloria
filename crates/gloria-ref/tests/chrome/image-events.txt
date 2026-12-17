@@ -1,0 +1,51 @@
+first parser bad: error
+first parser empty: error
+first parser good: load
+first parser input bad: error
+first parser input: load
+first parser missing 2: error
+first parser missing: error
+first parser picture: error
+first parser same: load
+first parser srcset: load
+decode good yes
+complete good true 1
+decode bad EncodingError
+complete bad true 0
+decode missing EncodingError
+complete missing true 0
+decode empty EncodingError
+complete empty true 0
+inner good: |
+away good: load
+away bad: error
+away missing: error
+away empty: error
+away then in: load
+template: 
+template copy: load
+parser document: 
+adjacent: load
+script: load
+script in: |
+script later: load
+script two: error
+script empty: error
+listener after: load
+parser good: | load
+parser same: |
+parser bad: | load
+parser empty: |
+parser none: | error
+inner good: |
+script in: |
+copy: load
+copy away: load
+import away: load
+parser input: load
+parser input bad: error
+parser missing: error
+parser missing 2: error
+parser picture: error
+parser srcset: load
+parsed load load error

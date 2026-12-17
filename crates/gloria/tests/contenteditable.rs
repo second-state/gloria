@@ -507,7 +507,7 @@ fn cut_and_paste_in_an_editing_host() {
     eval(&mut h, "e.innerHTML = 'ab'; getSelection().collapse(e.firstChild, 1); 0");
     *board.0.borrow_mut() = (
         "x".to_string(),
-        "<script>ran = 1</script><img src=x onerror='ran = 2'><a href='javascript:ran = 3' onclick='ran = 4'>link</a><iframe srcdoc='<script>parent.ran = 5</script>'></iframe><svg><script>ran = 6</script></svg><style>div{display:none}</style><b onmouseover='ran = 7'>ok</b><a href=' JaVa\tScript:ran = 8'>l2</a><form action='javascript:ran = 9'><button formaction='javascript:ran = 10'>go</button></form><meta http-equiv=refresh content='0;url=javascript:ran = 11'><object data='javascript:ran = 12'></object><embed src='javascript:ran = 13'>".to_string(),
+        "<script>ran = 1</script><img src=x onerror='ran = 2'><a href='javascript:ran = 3' onclick='ran = 4'>link</a><iframe srcdoc='<script>parent.ran = 5</script>'></iframe><svg><script>ran = 6</script></svg><style>div{display:none}</style><b onmouseover='ran = 7'>ok</b><a href=' JaVa\tScript:ran = 8'>l2</a><form action='javascript:ran = 9'><button formaction='javascript:ran = 10'>go</button></form><meta http-equiv=refresh content='0;url=javascript:ran = 11'><object data='javascript:ran = 12'><img src='data:image/gif;base64,AAAA' onerror='ran = 14'></object><embed src='javascript:ran = 13'>".to_string(),
     );
     assert!(h.page.paste());
     h.settle();
