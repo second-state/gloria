@@ -79,9 +79,10 @@ fn an_element_that_is_not_inline_has_one_rectangle() {
 fn a_block_in_an_inline_element_is_one_of_its_rectangles() {
     let mut h = harness(&format!("{PLAIN}<div style='width: 100px'><span id=s>aa<div style='height: 30px'></div>bbb</span></div>"));
     assert_eq!(eval(&mut h, "return [rects($('s')), box($('s'))]"), r#"[["0 0 20 20","0 20 100 30","0 50 30 20"],"0 0 100 70"]"#);
-    // An inline element that has only a block, in another inline element. A float is not one of the rectangles.
+    // An inline element that has only a float and a block, in another inline element. The part before the block is empty.
+    // A float is not one of the rectangles.
     let mut h = harness(&format!("{PLAIN}<div style='width: 100px'><b id=o><a id=s href=x><i style='float: left'>f</i><div style='height: 30px'></div></a></b></div>"));
-    assert_eq!(eval(&mut h, "return [rects($('s')), box($('o')), $('s').offsetWidth, $('s').offsetHeight, $('s').offsetParent.localName, $('s').clientWidth]"), r#"[["0 0 100 30"],"0 0 100 30",100,30,"body",0]"#);
+    assert_eq!(eval(&mut h, "return [rects($('s')), box($('o')), $('s').offsetWidth, $('s').offsetHeight, $('s').offsetParent.localName, $('s').clientWidth]"), r#"[["0 0 0 0","0 0 100 30"],"0 0 100 30",100,30,"body",0]"#);
 }
 
 #[test]

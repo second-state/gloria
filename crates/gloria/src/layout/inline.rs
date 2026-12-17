@@ -1921,7 +1921,9 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             match u {
                 Unit::Open(k) => {
                     let ib = &boxes[*k];
-                    if let Some(list) = empties.as_mut().filter(|_| is_last) {
+                    // The space between two blocks in an inline box is not a part of the box.
+                    let between = ib.b.cut == (true, true);
+                    if let Some(list) = empties.as_mut().filter(|_| is_last && !between) {
                         let mut frag = Fragment::new_box(Rect::new(x, y, 0.0, 0.0), BoxFrag { margin: ib.style.margin(cb.width), ..inline_box(ib.b, Edges::default(), Edges::default()) });
                         let (rx, ry) = relative(cx, &mut frag, &ib.b.style);
                         frag.rect = frag.rect.translate(rx, ry);

@@ -33,10 +33,10 @@ fn js(h: &mut Harness, code: &str) -> String {
 fn a_link_has_its_sheet_after_the_load() {
     let files = [(format!("{ORIGIN}/a.css"), css("@charset 'utf-8'; p { color: rgb(1, 2, 3) } @media print { p { top: 0 } }"))];
     let mut h = open(
-        "<link id=l rel=stylesheet href=/a.css title=T><link id=no rel=stylesheet href=/none.css><link id=icon rel=icon href=/a.css><script>const early = String(document.getElementById('l').sheet); document.getElementById('l').onload = (e) => { window.atLoad = early + ' ' + e.target.sheet.cssRules.length; };</script><style id=s>p { top: 0 }</style><p id=p>x",
+        "<link id=l rel=stylesheet href=/a.css title=T onload=\"window.atLoad = this.sheet.cssRules.length\"><link id=no rel=stylesheet href=/none.css><link id=icon rel=icon href=/a.css><script>window.inScript = String(document.getElementById('l').sheet)</script><style id=s>p { top: 0 }</style><p id=p>x",
         &[(&files[0].0, files[0].1.clone())],
     );
-    assert_eq!(js(&mut h, "return atLoad"), "[object CSSStyleSheet] 2", "the script waits for the sheet");
+    assert_eq!(js(&mut h, "return inScript + ' ' + atLoad"), "[object CSSStyleSheet] 2", "the script waits for the sheet");
     assert_eq!(
         js(&mut h, "const t = $('l').sheet; return [t instanceof CSSStyleSheet, t === $('l').sheet, t.href, t.title, t.ownerNode.id, t.type, t.disabled, t.cssRules[0].selectorText, t.cssRules[0].parentStyleSheet === t].join(' ')"),
         format!("true true {ORIGIN}/a.css T l text/css false p true")

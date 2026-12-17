@@ -241,10 +241,10 @@ missing Bluetooth* USB* HID* Serial* MIDI* XR* Presentation* Pressure* Sensor Se
 - WorkerNavigator usb hid serial
 
 # Old names that new pages do not use.
-missing CDATASection DOMError HTMLAllCollection HTMLFrameElement HTMLMarqueeElement
+missing CDATASection DOMError HTMLFrameElement HTMLMarqueeElement
 - (global) find onmousewheel onsearch
 - * onmousewheel onsearch onbeforecopy onbeforecut onbeforepaste onwebkitfullscreenchange onwebkitfullscreenerror
-- Document all webkitCancelFullScreen webkitCurrentFullScreenElement webkitExitFullscreen webkitFullscreenElement webkitFullscreenEnabled webkitIsFullScreen
+- Document webkitCancelFullScreen webkitCurrentFullScreenElement webkitExitFullscreen webkitFullscreenElement webkitFullscreenEnabled webkitIsFullScreen
 - Element webkitRequestFullScreen webkitRequestFullscreen
 ~ Document xmlStandalone xmlVersion
 - HTMLInputElement incremental

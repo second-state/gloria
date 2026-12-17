@@ -254,8 +254,8 @@ fn an_image_that_failed_shows_an_icon_and_its_alt_text() {
         "block <img#b2> 0,60 100x40 | line 0,60 100x20 | replaced <anon> 0,60 20x16 | text \"A long\" 20,60 60x20 | line 0,80 100x20 | text \"text\" 0,80 40x20",
         "{dump}"
     );
-    // An empty `alt`: no box.
-    assert!(!dump.contains("img#b3"), "{dump}");
+    // An empty `alt`: an inline box without content.
+    assert!(dump.contains("inline <img#b3> 0,120 0x0"), "{dump}");
     // A format that the engine does not decode, and no `alt` attribute: only the icon.
     assert_eq!(after("b4", 2), "block <img#b4> 0,180 20x20 | line 0,180 20x20 | replaced <anon> 0,180 20x16", "{dump}");
     // No source: the `alt` text, or an empty box, or the box of the size. No icon.

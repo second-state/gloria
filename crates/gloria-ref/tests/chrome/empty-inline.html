@@ -30,6 +30,8 @@ body { position: relative }
 <div style="writing-mode:vertical-rl;height:20px"><span id=z></span></div>
 <div>A<wbr id=aa>A</div>
 <div style="height:20px"><wbr id=ab></div>
+<div><span id=ah style="padding:5px"><p style="margin:0">A</p>A</span></div>
+<div><span id=ai>A <p style="margin:0">A</p> <p style="margin:0">A</p> </span></div>
 <script>
 test(() => document.querySelectorAll('[id]').forEach((e) => out(e.id, rect(e), '|', rects(e), '|', [e.offsetLeft, e.offsetTop, e.offsetWidth, e.offsetHeight].join())));
 </script>
