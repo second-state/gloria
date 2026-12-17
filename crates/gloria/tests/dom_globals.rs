@@ -46,6 +46,7 @@ const FUNCTIONS: &str = "
     DOMMatrix DOMMatrixReadOnly DOMPoint DOMPointReadOnly
     document.createElement('canvas').getContext document.createElement('canvas').toDataURL document.createElement('canvas').toBlob
     URL URLSearchParams URLPattern FormData Blob File FileList FileReader TextEncoder TextDecoder Headers Request Response XMLHttpRequest fetch
+    WebAssembly.compileStreaming WebAssembly.instantiateStreaming WebAssembly.Module WebAssembly.Memory WebAssembly.CompileError
     ReadableStream ReadableStreamDefaultReader ReadableStreamDefaultController WritableStream WritableStreamDefaultWriter
     WritableStreamDefaultController TransformStream TransformStreamDefaultController ByteLengthQueuingStrategy CountQueuingStrategy
     ReadableStreamBYOBReader ReadableByteStreamController ReadableStreamBYOBRequest

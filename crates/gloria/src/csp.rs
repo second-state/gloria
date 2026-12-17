@@ -508,6 +508,13 @@ impl Policy {
         (!ok).then_some(directive)
     }
 
+    /// The directive that forbids the compilation of WebAssembly, or `None` (CSP 3, section 4.5).
+    fn blocks_wasm(&self) -> Option<&Directive> {
+        let directive = self.directive("script-src").or_else(|| self.directive("default-src"))?;
+        let ok = directive.sources.contains(&Source::UnsafeEval) || directive.sources.contains(&Source::WasmUnsafeEval);
+        (!ok).then_some(directive)
+    }
+
     /// The directive that forbids a new policy of Trusted Types with this name, or `None`. `again`: the global scope
     /// has a policy with the name.
     fn blocks_name(&self, name: &str, again: bool) -> Option<&Directive> {
@@ -722,6 +729,11 @@ impl Policies {
     pub(crate) fn eval_hits(&self, text: &str) -> Vec<Hit> {
         let trusted = self.trusted_enforced.get();
         self.hits("script-src", text, |p| p.blocks_eval(trusted))
+    }
+
+    /// The policies that forbid the compilation of WebAssembly.
+    pub(crate) fn wasm_hits(&self) -> Vec<Hit> {
+        self.hits("script-src", "", Policy::blocks_wasm)
     }
 
     /// True if a sink of Trusted Types must check its value, also if the policies only report.
@@ -990,6 +1002,10 @@ mod tests {
         assert!(blocks("default-src *"));
         assert!(!blocks("default-src *; script-src 'unsafe-eval'"));
         assert!(!blocks("script-src-elem 'none'; img-src 'none'"));
+        let wasm = |text: &str| policy(text, "https://a.test/").blocks_wasm().is_some();
+        assert!(wasm("script-src 'self' 'unsafe-inline' 'trusted-types-eval'; default-src 'unsafe-eval'"));
+        assert!(wasm("default-src *"));
+        assert!(!wasm("script-src 'wasm-unsafe-eval'") && !wasm("default-src 'unsafe-eval'") && !wasm("img-src 'none'"));
     }
 
     #[test]

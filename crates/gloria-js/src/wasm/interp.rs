@@ -1053,9 +1053,11 @@ const OTHER_MEMORY: [Op; 13] = [
 // ---- The calls ----
 
 impl Vm {
-    /// Make the stack of the interpreter, if there is none.
-    pub(crate) fn wasm_stack(&mut self) -> JsResult<()> {
+    /// Make the stack of the interpreter, if there is none. The caller uses the values `held` after the call
+    /// (`Vm::make_room`).
+    pub(crate) fn wasm_stack(&mut self, held: &[Value]) -> JsResult<()> {
         if self.wasm.slots.is_empty() {
+            self.make_room(SLOTS * 8, held);
             self.heap_room(SLOTS * 8, "Maximum call stack size exceeded")?;
             self.wasm.slots = vec![0; SLOTS];
             self.wasm.top = 0;

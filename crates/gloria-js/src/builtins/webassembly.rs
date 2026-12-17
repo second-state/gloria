@@ -408,7 +408,7 @@ fn call_exported(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     if ty.params.iter().chain(&ty.results).any(hidden) {
         return vm.type_err("type incompatibility when transforming from/to JS");
     }
-    vm.wasm_stack()?;
+    vm.wasm_stack(&[])?;
     let base = vm.wasm.top;
     let n = ty.params.len();
     if base + n.max(ty.results.len()) > vm.wasm.slots.len() {
@@ -429,7 +429,7 @@ fn call_exported(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
             bits.push(to_wasm(vm, arg(args, i), *t)?);
         }
         // A script can have freed the stack: a collection does this when no function runs.
-        vm.wasm_stack()?;
+        vm.wasm_stack(&[])?;
         vm.wasm.slots[base..base + n].copy_from_slice(&bits);
     }
     if index < module.imported_funcs {
@@ -492,6 +492,16 @@ pub(crate) fn call_host(vm: &mut Vm, f: Value, o: ObjId, func: u32, at: usize) -
 pub(crate) fn new_module(vm: &mut Vm, m: Arc<Module>) -> Value {
     namespace(vm);
     Value::obj(new_object(vm, "WasmModulePrototype", WasmObject::Module(m)))
+}
+
+pub(crate) fn module_of_bytes(vm: &mut Vm, bytes: Vec<u8>) -> JsResult<Value> {
+    match parse(vm, bytes)? {
+        Ok(m) => Ok(new_module(vm, Arc::new(m))),
+        Err(e) => {
+            namespace(vm);
+            throw(vm, COMPILE, &e.to_string())
+        }
+    }
 }
 
 /// Decode and validate the bytes in `source`. `api` is the start of the messages.
@@ -844,7 +854,7 @@ fn instantiate_module(vm: &mut Vm, module_object: ObjId, imports: &[Value], prot
         instance_mut(&mut vm.heap, id).dropped_data[i] = true;
     }
     if let Some(start) = m.start {
-        vm.wasm_stack()?;
+        vm.wasm_stack(&[Value::obj(id)])?;
         let (o, i) = func_parts(interp::function(instance(&vm.heap, id), id, start)).expect("a function");
         let base = vm.wasm.top;
         interp::call_outside(vm, o, i, base)?;

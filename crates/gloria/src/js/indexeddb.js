@@ -435,7 +435,10 @@
     $.idbPause(tx.id, true);
     let text, buffers;
     try {
-      [text, buffers] = S.packData(S.serialize(value, false, undefined, undefined));
+      const data = S.serialize(value, false, undefined, undefined);
+      // WebAssembly Web API, section 6: a module does not go into a storage.
+      if (data.records.some((r) => r[0] === 'Module')) fail('DataCloneError', 'A WebAssembly.Module cannot be in a database');
+      [text, buffers] = S.packData(data);
     } finally {
       $.idbPause(tx.id, false);
     }

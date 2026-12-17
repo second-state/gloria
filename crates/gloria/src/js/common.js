@@ -281,14 +281,14 @@
   // A record of a Blob or a File has its bytes in the place 1 and its part of the budget in the place 2.
   const isBlobRecord = (r) => r[0] === 'Blob' || r[0] === 'File';
   // A record of a message of another heap whose place 1 is the number of a buffer.
-  const inBuffer = (r) => r[0] === 'ArrayBuffer' || r[0] === 'ImageBitmap' || r[0] === 'CryptoKey' || isBlobRecord(r);
+  const inBuffer = (r) => r[0] === 'ArrayBuffer' || r[0] === 'ImageBitmap' || r[0] === 'CryptoKey' || r[0] === 'Module' || isBlobRecord(r);
   // The records of `serialize` for a text before the transfer: each port is `LONGEST_END`, and each ArrayBuffer,
-  // each CryptoKey, and the bytes of each Blob are a number. The records do not change.
+  // each CryptoKey, each module, and the bytes of each Blob are a number. The records do not change.
   const trialRecords = (records) => {
     let buffer = 0;
     return records.map((r) => {
       const image = r[0] === 'ImageBitmap', canvas = r[0] === 'Offscreen';
-      if (r[0] !== 'ArrayBuffer' && r[0] !== 'Port' && r[0] !== 'CryptoKey' && !isBlobRecord(r) && !image && !canvas) return r;
+      if (r[0] !== 'ArrayBuffer' && r[0] !== 'Port' && r[0] !== 'CryptoKey' && r[0] !== 'Module' && !isBlobRecord(r) && !image && !canvas) return r;
       const copy = r.slice();
       copy[1] = r[0] === 'Port' || canvas ? LONGEST_END : buffer++;
       if (isBlobRecord(r)) copy[2] = null;
@@ -336,6 +336,9 @@
         [r[1], r[2], r[3]] = [buffers.length - 1, width, height];
       } else if (r[0] === 'CryptoKey') {
         buffers.push($.keyPack(r[1]));
+        r[1] = buffers.length - 1;
+      } else if (r[0] === 'Module') {
+        buffers.push($.wasmPack(r[1]));
         r[1] = buffers.length - 1;
       } else if (r[0] === 'Offscreen') {
         r[1] = $.offscreenLeave(r[1]);

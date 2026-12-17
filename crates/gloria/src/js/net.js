@@ -1055,6 +1055,18 @@
         return r;
       };
       responseState = (r) => ({ body: r.#s.body, headers: headerList(r.#s.headers) });
+      // The bytes of the module of `WebAssembly.compileStreaming` and `instantiateStreaming` (WebAssembly Web API,
+      // section 5). `source` is the argument of the script: a response, or a promise for one. The check of the type reads
+      // the header, not the MIME type: a parameter is an error.
+      hooks.wasmSource = (source) => new Promise((resolve) => { resolve(source); }).then((r) => {
+        if (r === null || typeof r !== 'object' || !(#s in r)) throw new TypeError('The source of a WebAssembly module is not a Response');
+        const { type, status, headers, body } = r.#s, list = headerList(headers);
+        if (type === 'opaque' || type === 'opaqueredirect' || type === 'error') throw new TypeError('The response is not readable: its server does not permit it with CORS');
+        if (status < 200 || status > 299) throw new TypeError(`The response has the status ${status}`);
+        const mime = findHeader(list, 'content-type');
+        if (mime === null || lower(S.trimHttp(mime)) !== 'application/wasm') throw new TypeError("The response does not have the MIME type 'application/wasm'");
+        return readBody(body, list, (bytes) => bytes);
+      });
     }
   }
   bodyMixin(Response, responseState);

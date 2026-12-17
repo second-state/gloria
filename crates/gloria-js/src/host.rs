@@ -47,9 +47,14 @@ pub type WasmSourceHook = fn(&mut Vm, Value) -> JsResult<Value>;
 pub struct WasmModule(std::sync::Arc<crate::wasm::module::Module>);
 
 impl WasmModule {
-    /// The bytes of memory that the module uses now.
-    pub fn bytes(&self) -> usize {
+    /// The number of bytes of memory that the module uses now.
+    pub fn heap_bytes(&self) -> usize {
         self.0.heap_bytes()
+    }
+
+    /// The bytes in the binary format from which the module comes.
+    pub fn binary(&self) -> &[u8] {
+        &self.0.bytes
     }
 }
 
@@ -275,6 +280,12 @@ impl Vm {
         self.wasm_source_hook = Some(hook);
     }
 
+    /// True for an object of WebAssembly that belongs to its realm: an instance, a memory, a table, a global, a tag, or
+    /// an exception. A host cannot give such an object to another realm or engine.
+    pub fn is_wasm_object(&self, v: Value) -> bool {
+        self.wasm_module(v).is_none() && crate::wasm::wasm_object(&self.heap, v).is_some()
+    }
+
     /// The module of a `WebAssembly.Module` object. Another engine can have an object for the same module
     /// (`new_wasm_module`), so a host can give a module to a worker without a second compilation.
     pub fn wasm_module(&self, v: Value) -> Option<WasmModule> {
@@ -282,6 +293,14 @@ impl Vm {
             crate::wasm::WasmObject::Module(m) => Some(WasmModule(m.clone())),
             _ => None,
         }
+    }
+
+    /// Decodes and validates bytes in the binary format, and makes a `WebAssembly.Module` object of the current realm.
+    /// The work counts as steps. This function does not call the function of `set_wasm_compile_hook`: use it for a
+    /// module that a script compiled before, for example in a message. Bytes that are not valid give a
+    /// `WebAssembly.CompileError`.
+    pub fn compile_wasm_module(&mut self, bytes: Vec<u8>) -> JsResult<Value> {
+        crate::builtins::webassembly::module_of_bytes(self, bytes)
     }
 
     /// Makes a `WebAssembly.Module` object of the current realm.
