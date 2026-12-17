@@ -265,6 +265,7 @@ pub(crate) enum Kind {
     Connect,
     Frame,
     Worker,
+    Media,
 }
 
 impl Kind {
@@ -281,6 +282,7 @@ impl Kind {
             Kind::Connect => &["connect-src", "default-src"],
             Kind::Frame => &["frame-src", "child-src", "default-src"],
             Kind::Worker => &["worker-src", "child-src", "script-src", "default-src"],
+            Kind::Media => &["media-src", "default-src"],
         }
     }
 
@@ -943,7 +945,7 @@ mod tests {
         let target = url("https://b.test/x");
         let check = |text: &str, kind: Kind| policy(text, "https://a.test/").blocks_request(&Facts { kind, url: &target, redirects: 0, nonce: "", integrity: "", parser_inserted: true }).map(|d| d.name.clone());
         let d = Some("default-src".to_string());
-        for kind in [Kind::Script, Kind::Style, Kind::Image, Kind::Font, Kind::Connect, Kind::Frame, Kind::Worker] {
+        for kind in [Kind::Script, Kind::Style, Kind::Image, Kind::Font, Kind::Connect, Kind::Frame, Kind::Worker, Kind::Media] {
             assert_eq!(check("default-src 'self'", kind), d, "{kind:?}");
             assert_eq!(check("default-src b.test", kind), None, "{kind:?}");
             assert_eq!(check(&format!("default-src 'none'; {} b.test", kind.directive()), kind), None, "{kind:?}");

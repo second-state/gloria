@@ -41,6 +41,7 @@ pub mod layout;
 pub mod linebreak;
 mod locks;
 mod matrix;
+pub mod media;
 mod metrics;
 mod scroll;
 pub mod microsyntax;

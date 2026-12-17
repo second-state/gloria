@@ -1016,8 +1016,19 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `srcset.rs` selects the source of an `img` (`srcset`, `sizes`, `picture`); the page loads only that source
   (`Core::element_source`). `docs/browser-design.md`, section 6, "Images", has the rules for the box of an image that
   failed. The tests are `crates/gloria/tests/images.rs` and `crates/gloria-ref/pages/images.html`.
-  A `video` shows its `poster` with `object-fit`; there is no media playback (`crates/gloria/tests/poster.rs`).
+  A `video` shows its `poster` with `object-fit` until the first play (`crates/gloria/tests/poster.rs`).
   `crates/gloria-ref/pages/widgets.html` has the gauges, the legends, the border images, the text clips, and the posters.
+- The media elements are done (`crates/gloria/src/media.rs`, `media/`, `input/media.rs`, `js/media.js`, `js/media.rs`; `docs/browser-design.md`,
+  section 6, "Media elements", has the rules, the limits, and what is not implemented; `docs/embedding.md`, section 3.9; tests:
+  `crates/gloria/tests/media.rs`, `media_tracks.rs`, `media_controls.rs`). `gloria` decodes nothing: the host gives `MediaHost`
+  (`Page::set_media_host`), and the page makes the requests. The state of an element is in its node. The tree leaves a note
+  (`media::noted`), and `media::flush` does its work: a new native function that reads the state calls `flush` first. An event goes
+  into the queue of the element (`media::Task`), never directly to a listener. An element must be in `DocMedia.active` while
+  something can happen to it, and it must not be there while it rests. A number of the host goes through the checks of
+  `media/stage.rs`. `tests/media_review.rs` has the attack tests: each event with each change of the document.
+  `tests/media_review2.rs` has the attack tests of a second review; its random test has a host that gives random values: add a new
+  action of a script to `STEPS`. The loop that makes room for new bytes must not forget the part that it puts (`spare`). The test host is
+  `tests/media_host/mod.rs`, and `gloria-ref` has `media::RawMedia`.
 - Streams and compression: `js/streams.js` has the Streams Standard (`ReadableStream`, `WritableStream`,
   `TransformStream`, pipes, tee, the queuing strategies, `TextEncoderStream`, `TextDecoderStream`) and the readable
   byte streams (`type: 'bytes'`, `ReadableByteStreamController`, `ReadableStreamBYOBReader`,

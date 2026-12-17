@@ -864,6 +864,9 @@ other shapes (128 KB and 343 KB).
 The interfaces for metrics, the Navigation API, Trusted Types, `URLPattern`, the Cookie Store, the sanitizer, and the reports came
 later: 3461 KB and 1162 KB.
 
+The media elements came later (`js/media.js`, 2026-12-17): 3480 KB and 1176 KB before, 3559 KB and 1200 KB after. The
+classes of the text tracks make their methods when the file runs; the members of the elements are later functions.
+
 The benchmark programs of the engine: each binary ran 5 times, the binaries in turns. The sum of the medians of the 25
 programs was 1938.1 ms before and 1967.2 ms after (+1.5 %). The code of a cache hit did not change. The run loop must
 stay small: with the code of the later functions in it, the sum was 4.1 % larger and `fib` 11 % slower. Thus

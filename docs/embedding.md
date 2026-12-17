@@ -433,7 +433,7 @@ fn at(rect: &Rect) -> String {
 
 ```rust
 pub struct RequestId(pub u32);
-pub enum ResourceKind { Document, StyleSheet, Image, Script, Font, Other }
+pub enum ResourceKind { Document, StyleSheet, Image, Script, Font, Audio, Video, Track, Other }
 pub struct Request { pub url: String, pub method: String, pub headers: Vec<(String, String)>, pub body: Vec<u8>, pub kind: ResourceKind }
 
 pub enum NetworkEvent {
@@ -743,6 +743,61 @@ pub trait Entropy {
   It is not for security use.
 - `gloria_ref::OsEntropy::new()` reads `/dev/urandom`. It uses only the standard library, so it gives an error
   on a system that is not Unix. `gloria::host::TestEntropy` gives the same bytes in each run: it is only for tests.
+
+### 3.9 Media
+
+Optional (`Page::set_media_host`). Without it, `video` and `audio` elements work as in a browser that supports no
+format, and the page makes no request for them.
+
+```rust
+pub struct PlayerId(pub u64);
+pub enum CanPlay { No, Maybe, Probably }
+pub struct MediaSource { pub url: String, pub mime_type: String, pub video: bool }
+pub enum MediaCommand { Play, Pause, Seek(f64), Rate { rate: f64, preserves_pitch: bool }, Volume(f64) }
+pub enum MediaReady { Current, Future, Enough }
+pub enum MediaEvent {
+    Metadata { duration: f64, width: u32, height: u32 },
+    Ready(MediaReady),
+    Seeked,
+    Ended,
+    Error(String),
+}
+pub struct MediaFrame { pub width: u32, pub height: u32, pub rgba: Vec<u8>, pub time: f64, pub until: f64 }
+
+pub trait MediaHost {
+    fn can_play(&self, mime_type: &str) -> CanPlay;
+    fn open(&mut self, player: PlayerId, source: &MediaSource) -> bool;
+    fn poll(&mut self, player: PlayerId, file: &mut MediaFile) -> Option<MediaEvent>;
+    fn command(&mut self, player: PlayerId, command: MediaCommand);
+    fn position(&mut self, player: PlayerId) -> f64;
+    fn frame(&mut self, player: PlayerId) -> Option<MediaFrame> { None }
+    fn close(&mut self, player: PlayerId);
+}
+
+impl MediaFile {
+    pub fn size(&self) -> Option<u64>;
+    pub fn read(&mut self, offset: u64, to: &mut [u8]) -> MediaRead;   // Bytes(n), Wait, or End (also at 2^53 and after)
+    pub fn from_bytes(bytes: Vec<u8>) -> MediaFile;                    // for the tests of a host
+}
+```
+
+1. The page calls `open` for each element that loads a file. Return `false` if the host does not play it.
+2. The page calls `poll` until it gives `None`. Read the bytes of the file with `MediaFile::read`. `Wait` says that the page does not have
+   the bytes: return `None`, and read again in a later `poll`. The page asks the server for them.
+3. Give `Metadata` first, and then `Ready`. The page shows the size and the duration to the script.
+4. `Play` starts the clock of the player, and `Pause` stops it. `position` gives the clock: use the clock of the sound.
+5. `Seek` needs the answer `Seeked`, also if the position did not change. A loop is a `Seek(0.0)` after `Ended`.
+6. `frame` gives the frame of the position one time. `until` is the time at which the page asks again.
+7. `close` is the last call for a player.
+
+- **The host makes no request.** `MediaSource::url` is only a name. The page checks the policies of the document and gives the bytes.
+- No function blocks. Decode on a thread of the host, and call `Page::pump` when the thread has something new.
+- The bytes come from the network: do not trust them. The page checks the numbers and the sizes that the host gives, but a defect of
+  the decoder is a defect of the host.
+- The page does not poll a player that rests. A player must hold no large buffer while it is paused.
+- A page has at most 64 players. The bytes of the files have a limit of 64 MiB (`Page::set_media_limit`), and the frames are in the image limit.
+- The volume of a muted element is 0. The page applies the autoplay policy before it sends `Play`.
+- `gloria_ref::media::RawMedia` is a complete example for a format without compression.
 
 ## 4. Input
 
@@ -1444,7 +1499,8 @@ limit for each of them, as it has for the canvases:
 | The states of the session history (`history.pushState`, `history.replaceState`) of the page and of its frames. The history stays when the page navigates, so this budget is apart from the messages: the states of an earlier site do not take the memory of the next site | 32 MiB | `Page::set_history_limit(bytes)` | `Page::history_memory()` | The page removes the oldest entries of other documents of the frame that have a state; if the states of the current document do not fit, `pushState` throws `DataCloneError` |
 | The Blob objects, the File objects, and the `blob:` URLs | 256 MiB | `Page::set_blob_limit(bytes)` | `Page::blob_memory()` | The script gets a `RangeError` |
 | The styles, the fragment trees, and the display lists of the documents | 256 MiB | `Page::set_layout_limit(bytes)` | `Page::layout_memory()` | The document shows nothing, and the host gets `PageEvent::OutOfMemory` ("The layout limit", below) |
-| The images: the files, the decoded pixels, and the drawings of SVG | 256 MiB | `Page::set_image_limit(bytes)` | `Page::image_memory()` | The image does not show, and the host gets `PageEvent::OutOfMemory` ("The image limit", below) |
+| The bytes of the media files | 64 MiB | `Page::set_media_limit(bytes)` | `Page::media_memory()` | The file forgets the parts that it does not need now; without room for one part, the element gets an error |
+| The images: the files, the decoded pixels, the drawings of SVG, and the frames of the videos | 256 MiB | `Page::set_image_limit(bytes)` | `Page::image_memory()` | The image does not show, and the host gets `PageEvent::OutOfMemory` ("The image limit", below) |
 | The databases of IndexedDB. The budget belongs to the `Databases` handle: pages that share the handle share the budget, and the databases stay when a page navigates | 64 MiB for one origin, 256 MiB for all | `Databases::set_quota(bytes)`, `Databases::set_limit(bytes)` | `Databases::usage(origin)` | The request of the script fails with `QuotaExceededError` |
 | The states of the compression streams (`CompressionStream`, `DecompressionStream`) | 64 MiB | No setter | `Page::stream_memory()` | The constructor throws a `RangeError` |
 | The heap of the documents | 512 MiB | `Page::set_heap_limit(bytes)` | `Page::heap_memory()` | A `RangeError`, or the task ends and the host gets `PageEvent::OutOfMemory` ("The heap limit", below) |
@@ -1675,7 +1731,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `CookieJar::serialize` format | Expected to stay. A new version of the format will have a new header line. |
 | `gloria::idb::Databases`, `LoadError`, `Page::databases`, `set_databases`, `has_database_events` | New. A later version reads the bytes of `snapshot` of this version. |
 | `NavSettings` | Fields will come. |
-| `take_log`, `LogEntry`, `set_step_budget`, `set_frame_limit`, `set_worker_limit`, `set_canvas_limit`, `set_message_limit`, `set_blob_limit`, `set_history_limit`, `history_memory`, `set_layout_limit`, `layout_memory`, `set_image_limit`, `image_memory`, `memory_peaks`, `eval`, `gc` | Expected to change. |
+| `take_log`, `LogEntry`, `set_step_budget`, `set_frame_limit`, `set_worker_limit`, `set_canvas_limit`, `set_message_limit`, `set_blob_limit`, `set_history_limit`, `history_memory`, `set_layout_limit`, `layout_memory`, `set_image_limit`, `image_memory`, `set_media_host`, `set_media_limit`, `media_memory`, `memory_peaks`, `eval`, `gc` | Expected to change. |
 | `Page::dom()`, `DomTree`, `NodeId`, `hit_test`, `dump_layout` | For tools and tests. A host does not need them. Expected to change. `DomTree::descendants` does not go into a shadow tree (`composed_descendants` does), and `hit_test` can give a node of a shadow tree. |
 | The default action functions (`activate`, `submit_form`, `follow_link`, `default_key_action`) | A host calls `handle_event`, not these functions. |
 | The modules `css`, `style`, `layout`, `net`, `forms`, `js` | Internal. They are public for tests and tools. |

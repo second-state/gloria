@@ -50,6 +50,7 @@ fn is_focusable_with(dom: &Dom, n: NodeId, copies: &mut Copies) -> bool {
         || dom.is_html(n, "select")
         || dom.is_html(n, "textarea")
         || (dom.is_html(n, "input") && !dom.attr(n, "type").is_some_and(|t| t.eq_ignore_ascii_case("hidden")))
+        || super::media::has_bar(dom, n)
         || is_details_summary(dom, n)
         || copies.link(dom, n).is_some();
     // An editing host is focusable (HTML Standard, "focusable area").

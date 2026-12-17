@@ -632,7 +632,7 @@ impl<'a> Search<'a> {
                 self.image(n, id.0, at, drawn, (width, height), || core.element_source(dom, n).map(|(url, _)| url).unwrap_or_default());
             }
             BoxContent::Svg => self.contentful = true,
-            BoxContent::Canvas => self.contentful |= b.node.is_some_and(|n| crate::canvas::shown(self.dom, n).is_some()),
+            BoxContent::Canvas => self.contentful |= b.node.is_some_and(|n| crate::canvas::shown(self.dom, n).is_some() || crate::dom::media(self.dom, n).is_some_and(|e| !e.shows_poster())),
             _ => {
                 if let Some(items) = b.node.and_then(|n| self.core.control_items.get(&n)) {
                     self.contentful |= items.iter().any(|i| matches!(i, crate::paint::DisplayItem::Text { text, .. } if !text.trim_ascii().is_empty()));

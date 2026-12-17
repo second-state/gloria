@@ -2,9 +2,11 @@
 //!
 //! It implements the host interfaces of `gloria` with cosmic-text and tiny-skia:
 //! `CosmicText` is the Text interface, `render` draws a display list, `FileNetwork` is the Network interface
-//! for local files, and `ReplayNetwork` is the Network interface for a saved page.
+//! for local files, and `ReplayNetwork` is the Network interface for a saved page. `media::RawMedia` is a Media interface
+//! for tests.
 
 mod entropy;
+pub mod media;
 mod net;
 mod projection;
 mod raster;

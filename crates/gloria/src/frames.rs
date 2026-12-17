@@ -130,6 +130,7 @@ impl Core {
         self.forget_databases(old.doc_id);
         self.locks.forget(old.doc_id);
         self.close_sockets(Some(old.doc_id));
+        self.close_media(Some(old.doc_id));
         for id in old.loads.keys() {
             self.hosts.network.cancel(*id);
         }
@@ -1060,7 +1061,7 @@ impl Page {
         let me = self.frame;
         self.c.frames.iter().filter(|f| f.parent == me).any(|f| {
             f.key.is_none() || self.frame_loaded.contains(&f.id)
-                || self.peek(f.id, |c| c.phase != Phase::Complete || !c.loads.is_empty()).unwrap_or(false)
+                || self.peek(f.id, |c| c.phase != Phase::Complete || crate::page::loads_wait(&c.loads) || c.media_delays > 0).unwrap_or(false)
         })
     }
 
@@ -1069,7 +1070,7 @@ impl Page {
         if self.c.frames.is_empty() {
             return false;
         }
-        !self.frame_loaded.is_empty() || dom::state(&self.dom).frames.values().any(|e| !e.core.loads.is_empty() || crate::js::net::fetching(&e.core.fetches))
+        !self.frame_loaded.is_empty() || dom::state(&self.dom).frames.values().any(|e| e.core.media_delays > 0 || crate::page::loads_wait(&e.core.loads) || crate::js::net::fetching(&e.core.fetches))
     }
 
     /// The id of the frame that sent a request.

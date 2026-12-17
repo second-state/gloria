@@ -30,6 +30,8 @@ fn a_secure_page_loads_no_code_with_http() {
         "<picture><source srcset=http://b.test/r><img></picture>",
         "<img src=http://192.0.2.1/r>",
         "<iframe srcdoc='<script src=http://b.test/r></script>'></iframe>",
+        "<video crossorigin><track default src=http://b.test/r></video>",
+        "<video src=http://192.0.2.1/r></video>",
         "<script>new Worker('data:text/javascript,fetch(\"http://b.test/r\").catch(() => {})')</script>",
         "<script>new Worker('data:text/javascript,importScripts(\"http://b.test/r\")').onerror = (e) => e.preventDefault()</script>",
     ] {
@@ -44,7 +46,7 @@ fn a_secure_page_loads_no_code_with_http() {
 
 #[test]
 fn the_page_upgrades_an_image() {
-    for body in ["<img src=http://b.test/i.svg>", "<input type=image src=http://b.test/i.svg>", "<style>body { background: url(http://b.test/i.svg) }</style>", "<video poster=http://b.test/i.svg></video>", "<svg><image href=http://b.test/i.svg /></svg>", "<svg><image xlink:href=http://b.test/i.svg /></svg>"] {
+    for body in ["<img src=http://b.test/i.svg>", "<input type=image src=http://b.test/i.svg>", "<style>body { background: url(http://b.test/i.svg) }</style>", "<video poster=http://b.test/i.svg></video>", "<video src=http://b.test/i.svg></video>", "<audio><source src=http://b.test/i.svg></audio>", "<svg><image href=http://b.test/i.svg /></svg>", "<svg><image xlink:href=http://b.test/i.svg /></svg>"] {
         let mut h = secure(body, &[("https://b.test/i.svg", svg())]);
         assert_eq!(requests(&h), ["https://b.test/i.svg"], "{body}");
         assert_eq!(console(&mut h), Vec::<String>::new(), "{body}");

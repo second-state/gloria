@@ -3014,9 +3014,9 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   an `auto` width through the ratio (`LayoutCx::limit_by_ratio`). The ratio is for the box that `box-sizing` names.
 - `<canvas>` is a replaced box with the size of its bitmap: its `width` and `height` attributes, or 300 by 150 pixels
   (see "Canvas" below). The attributes are not presentational hints: they give the natural size and the ratio.
-- `<video>` shows its `poster` (tests: `crates/gloria/tests/poster.rs`). The engine plays no media, so the video always
-  represents its poster frame, and the natural size of the box is the size of that picture. `object-fit` is `contain` in
-  the style sheet of the user agent. The page loads the poster as the image of a style: with the policy of the document,
+- `<video>` shows its frame (see "Media elements" below), or its `poster` before the first play (tests:
+  `crates/gloria/tests/poster.rs`). The natural size of the box is the size of the video, and before the metadata the size of
+  the poster. `object-fit` is `contain` in the style sheet of the user agent. The page loads the poster as the image of a style: with the policy of the document,
   and without an event for the element. Without a picture, the box is empty: 300 by 150 pixels, or its attributes.
 - `<object>` is an empty box of 300 by 150 pixels or of its attributes.
 - `<svg>` is a replaced box that shows a drawing (see "SVG" below).
@@ -4187,8 +4187,7 @@ of `self.fonts` in a worker ("Web fonts", "The CSS Font Loading API"). The globa
 - `imageSmoothingQuality` keeps its value, and each quality is bilinear.
 - `toDataURL` and `toBlob` write PNG and JPEG. Each other type (WebP) gives PNG: the standard asks for this when a type is not supported.
 - WebGL and `captureStream` are not defined. `getContext` gives `null` for `webgl`, `webgl2`, and `webgpu`.
-- A `video` and an `ImageData` are not image sources of `drawImage` (`TypeError`).
-  A `video` and a `VideoFrame` are not sources of `createImageBitmap`.
+- An `ImageData` is not an image source of `drawImage` (`TypeError`). `VideoFrame` is not defined.
 - `requestAnimationFrame` is not in the global scope of a worker: a worker draws its frames from timers and
   messages.
 - A frame of an `OffscreenCanvas` does not change the natural size of its placeholder.
@@ -4199,6 +4198,102 @@ of `self.fonts` in a worker ("Web fonts", "The CSS Font Loading API"). The globa
 
 The tests are the unit tests of `crates/gloria/src/canvas/`, `crates/gloria/tests/canvas_*.rs`, and the page
 `crates/gloria-ref/pages/canvas.html` with its test in `crates/gloria-ref/tests/pages.rs`.
+
+### Media elements
+
+The module is `crates/gloria/src/media.rs` (the state of an element), with `media/stage.rs` (the work of `Page::pump`),
+`media/file.rs` (the bytes), and `media/webvtt.rs` (the parser). The bindings are `js/media.js` and `js/media.rs`, and the
+control bar is `input/media.rs`. The tests are `crates/gloria/tests/media.rs`, `media_tracks.rs`, `media_controls.rs`, and
+`media_review.rs`. The order of the events and the failures were measured in Chrome with files that a script made.
+
+**The parts of the page and of the host.** `gloria` decodes no media. The host gives the optional interface `MediaHost`
+(section 8, "Media"). Without it, a page works as in a browser that supports no format: `canPlayType` gives the empty
+text, each `source` element gets an `error` event, `networkState` is 3 or `error.code` is 4, `play()` rejects with
+`NotSupportedError`, and the page makes no request for media.
+
+**The page makes the requests.** The host reads the bytes from a `MediaFile`. The reasons:
+
+- The policies need no second implementation: `media-src` of the Content-Security-Policy, mixed content, CORS,
+  `Cross-Origin-Resource-Policy`, the referrer, the cookies, the sandbox, and the resource timing apply as for each other
+  load (`Core::admit`, `csp::Kind::Media`). The flag for the canvas comes from the same check.
+- A `blob:` URL and a `data:` URL work without code of the host.
+- A host needs no second network stack, and the bytes have one budget.
+
+The cost is a copy of the bytes, and a host cannot give its URL to a player of the operating system that loads the file
+itself.
+
+**The requests.** The first request has `Range: bytes=0-`. The page reads as far as the host needs: 256 KiB after the place
+that the host reads for an element that rests, and 4 MiB for an element that plays or that has `preload=auto`. Then
+the page cancels the request, and it makes a new one with a later range when the host comes near the end. A host that reads
+a place without bytes gets `MediaRead::Wait`, and the page asks for this place. A server that ignores the range sends the
+file from its start, and the page drops the bytes before the place. The page refuses a response whose `Content-Range`
+does not start at the place that it asked for, and a later part that comes from another origin than the first one: a
+server could else mix its bytes with the file of another server. A file whose connection ends early more than 32 times fails with `error.code` 2.
+
+**The state machine.** The state of an element is in its node (`dom::media`). The tree does not know the page: a change of
+the tree or of an attribute leaves a note in the record (`media::noted`) and in the list of the document. `media::flush`
+does the work of the notes. Each native function of the bindings calls it first, so a script sees the new state in the
+same task. The events are in a queue for each element, and `Page::media_task` dispatches them. A new load
+removes the queue of the old one. An element that goes to a document that no page shows (the content of a `template`, a document of
+`DOMParser`) stops at once, and its player closes: no stage looks at such a document. An element is in the list of the active elements only while something can happen to it:
+
+- an element that plays wakes the page at its next frame (if it shows), its next cue, its next `timeupdate` (250 ms),
+  and the end of the file;
+- an element that rests costs no wake, and the page does not poll its player. An error of such a player shows at the next `play()`.
+
+**The autoplay policy.** Without a user activation, `play()` and `autoplay` work only for a muted element. The page does
+not know if a file has sound. Else `play()` rejects with `NotAllowedError`. An
+element that started muted and that a script makes loud without an activation pauses. The first user activation of the
+document permits all later sounds. A document in a sandbox without `allow-scripts` plays nothing.
+
+**The frames.** `MediaHost::frame` gives RGBA pixels. Each frame is an image of `Pictures` with a new id, so it is in
+the image budget, and the old frame goes away. The page asks for a frame only if the last display list shows the
+element, or if a callback of `requestVideoFrameCallback` waits. The box shows the frame with `object-fit`. Before the first
+frame, and before the first play with a `poster`, the box shows the poster.
+
+**The canvas.** A `video` is a source of `drawImage`, `createPattern`, and `createImageBitmap` through
+`js::canvas::picture`. An element without a frame draws nothing, and `createImageBitmap` rejects with
+`InvalidStateError`. The frames of a file of another origin make the canvas not origin-clean, unless the element has
+`crossorigin` and the server permits it. The text of a `MediaEvent::Error` can have bytes of the file, so `error.message` has it
+only under the same condition; else the message is `Format error` or `Decode error`.
+
+**The control bar.** An `audio` element with `controls` is a box of 300 by 54 pixels, and without it the element has
+`display: none !important`. A `video` element with `controls` has a bar of 40 pixels at its lower edge. It shows while the video is
+paused, and for 3 seconds after an action of the user. The bar has the play button, the position and the duration, the time line, and the
+mute button. A click on the picture starts and pauses the video. A tap on a video without a bar only shows the bar. The keys
+are Space and Enter (play and pause), the left and right arrows (5 seconds), the up and down arrows (the volume), Home,
+End, and M (mute). The element is focusable. `controlsList` is reflected and has no effect: the bar has no button for a download or for the full screen.
+
+**The text tracks.** A `track` element loads its file when its mode is not `disabled`. `default` gives the mode `showing`.
+The request has the mode `same-origin`, or `cors` with the `crossorigin` attribute of the media element. A host can follow a
+redirect itself: the page then checks the origin of the response too. The parser of WebVTT reads
+the cues with their settings, at most 20,000 cues and 4 MiB. A file of a `data:` URL or of a `blob:` URL has the same limit, and its
+bytes are in the Blob budget until the parser reads them. `getCueAsHTML` makes the tree of the tags. The events are
+`enter` and `exit` at the cues, then `cuechange` at the track and at its element. The page
+paints the cues of the tracks with the mode `showing` and the kind `captions` or `subtitles` over a `video` (at most 32), above the bar, with `line`,
+`position`, `size`, and `align`. It paints them as plain text on a dark background: at most 64 lines of 1000 characters, from the
+first 256 KiB of the text of each cue.
+
+**The limits.**
+
+| Thing | Limit |
+|---|---|
+| The players of a page | 64 (`media::MAX_PLAYERS`); the foreign documents have at most 32. An element above the limit waits as with `preload=none`, and its `play()` fails. |
+| The bytes of the files | 64 MiB (`Page::set_media_limit`, `Page::media_memory`); the foreign documents have at most one half. A file without room first forgets the parts before the places that the last poll of the host read. Then a server with ranges gets a new request when the host read a half of the bytes ahead; with another server the file forgets the parts that it needs last. Without room for one part, it fails with `error.code` 2. A file above 16 MiB forgets the parts before its position. |
+| The frames | The image budget |
+| The size of a frame | 16384 pixels for each side. The number of the bytes must be `width * height * 4`, or the page drops the frame. |
+| A time of the host | A position that is not finite or that is negative does not count. A duration that is NaN or negative is infinite: a stream without an end. The page wakes at most every 4 ms for a frame, a cue, or the end. |
+| A place in a file | Less than 2^53. A read at a later place gives `MediaRead::End`. |
+| `played` | 1024 parts |
+
+**Not implemented.**
+
+- Media Source Extensions, EME, WebAudio, WebCodecs, picture-in-picture, remote playback, `setSinkId`, and `captureStream`: the
+  names are not defined. `srcObject` takes only `null`.
+- `loading`, and the counters with the prefix `webkit`.
+- The tags of a cue have no style in the paint. `::cue`, the `STYLE` blocks, the regions, and vertical cues have no effect.
+- A media file that the user opens as a document is a download.
+- `AudioTrackList` and `VideoTrackList` (Chrome does not have them).
 
 ### Brotli and WOFF2
 
@@ -5364,6 +5459,13 @@ transitions and animations of CSS make timers. While a transition or an animatio
 current `pump` (section 5, "Transitions and animations").
 The engine has its own `gloria_js::Clock` (wall time and time zone) for `Date`; the host sets it in the engine setup (section 9).
 The page puts that clock on the grid of 0.1 ms of the page after the setup (section 9, "The precision of time").
+
+### Media
+
+`MediaHost` is optional: a host gives it with `Page::set_media_host`. It has the decoders, the clock of a player, and the output
+of the sound. The trait is in `host.rs`, and [embedding.md](embedding.md), section 3.9, is the guide. Section 6, "Media elements", has the
+reasons for the form of the interface. The page calls each function in `Page::pump` or in a call of a script, and
+no function blocks. A player of a page is one `PlayerId`, and the page calls `close` for each player that `open` accepted.
 
 ### What the interaction adds to the host interfaces
 
@@ -7682,6 +7784,8 @@ Blob objects"): the cache lives longer than a page, and more than one page uses 
   `ws` gets a TCP connection of the standard library (`tests/websocket.rs`); there is no TLS, so `wss` fails.
 - `gloria_ref::SharedText` is a `CosmicText` that the page and the rasterizer share. The font ids in the display list come from the
   instance that measured the text, so the two must be the same instance.
+- `gloria_ref::media::RawMedia` implements `MediaHost` for a trivial format without compression and without sound. The command
+  uses it, and `crates/gloria-ref/pages/media.html` makes files of this format.
 - `gloria_ref::load_page` loads a document and pumps the page until no request is open. `gloria_ref::render_page` draws the viewport.
 - The development command: `cargo run -p gloria-ref -- page.html --width 480 --height 800 --scale 2 --out page.png`.
   `--dump` prints the layout tree. `--full` makes the picture as high as the page.
@@ -8194,7 +8298,7 @@ members: the results, the errors, and the order of the events.
 | Group of names | Implemented | Absent on purpose |
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TextEvent`, `document.createEvent` with the `init` functions of the events, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `FormDataEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
-| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `XPathEvaluator`, `XPathExpression`, `XPathResult`, `MutationObserver` (also `WebKitMutationObserver`), `MutationRecord`, `HTMLDocument`, `RadioNodeList`, `HTMLFormControlsCollection`, `HTMLOptionsCollection`, `ValidityState`, `CaretPosition`, `document.caretPositionFromPoint`, `document.caretRangeFromPoint`, `MathMLElement`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Highlight`, `HighlightRegistry` (`CSS.highlights`), `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` and the interface of each SVG element, the filter primitives too (section 6, "The SVG DOM"), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
+| Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `XPathEvaluator`, `XPathExpression`, `XPathResult`, `MutationObserver` (also `WebKitMutationObserver`), `MutationRecord`, `HTMLDocument`, `RadioNodeList`, `HTMLFormControlsCollection`, `HTMLOptionsCollection`, `ValidityState`, `CaretPosition`, `document.caretPositionFromPoint`, `document.caretRangeFromPoint`, `MathMLElement`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Highlight`, `HighlightRegistry` (`CSS.highlights`), `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` and the interface of each SVG element, the filter primitives too (section 6, "The SVG DOM"), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`) |
 | Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `MediaList`, `CSSRuleList`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSFunctionRule`, `CSSFunctionDeclarations`, `CSSFontFeatureValuesRule`, `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPositionTryRule` with `name` and `style`, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSMarginRule`, `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `URLPattern`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
@@ -8205,7 +8309,7 @@ members: the results, the errors, and the order of the events.
 | Sanitizer | `Sanitizer`, `Element.setHTML`, `ShadowRoot.setHTML`, `Document.parseHTML` ("The sanitizer" above) |
 | Reports | `ReportingObserver`, `ReportBody`, `CSPViolationReportBody` (section 9, "The reports of violations") |
 | Trusted Types | `trustedTypes`, `TrustedHTML`, `TrustedScript`, `TrustedScriptURL`, `TrustedTypePolicy`, `TrustedTypePolicyFactory` (section 9, "Trusted Types") |
-| Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource` |
+| Media | `Image`, `Option`, `HTMLMediaElement`, `HTMLVideoElement`, `HTMLAudioElement`, `Audio`, `TimeRanges`, `MediaError`, `VideoPlaybackQuality`, `TextTrack`, `TextTrackList`, `TextTrackCue`, `TextTrackCueList`, `VTTCue`, `TrackEvent` (section 6, "Media elements") | `AudioContext`, `MediaSource`, `MediaKeys`, `MediaStream`, `VideoFrame`, `RemotePlayback`, `PictureInPictureWindow` |
 | Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix` (in a document also `WebKitCSSMatrix`), `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `DOMRect`, `DOMRectReadOnly`, `DOMQuad`, `OffscreenCanvas` (`getContext`, `convertToBlob`, `transferToImageBitmap`), `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `canvas.transferControlToOffscreen`; in a document and in a worker (section 6, "Canvas") | `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `drawFocusIfNeeded`, the events `contextlost` and `contextrestored` |
 | Old browsers | `document.all`, `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false) | `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
 
@@ -8235,9 +8339,8 @@ Notes on the table:
 - `new CSSStyleSheet()` makes a sheet for `adoptedStyleSheets` of a document or of a shadow root (section 5,
   "The style sheets of shadow trees"). The options `media` and `disabled` of the constructor work; `baseURL` does not.
 - The element interfaces are in `js/mod.rs` (`INTERFACES`, `ELEMENTS`, and `PLAIN`), and their members are in
-  `js/dom.js`. The `audio` and `video` elements are `HTMLElement`. An `object` or an `embed` element loads no content:
-  `contentDocument`, `contentWindow`, and `getSVGDocument()` give `null`. A `track` element does not load
-  (`readyState` is `NONE`). The `fieldset`, `object`, and `output` elements are barred from constraint validation:
+  `js/dom.js`. An `object` or an `embed` element loads no content:
+  `contentDocument`, `contentWindow`, and `getSVGDocument()` give `null`. The `fieldset`, `object`, and `output` elements are barred from constraint validation:
   `willValidate` is false, `checkValidity()` gives true, and `setCustomValidity` shows only in `validity.customError`.
   The `form` getter of a `label` gives the form owner of its labeled control, of an `option` the form owner of its
   `select` element, and of a `legend` the form owner of its parent `fieldset` element. The default value override

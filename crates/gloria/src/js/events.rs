@@ -883,6 +883,7 @@ fn has_activation(vm: &Vm, n: NodeId) -> bool {
     ["input", "button", "select", "textarea", "option", "label"].iter().any(|t| vm.is_html(n, t))
         || crate::navigate::link_href(vm, n).is_some()
         || crate::input::focus::is_details_summary(vm, n)
+        || crate::input::media::has_bar(vm, n)
 }
 
 /// The `details` element that a click on the element opens or closes: the parent of its first `summary`, or the
@@ -1307,6 +1308,7 @@ pub(crate) fn focusable(vm: &Vm, n: NodeId) -> bool {
         || ["button", "select", "textarea"].iter().any(|t| vm.is_html(n, t))
         || (vm.is_html(n, "input") && vm.attr(n, "type") != Some("hidden"))
         || (crate::navigate::link_href(vm, n).is_some() && !crate::editing::is_editable(vm, n))
+        || crate::input::media::has_bar(vm, n)
 }
 
 /// `$.focus(el, preventScroll)`.

@@ -232,6 +232,8 @@ pub struct ElementData {
     /// The state of an autonomous custom element that a script gave a form association or custom states
     /// (`ElementInternals`).
     custom: Option<Box<CustomData>>,
+    /// The state of an `audio` element or of a `video` element.
+    media: Option<Box<crate::media::Element>>,
     /// The "is value" of the element (DOM Standard): the name of the definition of a customized built-in element.
     /// The parser reads it from the `is` attribute, and `createElement` from its options. It does not change
     /// when the attribute changes.
@@ -470,6 +472,36 @@ pub(crate) fn custom_data(vm: &Vm, n: NodeId) -> Option<&CustomData> {
     }
 }
 
+/// The state of a media element, if it has one (`crate::media::state`).
+pub(crate) fn media(vm: &Vm, n: NodeId) -> Option<&crate::media::Element> {
+    match &node(vm, n).data {
+        NodeData::Element(e) => e.media.as_deref(),
+        _ => None,
+    }
+}
+
+pub(crate) fn media_slot(vm: &mut Vm, n: NodeId) -> Option<&mut Option<Box<crate::media::Element>>> {
+    match &mut node_mut(vm, n).data {
+        NodeData::Element(e) => Some(&mut e.media),
+        _ => None,
+    }
+}
+
+pub(crate) fn media_mut(vm: &mut Vm, n: NodeId) -> Option<&mut crate::media::Element> {
+    media_slot(vm, n)?.as_deref_mut()
+}
+
+/// The media elements of the document of a node.
+pub(crate) fn media_of(vm: &mut Vm, n: NodeId) -> &mut crate::media::DocMedia {
+    let doc = vm.document_of(n);
+    &mut vm.doc_data_mut(doc).media
+}
+
+/// True if a page shows the document of the node.
+pub(crate) fn is_shown(vm: &Vm, n: NodeId) -> bool {
+    vm.doc_data(vm.document_of(n)).shown
+}
+
 /// The "is value" of an element.
 pub(crate) fn is_value(vm: &Vm, n: NodeId) -> Option<&str> {
     match &node(vm, n).data {
@@ -683,6 +715,8 @@ pub struct DocumentData {
     pub(crate) csp: Rc<crate::csp::Policies>,
     /// The top layer and the open dialogs. The elements are roots.
     pub(crate) top: crate::toplayer::TopLayer,
+    /// The media elements that load, play, or changed.
+    pub(crate) media: crate::media::DocMedia,
 }
 
 /// The element that a pointer is over, and the elements that got the enter event: the element and its ancestors
@@ -982,6 +1016,11 @@ pub struct Node {
 type PseudoStyles = [Option<Rc<ComputedStyle>>; Pseudo::COUNT];
 
 impl Node {
+    /// True for a `source` element and a `track` element.
+    fn is_media_child(&self) -> bool {
+        matches!(&self.data, NodeData::Element(e) if e.is_html("source") || e.is_html("track"))
+    }
+
     /// The bytes of the blocks that the node owns: the heap limit of the page counts them. The number is an
     /// estimate: it has the text, the attributes, the listeners, and the part of the node in its computed styles.
     fn owned_bytes(&self) -> usize {
@@ -1005,6 +1044,7 @@ impl Node {
                     + e.value.as_ref().map_or(0, text)
                     + text(&e.custom_validity)
                     + e.custom.as_ref().map_or(0, |c| BLOCK + c.bytes())
+                    + e.media.as_ref().map_or(0, |m| BLOCK + m.bytes())
                     + e.is_value.as_ref().map_or(0, |v| BLOCK + v.len())
                     + e.policy.nonce.as_ref().map_or(0, |v| BLOCK + v.len())
                     + e.policy.script.as_ref().map_or(0, |v| 2 * BLOCK + std::mem::size_of::<TrustedText>() + v.digest.as_ref().map_or(0, |d| d.len()) + v.run.as_ref().map_or(0, |r| r.len()))
@@ -1050,6 +1090,9 @@ impl HostObject for Node {
                 for n in e.assigned.iter().chain(&e.manual).chain(e.references.iter().flat_map(|r| &r.1)) {
                     tracer.mark(n.value());
                 }
+                for n in e.media.iter().flat_map(|m| m.nodes()) {
+                    tracer.mark(n.value());
+                }
                 for f in &e.files {
                     tracer.mark(f.object);
                     tracer.mark(f.buffer);
@@ -1078,6 +1121,9 @@ impl HostObject for Node {
                     tracer.mark(n.value());
                 }
                 for (n, _) in &d.details_toggles {
+                    tracer.mark(n.value());
+                }
+                for n in d.media.nodes() {
                     tracer.mark(n.value());
                 }
                 for b in d.selection.iter().flat_map(|(a, f)| [a, f]) {
@@ -1242,6 +1288,7 @@ impl DocumentData {
             held: Vec::new(),
             csp: Rc::default(),
             top: Default::default(),
+            media: Default::default(),
         }
     }
 }
@@ -1638,6 +1685,8 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<
     // The `meta` elements that came into the document, and the elements with a nonce.
     let (mut metas, mut nonces) = (Vec::new(), Vec::new());
     let mut styles = Vec::new();
+    // The media elements that went out of the document.
+    let mut medias = Vec::new();
     // The open dialogs that came into the document or went out of it.
     let mut dialogs = Vec::new();
     let mut top = Vec::new();
@@ -1659,6 +1708,9 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<
             }
             if comes && &*e.name.local == "style" {
                 styles.push(x);
+            }
+            if was && !in_doc && e.media.is_some() {
+                medias.push(x);
             }
             if comes && e.policy.nonce.is_some() {
                 nonces.push(x);
@@ -1709,6 +1761,9 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<
     }
     for n in dialogs {
         crate::toplayer::dialog_changed(vm, n);
+    }
+    for n in medias {
+        crate::media::moved(vm, n, false);
     }
     top
 }
@@ -3248,6 +3303,7 @@ pub trait DomTree {
             selection_direction: 0,
             custom_validity: String::new(),
             custom: None,
+            media: None,
             is_value,
             sheet_edit: None,
             sheet_number: 0,
@@ -3271,7 +3327,11 @@ pub trait DomTree {
             state_mut(self.vm_mut()).has_options = true;
         }
         let is_template = e.is_html("template");
+        let is_media = e.is_html("video") || e.is_html("audio");
         let id = alloc(self.vm_mut(), Some(doc), NodeData::Element(Box::new(e)));
+        if is_media {
+            crate::media::created(self.vm_mut(), id);
+        }
         if is_template {
             let owner = self.template_owner(doc);
             let contents = alloc(self.vm_mut(), Some(owner), NodeData::Fragment(None));
@@ -3490,6 +3550,9 @@ pub trait DomTree {
         details_joins_group(vm, child);
         radios_after_move(vm, child);
         options::after_insert(vm, parent, child);
+        if node(vm, child).is_media_child() {
+            crate::media::child_came(vm, parent, child);
+        }
         base_changed(vm);
     }
 
@@ -3504,6 +3567,9 @@ pub trait DomTree {
         all.extend(self.composed_descendants(n));
         for d in all {
             node_mut(self.vm_mut(), d).document = Some(doc);
+            if crate::media::is_media(self.vm(), d) {
+                crate::media::moved(self.vm_mut(), d, true);
+            }
             if let Some(contents) = self.template_contents(d) {
                 let owner = self.template_owner(doc);
                 if self.document_of(contents) != owner {
@@ -3553,6 +3619,9 @@ pub trait DomTree {
         }
         radios_after_move(vm, n);
         options::after_remove(vm, parent, n);
+        if self::node(vm, n).is_media_child() {
+            crate::media::child_went(vm, parent);
+        }
         base_changed(vm);
         // The validity and `:indeterminate` of the buttons that stay read the button that went.
         for r in groups {
@@ -3626,6 +3695,7 @@ pub trait DomTree {
                 "inert" => state_mut(self.vm_mut()).has_inert = true,
                 "selected" | "disabled" | "multiple" | "size" => options::after_attr(self.vm_mut(), n, key, was),
                 "href" => base_href_changed(self.vm_mut(), n),
+                "src" | "preload" | "autoplay" | "muted" | "default" | "kind" | "label" | "srclang" => crate::media::attr_changed(self.vm_mut(), n, key, true, was),
                 _ if meta => meta_policy(self.vm_mut(), n),
                 _ => {}
             }
@@ -3697,6 +3767,7 @@ pub trait DomTree {
                     "popover" => crate::toplayer::popover_attr_changed(self.vm_mut(), n),
                     "selected" | "disabled" | "multiple" | "size" => options::after_attr(self.vm_mut(), n, key, true),
                     "href" => base_href_changed(self.vm_mut(), n),
+                    "preload" | "autoplay" | "muted" => crate::media::attr_changed(self.vm_mut(), n, key, false, true),
                     _ => {}
                 }
                 return true;

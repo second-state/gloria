@@ -18,6 +18,8 @@ fn eval(h: &mut Harness, code: &str) -> String {
 
 /// Expressions that must have the type `function`.
 const FUNCTIONS: &str = "
+    HTMLMediaElement HTMLVideoElement HTMLAudioElement Audio TimeRanges MediaError TextTrack TextTrackList TextTrackCue TextTrackCueList VTTCue TrackEvent VideoPlaybackQuality
+    document.createElement('video').canPlayType document.createElement('video').play document.createElement('video').requestVideoFrameCallback
     Event CustomEvent UIEvent MouseEvent KeyboardEvent FocusEvent InputEvent CompositionEvent PointerEvent WheelEvent
     MessageEvent ProgressEvent PopStateEvent HashChangeEvent PageTransitionEvent StorageEvent ErrorEvent PromiseRejectionEvent SubmitEvent FormDataEvent SecurityPolicyViolationEvent ReportingObserver ReportBody CSPViolationReportBody
     HTMLInputElement.prototype.showPicker HTMLSelectElement.prototype.showPicker HTMLScriptElement.supports
@@ -171,16 +173,14 @@ const ABSENT: &str = "
     WebGLRenderingContext WebGL2RenderingContext
     CanvasRenderingContext2D.prototype.drawFocusIfNeeded
     document.createElement('canvas').captureStream
-    HTMLVideoElement HTMLAudioElement MediaSource AudioContext speechSynthesis
+    MediaSource AudioContext speechSynthesis MediaKeys MediaStream document.createElement('video').requestPictureInPicture document.createElement('video').captureStream
     attachEvent document.attachEvent ActiveXObject XDomainRequest
     jQuery $ chrome opera safari
     showModalDialog openDatabase
     TouchEvent Touch TouchList ontouchstart document.ontouchstart document.body.ontouchstart
-    Audio
-    document.createElement('video').canPlayType
     SVGAnimationElement.prototype.getStartTime SVGAnimationElement.prototype.getSimpleDuration
     MimeType Plugin SVGSVGElement.prototype.getIntersectionList SVGSVGElement.prototype.checkIntersection
-    HTMLMediaElement HTMLMarqueeElement HTMLFrameElement document.createElement('track').track
+    HTMLMarqueeElement HTMLFrameElement
 ";
 
 fn names(list: &str) -> Vec<&str> {

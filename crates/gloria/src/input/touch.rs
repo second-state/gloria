@@ -479,7 +479,7 @@ impl Page {
                 }
                 // The drag along a slider moves its thumb.
                 if let Some(n) = target.filter(|n| horizontal && page.dom.is_connected(*n)) {
-                    if page.slider_pointer_down(n, to.x) {
+                    if page.slider_pointer_down(n, to.x) || page.media_finger_drag(n, local, to.x) {
                         page.touch.gesture = Gesture::Slider(f.id);
                         return false;
                     }

@@ -197,6 +197,13 @@ const TABLE: &[(&str, &[Row])] = &[
         ("autocomplete", "autocomplete", Autofill),
     ]),
     ("HTMLSlotElement", &[("name", "name", Str)]),
+    ("HTMLMediaElement", &[
+        ("src", "src", Url), ("crossOrigin", "crossorigin", Cors), ("autoplay", "autoplay", Bool), ("loop", "loop", Bool), ("controls", "controls", Bool),
+        ("defaultMuted", "muted", Bool), ("controlsList", "controlslist", Tokens("controlsList")),
+    ]),
+    ("HTMLVideoElement", &[
+        ("width", "width", Unsigned), ("height", "height", Unsigned), ("poster", "poster", Url), ("playsInline", "playsinline", Bool),
+    ]),
     ("HTMLSourceElement", &[
         ("src", "src", Url), ("type", "type", Str), ("srcset", "srcset", Str), ("sizes", "sizes", Str), ("media", "media", Str), ("width", "width", Unsigned),
         ("height", "height", Unsigned),

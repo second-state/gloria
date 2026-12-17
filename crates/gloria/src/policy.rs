@@ -166,7 +166,7 @@ pub(crate) fn check(csp: &Policies, ask: &Ask, mixed: impl FnOnce(&Url) -> bool)
             changed = true;
         } else if mixed(&url) {
             let address = matches!(url.host_record(), Some(Host::Ipv4(_) | Host::Ipv6(_)));
-            if ask.kind == Kind::Image && !ask.image_set && !address && !csp.blocks_mixed() {
+            if matches!(ask.kind, Kind::Image | Kind::Media) && !ask.image_set && !address && !csp.blocks_mixed() {
                 upgrade(&mut url);
                 changed = true;
             } else {

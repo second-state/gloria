@@ -239,6 +239,11 @@ pub enum ResourceKind {
     Image,
     Script,
     Font,
+    /// The file of an `audio` element or of a `video` element (`MediaHost`).
+    Audio,
+    Video,
+    /// The file of a `track` element.
+    Track,
     Other,
 }
 
@@ -317,6 +322,116 @@ pub trait Network {
     fn write_stream(&mut self, _id: RequestId, _bytes: &[u8]) -> usize {
         0
     }
+}
+
+/// A player: one media file that the host plays for one `audio` or `video` element.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PlayerId(pub u64);
+
+/// The answer of `MediaHost::can_play` (`HTMLMediaElement.canPlayType`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CanPlay {
+    #[default]
+    No,
+    Maybe,
+    Probably,
+}
+
+/// The file that a player plays.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MediaSource {
+    /// The URL of the file. The host must not make a request for it: `MediaFile` has the bytes.
+    pub url: String,
+    /// The MIME type of the response, or the `type` attribute of the `source` element, or the empty text. A server
+    /// can give a wrong type.
+    pub mime_type: String,
+    /// True for a `video` element. An `audio` element shows no frame.
+    pub video: bool,
+}
+
+/// A command of the page for a player.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MediaCommand {
+    /// The position moves from now, as soon as the host has the data for it.
+    Play,
+    Pause,
+    /// Go to a position in seconds. The host answers with `MediaEvent::Seeked`. It does not change if the player
+    /// plays. A loop is a seek to 0.
+    Seek(f64),
+    /// The speed: 1 is the usual speed, and 0 holds the position. `preserves_pitch`: the host corrects the pitch.
+    Rate { rate: f64, preserves_pitch: bool },
+    /// The volume of the sound from 0 to 1. A muted element has the volume 0.
+    Volume(f64),
+}
+
+/// How much data a player has at its position (`HTMLMediaElement.readyState`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum MediaReady {
+    /// The data for the position, and not for the time after it. A player that plays waits.
+    Current,
+    /// The data for the position and for a time after it.
+    Future,
+    /// The host thinks that it can play to the end without a stop.
+    Enough,
+}
+
+/// An event of a player (`MediaHost::poll`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum MediaEvent {
+    /// The first event of a player: the duration in seconds (infinite for a stream without an end), and the size of
+    /// the video in CSS pixels, or 0 and 0 for a file without a video. A later event changes the values.
+    Metadata { duration: f64, width: u32, height: u32 },
+    Ready(MediaReady),
+    /// The player is at the position of the last `MediaCommand::Seek`, and `frame` gives the frame of it.
+    Seeked,
+    /// A player that plays came to the end of the file. The position is the duration.
+    Ended,
+    /// The host cannot play the file. The text goes to `video.error.message`. No other event follows.
+    Error(String),
+}
+
+/// A frame of a video: the pixels in sRGB with 8 bits for each part, not premultiplied.
+#[derive(Clone, PartialEq)]
+pub struct MediaFrame {
+    pub width: u32,
+    pub height: u32,
+    /// `width * height * 4` bytes.
+    pub rgba: Vec<u8>,
+    /// The position in seconds at which the frame starts.
+    pub time: f64,
+    /// The position in seconds of the next frame. Infinite: there is none. The page asks for the next frame at it.
+    pub until: f64,
+}
+
+pub use crate::media::file::{MediaFile, MediaRead};
+
+/// The Media interface: the decoders of audio and video, the clock of a player, and the output of the sound.
+/// `gloria` decodes no media. A host that plays media gives this interface with `Page::set_media_host`. Without it, a
+/// page works as in a browser that supports no format.
+///
+/// The page makes the requests for the file, so the policies of the document apply to them, and the host reads the
+/// bytes from `MediaFile` in `poll`. No function blocks, and no function calls the page. If a thread of the host has
+/// something new (a decoded part, the end of the sound), the host calls `Page::pump`.
+///
+/// Do not trust the bytes of a file: they come from the network.
+pub trait MediaHost {
+    /// Can the host play a file with this MIME type? The text is the argument of `canPlayType`, or the `type`
+    /// attribute of a `source` element: it can have the parameter `codecs`.
+    fn can_play(&self, mime_type: &str) -> CanPlay;
+    /// Makes a player. False: the host does not play this file.
+    fn open(&mut self, player: PlayerId, source: &MediaSource) -> bool;
+    /// The next event of a player, or `None`. The page calls it in `Page::pump` after new bytes came and while the
+    /// player plays, seeks, or waits. Read the bytes of the file here.
+    fn poll(&mut self, player: PlayerId, file: &mut MediaFile) -> Option<MediaEvent>;
+    fn command(&mut self, player: PlayerId, command: MediaCommand);
+    /// The position of the player in seconds: the clock of the sound, if the file has sound.
+    fn position(&mut self, player: PlayerId) -> f64;
+    /// The frame of the position, or `None` if there is no frame or no new frame since the last call.
+    fn frame(&mut self, _player: PlayerId) -> Option<MediaFrame> {
+        None
+    }
+    /// The end of a player. No call for it follows.
+    fn close(&mut self, player: PlayerId);
 }
 
 /// The Clock interface.

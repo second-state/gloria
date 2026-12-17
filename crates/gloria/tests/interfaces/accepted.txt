@@ -10,20 +10,32 @@
 //   ! INTERFACE             the parent or the constructor is different
 // A line of an element has the name `html.a` or `svg.a`. The groups with missing things are in the order of their use on pages.
 
-# Media playback is not implemented. `canPlayType` of an unknown element is absent, so a page shows its other content.
-missing HTMLMediaElement HTMLVideoElement HTMLAudioElement Audio MediaError TimeRanges MediaSource MediaSourceHandle SourceBuffer SourceBufferList
-missing TextTrack TextTrackCue TextTrackCueList TextTrackList VTTCue TrackEvent MediaEncryptedEvent MediaKey* RemotePlayback PictureInPicture* VideoPlaybackQuality
-missing MediaCapabilities MediaMetadata MediaSession ChapterInformation ImageDecoder ImageTrack ImageTrackList Encoded* Video* AudioData AudioDecoder AudioEncoder
+# The page plays the media that its host can decode. Media Source Extensions, EME, WebCodecs, the media session, remote playback,
+# picture-in-picture, the output devices, and the capture of a stream are not implemented.
+missing MediaSource MediaSourceHandle SourceBuffer SourceBufferList MediaEncryptedEvent MediaKey* RemotePlayback PictureInPicture*
+missing MediaCapabilities MediaMetadata MediaSession ChapterInformation ImageDecoder ImageTrack ImageTrackList Encoded* VideoColorSpace VideoDecoder VideoEncoder VideoFrame AudioData AudioDecoder AudioEncoder
 - Document pictureInPictureElement pictureInPictureEnabled exitPictureInPicture
 - ShadowRoot pictureInPictureElement
-- HTMLTrackElement track
 - Navigator mediaCapabilities mediaSession requestMediaKeySystemAccess
 - WorkerNavigator mediaCapabilities
-! html.video
-! html.audio
-- html.video autoplay buffered controls controlsList crossOrigin currentSrc currentTime defaultMuted defaultPlaybackRate disablePictureInPicture disableRemotePlayback duration ended error height loading loop mediaKeys muted networkState paused playbackRate played playsInline poster preload preservesPitch readyState remote seekable seeking sinkId src srcObject textTracks videoHeight videoWidth volume webkitAudioDecodedByteCount webkitDecodedFrameCount webkitDroppedFrameCount webkitVideoDecodedByteCount width
-- html.audio autoplay buffered controls controlsList crossOrigin currentSrc currentTime defaultMuted defaultPlaybackRate disableRemotePlayback duration ended error loading loop mediaKeys muted networkState paused playbackRate played preload preservesPitch readyState remote seekable seeking sinkId src srcObject textTracks volume webkitAudioDecodedByteCount webkitVideoDecodedByteCount
-- html.track track
+- HTMLMediaElement captureStream mediaKeys onencrypted onwaitingforkey remote disableRemotePlayback setMediaKeys setSinkId sinkId
+- HTMLVideoElement requestPictureInPicture disablePictureInPicture onenterpictureinpicture onleavepictureinpicture
+- html.video disablePictureInPicture disableRemotePlayback mediaKeys remote sinkId
+- html.audio disableRemotePlayback mediaKeys remote sinkId
+
+# The counters of the decoder with a prefix of Chrome are not in a standard.
+- HTMLMediaElement webkitAudioDecodedByteCount webkitVideoDecodedByteCount
+- HTMLVideoElement webkitDecodedFrameCount webkitDroppedFrameCount
+- html.video webkitAudioDecodedByteCount webkitVideoDecodedByteCount webkitDecodedFrameCount webkitDroppedFrameCount
+- html.audio webkitAudioDecodedByteCount webkitVideoDecodedByteCount
+
+# Gloria has no lazy load of media.
+- HTMLMediaElement loading
+- html.video loading
+- html.audio loading
+
+# The standard has `fastSeek`, and Chrome does not.
++ HTMLMediaElement fastSeek
 
 # WebGL and WebGPU are not implemented.
 missing WebGL* GPU* WGSLLanguageFeatures

@@ -343,6 +343,11 @@ impl Pictures {
         true
     }
 
+    /// True if the last display list shows the image in the viewport.
+    pub fn shows(&self, id: u32) -> bool {
+        self.shown.contains(&id)
+    }
+
     /// Makes the pixels of the images that a part of the viewport shows, and puts the ids of the smaller images into the
     /// list. `ratio` is the number of device pixels for each CSS pixel of the list.
     pub fn show(&mut self, list: &mut DisplayList, viewport: Size, ratio: f32) {

@@ -1803,8 +1803,10 @@ impl Builder<'_> {
                     Some(crate::microsyntax::Dimension::Length(v)) => v as f32,
                     _ => default,
                 };
-                if name == "audio" && !dom.has_attr(node, "controls") {
-                    return Some(LayoutBox::new(style.clone(), Some(node), BoxKind::Replaced(Replaced::Empty(0.0, 0.0))));
+                if name == "audio" {
+                    // The page paints the control bar (`input/media.rs`).
+                    let (width, height) = crate::input::media::AUDIO_SIZE;
+                    return replaced(Replaced::Control(width, height));
                 }
                 if name == "canvas" {
                     // The natural size of a canvas is the size of its bitmap.
@@ -1812,7 +1814,11 @@ impl Builder<'_> {
                     return replaced(Replaced::Canvas(width as f32, height as f32));
                 }
                 if name == "video" {
-                    // The page plays no media: a video always shows its poster frame.
+                    // The size of the video, then the size of the poster.
+                    let size = crate::dom::media(dom, node).map_or((0, 0), |e| e.size);
+                    if size != (0, 0) {
+                        return replaced(Replaced::Canvas(size.0 as f32, size.1 as f32));
+                    }
                     let poster = dom.attr(node, "poster").filter(|p| !p.is_empty()).and_then(|p| self.resources.image(p));
                     if let Some(info) = poster {
                         return replaced(Replaced::Image { info: Some(info), density: 1.0 });

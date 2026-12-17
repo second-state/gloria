@@ -3,6 +3,9 @@
 
 #![allow(dead_code)]
 
+#[path = "../media_host/mod.rs"]
+pub mod media_host;
+
 pub use crate::common::Harness;
 use gloria::host::{Clock, FixedText, ManualClock, ScriptedNetwork, ScriptedResponse, TestEntropy};
 use gloria::page::{Hosts, LogLevel, Page, Viewport};
@@ -41,7 +44,8 @@ pub fn open(url: &str, response: ScriptedResponse, files: &[(&str, ScriptedRespo
     let net = ScriptedNetwork::new();
     let clock = ManualClock::new();
     let hosts = Hosts { text: Box::new(FixedText::with_web_fonts()), network: Box::new(net.clone()), clock: Box::new(clock.clone()), entropy: Box::new(TestEntropy::new()) };
-    let page = Page::new(hosts, Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
+    let mut page = Page::new(hosts, Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
+    page.set_media_host(Box::new(media_host::TestMedia::new(&clock)));
     let mut h = Harness { page, net, clock };
     h.net.respond("GET", url, response);
     for (url, response) in files {

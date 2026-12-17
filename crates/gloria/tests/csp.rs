@@ -23,6 +23,10 @@ const PLACES: &[(&str, &str, &str)] = &[
     ("img-src", "<style>body { background-image: url(/r) }</style>", "/r"),
     ("img-src", "<div style='background-image: url(/r); height: 9px'></div>", "/r"),
     ("img-src", "<style>ul { list-style-image: url(/r) }</style><ul><li>x</ul>", "/r"),
+    ("media-src", "<video src=/r></video>", "/r"),
+    ("media-src", "<audio src=/r></audio>", "/r"),
+    ("media-src", "<video><source src=/r></video>", "/r"),
+    ("media-src", "<video><track default src=/r></video>", "/r"),
     ("font-src", "<style>@font-face { font-family: F; src: url(/r) } p { font-family: F }</style><p>text", "/r"),
     ("frame-src", "<iframe src=/r></iframe>", "/r"),
     ("child-src", "<iframe src=/r></iframe>", "/r"),
@@ -31,6 +35,7 @@ const PLACES: &[(&str, &str, &str)] = &[
 fn response_of(directive: &str) -> ScriptedResponse {
     match directive {
         "img-src" => svg(),
+        "media-src" => ScriptedResponse::new(200, "video/gmed", &media_host::gmed("1", 8, 8, 100)),
         "font-src" => ScriptedResponse::new(200, "font/ttf", TTF),
         "frame-src" | "child-src" => doc("inner"),
         d if d.starts_with("style") => css("p { color: red }"),

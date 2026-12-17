@@ -1,4 +1,4 @@
-//! The `poster` of a `video` element: the box shows the picture. There is no media playback.
+//! The `poster` of a `video` element: the box shows the picture until the video has a frame to show. These pages have no media host.
 
 mod common;
 

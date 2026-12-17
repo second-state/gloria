@@ -176,8 +176,8 @@ impl Page {
         // The tap before the long press was no part of a double tap.
         self.give_waiting_tap();
         let Some((target, at)) = self.touched(&f) else { return };
-        // A finger that rests on a slider moves its thumb later.
-        if self.in_document(f.frame, f.doc, |page| page.is_slider(target)) != Some(false) {
+        // A finger that rests on a slider or on the bar of a media element moves its thumb later.
+        if self.in_document(f.frame, f.doc, |page| page.is_slider(target) || super::media::has_bar(&page.dom, target)) != Some(false) {
             return;
         }
         self.hold_finger(&f);
