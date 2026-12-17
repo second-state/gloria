@@ -19,6 +19,9 @@ use crate::value::{CellId, ObjId, Value, LATER_MAX};
 /// The source of the native functions without captured values: `Heap::later_natives`.
 const NATIVE: u32 = u32::MAX;
 
+/// The value of `LaterNative::length` for a function that gives the object of the property (`Vm::later_object`).
+const OBJECT: u32 = u32::MAX;
+
 /// What a function is for its property. It decides the name of the function.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Role {
@@ -137,6 +140,13 @@ impl Vm {
     pub fn method_key(&mut self, obj: ObjId, key: PropKey, length: u32, func: NativeFn, flags: u8) {
         let f = self.later_native(func, length);
         self.heap.put_later(obj, key, flags, Some(f), None);
+    }
+
+    /// Define a data property whose value is an object that `make` gives at the first read, in the realm of `obj`.
+    /// `make` gives each object that it makes the mark of a guarded object, if the realm is guarded.
+    pub(crate) fn later_object(&mut self, obj: ObjId, key: PropKey, make: NativeFn, flags: u8) {
+        let v = self.later_native(make, OBJECT);
+        self.heap.put_later(obj, key, flags, Some(v), None);
     }
 
     /// Define an accessor with native functions. The engine makes the functions at the first read.
@@ -267,6 +277,12 @@ impl Vm {
     fn made(&mut self, o: ObjId, key: PropKey, later: Value, role: Role) -> Value {
         let Some((source, index)) = later.as_later() else { return later };
         let realm = self.heap.obj(o).realm;
+        if source == NATIVE {
+            let LaterNative { func, length } = *self.heap.later_natives.get(index);
+            if length == OBJECT {
+                return self.made_object(o, key, later, func);
+            }
+        }
         // The function belongs to the realm of the object. The host must not see a change of the current realm.
         let from = self.heap.realm_id;
         self.heap.realm_id = realm;
@@ -295,6 +311,25 @@ impl Vm {
             }
         }
         f
+    }
+
+    /// The object for the value of a slot of `o` (`Vm::later_object`).
+    fn made_object(&mut self, o: ObjId, key: PropKey, later: Value, make: NativeFn) -> Value {
+        // The host must not see a change of the current realm.
+        let hooks = self.realm_hooks.take();
+        let realm = self.heap.obj(o).realm;
+        let v = self.in_realm(realm, |vm| make(vm, Value::UNDEFINED, &[]));
+        self.realm_hooks = hooks;
+        let v = v.unwrap_or(Value::UNDEFINED);
+        let kept = self.heap.kept_copy(o);
+        for holder in [Some(o), kept].into_iter().flatten() {
+            let Some((slot, _)) = self.heap.lookup(holder, key) else { continue };
+            let place = &mut self.heap.obj_mut(holder).slots[slot as usize];
+            if *place == later {
+                *place = v;
+            }
+        }
+        v
     }
 
     fn make_later(&mut self, o: ObjId, key: PropKey, name: Value, source: u32, index: usize) -> ObjId {

@@ -615,6 +615,7 @@
       const image = x !== null && typeof x === 'object' && ($.isBitmap(x) || $.isOffscreen(x));
       const ok = x !== null && typeof x === 'object' && (image || ports.is(x) || (Object.prototype.toString.call(x) === '[object ArrayBuffer]' && !x.detached));
       if (!ok || moving.has(x) || text) noClone('A value of the transfer list');
+      if ($.fixedBuffer(x)) throw new TypeError('An ArrayBuffer of the transfer list cannot be detached');
       // A bitmap that is closed or not origin-clean, and a canvas that is detached or has a context, throw here.
       if (image && $.isBitmap(x)) $.bitmapCheck(x);
       else if (image) $.offscreenCheck(x);
@@ -669,6 +670,13 @@
       if ($.isOffscreen(v)) {
         if (!moving.has(v)) noClone('An OffscreenCanvas that is not in the transfer list');
         r.push('Offscreen', v);
+        return [id];
+      }
+      // A module (WebAssembly Web API, section 6): in one heap the two objects share the code. `packData` (`common.js`) gives
+      // the bytes to another heap. A document of another origin gets an error: it is in another agent cluster.
+      if ($.wasmClone(v) !== null) {
+        if (text === true) noClone('A WebAssembly.Module in a state of the session history');
+        r.push('Module', text ? null : v);
         return [id];
       }
       const files = blobs.files(v);
@@ -817,6 +825,11 @@
           if (keys.is(r[1])) return (made[id] = keys.make(r[1]));
           if (isArrayBuffer(r[1])) return (made[id] = keys.make($.keyUnpack(r[1])));
           if (typeof r[1] === 'string') return (made[id] = keys.make($.keyUnpack(bytesOf(r[1]).buffer)));
+          break;
+        case 'Module':
+          // An object of this heap, or the bytes of another heap. Rust checks the bytes.
+          if (isArrayBuffer(r[1])) return (made[id] = $.wasmUnpack(r[1]));
+          if (r[1] !== null) return (made[id] = $.wasmClone(r[1]));
           break;
         case 'View': {
           if (!viewTypes.has(r[1])) break;

@@ -6837,6 +6837,7 @@ a change of a `meta` element has no effect. `page::Core` and the document in the
 | `script-src-elem` | `script` elements, modules, `import()`, `importScripts`, and `javascript:` URLs | `script-src`, `default-src` |
 | `script-src-attr` | Event handler attributes | `script-src`, `default-src` |
 | `script-src` | `eval`, the Function constructors, and a string for `setTimeout` and `setInterval` (`'unsafe-eval'`) | `default-src` |
+| `script-src` | The compilation of WebAssembly (`'wasm-unsafe-eval'` or `'unsafe-eval'`) | `default-src` |
 | `style-src-elem` | `style` elements, `link rel=stylesheet`, `@import` | `style-src`, `default-src` |
 | `style-src-attr` | `style` attributes | `style-src`, `default-src` |
 | `img-src` | Images of elements and of styles, posters | `default-src` |
@@ -6854,8 +6855,8 @@ a change of a `meta` element has no effect. `page::Core` and the document in the
 | `report-uri`, `report-to` | Nothing: the page sends no report over the network | |
 
 - The sources: `'none'`, `'self'`, `*`, schemes, hosts with `*.`, ports, and paths, nonces, hashes,
-  `'unsafe-inline'`, `'unsafe-eval'`, `'strict-dynamic'`, `'unsafe-hashes'`, and `'report-sample'`. `'wasm-unsafe-eval'` parses and has no
-  effect: the page has no WebAssembly. The path of a source does not count after a redirect.
+  `'unsafe-inline'`, `'unsafe-eval'`, `'strict-dynamic'`, `'unsafe-hashes'`, `'report-sample'`, and
+  `'wasm-unsafe-eval'`. The path of a source does not count after a redirect.
 - A source that is not valid matches nothing, so the policy does not permit more. A directive that the page does not know has no effect, as
   the standard says. Each of the two gives a warning in the console log. More policies than the limit (`MAX_POLICIES`,
   `MAX_POLICY_BYTES`) become one policy that permits nothing.
@@ -6864,6 +6865,7 @@ a change of a `meta` element has no effect. `page::Core` and the document in the
   (`element.style`, `insertRule`, `adoptedStyleSheets`); `setAttribute('style', …)` needs the permission.
 - Strings as code: the page sets the hook `Vm::set_compile_strings_hook` of the engine. The engine throws the `EvalError` of the hook.
   The text of the host (`Page::eval`) does not go through a policy.
+- WebAssembly: `policy::compile_wasm` is the hook `Vm::set_wasm_compile_hook` ("WebAssembly" below).
 - The nonce (`dom::ElementPolicy`): if a policy came with a header, the `nonce` attribute of an element becomes empty when the
   element comes into the document. The IDL attribute gives the value. Thus no selector and no `outerHTML` has it. An element with
   two attributes of one name, or a `script` element with `<script` or `<style` in an attribute, has no nonce for a policy.
@@ -6918,6 +6920,25 @@ response of a request in the mode `no-cors` (also a redirect). Without a public 
 - The modules that a script imports count as requests that the parser did not insert, so `'strict-dynamic'` permits them.
 - The page checks an event handler attribute when it uses the handler for the first time, not when the attribute
   changes. The event of the violation comes then.
+
+### WebAssembly
+
+The engine has the object `WebAssembly` (`docs/js-engine-design.md`, section 5c). The page adds the web parts (`js/wasm.rs`,
+`hooks.wasmSource` of `js/net.js`) in documents and in dedicated workers. The tests are `crates/gloria/tests/wasm_page.rs`.
+
+- `compileStreaming` and `instantiateStreaming` take a `Response` or a promise for one. The page checks the private state of the
+  response: it is not opaque, its status is from 200 to 299, and its header `Content-Type` is `application/wasm` without a parameter. Each failure
+  is a `TypeError`. The engine compiles when all bytes are there. A `Response` of another document (of a frame) is not a `Response` here.
+- The policies: the directive `script-src` (or `default-src`) must have `'wasm-unsafe-eval'` or `'unsafe-eval'`. If not, the
+  compilation gives a `WebAssembly.CompileError`, and the document gets a violation with the blocked URL `wasm-eval`. The realm of the function
+  decides which document has the policies. `WebAssembly.validate` needs no permission: its bytes do not run.
+- A `WebAssembly.Module` can be cloned. In one heap the two objects share the code. A message to another heap (a worker, a
+  `BroadcastChannel`) has the bytes, and the receiver compiles them in its task. The policies of the receiver do not apply, as the standard
+  says. A document of another origin gets the event `messageerror`, because it is in another agent cluster. The session history and
+  IndexedDB refuse a module with a `DataCloneError`. No other object of WebAssembly can be cloned.
+- The buffer of a memory does not move: the transfer list of a message gives a `TypeError` before another object moves.
+- The memories, the tables, and the code count for the heap limit of the page and for the part of the foreign documents ("The heap limit").
+- **Not implemented:** shared memories, and `import` of a `.wasm` file.
 
 ### BroadcastChannel
 
@@ -8094,6 +8115,7 @@ members: the results, the errors, and the order of the events.
 | Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `MediaList`, `CSSRuleList`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSFunctionRule`, `CSSFunctionDeclarations`, `CSSFontFeatureValuesRule`, `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPositionTryRule` with `name` and `style`, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSMarginRule`, `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `URLPattern`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
+| WebAssembly | `WebAssembly` with `validate`, `compile`, `instantiate`, `compileStreaming`, `instantiateStreaming`, `Module`, `Instance`, `Memory`, `Table`, `Global`, `Tag`, `JSTag`, `Exception`, `CompileError`, `LinkError`, `RuntimeError` (section 9, "WebAssembly") | `WebAssembly.promising`, `WebAssembly.Suspending`, `WebAssembly.SuspendError` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie`, `indexedDB` with the `IDB` interfaces and `DOMStringList` (section 9, "IndexedDB"), `navigator.storage` and `navigator.locks` with `StorageManager`, `LockManager`, and `Lock` (only in a secure context), `cookieStore` with `CookieStore` and `CookieChangeEvent` (only in a secure context; section 9, "The Cookie Store"), `navigator.permissions` with `Permissions` and `PermissionStatus` (section 9, "Web Locks, the storage manager, and the permissions") | `caches`, `openDatabase`, `CookieStoreManager` |
 | Window | `Window`, `Location` with `ancestorOrigins`, `History`, `navigation` with `Navigation`, `NavigateEvent`, and the other six interfaces (section 9, "The Navigation API"), `Screen`, `ScreenOrientation`, `BarProp`, `External`, `UserActivation`, `PluginArray` and `MimeTypeArray` (empty lists), `PerformanceTiming`, `PerformanceNavigation`, the timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `print` ("Printing" below), `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance` and its interface `Performance` (`now`, `mark`, `measure`, `getEntries`, `timing`, `setResourceTimingBufferSize`, `clearResourceTimings`), `PerformanceObserver`, `PerformanceNavigationTiming`, `PerformanceResourceTiming` (section 9, "Resource timing"), `PerformancePaintTiming`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `PerformanceEventTiming`, `EventCounts` (section 9, "The metrics of a page"), `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `navigator.geolocation`, `navigator.connection`, `navigator.userAgentData`, `navigator.vibrate`, `navigator.wakeLock`, `navigator.getBattery`, `mediaDevices`, `credentials`, `share`, `PerformanceLongTaskTiming` |

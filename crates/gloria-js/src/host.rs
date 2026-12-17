@@ -39,6 +39,25 @@ impl HostHooks {
     pub const NONE: HostHooks = HostHooks { get_own: None, set: None, delete: None, own_keys: None };
 }
 
+pub type WasmCompileHook = fn(&mut Vm) -> Result<(), String>;
+pub type WasmSourceHook = fn(&mut Vm, Value) -> JsResult<Value>;
+
+/// A validated module of WebAssembly. All objects that a host makes from it share its bytes and its code.
+#[derive(Clone)]
+pub struct WasmModule(std::sync::Arc<crate::wasm::module::Module>);
+
+impl WasmModule {
+    /// The number of bytes of memory that the module uses now.
+    pub fn heap_bytes(&self) -> usize {
+        self.0.heap_bytes()
+    }
+
+    /// The bytes in the binary format from which the module comes.
+    pub fn binary(&self) -> &[u8] {
+        &self.0.bytes
+    }
+}
+
 /// A root that the host holds. While the handle exists, the GC keeps the value.
 /// The host gets the value with `Vm::handle_value` and releases the handle with `Vm::unroot`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -246,6 +265,53 @@ impl Vm {
             Some(hook) => hook(self, &CodeString { text, maker, trusted }),
             None => Ok(()),
         }
+    }
+
+    // ---- WebAssembly ----
+
+    /// Sets the function that permits or forbids the compilation of WebAssembly (`HostEnsureCanCompileWasmBytes` of
+    /// the WebAssembly JavaScript Interface). The engine calls it before it decodes the bytes for
+    /// `WebAssembly.Module`, `compile`, `instantiate`, and their streaming forms. The current realm is the realm of the
+    /// function that gets the bytes. An error is the message of the `WebAssembly.CompileError` that the script gets.
+    /// `WebAssembly.validate` does not call the function. Without a hook, each module can compile.
+    pub fn set_wasm_compile_hook(&mut self, hook: WasmCompileHook) {
+        self.wasm_compile_hook = Some(hook);
+    }
+
+    /// Sets the function that reads the bytes of a module from an object of the host, for example from the response of
+    /// a request. The argument is the argument of the script. The result is a promise for a buffer with the bytes, or
+    /// an exception. With this function, the object `WebAssembly` has `compileStreaming` and `instantiateStreaming`.
+    /// Call it before the first script runs.
+    pub fn set_wasm_source_hook(&mut self, hook: WasmSourceHook) {
+        self.wasm_source_hook = Some(hook);
+    }
+
+    /// True for an object of WebAssembly that belongs to its realm: an instance, a memory, a table, a global, a tag, or
+    /// an exception. A host cannot give such an object to another realm or engine.
+    pub fn is_wasm_object(&self, v: Value) -> bool {
+        self.wasm_module(v).is_none() && crate::wasm::wasm_object(&self.heap, v).is_some()
+    }
+
+    /// The module of a `WebAssembly.Module` object. Another engine can have an object for the same module
+    /// (`new_wasm_module`), so a host can give a module to a worker without a second compilation.
+    pub fn wasm_module(&self, v: Value) -> Option<WasmModule> {
+        match crate::wasm::wasm_object(&self.heap, v)? {
+            crate::wasm::WasmObject::Module(m) => Some(WasmModule(m.clone())),
+            _ => None,
+        }
+    }
+
+    /// Decodes and validates bytes in the binary format, and makes a `WebAssembly.Module` object of the current realm.
+    /// The work counts as steps. This function does not call the function of `set_wasm_compile_hook`: use it for a
+    /// module that a script compiled before, for example in a message. Bytes that are not valid give a
+    /// `WebAssembly.CompileError`.
+    pub fn compile_wasm_module(&mut self, bytes: Vec<u8>) -> JsResult<Value> {
+        crate::builtins::webassembly::module_of_bytes(self, bytes)
+    }
+
+    /// Makes a `WebAssembly.Module` object of the current realm.
+    pub fn new_wasm_module(&mut self, module: WasmModule) -> Value {
+        crate::builtins::webassembly::new_module(self, module.0)
     }
 
     /// Sets the function that gives the text of an object of the host that is code (`HostGetCodeForEval` of the

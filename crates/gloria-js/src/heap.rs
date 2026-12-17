@@ -681,6 +681,8 @@ pub enum ObjectKind {
     RawJson,
     /// An object of ECMA-402: `Intl.Locale`, a service object, or a helper object of a service.
     Intl(Box<crate::builtins::intl::IntlObject>),
+    /// An object of the WebAssembly API.
+    Wasm(Box<crate::wasm::WasmObject>),
 }
 
 /// A private element of an object (`#x`). The key is the private name of one class evaluation.
@@ -699,6 +701,9 @@ pub const MARK_PROTO: u8 = 1;
 pub const MARK_GUARD: u8 = 2;
 /// The object is a guarded object that has a kept copy (`Heap::kept`).
 pub const MARK_KEPT: u8 = 4;
+/// The object is the error of a trap of WebAssembly. No handler of a module catches it, also if it went through a
+/// function of a script.
+pub const MARK_TRAP: u8 = 8;
 
 pub struct Object {
     pub shape: ShapeId,
@@ -707,7 +712,7 @@ pub struct Object {
     /// The realm that was current when the object was made. For a function, it is the realm of the function.
     /// The field uses bytes that were padding before.
     pub realm: u16,
-    /// `MARK_PROTO`, `MARK_GUARD`, and `MARK_KEPT`. The field uses a byte that was padding before.
+    /// `MARK_PROTO`, `MARK_GUARD`, `MARK_KEPT`, and `MARK_TRAP`. The field uses a byte that was padding before.
     pub marks: u8,
     pub kind: ObjectKind,
     /// Private elements. They are not properties: no shape, no prototype chain, no proxy trap.
@@ -1099,6 +1104,7 @@ pub(crate) fn kind_bytes(kind: &ObjectKind) -> usize {
         ObjectKind::ModuleSource(s) => s.len(),
         ObjectKind::Temporal(_) => BLOCK + size_of::<crate::builtins::temporal::TemporalData>(),
         ObjectKind::Intl(i) => BLOCK + size_of::<crate::builtins::intl::IntlObject>() + i.values.capacity() * 8 + i.data.bytes(),
+        ObjectKind::Wasm(w) => BLOCK + size_of::<crate::wasm::WasmObject>() + w.bytes(),
         ObjectKind::Ordinary
         | ObjectKind::Native { .. }
         | ObjectKind::AsyncFromSyncIter { .. }
@@ -2463,6 +2469,13 @@ impl Heap {
                         tracer.long.push((o, end));
                     }
                 }
+                if let Some(crate::wasm::WasmObject::Table(table)) = crate::wasm::wasm_object(self, Value::obj(o)) {
+                    let end = (at + LONG_PART).min(table.elems.len());
+                    table.trace(at..end, &mut tracer);
+                    if end < table.elems.len() {
+                        tracer.long.push((o, end));
+                    }
+                }
                 continue;
             }
             // Ephemerons: the value of a weak entry is live only if its key is live.
@@ -2665,6 +2678,21 @@ impl Heap {
         }
     }
 
+    /// Whether `v` refers to an item that is there. A number that looks like a reference can refer to a free slot.
+    pub(crate) fn is_item(&self, v: Value) -> bool {
+        if let Some(o) = v.as_obj().or(v.later_source()) {
+            self.objects.slot(o.0).is_some()
+        } else if let Some(s) = v.as_str() {
+            self.strings.slot(s.0).is_some()
+        } else if let Some(b) = v.as_big() {
+            self.bigints.slot(b.0).is_some()
+        } else if let Some(s) = v.as_sym() {
+            self.symbols.slot(s.0).is_some()
+        } else {
+            v.as_cell().is_some_and(|c| self.cells.slot(c.0).is_some())
+        }
+    }
+
     /// Add the values that the object refers to to the work list. Return the bytes of the blocks that it owns.
     fn trace_object(&self, o: ObjId, t: &mut Tracer) -> usize {
         let obj = self.obj(o);
@@ -2785,6 +2813,10 @@ impl Heap {
             ObjectKind::RegExpStringIter { regexp, string, .. } => t.work.extend([*regexp, *string]),
             ObjectKind::RegExp(_) | ObjectKind::Temporal(_) | ObjectKind::RawJson => {}
             ObjectKind::Intl(i) => t.work.extend_from_slice(&i.values),
+            ObjectKind::Wasm(w) => match &**w {
+                crate::wasm::WasmObject::Table(table) if table.elems.len() > LONG_PART => t.long.push((o, 0)),
+                w => w.trace(t),
+            },
             ObjectKind::Namespace { exports, .. } => {
                 for (_, c) in exports {
                     t.work.push(Value::cell(*c));

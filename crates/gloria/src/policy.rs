@@ -504,14 +504,32 @@ pub(crate) fn compile_strings(vm: &mut Vm, code: &CodeString) -> JsResult<()> {
     if hits.is_empty() {
         return Ok(());
     }
+    match report_code(vm, hits, "eval", "use a string as code") {
+        Some(directive) => vm.throw(ErrorType::Eval, &format!("The page does not use a string as code: the Content Security Policy directive \"{directive}\" does not permit it")),
+        None => Ok(()),
+    }
+}
+
+/// Reports the violations of code that the engine compiles. The result is the text of a directive that forbids the code.
+fn report_code(vm: &mut Vm, hits: Vec<Hit>, blocked: &str, what: &str) -> Option<String> {
     let refused = hits.iter().find(|h| !h.policy.report_only).map(|h| h.text.clone());
     let pos = vm.current_pos();
     if let Some(c) = js::core(vm) {
         let home = c.home();
-        c.report(home, hits, "eval", pos, "use a string as code");
+        c.report(home, hits, blocked, pos, what);
     }
-    match refused {
-        Some(directive) => vm.throw(ErrorType::Eval, &format!("The page does not use a string as code: the Content Security Policy directive \"{directive}\" does not permit it")),
+    refused
+}
+
+/// The hook of the engine for the bytes of a WebAssembly module (`Vm::set_wasm_compile_hook`). The current realm is the
+/// realm of the function of `WebAssembly`.
+pub(crate) fn compile_wasm(vm: &mut Vm) -> Result<(), String> {
+    let hits = crate::dom::state(vm).page.as_deref().filter(|c| !c.csp.is_empty()).map(|c| c.csp.wasm_hits()).unwrap_or_default();
+    if hits.is_empty() {
+        return Ok(());
+    }
+    match report_code(vm, hits, "wasm-eval", "compile a module of WebAssembly") {
+        Some(directive) => Err(format!("the Content Security Policy directive \"{directive}\" does not permit the compilation")),
         None => Ok(()),
     }
 }

@@ -55,6 +55,7 @@ const FUNCTIONS: &str = "
     performance.now performance.mark performance.measure performance.getEntriesByType PerformanceObserver PerformanceEntry PerformanceResourceTiming performance.setResourceTimingBufferSize
     console.log console.error console.warn console.info console.debug
     Promise Map WeakRef Intl.DateTimeFormat
+    WebAssembly.compileStreaming WebAssembly.instantiateStreaming WebAssembly.Module WebAssembly.Memory WebAssembly.CompileError
     ReadableStream WritableStream TransformStream CompressionStream DecompressionStream TextEncoderStream TextDecoderStream
     ByteLengthQueuingStrategy CountQueuingStrategy ReadableStreamBYOBReader ReadableByteStreamController ReadableStreamBYOBRequest
     OffscreenCanvas OffscreenCanvasRenderingContext2D ImageBitmap ImageBitmapRenderingContext createImageBitmap

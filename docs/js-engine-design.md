@@ -1144,6 +1144,130 @@ the end of the slice), as it did with the step limit. The benchmarks are in docs
 `run_jobs_sliced`, with `resume` in a loop. With slices of 1000, 37, and 1 steps, the results are the same as
 without slices (pass to fail: 0; fail to pass: 0; measured on 2026-12-12). The option does not go with `--save`.
 
+## 5c. WebAssembly
+
+The code is `crates/gloria-js/src/wasm/` and `builtins/webassembly.rs`. It is code of this repository, with no crate and
+no `unsafe`. The tests are `tests/wasm.rs` and `tests/wasm_spec.rs`. The second file runs the tests of the specification
+(`scripts/get-wasm-tests.sh`). The web parts are in `docs/browser-design.md`, section 9, "WebAssembly".
+
+| File | Content |
+|---|---|
+| `reader.rs` | Reads the binary format: LEB128 numbers, vectors, names |
+| `module.rs` | `Module`: the sections of a module, decoded and validated |
+| `types.rs` | The types and the limits |
+| `compile.rs` | The validator and the compiler of a function body |
+| `code.rs` | The internal code |
+| `interp.rs`, `simd.rs` | The interpreter |
+| `mod.rs` | The objects: instance, memory, table, global, tag, exception, and the stack |
+
+**What is done.** WebAssembly 2.0 with vectors (128 bits), tail calls, extended constant expressions, exceptions with
+`try_table` and `exnref`, more than one memory, and relaxed vectors. The JavaScript API has `Tag`, `Exception`, and `JSTag`.
+
+**What is not done.** Memories with 64-bit addresses, the types of the garbage collection proposal with typed references, threads
+and shared memories, the old form of exceptions (`try`, `catch`), the string built-ins, the promise integration, type
+reflection, and modules in `import` statements. A module that uses one of them gives `WebAssembly.CompileError` with the
+name of the proposal, and `WebAssembly.validate` gives false. This is the one exception to the rule that a missing feature is
+`Unsupported`: pages find the features of WebAssembly with `validate`. A shared memory gives a `TypeError`.
+
+### The two rules for the interpreter
+
+1. The bytes of a linear memory are the bytes of the `ArrayBuffer` of `Memory.buffer`. There is no copy. The flag
+   `BufferData::wasm` forbids each other way to detach the buffer.
+2. A reference in a register, a local, a table, a global, or an exception is a `Value` that the collector sees.
+
+`interp::call` is the one entry to the interpreter. Another back end can replace `interp.rs` if it keeps the two rules.
+
+### The internal code
+
+A module decodes and validates completely before a script gets it. A function compiles at its first call: `compile.rs` is one
+pass that runs two times, first as the validator without code, then as the compiler. The code of a function is a list of
+instructions with 16 bytes and with registers (`Ins`). A `local.get` and a constant make no instruction: they become an operand
+of the instruction that reads them. A comparison before a branch becomes one instruction with the branch.
+
+The registers of all calls are in one stack of slots with 64 bits (`Stack`), so a call inside WebAssembly uses no native
+stack. The loop `run` owns the state of one instance and the bytes of memory 0 while it runs. It gives them back (`Step`) for
+each thing that needs the engine: a call of a script, the growth of a memory, a call of another instance, the compilation of a
+function, and the look at the limits after 2^18 steps.
+
+The interpreter does not trust the validator for memory safety. Each access has a check of its index, and code that is wrong gives
+the trap "internal error".
+
+### Scripts, errors, and collections
+
+- A trap is a `WebAssembly.RuntimeError`, and a stack that is full is a `RangeError`. The error object has the mark `MARK_TRAP`: no
+  `catch_all` of a module catches it, also after it went through a function of a script. Chrome does the same. A script can catch it.
+- An exception of a script goes through the handlers of a module with `JSTag`.
+- The collector can run at each call of a script and at each look at the limits. The roots are the slots below the newest frame. A
+  number in a slot can look like a reference: then an object lives longer, and nothing else occurs.
+- `error.stack` has no line for a function of WebAssembly.
+- An exported function has one object for each function, also after it went through a table (`Instance::funcs`).
+- `WebAssembly` is a later value (section 3, "Later functions"): a realm that does not use it has only its name. The object is
+  guarded (section 2c).
+
+### The limits
+
+The limits of the JavaScript Interface specification are in `types.rs`. These are the others:
+
+| Thing | Limit | Above the limit |
+|---|---|---|
+| A memory | 1 GiB, the largest `ArrayBuffer` | `RangeError`, or -1 for `memory.grow` |
+| The slots of all calls | 2^17, and 50 000 frames | `RangeError` |
+| The work of the validator for block types with many results | 16 units for each byte of the body, and 2^28 for a module | `CompileError` |
+| The registers of a function | 65 000 | `CompileError` |
+
+- The code, the tables, the memories, and the stack count for the heap limit and for the guest part (section 2b). A module
+  counts for each object that has it, also if the objects share the code.
+- The steps of the interpreter, the bytes of a module, and the bytes of `memory.copy` and `memory.fill` count as steps.
+- A run does not suspend in a call of WebAssembly (section 5b), because an exported function is a native function. The step
+  limit of the task ends an endless loop.
+
+### The interface for the host
+
+| Function | What it does |
+|---|---|
+| `Vm::set_wasm_compile_hook` | Permits or forbids the compilation in the current realm |
+| `Vm::set_wasm_source_hook` | Reads the bytes for `compileStreaming` and `instantiateStreaming`. Without it, the two functions are not there |
+| `Vm::wasm_module`, `Vm::new_wasm_module` | Share a module between realms and engines (`WasmModule`) |
+| `Vm::compile_wasm_module` | Makes a module object from bytes, for a message |
+| `Vm::is_wasm_object` | True for an object that cannot go to another realm: an instance, a memory, and the others |
+
+### The tests of the specification
+
+The numbers are from `cargo test --release -p gloria-js --test wasm_spec -- --nocapture`, 2026-12-17, with the revision of the
+script. The test has the number of known failures for each directory, and it fails if there are more.
+
+| Directory | Pass | Tests |
+|---|---:|---:|
+| `wasm/core/js` | 33780 | 34326 |
+| `bulk-memory` | 7480 | 7483 |
+| `exceptions` | 116 | 137 |
+| `gc` | 98 | 839 |
+| `memory64` | 6716 | 8778 |
+| `multi-memory` | 976 | 976 |
+| `relaxed-simd` | 150 | 150 |
+| `simd` | 50189 | 50189 |
+
+| Directory | Pass | Tests |
+|---|---:|---:|
+| `wasm/jsapi` | 77 | 78 |
+| `constructor` | 347 | 347 |
+| `custom-descriptors` | 0 | 2 |
+| `esm-integration` | 0 | 39 |
+| `exception` | 19 | 22 |
+| `function` | 0 | 16 |
+| `gc` | 0 | 3 |
+| `global` | 132 | 145 |
+| `instance` | 142 | 142 |
+| `js-string` | 7 | 43 |
+| `jspi` | 1 | 21 |
+| `memory` | 56 | 72 |
+| `module` | 46 | 49 |
+| `table` | 88 | 95 |
+| `tag` | 11 | 14 |
+
+The core tests that fail use the garbage collection proposal, typed references, or 64-bit addresses. One more test
+(`table.wast:9`) needs a table above the limit, and Chrome has the same limit. The tests of the API that fail are for the proposals in the list above.
+
 ## 6. How the baseline JIT will connect to Cranelift
 
 Not now. This section says what the design keeps ready for it.

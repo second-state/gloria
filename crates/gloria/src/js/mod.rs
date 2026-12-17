@@ -48,6 +48,7 @@ pub(crate) mod trusted;
 mod sanitizer;
 pub(crate) mod sheets;
 mod sockets;
+mod wasm;
 pub(crate) mod window;
 pub(crate) mod worker;
 
@@ -107,6 +108,7 @@ const WORKER_INTERNAL: &[&str] = &[
     "toStr", "toNum", "member", "callOperation", "sequence", "record",
     "canvasFile", "c2dSetTransform", "c2dTransform", "c2dMeasure", "c2dGetImageData", "c2dPutImageData", "pathRoundRect", "isPath", "pathAdd", "patternTransform",
     "isBitmap", "bitmapCreate", "bitmapFromData", "bitmapDecode", "bitmapCheck", "bitmapClone", "bitmapMove", "bitmapBytes", "bitmapMake",
+    "fixedBuffer", "wasmClone", "wasmPack", "wasmUnpack",
     "isOffscreen", "offscreenCheck", "offscreenMove", "offscreenLeave", "offscreenArrive",
     "idbKey", "idbKeyLike", "idbKeyValue", "idbPathOk", "idbOpen", "idbList", "idbClose", "idbEstimate", "idbTx", "idbState", "idbPause", "idbCommit", "idbAbort",
     "idbSchema", "idbCheck", "idbPut", "idbRun", "setParent",
@@ -789,12 +791,14 @@ pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
     offscreen::install_internal(vm, all);
     fonts::install_internal(vm, all);
     timing::install_internal(vm, all);
+    wasm::install_internal(vm, all);
     let internal = vm.new_object();
     members::select(vm, internal, all, WORKER_INTERNAL);
     vm.data(anchor, "internal", Value::obj(internal), WEC);
     vm.track_rejections(true);
     vm.set_import_meta_hook(import_meta);
     vm.set_compile_strings_hook(crate::policy::compile_strings);
+    wasm::install_hooks(vm);
     run_parts(vm, anchor, internal, protos, HashMap::new(), trampoline, WORKER_PARTS)
 }
 
@@ -866,6 +870,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     crypto::install_internal(vm, internal);
     fonts::install_internal(vm, internal);
     timing::install_internal(vm, internal);
+    wasm::install_internal(vm, internal);
     refs::install_internal(vm, internal);
     animations::install_internal(vm, internal);
     svg::install_internal(vm, internal);
@@ -876,6 +881,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     vm.track_rejections(true);
     vm.set_import_meta_hook(import_meta);
     vm.set_compile_strings_hook(crate::policy::compile_strings);
+    wasm::install_hooks(vm);
     vm.set_boundary_hook(Some(boundary));
     state::install_internal(vm, internal);
     navigation::install_internal(vm, internal);

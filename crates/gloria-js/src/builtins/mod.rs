@@ -27,6 +27,7 @@ pub(crate) mod temporal;
 pub(crate) mod typedarray;
 pub(crate) mod uint8array;
 mod uri;
+pub(crate) mod webassembly;
 
 use std::rc::Rc;
 
@@ -1030,8 +1031,13 @@ fn thrower(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Value> {
 // ---- Error ----
 
 fn error_ctor<const T: usize>(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
-    let nt = vm.new_target;
     let default = vm.realm.error_protos[T];
+    new_error(vm, default, args)
+}
+
+/// The constructor of an error. `default` is the prototype for a call without `new`.
+fn new_error(vm: &mut Vm, default: ObjId, args: &[Value]) -> JsResult<Value> {
+    let nt = vm.new_target;
     let o = vm.create_from_ctor(nt, default, ObjectKind::Error(vm.capture_stack()))?;
     if !arg(args, 0).is_undefined() {
         let m = vm.to_str(arg(args, 0))?;
@@ -1463,6 +1469,7 @@ pub fn install(vm: &mut Vm) {
         }
     }
     if let Some(error) = base {
+        vm.realm.intrinsics.insert("Error", error);
         legacy::install(vm, error);
     }
 
@@ -1545,5 +1552,6 @@ pub fn install(vm: &mut Vm) {
     temporal::install(vm);
     shadowrealm::install(vm);
     intl::install(vm);
+    webassembly::install(vm);
     array::install_from_async(vm);
 }

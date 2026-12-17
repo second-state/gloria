@@ -549,11 +549,20 @@ const platform = async () => {
   await (await fetch('/data#rt')).text();
   await scheduler.postTask(() => {}, D({ delay: 1 }));
   say('resource entries ' + performance.getEntriesByName(location.origin + '/data#rt', 'resource').length);
+  // A module with `add`: a stream, a clone, and a message.
+  const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 7, 1, 96, 2, 127, 127, 1, 127, 3, 2, 1, 0, 7, 7, 1, 3, 97, 100, 100, 0, 0, 10, 9, 1, 7, 0, 32, 0, 32, 1, 106, 11]);
+  const wasm = (status) => own(new Response(bytes, D({ status, headers: D({ 'content-type': 'application/wasm' }) })));
+  const made = await WebAssembly.instantiateStreaming(wasm(200));
+  const compiled = own(await WebAssembly.compileStreaming(Promise.resolve(wasm(201))));
+  const ends = new MessageChannel(), sent = new Promise((resolve) => { ends.port1.onmessage = (e) => resolve(e.data.m); });
+  ends.port2.postMessage({ m: compiled });
+  const add = (m) => new WebAssembly.Instance(m).exports.add(1, 2);
+  say('wasm ' + made.instance.exports.add(2, 2) + add(structuredClone(compiled)) + add(await sent) + (await WebAssembly.compileStreaming(wasm(404)).catch((e) => e.name)));
 };
 "#;
 
 /// The lines of `PLATFORM_OPERATIONS`.
-const PLATFORM_LINES: &[&str] = &["permission persistent-storage denied", "priority background user-blocking background", "task yield", "tasks 12", "task over true", "priority event background", "trusted ops <i>t</i>u <i>t</i>u /data truefalsetrue 3 null", "trusted types TrustedScriptURL TrustedHTML TrustedHTML", "pattern b.test/:a/(\\d+)/**true X12b.test falsetrue", "resource full true", "resource fetch200308text/plaintrue", "resource entries 1"];
+const PLATFORM_LINES: &[&str] = &["permission persistent-storage denied", "priority background user-blocking background", "task yield", "tasks 12", "task over true", "priority event background", "trusted ops <i>t</i>u <i>t</i>u /data truefalsetrue 3 null", "trusted types TrustedScriptURL TrustedHTML TrustedHTML", "pattern b.test/:a/(\\d+)/**true X12b.test falsetrue", "resource full true", "resource fetch200308text/plaintrue", "resource entries 1", "wasm 433TypeError"];
 
 /// The operations. Each one puts a line into `out`. `P(...)` marks the callbacks of the page.
 /// A value that a function converts (js/convert.rs) has its members and its iterator as own properties:
