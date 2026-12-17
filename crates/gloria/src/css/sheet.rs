@@ -757,6 +757,21 @@ pub(super) fn split_priority(text: &str) -> (&str, bool) {
     (text.get(start..end).unwrap_or(""), words[1])
 }
 
+/// True if the text has a `!` that is not in a block (CSS Syntax 3, `<declaration-value>`): no value has one.
+pub(crate) fn has_bang(text: &str) -> bool {
+    if !text.contains('!') {
+        return false;
+    }
+    let mut input = ParserInput::new(text);
+    let mut input = Parser::new(&mut input);
+    while let Ok(token) = input.next() {
+        if matches!(token, Token::Delim('!')) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Parses one declaration from the name and the text of the value. Returns `None` if the declaration is not valid.
 /// `quirk` is true in a document in quirks mode (`super::quirks`).
 pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Declaration>> {
@@ -764,6 +779,9 @@ pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Decla
         return None;
     }
     let (value, important) = split_priority(raw);
+    if has_bang(value) {
+        return None;
+    }
     if name.starts_with("--") {
         return Some(vec![Declaration {
             decl: Decl::Custom(name.into(), VarText::new(value)?),
@@ -1016,7 +1034,7 @@ impl<'i> RuleBodyItemParser<'i, (), ()> for RuleParser<'_> {
 
 /// True if the engine implements the declaration: the parser accepts it, and layout or paint reads the value.
 pub fn supports_declaration(name: &str, value: &str) -> bool {
-    parse_declaration(name, value, false).is_some_and(|d| super::properties::has_effect(&d))
+    !has_bang(value) && parse_declaration(name, value, false).is_some_and(|d| super::properties::has_effect(&d))
 }
 
 /// Evaluates the text of a condition of `@supports`.
@@ -1070,7 +1088,7 @@ fn supports_term(input: &mut Parser, fonts: FontFormats) -> Option<bool> {
                 if i.expect_colon().is_ok() {
                     let start = i.position();
                     while i.next().is_ok() {}
-                    return Ok(supports_declaration(&name, i.slice_from(start)));
+                    return Ok(supports_declaration(&name, split_priority(i.slice_from(start)).0));
                 }
             }
             i.reset(&state);

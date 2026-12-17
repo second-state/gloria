@@ -507,3 +507,20 @@ fn a_style_rule_keeps_its_nested_rules() {
         r##"["color: red;","#a {\n  color: green;\n  @starting-style {\n  color: blue;\n}\n  width: 1px;\n}"]"##
     );
 }
+
+#[test]
+fn a_value_has_no_bang() {
+    let mut h = page();
+    // A value is not a declaration: `!important` is not a part of it (CSS Syntax 3, `<declaration-value>`). The answers are those of Chrome.
+    let code = "const d = document.body, r = [];
+        for (const [p, v] of [['color', 'red !important'], ['--x', 'a !important'], ['--x', 'a !'], ['--x', '!'], ['--x', 'a (!) b']]) {
+          d.style.cssText = ''; d.style.setProperty(p, v); r.push(d.style.getPropertyValue(p) + '/' + CSS.supports(p, v));
+        }
+        r.push(CSS.supports('color: red !important'), CSS.supports('(--x: a !important)'));
+        d.style.cssText = '--y: a ! b; --z: c !important';
+        r.push(d.style.getPropertyValue('--y'), d.style.getPropertyValue('--z'));
+        d.style.cssText = 'line-height: calc(infinity)';
+        r.push(getComputedStyle(d).lineHeight);
+        return r.join(',');";
+    assert_eq!(eval(&mut h, code), r#""/false,/false,/false,/false,a (!) b/true,true,true,,c,3.40282e+38px""#);
+}

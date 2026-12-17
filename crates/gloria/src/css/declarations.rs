@@ -94,7 +94,7 @@ fn is_one_value(text: &str) -> bool {
 fn expand(name: &str, value: &str, quirk: bool) -> Option<Vec<(String, Value)>> {
     let value = value.trim_ascii();
     if name.starts_with("--") {
-        let valid = is_one_value(value) && super::vars::VarText::new(value).is_some();
+        let valid = is_one_value(value) && !super::sheet::has_bang(value) && super::vars::VarText::new(value).is_some();
         return valid.then(|| vec![(name.to_string(), Value::Text(value.to_string()))]);
     }
     if value.is_empty() || super::nests_too_deep(value) {

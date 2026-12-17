@@ -1168,10 +1168,11 @@ pub(crate) fn computed_text(vm: &Vm, of: Owner, s: &ComputedStyle, name: &str) -
         "font-size" => px(s.font_size),
         "font-weight" => s.font_weight.to_string(),
         "font-family" => crate::css::serialize::families_text(&s.font_family),
+        // An infinite height is the largest number, as in Chrome.
         "line-height" => match s.line_height {
             LineHeight::Normal => "normal".to_string(),
-            LineHeight::Number(n) => px(n * s.font_size),
-            LineHeight::Px(p) => px(p),
+            LineHeight::Number(n) => px((n * s.font_size).min(f32::MAX)),
+            LineHeight::Px(p) => px(p.min(f32::MAX)),
         },
         "opacity" => number_text(s.opacity),
         "filter" => filters_text(&s.filter, s),
