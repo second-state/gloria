@@ -165,6 +165,10 @@ const VALUES: &str = "
 
 /// Names that are absent on purpose: the feature is not implemented, and a page can find that out.
 /// `ScrollTimeline` and the others here have no partial object in their place.
+/// `navigator.storage`, `navigator.locks`, `navigator.clipboard`, `cookieStore`, and their interfaces are different:
+/// they are implemented, but only a secure context has them. The page of this test is `http://portal.test`, which
+/// is not a secure context, so they are absent here. `platform.rs`, `clipboard_api.rs`, and `cookie_store.rs` test
+/// them in a secure context. `CookieStoreManager` is not implemented.
 const ABSENT: &str = "
     SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocketStream Notification caches
     ScrollTimeline ViewTimeline GroupEffect SequenceEffect

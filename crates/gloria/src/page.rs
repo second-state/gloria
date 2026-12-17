@@ -1603,6 +1603,8 @@ pub(crate) struct Core {
     hidden_files: crate::resource_timing::HiddenFiles,
     /// The `keepalive` requests of the documents that went away, with the state of their fetches (`Core::end_fetch`).
     pub(crate) kept: HashMap<RequestId, crate::keepalive::Kept>,
+    /// The CORS-preflight cache of the page: the documents, the frames, and the workers share it (`crate::preflight`).
+    pub(crate) preflights: crate::preflight::PreflightCache,
     /// The `blob:` URLs of the documents and of the workers of the page.
     pub(crate) blobs: HashMap<String, js::net::BlobUrl>,
     /// The `blob:` URLs that a script revoked since the last `pump`. The requests of the elements and of the frames start
@@ -4238,6 +4240,7 @@ impl Page {
             presented: Default::default(),
             hidden_files: Default::default(),
             kept: HashMap::new(),
+            preflights: Default::default(),
             blobs: HashMap::new(),
             revoked_blobs: HashMap::new(),
             blob_held: Rc::new(crate::budget::Budget::new(crate::budget::DEFAULT_BLOB_BYTES, usize::MAX)),

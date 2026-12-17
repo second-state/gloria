@@ -1227,9 +1227,13 @@
       soon(() => { if (!finished) step(); });
       return true;
     };
+    // The URL and the origin of the last CORS request with a preflight, or null. A network error clears the entries
+    // of the CORS-preflight cache for them (Fetch Standard, "clear cache entries").
+    let preflighted = null;
     const failWith = (message, kind = 'network') => {
       if (finished || inTask(() => failWith(message, kind))) return;
       finished = true;
+      if (preflighted !== null) $.preflightClear(preflighted[0], preflighted[1]);
       ended(true);
       stop();
       cb.fail(kind, message);
@@ -1400,6 +1404,9 @@
       // The CORS-unsafe request header names, for the preflight.
       const unsafe = cors && req.stream !== true ? [...new Set(headers.filter((h) => !$.http('safelistedRequest', h[0], h[1])).map((h) => lower(h[0])))].sort() : [];
       if (!cors || ($.http('safelistedMethod', method) && unsafe.length === 0)) return send();
+      preflighted = [url, requestOrigin()];
+      // Rust decides if the CORS-preflight cache permits the request without a preflight.
+      if ($.preflightCached(url, requestOrigin(), method, unsafe, include)) return send();
       // The CORS-preflight request.
       const preflight = [['Accept', '*/*'], ['Access-Control-Request-Method', method]];
       if (unsafe.length) preflight.push(['Access-Control-Request-Headers', unsafe.join(',')]);
@@ -1431,7 +1438,7 @@
           }
         }
         send();
-      }, keep, kept(true, unsafe), [policy, 'cors', dest, chain]);
+      }, keep, kept(true, unsafe), [policy, 'cors', dest, chain, undefined, undefined, undefined, undefined, include ? 'preflight-include' : 'preflight']);
     };
     step(req.url);
     starting = false;
