@@ -1,0 +1,42 @@
+none | true | none | none
+circle() | true | circle() | circle()
+inset(5px) | true | inset(5px) | inset(5px)
+inset(5px 5px) | true | inset(5px) | inset(5px)
+path("M0 0L10 0L10 10Z") | true | path("M 0 0 L 10 0 L 10 10 Z") | path("M 0 0 L 10 0 L 10 10 Z")
+circle() content-box | true | circle() content-box | circle() content-box
+circle(50%) circle(30%) | true | circle(50%) circle(30%) | circle(50%) circle(30%)
+inset(1px) border-box inset(2px) padding-box | true | inset(1px) border-box inset(2px) padding-box | inset(1px) inset(2px)
+shape(from 0 0, line to 10px 10px) | true | shape(from 0px 0px, line to 10px 10px) | shape(from 0px 0px, line to 10px 10px)
+polygon(0 0, 10px 0, 0 10px) | true | polygon(0px 0px, 10px 0px, 0px 10px) | polygon(0px 0px, 10px 0px, 0px 10px)
+border-box | false |  | none
+auto | false |  | none
+url(#a) | false |  | none
+circle(5px) border-box circle(3px) | true | circle(5px) border-box circle(3px) | circle(5px) circle(3px)
+circle(5px) padding-box | true | circle(5px) padding-box | circle(5px) padding-box
+circle(5px) margin-box | true | circle(5px) margin-box | circle(5px) margin-box
+padding-box circle(5px) | false |  | none
+circle(5px) half-border-box | true | circle(5px) half-border-box | circle(5px)
+circle(5px) circle(3px) content-box | true | circle(5px) circle(3px) content-box | circle(5px) circle(3px) content-box
+circle(5px) border-box circle(3px) border-box | true | circle(5px) border-box circle(3px) border-box | circle(5px) circle(3px) border-box
+circle(5px) padding-box circle(3px) content-box | true | circle(5px) padding-box circle(3px) content-box | circle(5px) padding-box circle(3px) content-box
+circle(5px), circle(3px) | false |  | none
+inset(1px 2px) rect(0 0 1px 1px) | true | inset(1px 2px) rect(0px 0px 1px 1px) | inset(1px 2px) inset(0px 100% calc(100% - 1px) 1px)
+circle(5px) circle(4px) circle(3px) | false |  | none
+circle(5px) fill-box | true | circle(5px) fill-box | circle(5px) fill-box
+circle(5px) view-box | true | circle(5px) view-box | circle(5px) view-box
+circle(2em at left top) | true | circle(2em at left top) | circle(32px at 0% 0%)
+CIRCLE(5px) BORDER-BOX | true | circle(5px) border-box | circle(5px) border-box
+circle(5px) half-border-box circle(3px) half-border-box | true | circle(5px) half-border-box circle(3px) half-border-box | circle(5px) half-border-box circle(3px) half-border-box
+border-radius: 5px; border-shape: circle(); border: 2px solid blue;
+circle(10px) > circle(20px) | circle(12.5px)
+circle(10px) circle(5px) > circle(20px) circle(9px) | circle(12.5px) circle(6px)
+circle(10px) > circle(20px) circle(9px) | circle(10px)
+none > circle(20px) | none
+circle(10px) border-box > circle(20px) padding-box | circle(10px) border-box
+inset(0px) > inset(40px 20px) | inset(10px 5px)
+border-shape: circle(40px) | 0000000000 0000000000 0000000000 0000001000 0000011000 0000111000 0000001000 0000000000 0000000000 
+border-shape: circle(40px); border: 10px solid | 0000000000 0000000000 0000000000 0000011000 0000111100 0001111100 0000011000 0000000000 0000000000 
+border-shape: circle(40px) circle(20px); border: 10px solid | 0000000000 0000000000 0000000000 0000001000 0000011000 0000111000 0000001000 0000000000 0000000000 
+border-shape: polygon(0 0, 100% 0, 50% 100%); border: 4px solid | 0000000000 0111111110 0011111100 0011111100 0001111100 0001111100 0000011000 0000001000 0000000000 
+border-shape: circle(100px) | 0000000000 0011111100 0011111100 0011111100 0111111110 0111111110 0011111100 0011111100 0000000000 
+border-shape: circle(40px); overflow: hidden | 0000000000 0000000000 0000000000 0000001000 0000011000 0000111000 0000001000 0000000000 0000000000 

@@ -8,11 +8,13 @@
 //! An item can get its width from the height of its area (an image with `height: 100%`, for example). Then the
 //! columns get their sizes again after the rows (section 11.1, step 3 and 4; `set_area_heights`).
 
+use super::gaps::Gaps;
 use super::fragment::Fragment;
 use super::tree::{BoxKind, LayoutBox, Replaced};
 use super::{AbsPending, BoxHeight, Cb, Dims, LayoutCx};
 use crate::css::grid::{is_subgrid, subgrid_names, subgrid_span, MAX_TRACKS};
 use crate::css::values::LP;
+use crate::dom::NodeId;
 use crate::geom::{Edges, Point, Rect, Size as GSize};
 use crate::style::*;
 use std::collections::HashMap;
@@ -1216,7 +1218,7 @@ fn column_span<'a>(cx: &mut LayoutCx<'a>, item: &Item<'a>, tracks: &[Track], (st
         }
     };
     let definite = |v: &Size| match v {
-        Size::Lp(lp) if !lp.has_percent() => Some(LayoutCx::content_size(s, lp.px.max(0.0), dims.bp_h()) + mbp),
+        Size::Lp(lp) if !lp.has_percent() => Some(LayoutCx::inner_width(s, lp.px.max(0.0), &dims) + mbp),
         _ => None,
     };
     let mut minimum = if definite(&s.width).is_some() {
@@ -1351,7 +1353,7 @@ fn row_span(item: &Item, tracks: &[Track], (start, end): (usize, usize)) -> Span
     let mbp = dims.bp_v() + dims.margin.vertical();
     let height = item.frag.as_ref().map_or(0.0, |f| f.rect.height) + dims.margin.vertical() + item.shim;
     let definite = |v: &Size| match v {
-        Size::Lp(lp) if !lp.has_percent() => Some(LayoutCx::content_size(s, lp.px.max(0.0), dims.bp_v()) + mbp),
+        Size::Lp(lp) if !lp.has_percent() => Some(LayoutCx::inner_height(s, lp.px.max(0.0), dims) + mbp),
         _ => None,
     };
     let mut minimum = if definite(&s.height).is_some() {
@@ -1545,6 +1547,22 @@ fn own_rows<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &mut Grid<'a>, co
     (AxisGeom::own(positions(&rows, content_h, row_distribution, style.align_content.safe == Some(true)), row_gap), content_h)
 }
 
+/// The items in the order of `reading-flow`.
+fn reading_order(b: &LayoutBox, grid: &Grid) -> Vec<NodeId> {
+    let place: HashMap<*const LayoutBox, usize> = b.children.iter().enumerate().map(|(i, c)| (std::ptr::from_ref(c), i)).collect();
+    let mut items: Vec<&Item> = grid.items.iter().collect();
+    items.sort_by_key(|i| {
+        let (column, row) = (i.span[COL].0, i.span[ROW].0);
+        let cell = match b.style.reading_flow {
+            ReadingFlow::GridRows => (row, column),
+            ReadingFlow::GridColumns => (column, row),
+            _ => (0, 0),
+        };
+        (cell, i.b.style.order, place.get(&std::ptr::from_ref(i.b)).copied())
+    });
+    items.into_iter().filter_map(|i| i.b.item_node()).collect()
+}
+
 pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: Cb, height: BoxHeight) -> Fragment {
     let style = &b.style;
     let dims = cx.dims(style, cb.width);
@@ -1648,8 +1666,19 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     }
 
     let mut first_baseline: Option<((usize, usize), f32)> = None;
+    let mut end_baseline: Option<((usize, usize), f32)> = None;
     // The column lines of a grid from right to left go from the right edge of the content box.
     let rtl = style.direction == Direction::Rtl;
+    let reading = matches!(style.reading_flow, ReadingFlow::GridRows | ReadingFlow::GridColumns | ReadingFlow::GridOrder);
+    if style.rules.shows() || reading {
+        let items: Vec<_> = grid.items.iter().map(|i| [i.span[COL], i.span[ROW]]).collect();
+        let mut gaps = if style.rules.shows() { Gaps::grid([col_pos, row_pos], &items) } else { Gaps::default() };
+        gaps.mirror = rtl.then_some(content_w);
+        if reading {
+            gaps.reading = reading_order(b, &grid);
+        }
+        frag.children.extend(gaps.fragment(cx, ox, oy));
+    }
     for mut item in std::mem::take(&mut grid.items) {
         let (mut ax, aw) = area(col_pos, item.span[COL]);
         if rtl {
@@ -1714,6 +1743,10 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             // An item without a baseline has its baseline at its bottom border edge.
             first_baseline = Some((key, f.rect.y + f.as_box().and_then(|bf| bf.first_baseline).unwrap_or(f.rect.height)));
         }
+        let key = (item.span[ROW].1, item.span[COL].1);
+        if end_baseline.is_none_or(|(k, _)| key > k) {
+            end_baseline = Some((key, f.rect.y + f.as_box().and_then(|bf| bf.end_baseline.or(bf.last_baseline)).unwrap_or(f.rect.height)));
+        }
         for mut e in item.abs {
             e.pos.x += f.rect.x;
             e.pos.y += f.rect.y;
@@ -1728,6 +1761,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     if let Some(bf) = frag.as_box_mut() {
         bf.first_baseline = first_baseline.map(|(_, v)| v);
         bf.last_baseline = bf.first_baseline;
+        bf.end_baseline = end_baseline.map(|(_, v)| v);
     }
     frag
 }

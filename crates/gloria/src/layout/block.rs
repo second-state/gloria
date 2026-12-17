@@ -118,7 +118,7 @@ impl<'a> LayoutCx<'a> {
                 let fill = (available - dims.margin.horizontal() - dims.bp_h()).max(0.0);
                 c.used(fill, Some(cb.width), dims.bp_h(), style.box_sizing)
             }
-            (_, Size::Lp(_)) => self.definite_width(style, cb.width, dims).unwrap_or(0.0),
+            (_, w) if w.is_given() => self.definite_width(style, cb.width, dims).unwrap_or(0.0),
             _ => return self.auto_or_specified_width(b, cb, available, dims),
         };
         self.clamp_width(b, w.max(0.0), cb.width, dims)
@@ -198,8 +198,9 @@ impl<'a> LayoutCx<'a> {
         if b.kind != BoxKind::Block || establishes_bfc(b) || crate::guard::stack_low() {
             return m;
         }
+        let trim = b.style.margin_trim;
         if self.collapses_through(b, cb_width) {
-            for c in &b.children {
+            for c in b.children.iter().filter(|_| trim == MarginTrim::None) {
                 if !c.is_inline_level() && !c.is_out_of_flow() && !c.is_floating() {
                     m.merge(self.top_margin_chain(c, cb_width, sides));
                 }
@@ -207,7 +208,7 @@ impl<'a> LayoutCx<'a> {
             m.merge(Margin::of(dims.margin.bottom));
             return m;
         }
-        if dims.border.top != 0.0 || dims.padding.top != 0.0 || b.has_inline_children() {
+        if dims.border.top != 0.0 || dims.padding.top != 0.0 || b.has_inline_children() || trim.start() {
             return m;
         }
         let mut sides = sides;
@@ -272,6 +273,11 @@ impl<'a> LayoutCx<'a> {
         let mut first = trim.start;
         let last = if trim.end { b.children.iter().rposition(in_flow) } else { None };
         let mut flow = Flow { trims_end: trim.end, ..Flow::default() };
+        // `margin-trim`: the margins before the first child with a size and after the last one are zero.
+        let mut trims_top = b.style.margin_trim.start();
+        let solid = |c: &LayoutBox| in_flow(c) && !self.collapses_through(c, content_w);
+        // The number of the children up to the last one with a size.
+        let trims_after = if b.style.margin_trim.end() { b.children.iter().rposition(solid).map_or(0, |i| i + 1) } else { usize::MAX };
         let mut y = 0.0f32;
         let mut pending = Margin::default();
         let mut at_top = collapse_top;
@@ -293,10 +299,11 @@ impl<'a> LayoutCx<'a> {
                 own_floats |= side_bit(c.style.float_side());
                 continue;
             }
-            let mut top = self.top_margin_chain(c, content_w, 0);
+            let trimmed = trims_top || i >= trims_after;
+            let mut top = if trimmed { Margin::default() } else { self.top_margin_chain(c, content_w, 0) };
             let mut total = pending;
             total.merge(top);
-            if floats.sides() != 0 && y + total.value() < floats.bottom() - origin.y {
+            if !trimmed && floats.sides() != 0 && y + total.value() < floats.bottom() - origin.y {
                 // A float before the box can give clearance to a first child: the margin of that child is not here.
                 top = self.top_margin_chain(c, content_w, floats.sides());
                 total = pending;
@@ -360,7 +367,8 @@ impl<'a> LayoutCx<'a> {
             // The relative offset moves the fragment. It does not move the flow.
             let (_, ry) = self.relative_offset(&c.style, cb, false);
             y = frag.rect.y - ry + frag.rect.height;
-            pending = placed.bottom_margin;
+            pending = if i + 1 == trims_after { Margin::default() } else { placed.bottom_margin };
+            trims_top = false;
             flow.fragments.push(frag);
         }
         let marker = matches!(b.children.first(), Some(LayoutBox { kind: BoxKind::Marker(_), .. }));
@@ -380,6 +388,42 @@ impl<'a> LayoutCx<'a> {
         flow
     }
 
+    /// The space that a float with `shape-outside` takes. `None`: its margin box.
+    fn float_shape(&mut self, b: &LayoutBox, shape: &crate::shape::Shape<crate::css::values::LP>, margin: f32, boxes: &crate::shape::Boxes) -> Option<crate::shape::FloatShape> {
+        use crate::shape::FloatShape;
+        let crate::shape::Form::Image(image) = &shape.form else { return Some(FloatShape::new(shape, margin, boxes)) };
+        let (style, content) = (&b.style, boxes.content.0);
+        let zoom = style.used_zoom();
+        // The image of a replaced element has the place of its picture. For the other boxes it has its natural size.
+        let place = match &b.kind {
+            BoxKind::Replaced(r) => Some(crate::paint::build::object_rect(style, self.natural_size(r, zoom), content)),
+            _ => None,
+        };
+        let (image, density) = image.used();
+        match image {
+            BgImage::Url(url) => {
+                let rows = (self.shape_rows)(url, style.shape_image_threshold, self.text)?;
+                let (w, h) = (rows.size.0 / density * zoom, rows.size.1 / density * zoom);
+                let place = place.unwrap_or_else(|| {
+                    let scale = if rows.ratio_only { (content.width / w).min(content.height / h) } else { 1.0 };
+                    crate::geom::Rect::new(content.x, content.y, w * scale, h * scale)
+                });
+                let (x, y) = (place.width / rows.width as f32, place.height / rows.rows.len() as f32);
+                let list = rows.rows.iter().enumerate().map(|(i, (first, end))| {
+                    let edge = |i: usize| place.y + i as f32 * y;
+                    [edge(i), edge(i + 1), place.x + *first as f32 * x, place.x + *end as f32 * x]
+                });
+                Some(FloatShape::of_rows(list, rows.rows.len(), margin, boxes))
+            }
+            BgImage::Gradient(g) => {
+                let rows = crate::paint::build::gradient_rows(g, style, place.unwrap_or(content), &mut self.shape_work)?;
+                let count = rows.len();
+                Some(FloatShape::of_rows(rows.into_iter(), count, margin, boxes))
+            }
+            BgImage::None | BgImage::Set(..) => None,
+        }
+    }
+
     /// Lays out a float and puts it into the float context. `y` is the highest position, in the content box of the container.
     pub fn layout_float(&mut self, c: &'a LayoutBox, cb: Cb, floats: &mut FloatCtx, origin: Point, y: f32) -> Fragment {
         let mark = self.abs.len();
@@ -395,7 +439,9 @@ impl<'a> LayoutCx<'a> {
         if let (Some(shape), Some(b), crate::writing::Mode::Htb) = (&c.style.shape_outside, frag.as_box(), c.style.space) {
             let border = crate::geom::Rect::new(p.x + dims.margin.left, p.y + dims.margin.top, frag.rect.width, frag.rect.height);
             let boxes = crate::paint::build::shape_boxes(b, border);
-            floats.set_shape(c.style.float_side(), crate::shape::FloatShape::new(shape, c.style.shape_margin.resolve_positive(cb.width), &boxes));
+            if let Some(shape) = self.float_shape(c, shape, c.style.shape_margin.resolve_positive(cb.width), &boxes) {
+                floats.set_shape(c.style.float_side(), shape);
+            }
         }
         let (rx, ry) = self.relative(&mut frag, &c.style, cb, false);
         frag.rect.x = p.x - origin.x + dims.margin.left + rx;
@@ -506,7 +552,7 @@ impl<'a> LayoutCx<'a> {
             // The height from `aspect-ratio` is not less than the content, unless the box clips its content.
             let grow = if ratio_h.is_some() && !style.scrolls() { self.contained(c).1.unwrap_or(flow.height) } else { 0.0 };
             let content_h = match inner_h {
-                Some(h) => self.clamp_height(style, h.max(grow), cb.height, &dims),
+                Some(h) => Self::clamp_height_in(style, h.max(grow), Some(self.contained(c).1.unwrap_or(flow.height)), cb.height, &dims),
                 None => self.auto_height(c, flow.height, cb.height, &dims),
             };
             if collapse_bottom && content_h <= self.contained(c).1.unwrap_or(flow.height) {
@@ -607,6 +653,7 @@ impl<'a> LayoutCx<'a> {
                                 rtl: run_rtl,
                                 flow: crate::writing::text_flow(style, 'A'),
                                 src: (0, 0),
+                                insets: None,
                             })),
                             Vec::new(),
                         );
@@ -636,6 +683,7 @@ impl<'a> LayoutCx<'a> {
                             inline: false,
                             first_baseline: None,
                             last_baseline: None,
+        end_baseline: None,
                             overflow: Rect::default(),
                             sticky: Default::default(),
                             flow: Default::default(),
@@ -664,6 +712,7 @@ impl<'a> LayoutCx<'a> {
                             inline: false,
                             first_baseline: None,
                             last_baseline: None,
+        end_baseline: None,
                             overflow: Rect::default(),
                             sticky: Default::default(),
                             flow: Default::default(),
@@ -699,9 +748,10 @@ impl<'a> LayoutCx<'a> {
             Some(h) if height.value().is_some() => h,
             // The height from `aspect-ratio` is not less than the content, unless the box clips its content.
             Some(h) if ratio_h.is_some() && !style.scrolls() => {
-                self.clamp_height(style, h.max(self.contained(b).1.unwrap_or(flow.height)), cb.height, &dims)
+                let content = self.contained(b).1.unwrap_or(flow.height);
+                Self::clamp_height_in(style, h.max(content), Some(content), cb.height, &dims)
             }
-            Some(h) => self.clamp_height(style, h, cb.height, &dims),
+            Some(h) => Self::clamp_height_in(style, h, Some(self.contained(b).1.unwrap_or(flow.height)), cb.height, &dims),
             None => {
                 let mut h = if flow.clamped { flow.height } else { flow.height.max(floats.bottom()) };
                 // A form control has the height of its rows. Content that is higher scrolls in the control.

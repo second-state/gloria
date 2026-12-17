@@ -339,6 +339,9 @@ pub enum CalcBasis {
     MinContent,
     MaxContent,
     FitContent,
+    Stretch,
+    /// Only for `flex-basis`.
+    Content,
     Len(Len),
 }
 
@@ -358,13 +361,15 @@ impl CalcSizeSv {
 }
 
 /// Parses the arguments of `calc-size()`: `<basis>, <calculation>`. The basis is `any`, `auto`, a content
-/// keyword, or a length. The calculation must be a length of the form `size * a + b`: `size` is not in `min()`,
+/// keyword, `stretch`, or a length. `auto` and `content` say if these two are valid. The calculation must be a length of the form `size * a + b`: `size` is not in `min()`,
 /// `max()`, or `clamp()`, not in a divisor, and not in the two factors of a product.
-pub fn parse_calc_size(input: &mut Parser) -> PR<CalcSizeSv> {
+pub fn parse_calc_size(input: &mut Parser, auto: bool, content: bool) -> PR<CalcSizeSv> {
     let basis = match input.try_parse(|i| i.expect_ident().map(|s| s.to_ascii_lowercase())) {
         Ok(ident) => match ident.as_str() {
             "any" => CalcBasis::Any,
-            "auto" => CalcBasis::Auto,
+            "auto" if auto => CalcBasis::Auto,
+            "content" if content => CalcBasis::Content,
+            "stretch" | "-webkit-fill-available" => CalcBasis::Stretch,
             "min-content" => CalcBasis::MinContent,
             "max-content" => CalcBasis::MaxContent,
             "fit-content" => CalcBasis::FitContent,
@@ -373,7 +378,12 @@ pub fn parse_calc_size(input: &mut Parser) -> PR<CalcSizeSv> {
         Err(_) => CalcBasis::Len(parse_len(input, true, false)?),
     };
     input.expect_comma().map_err(|_| ())?;
-    Ok(CalcSizeSv { basis, calc: Calc::parse_size(input)? })
+    let calc = Calc::parse_size(input)?;
+    // `any` is no size.
+    if basis == CalcBasis::Any && calc.uses_size() {
+        return Err(());
+    }
+    Ok(CalcSizeSv { basis, calc })
 }
 
 impl Len {

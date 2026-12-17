@@ -323,7 +323,7 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
             spec.opacity = Some(s.opacity.max(0.0));
         }
         if s.mix_blend_mode != BlendMode::Normal {
-            spec.blend = Op::parse(s.mix_blend_mode.name());
+            spec.blend = Op::parse(if s.mix_blend_mode == BlendMode::PlusLighter { "lighter" } else { s.mix_blend_mode.name() });
         }
         if s.isolation == Isolation::Isolate {
             spec.isolate = Some(true);
@@ -342,7 +342,7 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
         });
         let others = [&s.translate, &s.rotate, &s.scale];
         // Without other properties, the drawing reads the attribute: an animation of SVG can change it.
-        let offset = s.offset_place();
+        let offset = s.offset_place(Some(&Default::default()), (0.0, 0.0));
         let plain = by_attribute && offset.is_none() && origin == [LP::ZERO; 2] && others.iter().all(|l| l.is_empty());
         if !plain && (s.has_transform() || attribute.is_some()) {
             let mut list: Vec<TransformOp<LP>> = others.into_iter().flat_map(|l| l.iter().cloned()).collect();
@@ -422,6 +422,7 @@ fn text_of(el: &ElementData, s: &ComputedStyle, parent: Option<&ComputedStyle>, 
         "dominant-baseline" | "shape-rendering" => "auto",
         "paint-order" => "normal",
         "color-interpolation-filters" => "linearRGB",
+        "color-interpolation" => "sRGB",
         _ => "none",
     };
     let values = [
@@ -434,6 +435,7 @@ fn text_of(el: &ElementData, s: &ComputedStyle, parent: Option<&ComputedStyle>, 
         ("marker-end", &s.inherited.svg.marker_end, parent.map(|p| &p.inherited.svg.marker_end), own(Prop::MarkerEnd)),
         ("paint-order", &s.inherited.svg.paint_order, parent.map(|p| &p.inherited.svg.paint_order), own(Prop::PaintOrder)),
         ("color-interpolation-filters", &s.inherited.svg.color_interpolation_filters, parent.map(|p| &p.inherited.svg.color_interpolation_filters), own(Prop::ColorInterpolationFilters)),
+        ("color-interpolation", &s.inherited.svg.color_interpolation, parent.map(|p| &p.inherited.svg.color_interpolation), own(Prop::ColorInterpolation)),
         ("shape-rendering", &s.inherited.svg.shape_rendering, parent.map(|p| &p.inherited.svg.shape_rendering), own(Prop::ShapeRendering)),
         ("vector-effect", &s.rarer.svg.vector_effect, None, false),
         ("mask-type", &s.rarer.svg.mask_type, None, false),

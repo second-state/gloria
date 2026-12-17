@@ -5,8 +5,7 @@
 //! know the effect of a change, the result asks for new styles for the full document.
 
 use super::select::{Impl, PseudoClass};
-use crate::dom::{Change, Dom, DomTree, ElementState, NodeId, Pseudo};
-use crate::style::{Content, ContentItem};
+use crate::dom::{Change, Dom, DomTree, ElementState, NodeId};
 use selectors::parser::{Combinator, Component, Selector};
 use std::collections::{HashMap, HashSet};
 
@@ -100,8 +99,13 @@ impl Features {
     fn scan(&mut self, selector: &Selector<Impl>, mut reach: Reach) {
         let mut iter = selector.iter();
         loop {
+            let mut bar = false;
             for component in &mut iter {
-                self.component(component, reach);
+                bar |= matches!(component, Component::PseudoElement(super::select::PseudoElement::Bar(_)));
+                // The states after a part of a scroll bar are not the states of an element (`crate::bars`).
+                if !bar {
+                    self.component(component, reach);
+                }
             }
             match iter.next_sequence() {
                 None => break,
@@ -202,9 +206,17 @@ impl Features {
             P::FocusWithin => self.focus_within = true,
             P::Target => self.state(ElementState::TARGET, reach),
             P::Defined => self.state(ElementState::CUSTOM_DEFINED, reach),
-            P::Modal => self.state(ElementState::MODAL, reach),
+            P::InternalModalLayer => self.state(ElementState::MODAL, reach),
+            P::InternalPopoverLayer => self.state(ElementState::POPOVER_OPEN, reach),
+            P::Modal => {
+                self.state(ElementState::MODAL, reach);
+                self.state(ElementState::LEAVING, reach);
+            }
             P::Fullscreen => self.state(ElementState::FULLSCREEN, reach),
-            P::PopoverOpen => self.state(ElementState::POPOVER_OPEN, reach),
+            P::PopoverOpen => {
+                self.state(ElementState::POPOVER_OPEN, reach);
+                self.state(ElementState::LEAVING, reach);
+            }
             P::Open => {
                 self.state(ElementState::PICKER_OPEN, reach);
                 self.attr("open", reach);
@@ -258,7 +270,7 @@ impl Features {
                 raise(&mut self.validity, reach);
             }
             // These pseudo-classes match no element. `scan` reads the selectors of `:host-context()`.
-            P::Visited | P::Never(_) | P::Autofill | P::HostContext(_) | P::Nested(_) => {}
+            P::Visited | P::Never(_) | P::Bar(_) | P::Autofill | P::HostContext(_) | P::Nested(_) => {}
         }
     }
 
@@ -272,7 +284,7 @@ fn hint_reach(name: &str) -> Reach {
     match name {
         // The `cellpadding` of a table sets the padding of its cells.
         "cellpadding" => Reach::Subtree,
-        "width" | "height" | "bgcolor" | "text" | "color" | "face" | "size" | "align" | "valign" | "nowrap" | "border" | "cellspacing"
+        "width" | "height" | "bgcolor" | "text" | "color" | "face" | "size" | "align" | "valign" | "nowrap" | "border" | "contenteditable" | "cellspacing"
         | "hspace" | "vspace" | "clear" | "frameborder" | "transform" => Reach::Element,
         // The presentation attributes of an SVG element.
         _ if crate::svg::style::PRESENTATION.contains(&name) => Reach::Element,
@@ -410,22 +422,15 @@ impl Invalidation {
         // disabled is not disabled.
         // The `source` elements of a `picture` can give the size of its `img` (`srcset::dimension_source`).
         let subtree = features.sibling || dom.is_html(parent, "fieldset") || dom.is_html(parent, "picture");
-        let reach = if subtree { Reach::Subtree } else { features.structural };
+        // `sibling-index()` and `sibling-count()` read the place of the element.
+        let place = if super::math::has_sibling_functions() { Reach::Element } else { Reach::None };
+        let reach = if subtree { Reach::Subtree } else { features.structural.max(place) };
         if reach != Reach::None {
             for c in dom.children(parent).filter(|c| dom.is_element(*c)) {
                 self.roots.push((c, reach == Reach::Subtree));
             }
         }
     }
-}
-
-/// True if the generated content of the element reads the attribute (`content: attr(name)`). The box tree reads the
-/// attribute, so layout must run after a change of it.
-fn content_reads(dom: &Dom, node: NodeId, name: &str) -> bool {
-    [Pseudo::Before, Pseudo::After, Pseudo::Marker].into_iter().filter_map(|p| dom.pseudo_style(node, p)).any(|s| match &s.content {
-        Content::Items(items) => items.iter().any(|i| matches!(i, ContentItem::Attr(n, _) if n.eq_ignore_ascii_case(name))),
-        _ => false,
-    })
 }
 
 /// True if a change can change the things that the page reads from the document outside of style and layout:
@@ -506,8 +511,9 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                         }
                     }
                 }
-                if content_reads(dom, *node, name) {
-                    out.layout = true;
+                // `attr()` reads the attribute.
+                if super::functions::reads_attribute(name) {
+                    reach = reach.max(Reach::Element);
                 }
                 out.element(dom, features, *node, reach);
             }
@@ -527,6 +533,10 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                     // The element came into the top layer or went out of it: its box has a different place, and
                     // the cascade changes its `position` and its `::backdrop`.
                     out.layout = true;
+                    out.roots.push((*node, false));
+                }
+                if bits & ElementState::LEAVING.0 != 0 {
+                    // The cascade changes the `overlay` of the element.
                     out.roots.push((*node, false));
                 }
                 out.paint |= bits & !(ElementState::HOVER.0 | ElementState::ACTIVE.0) != 0;

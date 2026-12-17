@@ -206,6 +206,23 @@ fn an_old_flexible_box_has_its_axis() {
     assert_eq!(js(&mut h, "[rects(a), rects(b)].join(' | ')"), "h100 0,13,36 0,63,36 | h30 0,3,36 36,3,36");
 }
 
+#[test]
+fn a_string_of_text_overflow_replaces_the_end_of_a_line() {
+    let shown = |style: &str, html: &str| texts(&load(&format!("<div style='width:100px;white-space:nowrap;overflow:hidden;{style}'>{html}</div>")));
+    let item = |text: &str, x: f32| (text.to_string(), x);
+    let places = |style: &str, html: &str| shown(style, html).into_iter().map(|(t, x, _)| (t, x)).collect::<Vec<_>>();
+    assert_eq!(places("text-overflow:\"--\"", "aaaaaaaaaaaa"), [item("aaaaaa", 0.0), item("--", 72.0)]);
+    assert_eq!(places("text-overflow:\"--\"", "aaa"), [item("aaa", 0.0)]);
+    assert_eq!(places("text-overflow:\"\"", "aaaaaaaaaaaa").iter().map(|t| t.0.as_str()).collect::<String>(), "aaaaaaaa");
+    assert_eq!(places("text-overflow:\"--\";direction:rtl", "aaaaaaaaaaaa").iter().map(|t| t.0.as_str()).collect::<String>(), "--aaaaaa");
+    // A text from right to left goes to the host with its direction.
+    let h = load("<div style='width:100px;white-space:nowrap;overflow:hidden;text-overflow:\"\u{5d0}\u{5d1}\"'>aaaaaaaaaaaa</div>");
+    assert!(h.page.display_list().items.iter().any(|i| matches!(i, DisplayItem::Text { text, rtl: true, .. } if text == "\u{5d0}\u{5d1}")));
+    // The used text has a limit: each line has a copy.
+    let long = format!("text-overflow:\"{}\"", "x".repeat(5000));
+    assert_eq!(shown(&long, "aaaaaaaaaaaa")[1].0.len(), 512);
+}
+
 /// The decoration lines of the page: the two ends, the width, and the style.
 fn marks(h: &Harness) -> Vec<(f32, f32, f32, f32, BorderStyle)> {
     h.page.display_list().items.iter().filter_map(|i| if let DisplayItem::Line { from, to, width, style, .. } = i { Some((from.x, to.x, from.y - width / 2.0, *width, *style)) } else { None }).collect()

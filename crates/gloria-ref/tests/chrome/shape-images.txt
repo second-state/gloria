@@ -1,0 +1,65 @@
+image  | 20 0 0 0 0 0 0
+image shape-image-threshold: 0.5 | 18 0 0 0 0 0 0
+image shape-image-threshold: 30% | 20 0 0 0 0 0 0
+image shape-image-threshold: 1 | 0 0 0 0 0 0 0
+image shape-margin: 10px | 30 0 0 0 0 0 0
+image padding: 10px; border: 5px solid; margin: 4px | 23 39 0 0 0 0 0
+image float: right; margin-left: 20px | 200 300 300 300 300 300 300
+image width: 60px; height: 41px | 20 0 0 0 0 0 0
+svg  | 20 40 50 0 0 0 0
+svg shape-image-threshold: 0.5 | 20 40 50 0 0 0 0
+svg shape-image-threshold: 30% | 20 40 50 0 0 0 0
+svg shape-image-threshold: 1 | 0 0 0 0 0 0 0
+svg padding: 10px; border: 5px solid; margin: 4px | 20 40 60 69 0 0 0
+svg float: right; margin-left: 20px | 200 200 200 300 300 300 300
+svg width: 60px; height: 41px | 20 40 41 0 0 0 0
+bare svg  | 40 80 100 0 0 0 0
+bare svg shape-image-threshold: 1 | 0 0 0 0 0 0 0
+bare svg float: right; margin-left: 20px | 200 200 200 300 300 300 300
+bare svg width: 60px; height: 41px | 40 60 0 0 0 0 0
+gradient  | 50 50 50 50 50 0 0
+gradient shape-image-threshold: 0.5 | 50 50 50 50 50 0 0
+gradient shape-image-threshold: 30% | 50 50 50 50 50 0 0
+gradient shape-image-threshold: 1 | 0 0 0 0 0 0 0
+gradient shape-margin: 10px | 60 60 60 60 60 0 0
+gradient padding: 10px; border: 5px solid; margin: 4px | 69 69 69 69 69 69 0
+gradient float: right; margin-left: 20px | 200 200 200 200 200 300 300
+gradient width: 60px; height: 41px | 30 30 30 0 0 0 0
+corner gradient  | 19 39 59 79 99 0 0
+corner gradient shape-image-threshold: 0.5 | 19 39 59 79 99 0 0
+corner gradient shape-image-threshold: 30% | 19 39 59 79 99 0 0
+corner gradient shape-image-threshold: 1 | 0 0 0 0 0 0 0
+corner gradient padding: 10px; border: 5px solid; margin: 4px | 0 39 59 79 99 118 0
+corner gradient float: right; margin-left: 20px | 200 200 200 200 200 300 300
+corner gradient width: 60px; height: 41px | 29 58 59 0 0 0 0
+soft gradient  | 100 100 100 100 100 0 0
+soft gradient shape-image-threshold: 0.5 | 50 50 50 50 50 0 0
+soft gradient shape-image-threshold: 30% | 70 70 70 70 70 0 0
+soft gradient shape-image-threshold: 1 | 0 0 0 0 0 0 0
+soft gradient shape-margin: 10px | 100 100 100 100 100 0 0
+soft gradient padding: 10px; border: 5px solid; margin: 4px | 119 119 119 119 119 119 0
+soft gradient float: right; margin-left: 20px | 200 200 200 200 200 300 300
+soft gradient width: 60px; height: 41px | 60 60 60 0 0 0 0
+radial gradient  | 26 39 40 39 26 0 0
+radial gradient shape-image-threshold: 0.5 | 26 39 40 39 26 0 0
+radial gradient shape-image-threshold: 30% | 26 39 40 39 26 0 0
+radial gradient shape-image-threshold: 1 | 0 0 0 0 0 0 0
+radial gradient padding: 10px; border: 5px solid; margin: 4px | 0 46 58 59 57 44 0
+radial gradient float: right; margin-left: 20px | 200 200 200 200 200 300 300
+radial gradient width: 60px; height: 41px | 40 40 35 0 0 0 0
+ring  | 0 78 80 78 0 0 0
+ring shape-image-threshold: 0.5 | 0 78 80 78 0 0 0
+ring shape-image-threshold: 30% | 0 78 80 78 0 0 0
+ring shape-image-threshold: 1 | 0 0 0 0 0 0 0
+ring padding: 10px; border: 5px solid; margin: 4px | 0 74 97 99 97 0 0
+ring float: right; margin-left: 20px | 300 222 220 222 300 300 300
+ring width: 60px; height: 41px | 60 60 52 0 0 0 0
+set  | 10 0 0 0 0 0 0
+set shape-image-threshold: 1 | 0 0 0 0 0 0 0
+set shape-margin: 10px | 20 0 0 0 0 0 0
+set float: right; margin-left: 20px | 200 300 300 300 300 300 300
+set width: 60px; height: 41px | 10 0 0 0 0 0 0
+threshold 0.6 | 200 200 200 200 200 300 300
+empty | 0 0 0 0 0 0 0
+opaque | 50 50 50 50 50 0 0
+broken | 100 100 100 100 100 0 0

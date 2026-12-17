@@ -946,6 +946,7 @@ frame_core! {
     worker_id: u32 = 0,
     dead: bool = false,
     doc_id: u64 = 0,
+    random_seed: Option<u64> = None,
     origin: DocOrigin = DocOrigin::Opaque(0),
     origin_source: Option<String> = None,
     third_party: bool = false,
@@ -987,6 +988,7 @@ frame_core! {
     image_urls: ImageUrls = ImageUrls::default(),
     image_owner: Option<Rc<Owner>> = None,
     tainted_images: HashSet<String> = HashSet::new(),
+    shape_rows: ShapeRowsCache = HashMap::new(),
     canvas_seen: u64 = 0,
     fragment: Option<Fragment> = None,
     derived: Vec<tree::Derived> = Vec::new(),
@@ -1003,6 +1005,7 @@ frame_core! {
     scroll: Point = Point::default(),
     scroll_range: crate::paint::build::ScrollRange = Default::default(),
     scroll_areas: HashMap<NodeId, crate::paint::build::ScrollRange> = HashMap::new(),
+    around: HashMap<NodeId, crate::shape::Boxes> = HashMap::new(),
     text_ranges: HashMap<NodeId, crate::paint::build::ScrollRange> = HashMap::new(),
     style_dirty: bool = false,
     layout_dirty: bool = false,
@@ -1014,6 +1017,8 @@ frame_core! {
     registered_charges: Vec<crate::budget::Charge> = Vec::new(),
     scope_rules: Scopes = Scopes::default(),
     containers: crate::css::container::Containers = Default::default(),
+    bars: crate::bars::Bars = Default::default(),
+    looks: crate::bars::Looks = Default::default(),
     style_fonts: Rc<Vec<crate::font::LoadedFace>> = Default::default(),
     control_items: HashMap<NodeId, Vec<DisplayItem>> = HashMap::new(),
     animator: crate::animate::Animator = Default::default(),
@@ -1305,6 +1310,8 @@ pub(crate) struct Core {
     pub(crate) dead: bool,
     /// The identity of the document. No other document of the page has it, also not a later one.
     pub(crate) doc_id: u64,
+    /// The seed of the function `random()` of CSS in the document.
+    random_seed: Option<u64>,
     /// The origin of the document. It decides what a script of another document can reach (`crate::frames`).
     pub(crate) origin: DocOrigin,
     /// The URL that gives the origin, if it is not the URL of the document: the URL of the creator for
@@ -1406,6 +1413,7 @@ pub(crate) struct Core {
     image_owner: Option<Rc<Owner>>,
     /// The URLs of the images whose bytes came from another origin (`Load::foreign`).
     tainted_images: HashSet<String>,
+    shape_rows: ShapeRowsCache,
     /// The value of `canvas_epoch` at the last paint of this frame.
     canvas_seen: u64,
     /// A number that grows when the bitmap of a canvas of the page changes. All frames share it.
@@ -1448,6 +1456,8 @@ pub(crate) struct Core {
     pub(crate) scroll_range: crate::paint::build::ScrollRange,
     /// The range of the scroll offset of each box whose content overflows, for the current fragment tree.
     scroll_areas: HashMap<NodeId, crate::paint::build::ScrollRange>,
+    /// The boxes of the containing blocks for the motion paths that read them.
+    pub(crate) around: HashMap<NodeId, crate::shape::Boxes>,
     /// The ranges of the text controls, from the last paint or from `measure_text`. The layout does not know them: the
     /// fragment tree has only the first line of the text. Thus a control has a range here also if its text fits.
     pub(crate) text_ranges: HashMap<NodeId, crate::paint::build::ScrollRange>,
@@ -1467,6 +1477,9 @@ pub(crate) struct Core {
     scope_rules: Scopes,
     /// The sizes of the containers of the container queries, and the elements that read them.
     pub(crate) containers: crate::css::container::Containers,
+    /// The space of the scroll bars with a style of the page, and the styles of their parts (`crate::bars`).
+    pub(crate) bars: crate::bars::Bars,
+    pub(crate) looks: crate::bars::Looks,
     /// The fonts of the document at the last pass of the cascade for the full document.
     style_fonts: Rc<Vec<crate::font::LoadedFace>>,
     quirks_sheet: Option<Rc<Stylesheet>>,
@@ -1646,9 +1659,14 @@ struct PageResources<'a> {
     /// The rule set of the document and the rule sets of its shadow trees: they have the `@counter-style` rules.
     rules: &'a RuleSet,
     scopes: &'a Scopes,
+    bars: &'a HashMap<NodeId, crate::geom::Edges>,
 }
 
 impl Resources for PageResources<'_> {
+    fn bars(&self, node: NodeId) -> Option<crate::geom::Edges> {
+        if self.bars.is_empty() { None } else { self.bars.get(&node).copied() }
+    }
+
     fn counter_style(&self, dom: &Dom, node: NodeId, name: &str) -> Option<Rc<crate::css::counter::CounterStyleRule>> {
         self.scopes.counter_style(self.rules, dom, node, name)
     }
@@ -1667,6 +1685,51 @@ impl Resources for PageResources<'_> {
             Some(ImageState::Failed) => ElementImage::Broken,
             _ => ElementImage::Loading,
         }
+    }
+}
+
+/// The images of `shape-outside` for a layout pass (`layout::ShapeRows`).
+struct ShapeImages<'a> {
+    base: &'a str,
+    urls: &'a ImageUrls,
+    tainted: &'a HashSet<String>,
+    pictures: RefCell<&'a mut Pictures>,
+    svgs: &'a RefCell<crate::svg::inline::Store>,
+    rows: RefCell<&'a mut ShapeRowsCache>,
+    /// The number of the pass.
+    pass: u64,
+}
+
+/// The rows of the images by their URLs and the bits of the threshold, with the number of the last layout pass that read them.
+type ShapeRowsCache = HashMap<(String, u32), (Rc<crate::shape::ImageRows>, u64)>;
+
+impl ShapeImages<'_> {
+    fn get(&self, url: &str, threshold: f32, text: &mut dyn TextHost) -> Option<Rc<crate::shape::ImageRows>> {
+        let url = resolve(self.base, url);
+        let Some(ImageState::Ready(info)) = self.urls.get(&url).filter(|_| !self.tainted.contains(&url)) else { return None };
+        let mut cache = self.rows.borrow_mut();
+        let key = (url, threshold.to_bits());
+        if let Some((rows, pass)) = cache.get_mut(&key) {
+            if *pass != self.pass {
+                *pass = self.pass;
+                crate::layout::meter::add(rows.bytes());
+            }
+            return Some(rows.clone());
+        }
+        let size = (info.width as f32, info.height as f32);
+        let document = self.svgs.borrow().file(info.id);
+        let rows = match document {
+            Some(document) => {
+                let (w, h) = crate::svg::raster_size(size.0, size.1, 1.0)?;
+                let env = crate::svg::Env { fonts: crate::svg::Fonts::Host(text), images: &|_| None, languages: "en" };
+                crate::shape::ImageRows::new(&document.draw(env, size.0, size.1, w, h).0, threshold, size, info.ratio_only)
+            }
+            None => crate::shape::ImageRows::new(&*self.pictures.borrow_mut().full(info.id.0)?, threshold, size, false),
+        };
+        let rows = Rc::new(rows);
+        crate::layout::meter::add(rows.bytes());
+        cache.insert(key, (rows.clone(), self.pass));
+        Some(rows)
     }
 }
 
@@ -2050,12 +2113,11 @@ impl Core {
 
     /// `initiator`: the type of the element, for the performance timeline.
     fn load_image(&mut self, target: &str, initiator: &'static str) {
-        self.load_image_with(target, None, false, initiator);
+        self.load_image_with(target, LoadOptions { initiator, ..Default::default() });
     }
 
     /// Loads an image for an element with the referrer policy of its `referrerpolicy` attribute.
-    /// `set`: the URL comes from `srcset` or from a `picture` element (`LoadOptions::image_set`).
-    fn load_image_with(&mut self, target: &str, policy: Option<crate::navigate::ReferrerPolicy>, set: bool, initiator: &'static str) {
+    fn load_image_with(&mut self, target: &str, options: LoadOptions) {
         if self.image_urls.get(target).is_some() {
             return;
         }
@@ -2068,7 +2130,7 @@ impl Core {
             }
         } else {
             self.image_urls.insert(target, ImageState::Loading);
-            self.request_with(target, Pending::Image, LoadOptions { policy, image_set: set, initiator, hidden: initiator == "css" && self.hidden_files.has(target), ..Default::default() });
+            self.request_with(target, Pending::Image, LoadOptions { hidden: options.initiator == "css" && self.hidden_files.has(target), ..options });
         }
     }
 
@@ -2125,7 +2187,7 @@ impl Core {
                 }
             }
             Pending::Image => {
-                if load.foreign {
+                if load.foreign && load.cors.is_none() {
                     self.tainted_images.insert(load.url.clone());
                 }
                 if ok {
@@ -2273,7 +2335,7 @@ impl Core {
     pub(crate) fn script_image(&mut self, dom: &Dom, node: NodeId) {
         let source = self.element_source(dom, node).map(|s| s.0);
         if let Some(target) = &source {
-            self.load_image_with(target, element_policy(dom, node), image_set(dom, node), "img");
+            self.load_image_with(target, LoadOptions { policy: element_policy(dom, node), image_set: image_set(dom, node), initiator: "img", ..Default::default() });
             self.image_urls.scripted.insert(self.image_urls.hash(target));
         }
         self.note_image(dom, node, source, true);
@@ -2349,7 +2411,7 @@ impl Core {
     pub(crate) fn canvas_image(&mut self, dom: &Dom, node: NodeId) -> CanvasImage {
         let Some((target, density)) = self.element_source(dom, node) else { return CanvasImage::None };
         // The page can forget the image of an element outside of the tree (`Page::forget_images`).
-        self.load_image_with(&target, element_policy(dom, node), image_set(dom, node), "img");
+        self.load_image_with(&target, LoadOptions { policy: element_policy(dom, node), image_set: image_set(dom, node), initiator: "img", ..Default::default() });
         match self.image_urls.get(&target) {
             Some(ImageState::Ready(info)) if self.pictures.is_broken(info.id.0) => CanvasImage::Broken,
             Some(ImageState::Ready(info)) => CanvasImage::Ready { id: info.id, width: info.width, height: info.height, density, clean: !self.tainted_images.contains(&target) },
@@ -2532,7 +2594,7 @@ impl Core {
                 self.doc_sheets.push(DocSheet { node: n, key, slot, file, edited, scope, owner });
             } else if let Some((target, kind)) = self.picture_source(dom, n) {
                 let policy = if matches!(kind, "img" | "image") { element_policy(dom, n) } else { None };
-                self.load_image_with(&target, policy, kind == "img" && image_set(dom, n), kind);
+                self.load_image_with(&target, LoadOptions { policy, image_set: kind == "img" && image_set(dom, n), initiator: kind, ..Default::default() });
                 if matches!(kind, "img" | "input") || crate::svg::inline::is_svg(dom, n, "image") {
                     self.note_image(dom, n, Some(target), false);
                 }
@@ -2598,7 +2660,7 @@ impl Core {
         let mut used: HashSet<String> = waiting.filter_map(|n| self.element_source(dom, n)).map(|s| s.0).collect();
         for n in dom.composed_descendants(dom.document()) {
             used.extend(self.picture_source(dom, n).map(|s| s.0));
-            self.style_images(dom, n, &mut |url| {
+            self.style_images(dom, n, &mut |url, _| {
                 used.insert(url);
             });
         }
@@ -2607,10 +2669,14 @@ impl Core {
 
     /// The URLs of the images of the computed styles of an element: the background images, and the images of list
     /// markers and of generated content.
-    fn style_images(&self, dom: &Dom, n: NodeId, f: &mut dyn FnMut(String)) {
+    /// The second argument of `f` is true for the image of `shape-outside`.
+    fn style_images(&self, dom: &Dom, n: NodeId, f: &mut dyn FnMut(String, bool)) {
         let pseudos = [Pseudo::Before, Pseudo::After, Pseudo::Marker, Pseudo::Backdrop].into_iter().filter_map(|p| dom.pseudo_style(n, p));
         for style in dom.style(n).into_iter().chain(pseudos) {
-            style.image_urls(&mut |u| f(resolve(&self.base_url, u)));
+            style.image_urls(&mut |u| f(resolve(&self.base_url, u), false));
+            if let Some(u) = style.shape_image() {
+                f(resolve(&self.base_url, u), true);
+            }
         }
     }
 
@@ -2712,7 +2778,16 @@ impl Core {
         // A new size of the viewport changes the lengths, and most sizes give no media query a new answer.
         let mut rules = self.rules.take();
         let kept = rules.as_mut().and_then(Rc::get_mut).is_some_and(|set| set.set_device(&sheets, device, &self.registered));
-        let rules = rules.filter(|_| kept).unwrap_or_else(|| Rc::new(RuleSet::new(&sheets, device, &self.registered)));
+        let rules = rules.filter(|_| kept).unwrap_or_else(|| {
+            let mut set = RuleSet::new(&sheets, device, &self.registered);
+            // The numbers of `random()` stay the same while the document is the same document.
+            set.seed = *self.random_seed.get_or_insert_with(|| {
+                let mut seed = [0; 8];
+                self.hosts.entropy.fill(&mut seed);
+                u64::from_le_bytes(seed)
+            });
+            Rc::new(set)
+        });
         self.rules = Some(rules.clone());
         rules
     }
@@ -2727,7 +2802,8 @@ impl Core {
         if patched {
             self.paint_dirty = true;
             // A transform moves the scrollable overflow of its box, without a layout.
-            if pairs.iter().any(|p| [&p.0, &p.1].iter().any(|s| s.has_transform() || s.makes_space())) {
+            // The boxes of `around` have the corners of their styles.
+            if !self.around.is_empty() || pairs.iter().any(|p| [&p.0, &p.1].iter().any(|s| s.has_transform() || s.makes_space())) {
                 if let Some(root) = &mut self.fragment {
                     root.compute_overflow();
                 }
@@ -2746,8 +2822,9 @@ impl Core {
         let range = self.scroll_range.size();
         self.content = Size::new(size.width + range.x, size.height + range.y);
         self.scroll_areas.clear();
+        self.around.clear();
         if let Some(f) = &self.fragment {
-            Self::collect_scroll_areas(dom, f, &mut self.scroll_areas);
+            Self::collect_areas(dom, f, &mut self.scroll_areas, &mut self.around);
         }
     }
 
@@ -2858,6 +2935,11 @@ impl Core {
     fn update_passes(&mut self, dom: &mut Dom) {
         self.update_pass(dom);
         self.animator.end_update();
+        // A dialog that closed and has no transition of `overlay` goes out of the top layer.
+        if !self.layout_refused && crate::toplayer::settle(dom) {
+            self.update_pass(dom);
+            self.animator.end_update();
+        }
         for _ in 0..2 {
             let moved = self.animator.take_stale();
             if moved.is_empty() {
@@ -2985,8 +3067,17 @@ impl Core {
         // collector freed: the pass does not read it.
         self.layout_dirty = self.layout_dirty || (self.has_anchors() && self.move_boxes(dom).1);
         let laid_out = self.layout_dirty;
+        // The scroll bars that take space (`crate::bars`): the layout runs again after a bar comes or goes.
+        let styled_bars = self.scrollbars && rules.has_bars(&self.scope_rules);
+        if !styled_bars && !self.bars.is_empty() {
+            self.bars = Default::default();
+        }
+        self.bars.begin();
+        let mut bar_passes = 0;
         // A font of a `data:` URL arrives in the pass that finds its text: then layout runs again.
-        for _ in 0..3 {
+        let mut passes = 0;
+        while passes < 3 + bar_passes {
+            passes += 1;
             if !self.layout_dirty {
                 break;
             }
@@ -2994,7 +3085,7 @@ impl Core {
             // The old results go away first: the memory holds one fragment tree at a time.
             self.drop_layout();
             crate::layout::meter::begin(self.layout_held.room(foreign));
-            let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device(), rules, scopes: &self.scope_rules };
+            let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device(), rules, scopes: &self.scope_rules, bars: &self.bars.space };
             let size = Size::new(self.viewport.width, self.viewport.height);
             let boxes = tree::build_all(dom, &resources);
             let direction = crate::direction::principal(dom);
@@ -3005,7 +3096,9 @@ impl Core {
                 states: &self.anchors,
                 sources: if crate::css::math::has_anchor_functions() { crate::layout::anchor::Sources::new(dom.document_data().top.sources()) } else { Default::default() },
             };
-            let fragment = boxes.as_ref().map(|b| crate::layout::layout_document(&b.root, &b.top, self.hosts.text.get_mut().as_mut(), size, direction, &anchors));
+            let shapes = ShapeImages { base: &self.base_url, urls: &self.image_urls, tainted: &self.tainted_images, pictures: RefCell::new(&mut self.pictures), svgs: &self.svgs, rows: RefCell::new(&mut self.shape_rows), pass: self.layout_count };
+            let fragment = boxes.as_ref().map(|b| crate::layout::layout_document(&b.root, &b.top, self.hosts.text.get_mut().as_mut(), size, direction, &anchors, &|url, threshold, text| shapes.get(url, threshold, text)));
+            self.shape_rows.retain(|_, r| r.1 == self.layout_count);
             // The box tree goes away before the count ends: the count is then the bytes of the results.
             let derived = boxes.map(|b| b.derived);
             let (bytes, over) = crate::layout::meter::end();
@@ -3025,6 +3118,10 @@ impl Core {
                 self.has_sticky = crate::layout::sticky::any(f);
                 let states = crate::layout::anchor::states(f);
                 self.new_anchors = Some(states).filter(|s| !s.is_empty() || !self.anchors.is_empty());
+                if styled_bars && bar_passes < crate::bars::MAX_PASSES && self.bars.settle(dom, f) {
+                    self.layout_dirty = true;
+                    bar_passes += 1;
+                }
             }
             self.load_used_fonts(dom);
         }
@@ -3035,10 +3132,11 @@ impl Core {
     fn load_style_images(&mut self, dom: &Dom, styled: &[NodeId]) {
         let mut wanted = Vec::new();
         for &n in styled {
-            self.style_images(dom, n, &mut |url| wanted.push(url));
+            self.style_images(dom, n, &mut |url, shape| wanted.push((url, shape)));
         }
-        for target in wanted {
-            self.load_image(&target, "css");
+        for (target, shape) in wanted {
+            // The request for the image of a shape has CORS mode: the places of the lines of text show its pixels.
+            self.load_image_with(&target, LoadOptions { cors: shape.then_some(false), initiator: "css", ..Default::default() });
         }
     }
 
@@ -3139,9 +3237,9 @@ impl Core {
         self.boxes.take();
     }
 
-    /// Records the range of the scroll offset of each box below `f` whose content overflows, and the empty range of a box
-    /// with an offset.
-    fn collect_scroll_areas(dom: &Dom, f: &Fragment, out: &mut HashMap<NodeId, crate::paint::build::ScrollRange>) {
+    /// Records the range of the scroll offset of each box below `f` whose content overflows, the empty range of a box
+    /// with an offset, and the boxes around each box with a motion path that reads them.
+    fn collect_areas(dom: &Dom, f: &Fragment, out: &mut HashMap<NodeId, crate::paint::build::ScrollRange>, around: &mut HashMap<NodeId, crate::shape::Boxes>) {
         if crate::guard::stack_low() {
             return;
         }
@@ -3151,10 +3249,13 @@ impl Core {
                 if range != Default::default() || (b.style.scrolls() && dom.scroll_offset(n) != Point::default()) {
                     out.entry(n).or_insert(range);
                 }
+                if let Some(boxes) = b.around() {
+                    around.entry(n).or_insert_with(|| boxes.clone());
+                }
             }
         }
         for c in &f.children {
-            Self::collect_scroll_areas(dom, c, out);
+            Self::collect_areas(dom, c, out, around);
         }
     }
 
@@ -3285,6 +3386,55 @@ impl Core {
         self.highlights = Some((shown, charge));
     }
 
+    /// Makes the styles of the parts of the scroll bars (`crate::bars::Look`) current for the next paint.
+    fn show_bars(&mut self, dom: &mut Dom) {
+        let rules = self.rules.clone().filter(|r| self.scrollbars && r.has_bars(&self.scope_rules));
+        let (Some(rules), Some(root)) = (rules, self.current_fragment(dom)) else {
+            self.looks.clear();
+            return;
+        };
+        let wanted = crate::bars::wanted(dom, root, &self.text_ranges, self.scroll_range);
+        let (scopes, containers, fonts) = (&self.scope_rules, &mut self.containers, &self.hosts.text);
+        let mut looks = std::mem::take(&mut self.looks);
+        let made = looks.update(self.style_version, wanted, &mut |w, hot| {
+            let parent = dom.style(w.node)?.clone();
+            Some(rules.bar_styles(dom, scopes, Some(fonts), containers, w.node, &parent, |style| crate::bars::Look::new(dom, w, hot, style)))
+        });
+        let mut urls = Vec::new();
+        for style in made.iter().flat_map(|l| l.styles()) {
+            style.image_urls(&mut |u| urls.push(resolve(&self.base_url, u)));
+        }
+        dom.steps = dom.steps.saturating_add(made.len() as u64 * crate::bars::STYLES as u64 * STEPS_PER_STYLE);
+        if !made.is_empty() {
+            let foreign = crate::frames::foreign_core(dom, self);
+            looks.charge = None;
+            if looks.bytes() > self.layout_held.room(foreign) {
+                looks.clear();
+            }
+            looks.charge = Some(crate::budget::Charge::force(&self.layout_held, looks.bytes(), foreign));
+        }
+        self.looks = looks;
+        for url in urls {
+            self.load_image(&url, "css");
+        }
+    }
+
+    /// Sets the part of a scroll bar below the pointer (`at` is 0) or the part that the user holds (`at` is 1).
+    pub(crate) fn set_hot_bar(&mut self, at: usize, part: Option<crate::bars::Hot>) {
+        if self.looks.hot[at] != part {
+            self.looks.hot[at] = part;
+            self.mark_paint();
+        }
+    }
+
+    /// The style of a part of a scroll bar for a script.
+    pub(crate) fn bar_style(&mut self, dom: &Dom, node: NodeId, piece: crate::bars::Piece) -> Option<Rc<crate::style::ComputedStyle>> {
+        let rules = self.rules.clone()?;
+        let parent = self.style_of(dom, node)?;
+        let own = rules.bar_styles(dom, &self.scope_rules, Some(&self.hosts.text), &mut self.containers, node, &parent, |style| style(piece, 0));
+        own.or_else(|| self.pseudo_style(dom, node, None))
+    }
+
     /// The highlights at a point of the viewport (`highlight::at_point`). `roots` has the trees whose text counts.
     pub(crate) fn highlights_at(&mut self, dom: &Dom, x: f32, y: f32, roots: &[NodeId]) -> (Vec<(usize, Vec<usize>)>, u64) {
         self.update_sticky(dom);
@@ -3351,6 +3501,7 @@ impl Core {
             frames: &HashMap::new(),
             scrollbars,
             selection: &Default::default(),
+            looks: &self.looks,
             highlights: None,
             finds: None,
         };
@@ -3768,6 +3919,7 @@ impl Page {
             worker_id: 0,
             dead: false,
             doc_id: 1,
+            random_seed: None,
             origin: DocOrigin::Opaque(1),
             origin_source: None,
             third_party: false,
@@ -3818,6 +3970,7 @@ impl Page {
             image_urls: ImageUrls::default(),
             image_owner: None,
             tainted_images: HashSet::new(),
+            shape_rows: HashMap::new(),
             canvas_seen: 0,
             canvas_epoch: 0,
             canvas_held: Rc::new(crate::canvas::budget()),
@@ -3841,6 +3994,7 @@ impl Page {
             scroll: Point::default(),
             scroll_range: Default::default(),
             scroll_areas: HashMap::new(),
+            around: HashMap::new(),
             text_ranges: HashMap::new(),
             style_dirty: false,
             layout_dirty: false,
@@ -3852,6 +4006,8 @@ impl Page {
             registered_charges: Vec::new(),
             scope_rules: Scopes::default(),
             containers: Default::default(),
+            bars: Default::default(),
+            looks: Default::default(),
             style_fonts: Default::default(),
             quirks_sheet: None,
             control_items: HashMap::new(),
@@ -4002,6 +4158,8 @@ impl Page {
     pub fn set_scrollbars(&mut self, on: bool) {
         if self.c.scrollbars != on {
             self.c.scrollbars = on;
+            // A scroll bar with a style of the page takes space.
+            self.c.layout_dirty = true;
             self.c.mark_paint();
         }
     }
@@ -4747,6 +4905,7 @@ impl Page {
         core.locks.clear();
         core.close_sockets(None);
         core.doc_id = core.new_doc_id();
+        core.random_seed = None;
         core.origin = DocOrigin::of_url(base_url, core.doc_id);
         core.origin_source = None;
         core.third_party = false;
@@ -4791,6 +4950,7 @@ impl Page {
         core.image_urls = ImageUrls::default();
         core.image_owner = None;
         core.tainted_images.clear();
+        core.shape_rows.clear();
         // The fonts of the old document leave the host.
         core.fonts = Default::default();
         core.hosts.text.get_mut().set_faces(core.fonts.loaded());
@@ -5814,6 +5974,7 @@ impl Page {
                     let keep = !matches!(state, ImageState::Ready(info) if gone.contains(&info.id.0));
                     if !keep {
                         core.tainted_images.remove(url);
+                        core.shape_rows.retain(|key, _| key.0 != *url);
                     }
                     keep
                 });
@@ -5863,6 +6024,7 @@ impl Page {
         self.c.control_items = self.paint_controls();
         let selection = self.paint_selection();
         self.c.show_highlights(&self.dom);
+        self.c.show_bars(&mut self.dom);
         let frames = self.child_lists();
         let top = self.frame == 0;
         // The items of this document are in the list of this frame, in the copy that the frame of the parent
@@ -5925,6 +6087,7 @@ impl Page {
                     frames: &frames,
                     scrollbars: core.scrollbars,
                     selection: &selection,
+                    looks: &core.looks,
                     highlights: core.highlights.as_ref().map(|h| &h.0),
                     finds: core.find.as_ref().and_then(|f| f.marks(find_key)),
                 };

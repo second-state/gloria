@@ -957,14 +957,19 @@ impl<'a> Renderer<'a> {
 
     /// The value of the inherited property `color-interpolation-filters`: true for linear colors.
     fn linear_filters(&self, id: u32) -> bool {
+        self.nearest(id, |s| s.linear_filters).unwrap_or(true)
+    }
+
+    /// The value of an inherited property of an element that no shape has as its parent.
+    pub(super) fn nearest(&self, id: u32, value: impl Fn(&super::style::Spec) -> Option<bool>) -> Option<bool> {
         let mut at = id;
         loop {
-            if let Some(linear) = self.doc.tree.nodes[at as usize].spec.linear_filters {
-                return linear;
+            if let Some(v) = value(&self.doc.tree.nodes[at as usize].spec) {
+                return Some(v);
             }
             match self.doc.parents.get(at as usize) {
                 Some(&parent) if parent != u32::MAX => at = parent,
-                _ => return true,
+                _ => return None,
             }
         }
     }

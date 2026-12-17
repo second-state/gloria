@@ -1,0 +1,55 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<!-- calc-size() for the minimum and the maximum sizes and for flex-basis. -->
+<style>
+.b { display: inline-block; width: 5px; height: 5px }
+.box { font-size: 0 }
+#w { width: 200px; height: 100px }
+.f { display: flex; width: 200px; height: 100px }
+</style>
+<body>
+<div id=w></div>
+<script src=lib.js></script>
+<script>
+// The content: two lines of 20px and 30px, so the widths are 30px and 50px, and the height is 5px or 10px.
+const content = '<i class=b style="width:20px"></i> <i class=b style="width:30px"></i>';
+const sizes = (css, around = '') => {
+    w.innerHTML = `<div style="${around}"><div class=box style="${css}">${content}</div></div>`;
+    const r = w.firstChild.firstChild.getBoundingClientRect();
+    out(around, css, round(r.width), round(r.height));
+};
+for (const basis of ['min-content', 'max-content', 'fit-content', 'auto', '40px', 'any', '25%']) {
+    for (const calc of ['size', 'size + 10px', 'size * 2', 'size * 0.5 + 10%']) {
+        // The base of a percentage is zero in Chrome if the container has no size, also with a length as the basis.
+        if (basis === '40px' && calc.includes('%') || basis === '25%' && calc !== 'size') continue;
+        const v = `calc-size(${basis}, ${calc})`;
+        for (const name of ['min-width', 'max-width', 'min-height', 'max-height', 'flex-basis']) {
+            for (const around of name === 'flex-basis' ? ['display:flex;width:200px', 'display:flex;flex-direction:column;height:80px;align-items:start'] : ['', 'display:flex;width:200px', 'float:left'])
+                sizes((name === 'min-width' ? 'width:1px;' : name === 'min-height' ? 'height:1px;' : '') + `${name}:${v}`, around);
+        }
+    }
+}
+for (const css of ['padding:3px;min-width:calc-size(min-content, size + 10px);width:0', 'padding:3px;box-sizing:border-box;min-width:calc-size(min-content, size + 10px);width:0',
+    'flex:1 0 calc-size(content, size * 2)', 'flex:0 0 calc-size(max-content, size * 2);padding:2px;box-sizing:border-box', 'min-width:calc-size(auto, size + 10px);flex:0 1 0px'])
+    sizes(css, 'display:flex;width:200px');
+// The texts.
+const e = document.createElement('p');
+w.append(e);
+for (const name of ['min-width', 'max-width', 'min-height', 'max-height', 'flex-basis', 'width', 'height']) {
+    for (const v of ['calc-size(auto, size)', 'calc-size(none, size)', 'calc-size(content, size)', 'calc-size(min-content, size + 1em)', 'calc-size(fit-content, size * 2)',
+        'calc-size(any, size)', 'calc-size(stretch, size)', 'calc-size(max-content, size + 10%)', 'calc-size(auto)', 'calc-size(size, size)']) {
+        e.style.cssText = `margin: 0; ${name}: ${v}`;
+        out(name, v, CSS.supports(name, v), e.style.cssText, style(e, name));
+    }
+}
+// A value between two values.
+e.style.cssText = 'interpolate-size: allow-keywords';
+for (const [name, a, b] of [['minWidth', 'min-content', '100px'], ['maxWidth', 'max-content', '10px'], ['minHeight', 'auto', '100px'], ['maxHeight', 'min-content', '50px'], ['flexBasis', 'auto', '50px'],
+    ['minWidth', 'auto', '100px']]) {
+    const anim = e.animate({ [name]: [a, b] }, { duration: 1000 });
+    anim.pause();
+    anim.currentTime = 250;
+    out(name, a, b, style(e, name));
+    anim.cancel();
+}
+test(() => {});
+</script>

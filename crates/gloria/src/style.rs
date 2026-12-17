@@ -12,14 +12,20 @@ use std::rc::Rc;
 mod align;
 mod anchor;
 mod font;
+mod edge;
+mod mask_box;
 mod motion;
+mod rules;
 mod text;
 mod ui;
 
 pub use align::*;
 pub use anchor::*;
 pub use font::*;
+pub use edge::*;
+pub use mask_box::*;
 pub use motion::*;
+pub use rules::*;
 pub use text::*;
 pub use ui::*;
 
@@ -286,14 +292,69 @@ keywords!(Appearance {
     Radio = "radio", Searchfield = "searchfield", Textarea = "textarea",
 });
 keywords!(UserSelect { Auto = "auto", Text = "text", None = "none", All = "all", Contain = "contain" });
+keywords!(Overlay { None = "none", Auto = "auto" });
+keywords!(ReadingFlow {
+    Normal = "normal", SourceOrder = "source-order", FlexVisual = "flex-visual", FlexFlow = "flex-flow",
+    GridRows = "grid-rows", GridColumns = "grid-columns", GridOrder = "grid-order",
+});
 keywords!(TouchCallout { Default = "default", None = "none" });
 keywords!(PointerEvents {
     Auto = "auto", VisiblePainted = "visiblepainted", VisibleFill = "visiblefill", VisibleStroke = "visiblestroke", Visible = "visible",
     Painted = "painted", Fill = "fill", Stroke = "stroke", All = "all", None = "none",
 });
-keywords!(TextOverflow { Clip = "clip", Ellipsis = "ellipsis" });
+
+/// `text-overflow`: the text at the end of a line that is cut.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TextOverflow {
+    Clip,
+    Ellipsis,
+    Text(Rc<str>),
+}
+
+impl TextOverflow {
+    /// The text that shows, without its end if it is very long: each line has a copy.
+    pub fn text(&self) -> &str {
+        match self {
+            TextOverflow::Clip => "",
+            TextOverflow::Ellipsis => "\u{2026}",
+            TextOverflow::Text(s) => s.char_indices().nth(512).map_or(s, |(end, _)| &s[..end]),
+        }
+    }
+}
+
+impl FromSv for TextOverflow {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<TextOverflow> {
+        match sv {
+            Sv::Kw(s) if s == "clip" => Some(TextOverflow::Clip),
+            Sv::Kw(_) => Some(TextOverflow::Ellipsis),
+            Sv::Str(s) => Some(TextOverflow::Text(Rc::from(s.as_str()))),
+            _ => None,
+        }
+    }
+}
+
 keywords!(ScrollbarWidth { Auto = "auto", Thin = "thin", None = "none" });
 keywords!(ColumnSpan { None = "none", All = "all" });
+keywords!(ColumnWrap {
+    Auto = "auto", NoWrap = "nowrap", Wrap = "wrap",
+});
+
+keywords!(MarginTrim {
+    None = "none", Block = "block", BlockStart = "block-start", BlockEnd = "block-end",
+});
+
+impl MarginTrim {
+    /// True if the box trims the margins of its first children.
+    pub(crate) fn start(self) -> bool {
+        matches!(self, MarginTrim::Block | MarginTrim::BlockStart)
+    }
+
+    /// True if the box trims the margins of its last children.
+    pub(crate) fn end(self) -> bool {
+        matches!(self, MarginTrim::Block | MarginTrim::BlockEnd)
+    }
+}
+
 keywords!(ColumnFill { Balance = "balance", Auto = "auto" });
 // `break-before` and `break-after`. Only the values for columns have an effect: there are no pages.
 keywords!(BreakBetween {
@@ -644,7 +705,7 @@ pub enum Size {
     Stretch,
     /// `fit-content(L)`: the `fit-content` width with the limit `L` in the place of the available width.
     FitContentFn(LP),
-    /// `calc-size()` with a basis that is not a length. Only `width` and `height` have this value.
+    /// `calc-size()` with a basis that is not a length.
     Calc(CalcSize),
 }
 
@@ -655,6 +716,9 @@ pub enum SizeBasis {
     MinContent,
     MaxContent,
     FitContent,
+    Stretch,
+    /// Only for `flex-basis`.
+    Content,
 }
 
 /// `calc-size(basis, size * scale + add)` (CSS Values 5, section 10). The calculation has only this form, so
@@ -675,8 +739,9 @@ impl CalcSize {
         match self.basis {
             SizeBasis::Auto => Size::Auto,
             SizeBasis::MinContent => Size::MinContent,
-            SizeBasis::MaxContent => Size::MaxContent,
+            SizeBasis::MaxContent | SizeBasis::Content => Size::MaxContent,
             SizeBasis::FitContent => Size::FitContent,
+            SizeBasis::Stretch => Size::Stretch,
         }
     }
 
@@ -713,11 +778,25 @@ impl Size {
             _ => None,
         }
     }
+    /// The calculation from the height of the content, for a value whose height is that height: a content keyword, and
+    /// `calc-size()` with a content keyword or with `auto`.
+    pub fn of_content(&self) -> Option<CalcSize> {
+        match self {
+            Size::MinContent | Size::MaxContent | Size::FitContent => Some(CalcSize { basis: SizeBasis::MinContent, ..CalcSize::AUTO }),
+            Size::Calc(c) if c.basis != SizeBasis::Stretch => Some(c.clone()),
+            _ => None,
+        }
+    }
+    /// True for a size that the content does not change: a length, a percentage, or `stretch`.
+    pub fn is_given(&self) -> bool {
+        matches!(self, Size::Lp(_) | Size::Stretch | Size::Calc(CalcSize { basis: SizeBasis::Stretch, .. }))
+    }
     /// True for a size that needs the size of the containing block: a percentage, or `stretch`.
     pub fn needs_base(&self) -> bool {
         match self {
             Size::Lp(lp) => lp.has_percent(),
             Size::Stretch => true,
+            Size::Calc(c) => c.basis == SizeBasis::Stretch,
             _ => false,
         }
     }
@@ -758,6 +837,8 @@ impl FromSv for Size {
                     CalcBasis::MinContent => SizeBasis::MinContent,
                     CalcBasis::MaxContent => SizeBasis::MaxContent,
                     CalcBasis::FitContent => SizeBasis::FitContent,
+                    CalcBasis::Stretch => SizeBasis::Stretch,
+                    CalcBasis::Content => SizeBasis::Content,
                     // Without a basis, `size` is zero.
                     CalcBasis::Any => return Some(Size::Lp(add)),
                     // A basis that is a length gives a length. The limits of a `min()` or a `max()` in the basis
@@ -984,6 +1065,9 @@ pub enum GradientKind {
     Radial { ellipse: bool, size: RadialSize, at: [Len; 2] },
     /// `from` is the angle of position 0 in degrees; 0 is up and 90 is right.
     Conic { from: f32, at: [Len; 2] },
+    /// `-webkit-gradient()`: the line between two points, or the two circles around them with these radii. In the stops,
+    /// `from()` has no position, `to()` has the position `Len::Px(1.0)`, and `color-stop()` has a percentage.
+    Points { from: [Len; 2], to: [Len; 2], radii: Option<[f32; 2]> },
 }
 
 /// The size of the shape of a radial gradient.
@@ -1566,8 +1650,6 @@ impl FromSv for crate::paint::BlendMode {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ContentItem {
     Text(String),
-    /// `attr(name)`: the value of an attribute of the element, or the fallback.
-    Attr(String, String),
     /// `counter(name, style)`: the value of the innermost counter with the name.
     Counter(String, CounterStyle),
     /// `counters(name, separator, style)`: the values of all counters with the name, from the outermost one.
@@ -1940,7 +2022,6 @@ pub struct ComputedStyle {
     pub text_decoration_line: DecorLines,
     pub text_decoration_color: CssColor,
     pub vertical_align: VerticalAlign,
-    pub text_overflow: TextOverflow,
     pub scrollbar_width: ScrollbarWidth,
     pub column_span: ColumnSpan,
     pub break_before: BreakBetween,
@@ -2035,6 +2116,7 @@ pub struct SvgInherited {
     pub marker_end: SvgValue,
     pub paint_order: SvgValue,
     pub color_interpolation_filters: SvgValue,
+    pub color_interpolation: SvgValue,
     pub shape_rendering: SvgValue,
 }
 
@@ -2197,15 +2279,21 @@ pub struct RarerStyle {
     pub mask_mode: Layers<MaskMode>,
     pub background_blend_mode: Layers<crate::paint::BlendMode>,
     pub user_drag: UserDrag,
+    pub text_overflow: TextOverflow,
     pub animation_composition: Layers<AnimationComposition>,
     /// `column-count`. `None` is `auto`.
     pub column_count: Option<i32>,
     /// `column-width`: `auto` or a length.
     pub column_width: Size,
-    pub column_rule_width: f32,
-    pub column_rule_style: BorderStyle,
-    pub column_rule_color: CssColor,
     pub column_fill: ColumnFill,
+    /// `column-height`: `auto` or a length.
+    pub column_height: Size,
+    pub column_wrap: ColumnWrap,
+    pub rules: Shared<GapRules>,
+    pub margin_trim: MarginTrim,
+    /// `-webkit-mask-box-image`.
+    pub mask_box: Shared<BoxImage>,
+    pub box_reflect: Option<Rc<Reflect>>,
     pub grid_template_columns: Rc<TrackList<LP>>,
     pub grid_template_rows: Rc<TrackList<LP>>,
     pub grid_template_areas: Rc<GridAreas>,
@@ -2219,6 +2307,7 @@ pub struct RarerStyle {
     pub clip_path: ShapeValue<LP>,
     pub shape_outside: ShapeValue<LP>,
     pub shape_margin: LP,
+    pub shape_image_threshold: f32,
     pub clip: ClipRect,
     pub counter_reset: CounterList,
     pub counter_increment: CounterList,
@@ -2248,6 +2337,7 @@ pub struct RarerStyle {
     pub stop_opacity: SvgValue,
     pub svg: Shared<SvgRare>,
     pub motion: Shared<Motion>,
+    pub edge: Shared<EdgeStyle>,
     /// `perspective` in pixels. `None` is `none`.
     pub perspective: Option<f32>,
     pub perspective_origin: [LP; 2],
@@ -2283,6 +2373,16 @@ pub struct RarerStyle {
     pub zoom: crate::zoom::Zoom,
     pub text_decoration_style: DecorStyle,
     pub text_decoration_thickness: DecorThickness,
+    pub text_decoration_inset: DecorInset,
+    pub baseline_source: BaselineSource,
+    /// `auto` for an element of the top layer. The cascade sets it.
+    pub overlay: Overlay,
+    /// The order in which the Tab key visits the children (`input::focus`).
+    pub reading_flow: ReadingFlow,
+    pub reading_order: i32,
+    pub initial_letter: InitialLetter,
+    /// For a `::first-letter` with `initial-letter`: the sizes of its box.
+    pub initial_box: Option<InitialBox>,
     pub line_clamp: LineClamp,
     pub webkit_line_clamp: LineClamp,
     pub webkit_box_orient: BoxOrient,
@@ -2294,6 +2394,8 @@ pub struct RarerStyle {
     pub box_decoration_break: BoxDecorationBreak,
     pub object_fit: ObjectFit,
     pub object_position: [LP; 2],
+    /// `object-view-box`: the form is `Form::Inset`.
+    pub object_view_box: ShapeValue<LP>,
     /// The specified `display` was `-webkit-box` or `-webkit-inline-box`, and `display` is `flex` or `inline-flex`.
     pub legacy_box: bool,
     /// The same, but `-webkit-line-clamp` made `display` `flow-root` or `inline-block`.
@@ -2301,6 +2403,9 @@ pub struct RarerStyle {
     pub resize: Resize,
     pub scrollbar_gutter: ScrollbarGutter,
     pub field_sizing: FieldSizing,
+    /// The space of the scroll bars that the page styles (`crate::bars`). It is not a property: only the style that the
+    /// box tree makes for the box has it (`tree::DerivedPart::Bars`).
+    pub bars: Edges,
 }
 
 /// The part of `bytes` that one owner of a shared value counts.
@@ -2326,7 +2431,7 @@ fn images_bytes(layers: &Layers<BgImage>) -> usize {
     part(&layers.0, std::mem::size_of_val(&*layers.0) + urls)
 }
 
-fn image_bytes(image: &BgImage) -> usize {
+pub(crate) fn image_bytes(image: &BgImage) -> usize {
     match image {
         BgImage::Url(url) => url.capacity(),
         BgImage::Set(set) => part(set, set.options.iter().map(|o| std::mem::size_of::<SetOption>() + image_bytes(&o.image) + o.kind.as_ref().map_or(0, String::capacity)).sum()),
@@ -2387,7 +2492,6 @@ impl RareStyle {
                     .map(|i| match i {
                         ContentItem::Text(a) | ContentItem::Image(a) => a.capacity(),
                         ContentItem::Counter(a, style) => a.capacity() + style.bytes(),
-                        ContentItem::Attr(a, b) => a.capacity() + b.capacity(),
                         ContentItem::Counters(a, b, style) => a.capacity() + b.capacity() + style.bytes(),
                         _ => 0,
                     })
@@ -2424,6 +2528,7 @@ impl RarerStyle {
         self.length_bytes()
             + crate::shape::bytes(&self.clip_path)
             + crate::shape::bytes(&self.shape_outside)
+            + crate::shape::bytes(&self.object_view_box)
             + images_bytes(&self.mask_image)
             + layers_bytes(&self.mask_position_x)
             + layers_bytes(&self.mask_position_y)
@@ -2435,6 +2540,7 @@ impl RarerStyle {
             + layers_bytes(&self.mask_mode)
             + layers_bytes(&self.background_blend_mode)
             + layers_bytes(&self.animation_composition)
+            + if let TextOverflow::Text(s) = &self.text_overflow { part(s, s.len()) } else { 0 }
             + image_bytes(&self.border_image_source)
             + part(&self.grid_template_columns, tracks_bytes(&self.grid_template_columns))
             + part(&self.grid_template_rows, tracks_bytes(&self.grid_template_rows))
@@ -2465,6 +2571,10 @@ impl RarerStyle {
             + INITIAL.with(|initial| self.anchor.bytes(&initial.anchor, AnchorStyle::list_bytes))
             + part(&self.will_change.names, self.will_change.names.iter().map(|n| std::mem::size_of::<Rc<str>>() + n.len()).sum())
             + INITIAL.with(|initial| self.svg.bytes(&initial.rarer.svg, |svg| svg.d.0.as_ref().map_or(0, |d| d.len())))
+            + INITIAL.with(|initial| self.rules.bytes(&initial.rarer.rules, GapRules::bytes))
+            + INITIAL.with(|initial| self.mask_box.bytes(&initial.rarer.mask_box, |m| image_bytes(&m.source)))
+            + self.box_reflect.as_ref().map_or(0, |r| part(r, std::mem::size_of::<Reflect>() + r.offset.bytes() + image_bytes(&r.mask.source)))
+            + INITIAL.with(|initial| self.edge.bytes(&initial.rarer.edge, |e| e.border.iter().map(crate::shape::bytes).sum()))
             + INITIAL.with(|initial| self.motion.bytes(&initial.rarer.motion, |m| m.path.0.as_ref().map_or(0, |p| part(p, p.bytes()))))
     }
 }
@@ -2555,14 +2665,18 @@ impl ComputedStyle {
             mask_composite: Layers::one(MaskComposite::Add),
             mask_mode: Layers::one(MaskMode::MatchSource),
             background_blend_mode: Layers::one(crate::paint::BlendMode::Normal),
+            text_overflow: TextOverflow::Clip,
             user_drag: UserDrag::Auto,
             animation_composition: Layers::one(AnimationComposition::Replace),
             column_count: None,
             column_width: Size::Auto,
-            column_rule_width: 3.0,
-            column_rule_style: BorderStyle::None,
-            column_rule_color: CssColor::Current,
             column_fill: ColumnFill::Balance,
+            column_height: Size::Auto,
+            column_wrap: ColumnWrap::Auto,
+            rules: Shared::new(GapRules::default()),
+            margin_trim: MarginTrim::None,
+            mask_box: Shared::new(BoxImage::default()),
+            box_reflect: None,
             grid_template_columns: Rc::new(Vec::new()),
             grid_template_rows: Rc::new(Vec::new()),
             grid_template_areas: Rc::new(GridAreas::default()),
@@ -2576,6 +2690,7 @@ impl ComputedStyle {
             clip_path: None,
             shape_outside: None,
             shape_margin: LP::ZERO,
+            shape_image_threshold: 0.0,
             clip: None,
             counter_reset: Rc::from(Vec::new()),
             counter_increment: Rc::from(Vec::new()),
@@ -2601,6 +2716,7 @@ impl ComputedStyle {
             stop_opacity: SvgValue::default(),
             svg: Shared::new(SvgRare::default()),
             motion: Shared::new(Motion::default()),
+            edge: Shared::new(EdgeStyle::default()),
             perspective: None,
             perspective_origin: [const { LP::percent(0.5) }; 2],
             transform_style: TransformStyle::Flat,
@@ -2631,6 +2747,13 @@ impl ComputedStyle {
             zoom: crate::zoom::Zoom(1.0),
             text_decoration_style: DecorStyle::Solid,
             text_decoration_thickness: DecorThickness::Auto,
+            text_decoration_inset: DecorInset::Sides(LP::ZERO, LP::ZERO),
+            baseline_source: BaselineSource::Auto,
+            overlay: Overlay::None,
+            reading_flow: ReadingFlow::Normal,
+            reading_order: 0,
+            initial_letter: InitialLetter::NORMAL,
+            initial_box: None,
             line_clamp: LineClamp(0),
             webkit_line_clamp: LineClamp(0),
             webkit_box_orient: BoxOrient::Horizontal,
@@ -2641,10 +2764,12 @@ impl ComputedStyle {
             box_decoration_break: BoxDecorationBreak::Slice,
             object_fit: ObjectFit::Fill,
             object_position: [const { LP::percent(0.5) }; 2],
+            object_view_box: None,
             legacy_box: false,
             legacy_clamp: false,
             resize: Resize::None,
             scrollbar_gutter: ScrollbarGutter::Auto,
+            bars: Edges::default(),
             field_sizing: FieldSizing::Fixed,
         };
         let rare = RareStyle {
@@ -2762,7 +2887,6 @@ impl ComputedStyle {
             text_decoration_line: DecorLines(0),
             text_decoration_color: CssColor::Current,
             vertical_align: VerticalAlign::Baseline,
-            text_overflow: TextOverflow::Clip,
             scrollbar_width: ScrollbarWidth::Auto,
             column_span: ColumnSpan::None,
             break_before: BreakBetween::Auto,
@@ -2903,6 +3027,10 @@ impl ComputedStyle {
             LetterSpacing letter_spacing, WordSpacing word_spacing, Direction direction, WhiteSpaceCollapse white_space_collapse,
             FontStretch inherited.font,
         );
+        // The two properties have one bit.
+        if self.inherited.svg.color_interpolation != other.inherited.svg.color_interpolation {
+            same &= !Prop::ColorInterpolation.drawing_bit();
+        }
         same
     }
 
@@ -2925,6 +3053,10 @@ impl ComputedStyle {
             s.display == Display::Inline && images.into_iter().any(|i| *i != BgImage::None)
         };
         if image(self) != image(new) {
+            return false;
+        }
+        // The fragments have the insets of the decorations (`layout::inline::insets`).
+        if self.decorations != new.decorations && self.decorations.iter().chain(&*new.decorations).any(Decoration::has_inset) {
             return false;
         }
         let mut s = self.clone();
@@ -2972,12 +3104,12 @@ impl ComputedStyle {
                 mask_image mask_position_x mask_position_y mask_size mask_repeat mask_origin mask_clip mask_composite mask_mode clip_path clip
                 background_blend_mode user_drag animation_composition
                 border_image_slice border_image_width border_image_outset border_image_repeat
-                column_rule_width column_rule_style column_rule_color
+                mask_box box_reflect
                 transition_property transition_duration transition_delay transition_timing_function transition_behavior
                 animation_name animation_duration animation_delay animation_timing_function animation_iteration_count
-                animation_direction animation_fill_mode animation_play_state stop_color stop_opacity svg motion
+                animation_direction animation_fill_mode animation_play_state stop_color stop_opacity svg motion edge
                 perspective_origin backface_visibility in_space scroll_behavior overscroll_behavior_x overscroll_behavior_y
-                overflow_clip_margin
+                overflow_clip_margin reading_order overlay
                 container_name
                 text_decoration_style text_decoration_thickness resize scrollbar_gutter object_position
             );
@@ -2986,6 +3118,11 @@ impl ComputedStyle {
                 to.perspective = from.perspective;
             }
             to.border_image_source = from.border_image_source.clone();
+            // The layout makes the gaps only for a container whose rules show, and the gaps of columns without content
+            // only for some values of `column-rule-visibility-items`.
+            if to.rules.shows() == from.rules.shows() && to.rules.column.items == from.rules.column.items {
+                to.rules = from.rules.clone();
+            }
         }
         s == *new
     }
@@ -3011,16 +3148,24 @@ impl ComputedStyle {
         copy!(
             align_content align_items justify_content justify_items flex_direction flex_wrap legacy_box row_gap column_gap
             grid_template_columns grid_template_rows grid_template_areas grid_auto_columns grid_auto_rows grid_auto_flow
-            column_count column_width column_fill column_rule_width column_rule_style column_rule_color
+            column_count column_width column_fill column_height column_wrap rules
             text_overflow unicode_bidi
         );
         s
     }
 
+    /// The image of `shape-outside`.
+    pub(crate) fn shape_image(&self) -> Option<&str> {
+        match self.shape_outside.as_deref() {
+            Some(crate::shape::Shape { form: crate::shape::Form::Image(image), .. }) => image.url(),
+            _ => None,
+        }
+    }
+
     /// Calls `f` with the URL of each image that the style shows: the background, the border, the list marker, and
     /// the images of `content`.
     pub fn image_urls(&self, f: &mut dyn FnMut(&str)) {
-        for image in self.background_image.0.iter().chain(self.mask_image.0.iter()).chain([&self.list_style_image, &self.border_image_source]) {
+        for image in self.background_image.0.iter().chain(self.mask_image.0.iter()).chain([&self.list_style_image, &self.border_image_source, &self.mask_box.source]).chain(self.box_reflect.iter().map(|r| &r.mask.source)) {
             if let Some(u) = image.url() {
                 f(u);
             }
@@ -3044,15 +3189,17 @@ impl ComputedStyle {
         self.inherited.text_fill_color.resolve(self.color)
     }
 
-    /// The used border widths. A border with style `none` or `hidden` has no width.
+    /// The used border widths, with the space of the scroll bars (`bars`). A border with style `none` or `hidden` has no
+    /// width.
     pub fn border_widths(&self) -> Edges {
         let w = |style: BorderStyle, width: f32| if style.is_visible() { width } else { 0.0 };
-        Edges::new(
+        let border = Edges::new(
             w(self.border_top_style, self.border_top_width),
             w(self.border_right_style, self.border_right_width),
             w(self.border_bottom_style, self.border_bottom_width),
             w(self.border_left_style, self.border_left_width),
-        )
+        );
+        border.add(&self.bars)
     }
 
     /// The paddings. A percentage is a fraction of the width of the containing block.
@@ -3098,7 +3245,7 @@ impl ComputedStyle {
 
     /// True if the box is a multi-column container: `column-count` or `column-width` is not `auto`.
     pub fn is_multicol(&self) -> bool {
-        self.column_count.is_some() || self.column_width != Size::Auto
+        self.column_count.is_some() || self.column_width != Size::Auto || self.column_height != Size::Auto
     }
 
     /// True if `white-space-collapse` keeps the spaces of the text.
@@ -3143,8 +3290,9 @@ impl ComputedStyle {
         if offset != self.outline_offset {
             self.outline_offset = offset;
         }
-        if snap(self.column_rule_width) != self.column_rule_width {
-            self.column_rule_width = snap(self.column_rule_width);
+        let rules = &self.rules;
+        if rules.column.width.iter().chain(rules.row.width.iter()).any(|w| snap(*w) != *w) {
+            self.rules.map_widths(snap);
         }
     }
 
@@ -3243,6 +3391,7 @@ impl ComputedStyle {
             && self.clip.is_none()
             && !self.clips_overflow()
             && !self.has_mask()
+            && self.box_reflect.is_none()
             && !self.containment(false).has(Contain::PAINT)
             && !self.will_change.has(WillChange::FLAT)
     }
@@ -3321,14 +3470,15 @@ impl ComputedStyle {
             || self.mix_blend_mode != crate::paint::BlendMode::Normal
             || self.isolation == Isolation::Isolate
             || self.has_mask()
+            || self.box_reflect.is_some()
             || self.containment(inline).has(Contain::LAYOUT | Contain::PAINT)
             || self.will_change.has(WillChange::STACKS)
             || (self.will_change.has(WillChange::FIXED) && !inline)
     }
 
-    /// True if a layer of `mask-image` is not `none`.
+    /// True if a layer of `mask-image` is not `none`, or if the box has a `-webkit-mask-box-image`.
     pub fn has_mask(&self) -> bool {
-        self.mask_image.0.iter().any(|i| !matches!(i, BgImage::None))
+        self.mask_box.source != BgImage::None || self.mask_image.0.iter().any(|i| !matches!(i, BgImage::None))
     }
 
     /// True if a box with this style is the containing block of its descendants with `position: absolute` and

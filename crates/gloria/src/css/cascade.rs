@@ -8,7 +8,9 @@ use super::registered::{self, Registration, Registry};
 use super::select::{self, Impl, Matcher};
 use super::sheet::{parse_declaration, parse_style_attribute, ColorScheme, Device, Keyframes, LayerPrefix, MediaList, Scope, Stylesheet};
 use super::values::{take_font_read, CssColor, Ctx, FontParts, NORMAL_LINE_HEIGHT};
+use super::functions::{Env, Facts};
 use super::vars::{substitute_for_parser, CustomMap, VarText};
+use crate::bars::{state, Piece};
 use crate::animate::{longhands_of, Animator, CustomValue, Important, KeyframeSource, Part, Who};
 use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode};
 use crate::geom::Color;
@@ -36,6 +38,8 @@ struct Rule {
     pseudo: Option<Pseudo>,
     /// The name of `::highlight(name)`.
     highlight: Option<select::Ident>,
+    /// The part of a scroll bar.
+    piece: Option<Piece>,
     specificity: u32,
     /// The number of the rule in cascade order. All selectors of one rule have the same number.
     order: u32,
@@ -522,9 +526,15 @@ pub(crate) struct RuleSet {
     keyframes: HashMap<String, (u32, Rc<Keyframes>)>,
     /// The `@position-try` rules whose media queries match, with the place of their layer.
     position_tries: HashMap<Rc<str>, (u32, Rc<super::sheet::PositionTryRule>)>,
+    /// The names of the `@font-feature-values` rules whose media queries match.
+    feature_values: super::feature_values::FeatureValues,
     /// The `@counter-style` rules whose media queries match, by their names, with the place of their layer.
     /// The rule of the last layer wins, and in one layer the last rule wins.
     counter_styles: HashMap<Rc<str>, (u32, Rc<super::counter::CounterStyleRule>)>,
+    /// The `@function` rules, with their layers.
+    functions: super::functions::Functions,
+    /// The number of the document for `random()`.
+    pub(crate) seed: u64,
     /// The `@font-face` rules whose media queries match, in the order of the sheets.
     pub(crate) font_faces: Vec<Rc<super::font_face::FontFaceRule>>,
     /// The registrations of custom properties: the `@property` rules whose media queries match, and then the ones of
@@ -580,6 +590,9 @@ impl RuleSet {
             keyframes: HashMap::new(),
             position_tries: HashMap::new(),
             counter_styles: HashMap::new(),
+            feature_values: Default::default(),
+            functions: HashMap::new(),
+            seed: 0,
             font_faces: Vec::new(),
             registrations: Vec::new(),
             scripts: scripts.len(),
@@ -593,6 +606,7 @@ impl RuleSet {
         // `@import` rule loaded, and its `import_path` gives its place in the text of that sheet. A declaration
         // in an `@media` rule that does not match declares nothing.
         let mut properties: Vec<(u32, Rc<Registration>)> = Vec::new();
+        let mut feature_values: Vec<(u32, Rc<super::feature_values::FeatureValuesRule>)> = Vec::new();
         let mut trees = [LayerTree::new(), LayerTree::new()];
         let mut decls: Vec<(usize, u32)> = Vec::new();
         for (i, (_, sheet, _)) in sheets.iter().enumerate() {
@@ -678,6 +692,10 @@ impl RuleSet {
                             Some(select::PseudoElement::Highlight(name)) => Some(name.clone()),
                             _ => None,
                         },
+                        piece: match selector.pseudo_element() {
+                            Some(select::PseudoElement::Bar(piece)) => Some(*piece),
+                            _ => None,
+                        },
                         specificity: rule.weights.as_ref().map_or_else(|| selector.specificity(), |w| w[i]),
                         order,
                         layer: layer_of(rule.layer),
@@ -720,11 +738,22 @@ impl RuleSet {
                     }
                 }
             }
+            for f in sheet.functions.iter().filter(|f| f.media.iter().all(|m| m.matches(&device))) {
+                let layer = layer_of(f.layer);
+                if set.functions.get(&f.signature.name).is_none_or(|(l, _)| *l <= layer) {
+                    set.functions.insert(f.signature.name.clone(), (layer, f.clone()));
+                }
+            }
+            feature_values.extend(sheet.feature_values.iter().filter(|f| f.media.iter().all(|m| m.matches(&device))).map(|f| (layer_of(f.layer), f.clone())));
             set.font_faces.extend(sheet.font_faces.iter().filter(|f| f.media.iter().all(|m| m.matches(&device))).cloned());
             properties.extend(sheet.properties.iter().filter(|p| p.media.iter().all(|m| m.matches(&device))).map(|p| (layer_of(p.layer), p.registration.clone())));
         }
         // A stable sort: the rule of the last layer wins, and in one layer the last rule wins.
         properties.sort_by_key(|(layer, _)| *layer);
+        feature_values.sort_by_key(|(layer, _)| *layer);
+        for (_, rule) in &feature_values {
+            set.feature_values.add(rule);
+        }
         set.registrations = properties.into_iter().map(|(_, r)| r).chain(scripts.iter().cloned()).collect();
         set.register();
         set
@@ -826,6 +855,8 @@ impl RuleSet {
                 && s.position_tries.iter().all(|r| same(&r.media))
                 && s.font_faces.iter().all(|f| same(&f.media))
                 && s.counter_styles.iter().all(|c| same(&c.media))
+                && s.feature_values.iter().all(|f| same(&f.media))
+                && s.functions.iter().all(|f| f.same_media(&same))
                 && s.properties.iter().all(|p| same(&p.media))
                 && s.layer_decls.iter().all(|d| same(&d.media))
         };
@@ -862,9 +893,11 @@ impl RuleSet {
             has_starting,
             starting: false,
             highlight: None,
+            piece: Piece::Bar,
             animator,
             scopes: &scopes.sets,
             shadow: dom.has_shadow_trees(),
+            tree: None,
             has_pseudo,
             scope: None,
             rules: self,
@@ -879,6 +912,8 @@ impl RuleSet {
             scope_roots: ScopeRoots::default(),
             reads_parent: Cell::new(false),
             declared: Cell::new(0),
+            facts: None,
+            siblings: HashMap::new(),
         }
     }
 
@@ -987,6 +1022,41 @@ impl RuleSet {
             fix_display(&mut style, false, Some(parent.display));
         }
         style
+    }
+
+    /// Calls `f` with a function that gives the style of a part of the scroll bars of an element in a state, or `None` if
+    /// no rule matches (`crate::bars`). The styles of the document are current, and `parent` is the style of the element.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn bar_styles<R>(
+        &self,
+        dom: &Dom,
+        scopes: &Scopes,
+        fonts: Fonts,
+        containers: &mut Containers,
+        node: NodeId,
+        parent: &Rc<ComputedStyle>,
+        f: impl FnOnce(&mut dyn FnMut(Piece, u16) -> Option<Rc<ComputedStyle>>) -> R,
+    ) -> R {
+        let mut cx = self.context(dom, scopes, fonts, None, containers, None);
+        cx.set_root(dom.root_element().and_then(|r| dom.style(r)));
+        cx.matcher.set_ancestors(dom, node);
+        cx.set_levels(dom, node);
+        if cx.levels.on {
+            cx.push_level(node, parent);
+        }
+        f(&mut |piece, states| {
+            (cx.piece, cx.matcher.part) = (piece, states);
+            let decls = cx.collect(dom, node, Some(Pseudo::Scrollbar));
+            let style = (!decls.is_empty()).then(|| Rc::new(cx.compute(&decls, parent, false)));
+            cx.recycle(decls);
+            style
+        })
+    }
+
+    /// True if a rule of the document or of a shadow tree has `::-webkit-scrollbar` or a part of it.
+    pub(crate) fn has_bars(&self, scopes: &Scopes) -> bool {
+        let at = Pseudo::Scrollbar as usize;
+        self.has_pseudo[at] || scopes.sets.values().any(|s| s.has_pseudo[at])
     }
 
     /// True if a rule of the document or of a shadow tree has `::highlight()`.
@@ -1115,7 +1185,10 @@ impl RuleSet {
             cx.matcher.set_ancestors(dom, node);
             cx.set_levels(dom, node);
             match parent {
-                Some((display, style)) => cx.style_element(dom, node, &style, Some(display), false),
+                Some((display, style)) => match dom.details_content(node).cloned() {
+                    Some(content) => cx.style_element(dom, node, &content, Some(if content.display == Display::Contents { display } else { content.display }), false),
+                    None => cx.style_element(dom, node, &style, Some(display), false),
+                },
                 None if node == root => cx.style_element(dom, node, &initial, None, false),
                 // The parent has no box.
                 None => cx.clear(dom, node, true),
@@ -1189,13 +1262,17 @@ struct Cx<'a> {
     scopes: &'a HashMap<NodeId, Rc<RuleSet>>,
     /// True if the heap has a shadow tree.
     shadow: bool,
+    /// The shadow root of the tree of the element.
+    tree: Option<NodeId>,
     /// True for each pseudo-element that a selector of a rule set has.
     has_pseudo: [bool; Pseudo::COUNT],
     /// True if a rule set has a rule in an `@starting-style` rule.
     has_starting: bool,
-    /// The cascade collects the declarations of the starting style now: the rules in `@starting-style` apply.
     /// The name of the highlight whose style the pass computes.
     highlight: Option<&'a select::Ident>,
+    /// The part of a scroll bar whose rules the pass looks for. Its states are in `Matcher::part`.
+    piece: Piece,
+    /// The cascade collects the declarations of the starting style now: the rules in `@starting-style` apply.
     starting: bool,
     /// The shadow root of the tree of the element that the pass computes now, and the shadow root of the element.
     /// `@keyframes` rules of these trees come before the rules of the document.
@@ -1220,6 +1297,10 @@ struct Cx<'a> {
     reads_parent: Cell<bool>,
     /// The properties of `Prop::drawing_bit` that have a declaration in the style that `compute_with` makes now.
     declared: Cell<u32>,
+    /// What the functions in values read from the element of the last `collect` (`super::functions`).
+    facts: Option<(NodeId, Facts<'a>)>,
+    /// For each parent: a child, its index, and the number of the children (`Cx::sibling_place`).
+    siblings: HashMap<NodeId, (NodeId, u32, u32)>,
 }
 
 /// True if the viewport has the `overflow` of the element: the root element, or the body if the root element has `visible`
@@ -1427,6 +1508,28 @@ impl<'a> Cx<'a> {
         FontParts { ex: part(text.metrics(font, SIZE).x_height, default.ex), cap: part(text.cap_height(font, SIZE), default.cap) }
     }
 
+    /// The sizes of the box of the first letter of a block with the style `block` (`initial-letter`).
+    fn initial_box(&self, letter: &ComputedStyle, block: &ComputedStyle) -> Option<InitialBox> {
+        self.containers.reads_fonts.set(true);
+        let text = &mut *self.fonts?.borrow_mut();
+        let mut sizes = |style: &ComputedStyle, size: f32| {
+            let font = crate::font::font_of(text, style);
+            let m = text.metrics(font, size);
+            (LetterFont { ascent: m.ascent, descent: m.descent, cap: text.cap_height(font, size) }, m.line_gap)
+        };
+        let (font, gap) = sizes(block, block.font_size);
+        const SIZE: f32 = 100.0;
+        let (mut own, _) = sizes(letter, SIZE);
+        if !(own.cap > 0.0 && own.cap.is_finite()) {
+            return None;
+        }
+        for v in [&mut own.ascent, &mut own.descent, &mut own.cap] {
+            *v /= SIZE;
+        }
+        let line = block.line_height_px(font.ascent + font.descent + gap);
+        Some(InitialBox::new(letter.initial_letter, &font, line, &own))
+    }
+
     /// `font_parts` for the root element.
     fn root_parts(&self) -> FontParts {
         self.root.as_ref().map_or(FontParts::DEFAULT, |s| self.font_parts(s))
@@ -1435,7 +1538,7 @@ impl<'a> Cx<'a> {
     /// Adds the style of an element whose parent has a style in `known` or in its slot. The matcher has the
     /// ancestors. False: the parent has no style.
     fn hidden_style(&mut self, dom: &Dom, node: NodeId, known: &mut HashMap<NodeId, Rc<ComputedStyle>>) -> bool {
-        let parent = dom.flat_parent_element(node).and_then(|p| known.get(&p).or_else(|| dom.style(p)).cloned());
+        let parent = dom.flat_parent_element(node).and_then(|p| known.get(&p).or_else(|| dom.details_content(node)).or_else(|| dom.style(p)).cloned());
         let Some(parent) = parent else { return false };
         let decls = self.collect(dom, node, None);
         let mut style = self.compute(&decls, &parent, false);
@@ -1487,10 +1590,15 @@ impl<'a> Cx<'a> {
         }
         // An element with `display: contents` has no box: its children are the children of the box above it
         // (a child of such an element in a flex or grid container is a flex item or a grid item).
-        let display = if style.display == Display::Contents { parent_display } else { Some(style.display) };
+        let display_in = |s: &ComputedStyle, above| if s.display == Display::Contents { above } else { Some(s.display) };
+        let display = display_in(&style, parent_display);
+        let content = dom.pseudo_style(node, Pseudo::DetailsContent).cloned();
         self.matcher.enter(dom, node);
         for c in children {
-            self.style_element(dom, c, &style, display, all);
+            match content.as_ref().filter(|_| !crate::input::focus::is_details_summary(dom, c)) {
+                Some(content) => self.style_element(dom, c, content, display_in(content, display), all),
+                None => self.style_element(dom, c, &style, display, all),
+            }
         }
         self.matcher.leave(dom, node);
     }
@@ -1550,6 +1658,12 @@ impl<'a> Cx<'a> {
                 s.note_parent(parent);
             }
             s.fix_overflow();
+            // Only the page sets `overlay` (CSS Positioned Layout 4, section 3.3). An element that leaves has `none`:
+            // a transition keeps it in the top layer.
+            let overlay = if top && !dom.state(node).contains(ElementState::LEAVING) { Overlay::Auto } else { Overlay::None };
+            if s.overlay != overlay {
+                s.overlay = overlay;
+            }
             // A `textarea` is always a scroll container, as in Chrome.
             if s.overflow_x == Overflow::Visible && s.overflow_y == Overflow::Visible && dom.is_html(node, "textarea") {
                 (s.overflow_x, s.overflow_y) = (Overflow::Auto, Overflow::Auto);
@@ -1597,6 +1711,10 @@ impl<'a> Cx<'a> {
                 };
                 let important = important(&decls, &style);
                 style = animator.restyle(who, style, slot, starting, parent, &*self, &again, important);
+                // An animation does not put an element into the top layer.
+                if !top && style.overlay == Overlay::Auto {
+                    style.overlay = Overlay::None;
+                }
             } else if style.rarer.svg.has_geometry() || slot.is_some_and(|s| s.rarer.svg.has_geometry()) {
                 // The slot keeps the values of the attributes after the effects end.
                 if let Some(el) = dom.element(node).filter(|el| el.name.ns == html5ever::ns!(svg)) {
@@ -1650,7 +1768,7 @@ impl<'a> Cx<'a> {
         }
         let mut pseudo_changed = false;
         let mut pseudo_paint = Vec::new();
-        // The style of the first line, and true if the children must read it again.
+        // The style of the first line, and true if the children must read it, or the style of `::details-content`, again.
         let mut line = None;
         let mut line_changed = false;
         if self.has_pseudo[Pseudo::FirstLine as usize] || dom.pseudo_style(node, Pseudo::FirstLine).is_some() {
@@ -1670,11 +1788,15 @@ impl<'a> Cx<'a> {
             Pseudo::Selection,
             Pseudo::FirstLetter,
             Pseudo::Scrollbar,
+            Pseudo::ScrollbarH,
             Pseudo::Backdrop,
             Pseudo::FileButton,
+            Pseudo::DetailsContent,
         ] {
+            // The rules of the two scroll bars are the same: the state is different.
+            let rules_of = if pseudo == Pseudo::ScrollbarH { Pseudo::Scrollbar } else { pseudo };
             // Each pseudo-element has a style only on the boxes that use it.
-            let wanted = self.has_pseudo[pseudo as usize]
+            let wanted = self.has_pseudo[rules_of as usize]
                 && match pseudo {
                     Pseudo::Before | Pseudo::After => style.display != Display::None,
                     Pseudo::Marker => style.display == Display::ListItem,
@@ -1682,7 +1804,8 @@ impl<'a> Cx<'a> {
                     // The selected text of each element can have the style.
                     Pseudo::Selection => true,
                     Pseudo::FirstLetter => block_container,
-                    Pseudo::Scrollbar => scrolls,
+                    Pseudo::Scrollbar | Pseudo::ScrollbarH => scrolls,
+                    Pseudo::DetailsContent => style.display != Display::None && dom.is_html(node, "details"),
                     Pseudo::Backdrop => top && style.display != Display::None,
                     Pseudo::FileButton => text_control && dom.attr(node, "type").is_some_and(|t| t.eq_ignore_ascii_case("file")),
                     // `first_line` makes these styles.
@@ -1694,7 +1817,14 @@ impl<'a> Cx<'a> {
             let mut on_line = None;
             let mut decls = Vec::new();
             if wanted {
-                decls = self.collect(dom, node, Some(pseudo));
+                self.matcher.part = 0;
+                decls = self.collect(dom, node, Some(rules_of));
+                // As in Chrome, a rule for `::-webkit-scrollbar` without a state must match.
+                if rules_of == Pseudo::Scrollbar && !decls.is_empty() {
+                    self.recycle(decls);
+                    self.matcher.part = if pseudo == Pseudo::ScrollbarH { state::HORIZONTAL } else { state::VERTICAL };
+                    decls = self.collect(dom, node, Some(rules_of));
+                }
                 if !decls.is_empty() {
                     let mut ps = self.compute(&decls, &style, false);
                     match pseudo {
@@ -1706,6 +1836,12 @@ impl<'a> Cx<'a> {
                                 slot = Some(Rc::new(ps));
                             }
                         }
+                        Pseudo::DetailsContent => {
+                            fix_display(&mut ps, false, Some(style.display));
+                            ps.note_parent(&style);
+                            ps.fix_overflow();
+                            slot = Some(Rc::new(ps));
+                        }
                         Pseudo::FirstLetter => {
                             // The box of the first letter is an inline box or a float.
                             ps.position = Position::Static;
@@ -1714,11 +1850,17 @@ impl<'a> Cx<'a> {
                             } else {
                                 fix_display(&mut ps, false, Some(style.display));
                             }
+                            if ps.initial_letter != InitialLetter::NORMAL {
+                                ps.initial_box = self.initial_box(&ps, &style);
+                            }
                             slot = Some(Rc::new(ps));
                         }
                         Pseudo::Backdrop => {
                             top_position(&mut ps);
                             fix_display(&mut ps, false, None);
+                            if dom.state(node).contains(ElementState::LEAVING) {
+                                ps.pointer_events = PointerEvents::None;
+                            }
                             slot = Some(Rc::new(ps));
                         }
                         Pseudo::FileButton => {
@@ -1793,6 +1935,9 @@ impl<'a> Cx<'a> {
             if let Some(ps) = slot.as_ref().filter(|_| self.partial.is_none() || dom.pseudo_style(node, pseudo).is_none()) {
                 crate::layout::meter::add(crate::layout::meter::STYLE + ps.list_bytes());
             }
+            if pseudo == Pseudo::DetailsContent {
+                line_changed |= dom.pseudo_style(node, pseudo).map(|s| &**s) != slot.as_deref();
+            }
             if self.partial.is_none() {
                 dom.set_pseudo_style(node, pseudo, slot);
             } else if dom.pseudo_style(node, pseudo).map(|s| &**s) != slot.as_deref() {
@@ -1800,7 +1945,7 @@ impl<'a> Cx<'a> {
                 // get a new style without a layout. The other pseudo-elements have styles that the tree builder
                 // made from the slot.
                 match (dom.pseudo_style(node, pseudo), &slot) {
-                    (Some(old), Some(new)) if matches!(pseudo, Pseudo::Before | Pseudo::After | Pseudo::Backdrop) && old.same_layout(new) => pseudo_paint.push((old.clone(), new.clone())),
+                    (Some(old), Some(new)) if matches!(pseudo, Pseudo::Before | Pseudo::After | Pseudo::Backdrop | Pseudo::DetailsContent) && old.same_layout(new) => pseudo_paint.push((old.clone(), new.clone())),
                     _ => pseudo_changed = true,
                 }
                 dom.set_pseudo_style(node, pseudo, slot);
@@ -2052,6 +2197,9 @@ impl<'a> Cx<'a> {
             if rule.highlight.is_some() && rule.highlight.as_ref() != self.highlight {
                 continue;
             }
+            if rule.piece.is_some_and(|p| p != self.piece) {
+                continue;
+            }
             let proximity = match &rule.scope {
                 None if matches(&mut self.matcher, rule, dom, node, pseudo, how) => 0,
                 None => continue,
@@ -2110,9 +2258,11 @@ impl<'a> Cx<'a> {
                 ctx.vertical = crate::writing::Mode::of(level.style.writing_mode).is_vertical();
                 let before = super::container::take_read();
                 let subject = super::container::Subject {
+                    facts: None,
                     size: self.containers.size(level.node),
-                    style: &level.style,
-                    parent: around.map(|l| &*l.style),
+                    vertical: ctx.vertical,
+                    custom: &level.style.custom,
+                    parent: around.map(|l| &*l.style.custom),
                     ctx,
                     registry: &self.rules.registry,
                 };
@@ -2276,6 +2426,7 @@ impl<'a> Cx<'a> {
         // The shadow root of the tree of the element. The author rules of the document match only the elements
         // of the document tree.
         let root = if self.shadow { dom.containing_shadow_root(node) } else { None };
+        self.tree = root;
         self.add_matches(rules, &candidates.list, dom, node, pseudo, root.is_none(), How::Document, 0, &mut matched);
         self.candidates = candidates;
         if self.shadow {
@@ -2295,7 +2446,55 @@ impl<'a> Cx<'a> {
             }
         }
         matched.sort_by_key(|(key, _)| *key);
+        // Most documents have no function in their values.
+        if super::functions::in_use() && (pseudo.is_none() || self.facts.as_ref().is_none_or(|f| f.0 != node)) {
+            self.facts = Some((node, self.read_facts(dom, node)));
+        }
         matched
+    }
+
+    /// What the functions in the values of an element read.
+    #[inline(never)]
+    fn read_facts(&mut self, dom: &Dom, node: NodeId) -> Facts<'a> {
+        let (rules, scopes) = (self.rules, self.scopes);
+        // The scope of the name of a function is a tree, as for the name of a counter style.
+        let roots = if self.shadow { [dom.containing_shadow_root(node), dom.shadow_root(node)] } else { [None, None] };
+        let functions = roots.into_iter().flatten().filter_map(|r| scopes.get(&r)).map(|s| &**s).chain([rules]).map(|s| &s.functions).filter(|f| !f.is_empty()).collect();
+        let (index, count) = if super::math::has_sibling_functions() { self.sibling_place(dom, node) } else { (1, 1) };
+        let place = super::math::Place { index, count, seed: rules.seed, node: u64::from(node.0) };
+        let html = dom.element(node).is_some_and(|e| e.name.ns == html5ever::ns!(html));
+        let mut facts = Facts::new(rules.device, functions, place, html);
+        if let Some(e) = dom.element(node) {
+            facts.read_attributes(&mut || e.attrs.iter().filter(|a| a.name.ns.is_empty()).map(|a| (&*a.name.local, &*a.value)));
+        }
+        facts
+    }
+
+    /// The index of an element in its parent, from 1, and the number of the elements there (CSS Values 5, section 8). The
+    /// elements of a parent come in their order, so the walk to the last element of the parent is short.
+    fn sibling_place(&mut self, dom: &Dom, node: NodeId) -> (u32, u32) {
+        let Some(parent) = dom.parent(node) else { return (1, 1) };
+        let known = self.siblings.get(&parent).copied();
+        let (mut back, mut at) = (0, Some(node));
+        let before = loop {
+            match at {
+                None => break 0,
+                Some(n) if known.is_some_and(|k| k.0 == n) => break known.map_or(0, |k| k.1),
+                Some(n) => {
+                    back += u32::from(dom.is_element(n));
+                    at = dom.prev_sibling(n);
+                }
+            }
+        };
+        let count = known.map_or_else(|| dom.children(parent).filter(|c| dom.is_element(*c)).count() as u32, |k| k.2);
+        select::use_steps(u64::from(back) + if known.is_none() { u64::from(count) } else { 0 });
+        self.siblings.insert(parent, (node, before + back, count));
+        (before + back, count)
+    }
+
+    /// The last result of `read_facts`.
+    fn facts(&self) -> Option<&Facts<'a>> {
+        self.facts.as_ref().map(|f| &f.1)
     }
 
     /// Keeps the memory of a list of `collect` for the next element.
@@ -2416,7 +2615,10 @@ impl<'a> Cx<'a> {
                 held: HashSet::new(),
                 effects,
                 made: Cell::new(0),
+                facts: self.facts(),
+                units: false,
             };
+            let functions = customs.has_functions();
             let values = |customs: &Customs| -> Rc<CustomMap> {
                 let mut map = (*others).clone();
                 let mut values = customs.values();
@@ -2430,12 +2632,13 @@ impl<'a> Cx<'a> {
                 }
                 Rc::new(map)
             };
-            if !self.rules.registry.is_empty() {
+            if !self.rules.registry.is_empty() || functions {
                 customs.ctx.dark = self.early_scheme(&customs, decls, parent, is_root, &values);
                 if !is_root && !customs.with_units(registered::ROOT_FONT).is_empty() {
                     customs.ctx.root_font = self.root_parts();
                 }
-                cycle = self.font_units(&mut customs, decls, parent, is_root, &values);
+                cycle = self.font_units(&mut customs, decls, parent, is_root, functions, &values);
+                customs.units = functions;
             }
             style.custom = values(&customs);
         }
@@ -2465,8 +2668,28 @@ impl<'a> Cx<'a> {
         if style.is_out_of_flow() {
             style.float = Float::None;
         }
+        if style.inherited.font.alternates.has_functions() {
+            self.find_alternates(style, parent);
+        }
         style.opacity = style.opacity.clamp(0.0, 1.0);
         propagates
+    }
+
+    /// Gives the functions of `font-variant-alternates` the features of the `@font-feature-values` rules. The first family
+    /// of the list that has a rule gives them: the page does not know the font that the host selects.
+    #[inline(never)]
+    fn find_alternates(&self, style: &mut ComputedStyle, parent: &ComputedStyle) {
+        let alternates = &style.inherited.font.alternates;
+        if alternates.features.is_some() && style.font_family == parent.font_family {
+            return;
+        }
+        let Some(names) = alternates.names.clone() else { return };
+        let sets = self.tree.and_then(|r| self.scopes.get(&r)).map(|s| &**s).into_iter().chain([self.rules]);
+        let found = sets.flat_map(|set| style.font_family.iter().map(move |f| (&set.feature_values, f))).find(|(values, family)| values.has(family));
+        let features = found.map_or(Vec::new(), |(values, family)| values.features(family, &names));
+        if alternates.features.as_deref() != Some(&*features) {
+            style.inherited.font.alternates.features = Some(features.into());
+        }
     }
 
     /// The used color scheme of the element is dark: a registered custom property with a color needs it before the
@@ -2511,11 +2734,13 @@ impl<'a> Cx<'a> {
         decls: &[(Key, Found<Declaration>)],
         parent: &ComputedStyle,
         is_root: bool,
+        functions: bool,
         values: &dyn Fn(&Customs) -> Rc<CustomMap>,
     ) -> Cycle {
         // The registered properties with a text that has a unit of the font, also through `var()`.
         let all = customs.with_units(registered::FONT | if is_root { registered::ROOT_FONT } else { 0 });
-        if all.is_empty() {
+        // A function can give a unit that its text does not have.
+        if all.is_empty() && !functions {
             return Cycle::default();
         }
         // The text with `var()` that gives a property its value, and the properties of `list` that it reads.
@@ -2581,6 +2806,10 @@ impl<'a> Cx<'a> {
         // A longhand of a flow-relative name (`margin-inline-start`) is the longhand for `horizontal-tb` and
         // `ltr`: step 4 puts the physical longhand in its place.
         let mut longhands: Vec<Longhand> = Vec::with_capacity(decls.len());
+        // The font size of the element is not known here: a typed value keeps its relative units.
+        let env_ctx = Ctx { em: parent.font_size, lh: line_height(parent), dark: parent.inherited.dark, ..self.ctx };
+        let env = Env { facts: self.facts(), registry: &self.rules.registry, ctx: &env_ctx, parent: &parent.custom, units: false, calls: Cell::new(0) };
+        let place = env.facts.map(|f| f.place).unwrap_or_default();
         let mut alls: Vec<AllAt> = Vec::new();
         for (i, d) in decls.iter().enumerate() {
             let (from, logical) = (i as u32, d.declaration().logical);
@@ -2589,7 +2818,7 @@ impl<'a> Cx<'a> {
                 Decl::Longhand(p, v) => longhands.push(Longhand { prop: *p, logical, from, value: Found::Sheet(v) }),
                 Decl::All(value) => alls.push(AllAt { at: longhands.len(), from, value: value.clone() }),
                 Decl::WithVar(name, text, _) if name == "all" => {
-                    let value = substitute_for_parser(text, &style.custom).and_then(|t| super::properties::parse_all(&t));
+                    let value = substitute_for_parser(text, &style.custom, &env).and_then(|t| super::properties::parse_all(&t));
                     alls.push(AllAt { at: longhands.len(), from, value: value.unwrap_or(PValue::Unset) });
                 }
                 Decl::WithVar(name, text, base) => {
@@ -2600,8 +2829,8 @@ impl<'a> Cx<'a> {
                         "line-height" => cycle.line,
                         _ => false,
                     };
-                    let ok = !stuck && substitute_for_parser(text, &style.custom)
-                        .is_some_and(|t| parse_property_text(name, &t, &mut out).is_ok());
+                    let ok = !stuck && substitute_for_parser(text, &style.custom, &env)
+                        .is_some_and(|t| super::math::with_element(name, Some(place), || parse_property_text(name, &t, &mut out).is_ok()).0);
                     if ok {
                         if let Some(base) = base {
                             for (_, value) in &mut out {
@@ -2861,6 +3090,10 @@ impl<'a> Cx<'a> {
             set_wide(style, from.inherited.color_wide);
             return;
         }
+        // `vertical-align` sets `baseline-source` too, as in Chrome.
+        if p == Prop::VerticalAlign && style.baseline_source != BaselineSource::Auto {
+            style.baseline_source = BaselineSource::Auto;
+        }
         match v {
             PValue::Value(sv) => p.apply(style, sv, ctx),
             PValue::Inherit => {
@@ -2942,7 +3175,7 @@ impl KeyframeSource for Cx<'_> {
         if !self.rules.registry.is_empty() {
             (ctx.font, ctx.root_font) = (self.font_parts(base), self.root_parts());
         }
-        let customs = Customs { declared: declared.collect(), others: &base.custom, parent: &parent.custom, registry: &self.rules.registry, ctx, held: HashSet::new(), effects: &[], made: Cell::new(0) };
+        let customs = Customs { declared: declared.collect(), others: &base.custom, parent: &parent.custom, registry: &self.rules.registry, ctx, held: HashSet::new(), effects: &[], made: Cell::new(0), facts: self.facts(), units: true };
         let mut values: Vec<(&str, Option<Rc<str>>)> = customs.values().into_iter().collect();
         values.sort_unstable_by_key(|(name, _)| *name);
         values.into_iter().map(|(name, text)| (Rc::from(name), self.custom_value(name, text))).collect()
@@ -2950,7 +3183,7 @@ impl KeyframeSource for Cx<'_> {
 
     fn custom_value(&self, name: &str, text: Option<Rc<str>>) -> CustomValue {
         // An animation holds the value, so the size of the text has the limit of the text that a pass makes.
-        let value = text.as_ref().filter(|t| t.len() <= crate::layout::meter::text_room()).and_then(|text| self.rules.registry.get(name)?.def.syntax.value(text, &self.ctx));
+        let value = text.as_ref().filter(|t| t.len() <= crate::layout::meter::text_room()).and_then(|text| self.rules.registry.get(name)?.def.syntax.value(&super::functions::without_marks(text), &self.ctx));
         CustomValue { text, value }
     }
 
@@ -3310,6 +3543,7 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
             }
         }
     }
+    let editable = crate::editing::editable_attr(dom, node);
     // The presentational hints of HTML are attributes without a namespace.
     for a in el.attrs.iter().filter(|a| a.name.ns.is_empty()) {
         let value = a.value.as_str();
@@ -3420,6 +3654,15 @@ fn presentational_hints(dom: &Dom, node: NodeId, device: &Device) -> Vec<Declara
             }
             p = dom.parent_element(n);
         }
+    }
+    if let Some(state) = editable {
+        // The value is not one that a page can write (`UserModify`).
+        let value = match state {
+            crate::editing::Editable::True => "attr true",
+            crate::editing::Editable::PlaintextOnly => "attr plaintext-only",
+            crate::editing::Editable::False => "attr none",
+        };
+        out.push(Declaration { decl: Decl::Longhand(Prop::UserModify, PValue::Value(Sv::Kw(value.to_string()))), important: false, logical: false });
     }
     out
 }

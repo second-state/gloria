@@ -14,14 +14,14 @@ area, base, basefont, datalist, head, link, meta, noembed, noframes, noscript, p
 
 dialog { position: absolute; inset-inline: 0; width: fit-content; height: fit-content; margin: auto; border: solid; padding: 1em;
   background-color: Canvas; color: CanvasText; }
-dialog:modal { position: fixed; inset-block: 0; overflow: auto; max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em); }
+dialog:-internal-modal-layer { position: fixed; inset-block: 0; overflow: auto; max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em); }
 [popover]:not(:popover-open):not(dialog[open]) { display: none; }
 dialog:popover-open { display: block; }
 [popover] { position: fixed; inset: 0; width: fit-content; height: fit-content; margin: auto; border: solid; padding: 0.25em;
   overflow: auto; background-color: Canvas; color: CanvasText; }
 ::backdrop { display: block; position: fixed; inset: 0; }
 dialog::backdrop { background: rgba(0, 0, 0, 0.1); }
-:popover-open::backdrop { pointer-events: none !important; background-color: transparent; }
+:-internal-popover-layer::backdrop { pointer-events: none !important; background-color: transparent; }
 :fullscreen:not(:root) { position: fixed !important; inset: 0 !important; margin: 0 !important; box-sizing: border-box !important;
   min-width: 0 !important; max-width: none !important; min-height: 0 !important; max-height: none !important;
   width: 100% !important; height: 100% !important; transform: none !important; object-fit: contain; }
@@ -92,6 +92,8 @@ dd { margin-inline-start: 40px; }
 summary { cursor: pointer; }
 details > summary:first-of-type { display: list-item; counter-increment: list-item 0; list-style: disclosure-closed inside; }
 details[open] > summary:first-of-type { list-style-type: disclosure-open; }
+details::details-content { display: block; content-visibility: hidden; }
+details[open]::details-content { content-visibility: visible; }
 slot { display: contents; }
 
 hr { color: gray; border: 1px inset; margin-block: 0.5em; margin-inline: auto; overflow: hidden; }
@@ -194,7 +196,7 @@ table { white-space: normal; line-height: normal; font-weight: normal; font-size
 ";
 
 thread_local! {
-    static SHEET: Rc<Stylesheet> = Rc::new(parse_stylesheet(&[UA_CSS, SVG_CSS].concat(), false));
+    static SHEET: Rc<Stylesheet> = Rc::new(super::select::for_engine(|| parse_stylesheet(&[UA_CSS, SVG_CSS].concat(), false)));
     static SVG_SHEET: Rc<Stylesheet> = Rc::new(parse_stylesheet(SVG_CSS, false));
 }
 

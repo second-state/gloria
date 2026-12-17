@@ -134,7 +134,7 @@ fn mul(m: &M3, v: [f64; 3]) -> [f64; 3] {
 }
 
 /// The transfer function of sRGB, from the encoded value to the linear value. A negative value keeps its sign.
-fn srgb_to_linear(v: f64) -> f64 {
+pub(crate) fn srgb_to_linear(v: f64) -> f64 {
     let a = v.abs();
     if a <= 0.04045 {
         v / 12.92
@@ -143,7 +143,7 @@ fn srgb_to_linear(v: f64) -> f64 {
     }
 }
 
-fn linear_to_srgb(v: f64) -> f64 {
+pub(crate) fn linear_to_srgb(v: f64) -> f64 {
     let a = v.abs();
     if a > 0.0031308 {
         v.signum() * (1.055 * a.powf(1.0 / 2.4) - 0.055)
@@ -723,7 +723,7 @@ fn run(ops: &[Op], channels: &[f64; 4]) -> PR<(f64, Unit)> {
                     _ if items.iter().any(|i| i.1 != unit) => return Err(()),
                     Fun::Min | Fun::Max | Fun::Clamp | Fun::Hypot | Fun::Abs => unit,
                     Fun::Step(_) if n == 2 || numbers => unit,
-                    Fun::Sign => Unit::Number,
+                    Fun::Sign | Fun::Progress => Unit::Number,
                     Fun::Sin | Fun::Cos | Fun::Tan if unit == Unit::Degrees => Unit::Number,
                     Fun::Sin | Fun::Cos | Fun::Tan if numbers => {
                         values[0] = values[0].to_degrees();
@@ -1361,6 +1361,15 @@ fn parse_value(input: &mut Parser, func: Func, relative: bool, depth: usize, ops
             }
         }
         Token::ParenthesisBlock => nested(input, |i| parse_sum(i, func, relative, depth + 1, ops)),
+        Token::Function(ref name) if math::is_element_function(name) => {
+            let (value, kind) = math::Calc::parse(name, input, math::Percent::Own, &[math::Kind::Number, math::Kind::Percent, math::Kind::Angle])?;
+            let unit = match kind {
+                math::Kind::Percent => Unit::Percent,
+                math::Kind::Angle => Unit::Degrees,
+                _ => Unit::Number,
+            };
+            push(ops, Op::Push(f64::from(value.number()), unit))
+        }
         Token::Function(ref name) => {
             let name = name.to_ascii_lowercase();
             nested(input, |i| match name.as_str() {

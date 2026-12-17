@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>The caret, the reading order, `overlay`, `-webkit-user-modify`, and the old names of parts of a property</title>
+<style>
+@font-face { font-family: blocks; src: url(../../pages/blocks.ttf) }
+body { margin: 0; font: 20px/30px blocks; }
+#box { width: 100px; height: 40px; }
+dialog, [popover] { width: 100px; height: 40px; border: 0; padding: 0; margin: 5px; inset: 0 auto auto 0; }
+.exit { transition: display 100s allow-discrete, overlay 100s allow-discrete; }
+.display { transition: display 100s allow-discrete; }
+.overlay { transition: overlay 100s allow-discrete; }
+.all { transition: all 100s allow-discrete; }
+.smooth { transition: display 100s, overlay 100s; }
+</style>
+<div id="box"></div>
+<table id="table"><td>A</table>
+<div style="width: 50px; height: 50px; overflow: hidden; position: relative"><dialog id="dialog">A</dialog><div popover id="popover">A</div></div>
+<div id="a" style="-webkit-user-modify: read-write">A<b id="b">A</b><i id="c" style="-webkit-user-modify: read-only">A</i><u id="u" contenteditable="false">A</u></div>
+<div id="p" style="-webkit-user-modify: read-write-plaintext-only">A</div>
+<div id="e" contenteditable>A<b id="f" style="-webkit-user-modify: read-only">A</b></div>
+<div id="g" contenteditable="plaintext-only">A</div>
+<script src="lib.js"></script>
+<script>
+test(() => {
+const target = el('#box');
+const computed = getComputedStyle(target);
+const show = (css, ...names) => {
+  target.style.cssText = css;
+  out(`${css} => ${target.style.cssText} | ${[...target.style]} | ${names.map((n) => computed.getPropertyValue(n)).join(' ; ')}`);
+};
+for (const [name, values] of [
+  ['caret-animation', 'auto manual none'], ['caret-shape', 'auto bar block underscore box'], ['overlay', 'auto none top'],
+  ['reading-flow', 'normal source-order flex-visual flex-flow grid-rows grid-columns grid-order auto'], ['reading-order', '1 -3 1.5 auto'],
+  ['color-interpolation', 'auto sRGB linearRGB none'], ['-webkit-user-modify', 'read-only read-write read-write-plaintext-only none'],
+]) {
+  for (const value of values.split(' ')) show(`${name}: ${value}`, name);
+}
+show('-webkit-user-modify: attr\\ true', '-webkit-user-modify');
+for (const name of ['-webkit-transform-origin-x', '-webkit-transform-origin-y', '-webkit-transform-origin-z', '-webkit-perspective-origin-x', '-webkit-perspective-origin-y']) {
+  for (const value of ['left', 'right', 'top', 'bottom', 'center', '5px', '-5%', '0', '1px 2px', 'auto', 'inherit', 'calc(1px + 10%)']) {
+    show(`${name}: ${value}`, 'transform-origin', 'perspective-origin', name);
+  }
+}
+show('-webkit-transform-origin-x: 25%; transform-origin: 1px 2px', 'transform-origin');
+show('transform-origin: 1px 2px 3px; -webkit-transform-origin-x: 25%', 'transform-origin');
+const spacing = ['border-spacing', '-webkit-border-horizontal-spacing', '-webkit-border-vertical-spacing'];
+for (const css of [
+  'border-spacing: 3px', 'border-spacing: 3px 4px', '-webkit-border-horizontal-spacing: 7px', '-webkit-border-horizontal-spacing: 1em; -webkit-border-vertical-spacing: 1em',
+  'border-spacing: inherit', 'border-spacing: 1px; -webkit-border-vertical-spacing: inherit', 'border-spacing: var(--x, 9px)', 'border-spacing: -1px', 'border-spacing: 1px 2px 3px',
+  '-webkit-border-horizontal-spacing: 5%', '-webkit-border-horizontal-spacing: 3',
+]) show(css, ...spacing);
+target.style.cssText = '';
+out([...computed].filter((n) => /border-(hor|ver)|border-spacing|origin|overlay|reading|caret|user-mod|color-inter/.test(n)).join(' '));
+const table = el('#table');
+out(getComputedStyle(table).borderSpacing + ' ' + rects('#table td'));
+table.style.webkitBorderHorizontalSpacing = '10px';
+out(getComputedStyle(table).borderSpacing + ' ' + rects('#table td'));
+const half = (node, frames, name) => {
+  const a = node.animate(frames, 1000);
+  a.pause();
+  a.currentTime = 500;
+  out(`${JSON.stringify(frames)} ${getComputedStyle(node)[name]}`);
+  a.cancel();
+};
+half(table, [{ borderSpacing: '0px' }, { borderSpacing: '10px 20px' }], 'borderSpacing');
+half(target, [{ webkitTransformOriginX: '0px' }, { webkitTransformOriginX: '10px' }], 'transformOrigin');
+half(target, [{ caretShape: 'bar' }, { caretShape: 'block' }], 'caretShape');
+half(target, [{ readingOrder: 1 }, { readingOrder: 5 }], 'readingOrder');
+half(target, [{ overlay: 'auto' }, { overlay: 'none' }], 'overlay');
+
+const state = (n, when) => {
+  const s = getComputedStyle(n);
+  out(`${n.id} ${n.className} ${when}: ${[s.overlay, s.display, s.position, rect('#' + n.id), n.matches(':modal'), n.matches(':popover-open'), getComputedStyle(n, '::backdrop').display]}`);
+};
+const dialog = el('#dialog');
+for (const name of ['', 'exit', 'display', 'overlay', 'all', 'smooth']) {
+  dialog.className = name;
+  state(dialog, 'before');
+  dialog.showModal();
+  state(dialog, 'open');
+  dialog.close();
+  state(dialog, 'closed');
+  dialog.getAnimations().forEach((a) => a.finish());
+  state(dialog, 'end');
+}
+dialog.className = 'exit';
+dialog.showModal();
+state(dialog, 'open');
+dialog.close();
+state(dialog, 'closed');
+dialog.showModal();
+state(dialog, 'open again');
+dialog.close();
+state(dialog, 'closed');
+dialog.style.transition = 'none';
+state(dialog, 'no transition');
+dialog.style.transition = '';
+const popover = el('#popover');
+for (const name of ['', 'exit']) {
+  popover.className = name;
+  popover.showPopover();
+  state(popover, 'open');
+  popover.hidePopover();
+  state(popover, 'closed');
+  popover.getAnimations().forEach((a) => a.finish());
+  state(popover, 'end');
+}
+
+for (const id of ['a', 'b', 'c', 'u', 'p', 'e', 'f', 'g']) {
+  const n = el('#' + id);
+  document.activeElement.blur();
+  n.focus();
+  out(`${id} ${getComputedStyle(n).webkitUserModify} ${n.isContentEditable} ${n.contentEditable} ${document.activeElement.id}`);
+}
+for (const id of ['a', 'c', 'u', 'p', 'e', 'f', 'g']) {
+  const n = el('#' + id);
+  getSelection().collapse(n.firstChild, 1);
+  out(`${id} ${document.execCommand('insertText', false, 'B')} ${n.textContent}`);
+}
+});
+</script>

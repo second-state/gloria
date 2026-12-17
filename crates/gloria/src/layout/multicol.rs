@@ -18,13 +18,13 @@
 //! them. A column ends at the last place that is better, if it has one.
 
 use super::float::FloatCtx;
-use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment};
+use super::fragment::{BoxContent, FragKind, Fragment};
+use super::gaps::{EDGE, Gaps, Piece};
 use super::tree::{BoxKind, Fieldset, LayoutBox};
 use super::{BoxHeight, meter, Cb, LayoutCx};
-use crate::geom::{Edges, Point, Rect, Size as GSize};
+use crate::geom::{Point, Rect, Size as GSize};
 use crate::style::*;
 use std::cell::Cell;
-use std::rc::Rc;
 
 /// The largest number of columns of one container, and the largest used value of `column-count`. The content
 /// after the last break stays in the last column.
@@ -670,24 +670,77 @@ impl Cutter<'_> {
     }
 }
 
-/// A row of columns: the columns between two boxes with `column-span: all`.
+/// A row of columns: the columns before a box with `column-span: all`, or the columns that wrap after the last column.
 struct Row {
     y: f32,
     height: f32,
     columns: usize,
+    /// The columns continue the columns of the row before.
+    wrapped: bool,
 }
 
-/// The style of a fragment that only has a place.
-fn plain(cx: &mut LayoutCx) -> Rc<ComputedStyle> {
-    cx.plain
-        .get_or_insert_with(|| {
-            // The page keeps the style with the fragment tree.
-            meter::add(meter::STYLE);
-            let mut style = ComputedStyle::initial();
-            style.pointer_events = PointerEvents::None;
-            Rc::new(style)
+/// The rows of a container whose columns wrap (CSS Multi-column Layout 2, sections 3.4 and 3.5).
+struct Wrapping {
+    height: f32,
+    gap: f32,
+    /// The top of the current row.
+    top: f32,
+}
+
+impl Wrapping {
+    fn bottom(&self) -> f32 {
+        self.top + self.height
+    }
+
+    /// Goes to the row that has room at `y`, and returns the place in it.
+    fn go_to(&mut self, y: f32) -> f32 {
+        let step = self.height + self.gap;
+        if y > self.top && y >= self.bottom() - 0.01 && step > 0.0 {
+            self.top += step * (((y - self.bottom() + 0.01) / step).floor().max(0.0) + 1.0);
+        }
+        y.max(self.top)
+    }
+}
+
+/// The gaps between the columns and between the rows of columns. Column `j` starts at `j * (width + gap)`.
+fn gaps(style: &ComputedStyle, rows: &[Row], (count, width, gap): (usize, f32, f32), row_gap: f32) -> Gaps {
+    let mut out = Gaps { multicol: true, ..Gaps::default() };
+    let wide = rows.iter().map(|r| r.columns).max().unwrap_or(0);
+    // These two have a rule next to a column without content too.
+    let wide = if matches!(style.rules.column.items, RuleItems::All | RuleItems::Around) { wide.max(count) } else { wide };
+    // The number of the gap before each row.
+    let mut n = 0;
+    let before: Vec<u32> = rows
+        .iter()
+        .map(|r| {
+            let number = if r.wrapped && row_gap > 0.0 { n } else { EDGE };
+            n += u32::from(number != EDGE);
+            number
         })
-        .clone()
+        .collect();
+    for j in 1..wide {
+        let pieces = rows.iter().enumerate().map(|(k, r)| Piece {
+            start: r.y,
+            end: r.y + r.height,
+            before: before[k],
+            after: before.get(k + 1).copied().unwrap_or(EDGE),
+            spanned: false,
+            sides: [r.columns >= j, r.columns > j],
+        });
+        out.push(0, j as f32 * (width + gap) - gap, gap, pieces);
+    }
+    for (k, r) in rows.iter().enumerate().filter(|(k, _)| before[*k] != EDGE) {
+        let pieces = (0..wide.max(1)).map(|j| Piece {
+            start: j as f32 * (width + gap),
+            end: j as f32 * (width + gap) + width,
+            before: j.checked_sub(1).map_or(EDGE, |j| j as u32),
+            after: if j + 1 < wide { j as u32 } else { EDGE },
+            spanned: false,
+            sides: [rows[k - 1].columns > j, r.columns > j],
+        });
+        out.push(1, r.y - row_gap, row_gap, pieces);
+    }
+    out
 }
 
 /// Lays out a multi-column container with a known content-box width. The fragment is at (0, 0).
@@ -705,7 +758,9 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
     let ratio_h = if box_height.value().is_none() { cx.ratio_height(style, content_w, cb.height, &dims) } else { None };
     let inner_h = cx.known_height(style, box_height, cb.height, &dims).or(ratio_h.map(|h| cx.clamp_height(style, h, cb.height, &dims)));
     // The largest height of a column: the height of the container, or its `max-height`.
-    let limit = inner_h.or_else(|| LayoutCx::height_of(style, &style.max_height, cb.height, &dims).map(|v| v.max(0.0)));
+    // The columns of `column-height` do not depend on it.
+    let column_height = if let Size::Lp(l) = &style.column_height { Some(l.px.max(0.0)) } else { None };
+    let limit = column_height.or(inner_h).or_else(|| LayoutCx::height_of(style, &style.max_height, cb.height, &dims).map(|v| v.max(0.0)));
 
     // The strip. A box with `column-span: all` in it only records its place.
     let outer = cx.spanners.replace(Vec::new());
@@ -727,6 +782,9 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
     let mut spans: Vec<(usize, Fragment)> = Vec::new();
     let mut y = 0.0f32;
     let mut start = 0.0f32;
+    let wraps = style.column_wrap == ColumnWrap::Wrap || (style.column_wrap == ColumnWrap::Auto && column_height.is_some());
+    let row_gap = if style.row_gap.is_normal() { style.font_size } else { style.row_gap.resolve_positive(inner_h.unwrap_or(0.0)) };
+    let mut wrapping = limit.filter(|_| wraps).map(|height| Wrapping { height, gap: row_gap, top: 0.0 });
     for i in 0..=spanners.len() {
         let spanner = spanners.get(i);
         let next_row = spanner.map_or(f32::INFINITY, |s| s.1.max(start));
@@ -734,7 +792,25 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
             Some(_) => start + strip.extent(start, next_row),
             None => content_end,
         };
-        let available = limit.map(|l| (l - y).max(0.0));
+        // The rows whose columns are full.
+        if let Some(w) = wrapping.as_mut().filter(|_| start < end) {
+            y = w.go_to(y);
+            loop {
+                let height = (w.bottom() - y).max(0.0);
+                let tops = strip.fill(start, end, height.max(1.0), count + 1).tops;
+                if tops.len() <= count || cols.len() + count >= MAX_COLUMNS || meter::over() {
+                    break;
+                }
+                for (j, t) in tops[..count].iter().enumerate() {
+                    cols.push(Col { top: *t, cut: (t + height.max(1.0)).min(tops[j + 1]), x: column_x(j), y });
+                }
+                rows.push(Row { y, height, columns: count, wrapped: y == w.top && w.top > 0.0 });
+                start = tops[count];
+                w.top += w.height + w.gap;
+                y = w.top;
+            }
+        }
+        let available = limit.map(|l| (wrapping.as_ref().map_or(l, Wrapping::bottom) - y).max(0.0));
         // The columns before a box with `column-span: all` balance always.
         let balance = spanner.is_some() || style.column_fill == ColumnFill::Balance;
         let (h, fixed) = match (balance, available) {
@@ -748,7 +824,8 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
             (false, Some(a)) => (a, Some(a)),
             (false, None) => (f32::INFINITY, None),
         };
-        let tops = strip.fill(start, end, h.max(1.0), MAX_COLUMNS).tops;
+        let most = if wrapping.is_some() { MAX_COLUMNS.saturating_sub(cols.len()).clamp(1, count) } else { MAX_COLUMNS };
+        let tops = strip.fill(start, end, h.max(1.0), most).tops;
         let height = fixed.unwrap_or_else(|| {
             let mut tallest = 0.0f32;
             for (j, t) in tops.iter().enumerate() {
@@ -765,19 +842,36 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
         }
         // The columns of the last row are as high as the rest of a container with a height. The parts of the
         // boxes keep the height of the content.
-        let column_h = match (spanner, inner_h) {
-            (None, Some(inner)) => height.max(inner - y),
+        let column_h = match (spanner, column_height, inner_h) {
+            (None, Some(_), _) => available.map_or(height, |a| height.max(a)),
+            (None, None, Some(inner)) if wrapping.is_none() => height.max(inner - y),
             _ => height,
         };
-        rows.push(Row { y, height: column_h, columns: tops.len() });
-        y += height;
+        if start < end || wrapping.is_none() {
+            rows.push(Row { y, height: column_h, columns: tops.len(), wrapped: wrapping.as_ref().is_some_and(|w| y == w.top && y > 0.0) });
+        }
+        y += if column_height.is_some() { column_h } else { height };
         if let Some((spanner, at)) = spanner {
             // The margins of the box do not collapse with other margins.
             let margin = cx.dims(&spanner.style, content_w).margin;
             let span_cb = Cb { width: content_w, height: inner_h };
-            let placed = cx.layout_block_level(spanner, span_cb, &mut FloatCtx::new(), Point::default(), y + margin.top, Some(style));
+            let span_abs = cx.abs.len();
+            let mut placed = cx.layout_block_level(spanner, span_cb, &mut FloatCtx::new(), Point::default(), y + margin.top, Some(style));
             let (_, ry) = cx.relative_offset(&spanner.style, span_cb, false);
-            y = placed.fragment.rect.y - ry + placed.fragment.rect.height + margin.bottom;
+            let mut after = placed.fragment.rect.y - ry + placed.fragment.rect.height + margin.bottom;
+            if let Some(w) = wrapping.as_mut().filter(|w| y > w.top && after > w.bottom() + 0.01) {
+                // The box does not fit below the columns: it starts the next row.
+                let down = w.bottom() + w.gap - y;
+                if let Some(row) = rows.last_mut() {
+                    row.height = w.bottom() - row.y;
+                }
+                w.top += w.height + w.gap;
+                rows.push(Row { y: w.top, height: 0.0, columns: count, wrapped: true });
+                placed.fragment.rect.y += down;
+                cx.shift_abs(span_abs, 0.0, down);
+                after += down;
+            }
+            y = after;
             spans.push((cols.len(), placed.fragment));
             start = at.max(start);
         }
@@ -819,37 +913,11 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
         frag.children.push(span);
     }
 
-    // The gaps between the columns that have content. The paint puts a rule into the middle of each gap.
-    if rows.iter().any(|r| r.columns > 1) {
-        let plain = plain(cx);
-        for row in &rows {
-            for j in 1..row.columns {
-                // The gap is before column `j` in the inline direction.
-                let x = if rtl { column_x(j) + width } else { column_x(j) - gap };
-                let rect = Rect::new(ox + x, oy + row.y, gap, row.height);
-                frag.children.push(Fragment::new_box(
-                    rect,
-                    BoxFrag {
-                        style: plain.clone(),
-                        node: None,
-                        border: Edges::default(),
-                        padding: Edges::default(),
-                        margin: Edges::default(),
-                        inset: Edges::default(),
-                        content: BoxContent::None,
-                        inline: false,
-                        first_baseline: None,
-                        last_baseline: None,
-                        overflow: Rect::default(),
-                        sticky: Default::default(),
-                        flow: Default::default(),
-                        order: 0,
-                        slice: None,
-                        role: RULE,
-                    },
-                ));
-            }
-        }
+    // The paint puts a rule into the middle of each gap.
+    if style.rules.shows() {
+        let mut gaps = gaps(style, &rows, (count, width, gap), row_gap);
+        gaps.mirror = rtl.then_some(content_w);
+        frag.children.extend(gaps.fragment(cx, ox, oy));
     }
 
     // The static positions of the positioned boxes: the ones of the strip are positions in the strip.
@@ -867,9 +935,6 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
     meter::sub(strip_bytes + cols_bytes);
     frag
 }
-
-/// The role of the fragment of a gap between two columns.
-pub(crate) const RULE: &str = "column-rule";
 
 /// The role of a part of a block box after its first part: the box continues from the column before.
 pub(crate) const PART: &str = "block-part";

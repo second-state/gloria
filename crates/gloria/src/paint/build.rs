@@ -1,6 +1,7 @@
 //! Builds the display list from the fragment tree, in the paint order of CSS 2.2 appendix E.
 
 use crate::css::color::Interpolation;
+use super::edge::{Edge, Polygon};
 use super::text_clip::Contours;
 use super::{decoration, BlendMode, BorderStyle, DisplayItem, DisplayList, Filter, GradientShape, TextFlow};
 use crate::css::values::{CssColor, LP};
@@ -11,11 +12,13 @@ use crate::layout::fragment::{BoxContent, BoxFrag, FragKind, Fragment, TextFrag}
 use crate::layout::tree::ImageInfo;
 use crate::matrix::Matrix4;
 use super::space::Plane;
-use crate::shape::{Outline, Shape};
+use crate::shape::{Boxes, Outline, Shape};
 use crate::style::*;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+mod gaps;
+mod reflect;
 pub(crate) mod parts;
 
 /// A function from the id, the element of the box, the size of the box, and the zoom to a filter.
@@ -64,6 +67,8 @@ pub struct PaintInput<'a> {
     pub scrollbars: bool,
     /// The selection of the document and its caret.
     pub selection: &'a SelectionPaint,
+    /// The styles of the parts of the scroll bars.
+    pub(crate) looks: &'a crate::bars::Looks,
     /// The text with the highlights of `CSS.highlights`.
     pub(crate) highlights: Option<&'a crate::highlight::Shown>,
     /// The matches of the text search, and the index of the active match.
@@ -81,7 +86,7 @@ pub struct SelectionPaint {
     /// The selected elements that are one piece (an image, for example): the color above the box.
     pub pieces: HashMap<NodeId, Color>,
     /// The caret in a box without text: the element, and the rectangle relative to its border box.
-    pub caret: Option<(NodeId, Rect, Color)>,
+    pub caret: Option<(NodeId, Rect, Color, CaretShape)>,
 }
 
 /// The selected part of one text fragment, and the caret in it.
@@ -90,11 +95,20 @@ pub struct TextMark {
     /// The distances from the left end of the fragment to the two ends of the selected part, the color behind
     /// the text, and the color of the selected text if it is not the color of the text.
     pub range: Option<(f32, f32, Color, Option<Color>)>,
-    /// The distance from the left end of the fragment to the caret, and the color of the caret.
-    pub caret: Option<(f32, Color)>,
+    /// The distance from the left end of the fragment to the caret, the advance of the character after it, the color, and
+    /// the shape.
+    pub caret: Option<(f32, f32, Color, CaretShape)>,
     /// The text of a composition of the input method: the distances from the left end of the fragment to the
     /// two ends of the line under the text, and the color of the line.
     pub underline: Option<(f32, f32, Color)>,
+}
+
+/// The clip of a box for its content: a rounded rectangle, and the polygon of a box with an `Edge`.
+#[derive(Clone)]
+struct BoxClip {
+    rect: Rect,
+    radii: Radii,
+    polygon: Option<Rc<Polygon>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -111,7 +125,7 @@ struct Entry<'f> {
     frag: &'f Fragment,
     /// The page position of the origin of the parent fragment.
     off: Point,
-    clips: Vec<(Rect, Radii)>,
+    clips: Vec<BoxClip>,
     z: i32,
     /// The place in the order of the document among the boxes with the same `z`.
     order: u32,
@@ -144,6 +158,8 @@ struct Builder<'a> {
     /// The scroll containers without a stacking context that have a positioned box in them: the stacking context
     /// paints their scroll bars after that box, because the box can cover the place of the bars.
     late_parts: Vec<*const Fragment>,
+    /// The number of items of the boxes with a reflection.
+    reflected: usize,
 }
 
 struct Space {
@@ -316,7 +332,7 @@ pub(crate) fn hit_list(root: &Fragment, input: &PaintInput, x: f32, y: f32) -> (
 }
 
 fn run_hit<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, state: HitState<'f>) -> Option<HitState<'f>> {
-    let mut b = Builder { input, owners: None, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new() };
+    let mut b = Builder { input, owners: None, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new(), reflected: 0 };
     b.context(root, Point::default(), true);
     b.hit
 }
@@ -462,17 +478,19 @@ pub fn overflow_range(f: &Fragment) -> ScrollRange {
     let o = b.overflow;
     // Content that stays inside the border box does not scroll.
     let over = |end: f32, own: f32, pad: f32| if end > own { end - pad } else { 0.0 };
+    // The scroll bars with a style of the page are not a part of the port.
+    let bars = &b.style.bars;
     let (left, top) = overflow_sides(f);
     let mut range = ScrollRange::default();
     if left {
         range.min.x = if o.x < 0.0 { o.x - p.x } else { 0.0 };
     } else {
-        range.max.x = over(o.right(), f.rect.width, p.right());
+        range.max.x = over(o.right(), f.rect.width - bars.right, p.right());
     }
     if top {
         range.min.y = if o.y < 0.0 { o.y - p.y } else { 0.0 };
     } else {
-        range.max.y = over(o.bottom(), f.rect.height, p.bottom());
+        range.max.y = over(o.bottom(), f.rect.height - bars.bottom, p.bottom());
     }
     range
 }
@@ -590,7 +608,7 @@ pub fn build(root: &Fragment, input: &PaintInput) -> DisplayList {
 /// layout limit"). Returns the list and the bytes of the items of the document. `None`: the items need more
 /// bytes. The builder stops soon after it knows this.
 pub(crate) fn build_within(root: &Fragment, input: &PaintInput, room: usize) -> Option<(DisplayList, usize)> {
-    let mut b = Builder { input, owners: None, items: Vec::new(), hit: None, mask: None, room, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new() };
+    let mut b = Builder { input, owners: None, items: Vec::new(), hit: None, mask: None, room, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new(), reflected: 0 };
     b.context(root, Point::default(), true);
     if b.full() {
         return None;
@@ -678,7 +696,7 @@ fn effect_of(input: &PaintInput, style: &ComputedStyle, rect: Rect, bounds: Rect
 }
 
 /// The reference boxes of a shape. `rect` is the border box.
-pub(crate) fn shape_boxes(b: &BoxFrag, rect: Rect) -> crate::shape::Boxes {
+pub(crate) fn shape_boxes(b: &BoxFrag, rect: Rect) -> Boxes {
     let radii = border_radii(&b.style, &rect);
     // The corners of the margin box (CSS Shapes 1, section 2.2): a corner without a radius stays without one.
     // A radius that is smaller than the margin grows by less than the margin.
@@ -686,7 +704,7 @@ pub(crate) fn shape_boxes(b: &BoxFrag, rect: Rect) -> crate::shape::Boxes {
     let grow = |r: (f32, f32), x: f32, y: f32| if r.0 > 0.0 && r.1 > 0.0 { (one(r.0, x), one(r.1, y)) } else { r };
     let m = &b.margin;
     let margin = Radii([grow(radii.0[0], m.left, m.top), grow(radii.0[1], m.right, m.top), grow(radii.0[2], m.right, m.bottom), grow(radii.0[3], m.left, m.bottom)]);
-    crate::shape::Boxes {
+    Boxes {
         margin: (rect.inset(&Edges::new(-m.top, -m.right, -m.bottom, -m.left)), margin),
         border: (rect, radii),
         padding: layer_box(b, rect, radii, BgBox::PaddingBox),
@@ -696,7 +714,7 @@ pub(crate) fn shape_boxes(b: &BoxFrag, rect: Rect) -> crate::shape::Boxes {
 
 /// A box of a layer of a background or of a mask, with its corners. `rect` and `radii` are of the border box.
 fn layer_box(b: &BoxFrag, rect: Rect, radii: Radii, kind: BgBox) -> (Rect, Radii) {
-    let padding = || (rect.inset(&b.border), radii.shrink(&b.border));
+    let padding = || (rect.inset(&b.own_border()), radii.shrink(&b.own_border()));
     match kind {
         BgBox::BorderBox | BgBox::Text | BgBox::NoClip => (rect, radii),
         BgBox::PaddingBox => padding(),
@@ -729,6 +747,8 @@ fn tints(f: &Fragment, style: &ComputedStyle) -> bool {
         && f.children.iter().all(|c| matches!(c.kind, FragKind::Line) && c.children.is_empty())
         && !border.iter().any(|b| b.is_visible())
         && style.border_image_source == BgImage::None
+        && style.mask_box.source == BgImage::None
+        && style.box_reflect.is_none()
         && !style.outline_style.line.is_visible()
         && style.box_shadow.is_empty()
 }
@@ -802,12 +822,12 @@ fn border_radii(style: &ComputedStyle, rect: &Rect) -> Radii {
 }
 
 /// The matrix of the transforms of a box at `rect` (page coordinates), with all three dimensions.
-pub(crate) fn transform_matrix_3d(style: &ComputedStyle, rect: &Rect) -> Matrix4 {
+pub(crate) fn transform_matrix_3d(style: &ComputedStyle, rect: &Rect, around: Option<&Boxes>) -> Matrix4 {
     let [x, y, z] = &style.transform_origin;
     let size = (rect.width, rect.height);
     let with = |m: Matrix4, list: &Rc<[TransformOp<LP>]>| if list.is_empty() { m } else { m.mul(&Matrix4::of_list(list, size)) };
     let mut m = [&style.translate, &style.rotate, &style.scale].into_iter().fold(Matrix4::IDENTITY, with);
-    if let Some(offset) = offset_matrix(style, rect) {
+    if let Some(offset) = offset_matrix(style, rect, around) {
         m = m.mul(&Matrix4::from_2d(offset));
     }
     let m = with(m, &style.transform);
@@ -836,20 +856,21 @@ pub(crate) enum Map {
 impl Map {
     /// The map of a box in this map. `rect` is the place of the box without its transform, and `parent` is the
     /// style and the place of the nearest box around it that makes a space (`ComputedStyle::makes_space`).
-    pub fn enter(self, style: &ComputedStyle, rect: &Rect, parent: Option<(&ComputedStyle, &Rect)>) -> Map {
+    /// `around` has the boxes that its motion path reads.
+    pub fn enter(self, style: &ComputedStyle, rect: &Rect, around: Option<&Boxes>, parent: Option<(&ComputedStyle, &Rect)>) -> Map {
         let parent = parent.filter(|_| style.in_space);
         if parent.is_none() && !style.has_3d_transform() {
             if !style.has_transform() {
                 return self;
             }
-            let own = transform_matrix(style, rect);
+            let own = transform_matrix(style, rect, around);
             return match self {
                 Map::None => Map::Flat(own),
                 Map::Flat(m) => Map::Flat(mul(m, own)),
                 Map::Space(_) => Map::Space(Rc::new([self.plane(), Matrix4::from_2d(own)])),
             };
         }
-        let mut own = transform_matrix_3d(style, rect);
+        let mut own = transform_matrix_3d(style, rect, around);
         if let Some((parent, rect)) = parent {
             own = perspective_matrix(parent, rect).mul(&own);
         }
@@ -889,18 +910,18 @@ impl Map {
 
 /// The matrix of the transforms of a box at `rect` (page coordinates). A transform of three dimensions has
 /// `transform_matrix_3d` (`ComputedStyle::has_3d_transform`).
-pub(crate) fn transform_matrix(style: &ComputedStyle, rect: &Rect) -> [f32; 6] {
+pub(crate) fn transform_matrix(style: &ComputedStyle, rect: &Rect, around: Option<&Boxes>) -> [f32; 6] {
     let ox = rect.x + style.transform_origin[0].resolve(rect.width);
     let oy = rect.y + style.transform_origin[1].resolve(rect.height);
     // The properties `translate`, `rotate`, and `scale` come before the list of `transform`, in this order.
     let m = [&style.translate, &style.rotate, &style.scale].into_iter().fold([1.0, 0.0, 0.0, 1.0, ox, oy], |m, list| with_list(m, list, rect));
-    let m = offset_matrix(style, rect).map_or(m, |offset| mul(m, offset));
+    let m = offset_matrix(style, rect, around).map_or(m, |offset| mul(m, offset));
     mul(with_list(m, &style.transform, rect), [1.0, 0.0, 0.0, 1.0, -ox, -oy])
 }
 
 /// The matrix of the motion path. The origin is the point of `transform-origin`.
-fn offset_matrix(style: &ComputedStyle, rect: &Rect) -> Option<[f32; 6]> {
-    let ([x, y], angle, [dx, dy]) = style.offset_transform(rect)?;
+fn offset_matrix(style: &ComputedStyle, rect: &Rect, around: Option<&Boxes>) -> Option<[f32; 6]> {
+    let ([x, y], angle, [dx, dy]) = style.offset_transform(rect, around)?;
     let (s, c) = angle.to_radians().sin_cos();
     Some(mul([c, s, -s, c, x, y], [1.0, 0.0, 0.0, 1.0, dx, dy]))
 }
@@ -926,7 +947,7 @@ fn with_list(mut m: [f32; 6], list: &[TransformOp<LP>], rect: &Rect) -> [f32; 6]
 
 /// Adds an entry for the scroll bars of `f` after the entries from `from` on, which are the boxes in `f`.
 #[inline(never)]
-fn defer_parts<'f>(f: &'f Fragment, pos: Point, from: usize, clips: &[(Rect, Radii)], out: &mut Vec<Entry<'f>>) {
+fn defer_parts<'f>(f: &'f Fragment, pos: Point, from: usize, clips: &[BoxClip], out: &mut Vec<Entry<'f>>) {
     if !f.as_box().is_some_and(|b| b.style.scrolls()) {
         return;
     }
@@ -956,19 +977,30 @@ impl<'a> Builder<'a> {
         self.items.push(DisplayItem::PushClip { rect, radii });
     }
 
+    fn push_box_clip(&mut self, clip: &BoxClip) {
+        match &clip.polygon {
+            None => self.push_clip(clip.rect, clip.radii),
+            Some(polygon) => self.push_polygon(polygon.as_ref().clone()),
+        }
+    }
+
+    fn push_polygon(&mut self, (points, even_odd): Polygon) {
+        match &mut self.hit {
+            Some(h) => {
+                let inside = h.points.last().copied().flatten().is_some_and(|p| polygon_contains(&points, even_odd, p));
+                h.clips.push(inside);
+                h.outside += usize::from(!inside);
+            }
+            None => self.items.push(DisplayItem::PushClipPolygon { points, even_odd }),
+        }
+    }
+
     /// Starts the clip of `clip-path`. `rect` is the border box.
     #[inline(never)]
     fn push_clip_path(&mut self, shape: &Shape<LP>, b: &BoxFrag, rect: Rect) {
         match shape.outline(&shape_boxes(b, rect)) {
             Outline::Rounded(rect, radii) => self.push_clip(rect, radii),
-            Outline::Polygon(points, even_odd) => match &mut self.hit {
-                Some(h) => {
-                    let inside = h.points.last().copied().flatten().is_some_and(|p| polygon_contains(&points, even_odd, p));
-                    h.clips.push(inside);
-                    h.outside += usize::from(!inside);
-                }
-                None => self.items.push(DisplayItem::PushClipPolygon { points, even_odd }),
-            },
+            Outline::Polygon(points, even_odd) => self.push_polygon((points, even_odd)),
         }
     }
 
@@ -996,10 +1028,17 @@ impl<'a> Builder<'a> {
     }
 
     /// Records a fragment for the hit test if the point is in the rectangle.
-    fn region(&mut self, f: &Fragment, rect: Rect, radii: Radii, style: &ComputedStyle) {
+    fn region(&mut self, f: &Fragment, rect: Rect, radii: Radii, edge: Option<&Edge>, style: &ComputedStyle) {
         let Some(h) = &mut self.hit else { return };
         h.visited += 1;
-        if let Some(p) = h.point().filter(|p| rounded_contains(&rect, &radii, *p)) {
+        let inside = |p: &Point| match edge {
+            None => rounded_contains(&rect, &radii, *p),
+            Some(edge) => rect.contains(p.x, p.y) && {
+                let (points, even_odd) = edge.outer(0.0);
+                polygon_contains(&points, even_odd, *p)
+            },
+        };
+        if let Some(p) = h.point().filter(inside) {
             let takes = style.visibility == Visibility::Visible && style.pointer_events != PointerEvents::None;
             let svg = f.as_box().and_then(|b| b.node).filter(|n| crate::svg::inline::is_svg(self.input.dom, *n, "svg"));
             if (!takes && svg.is_none()) || h.is_inert(self.input.dom, f) {
@@ -1028,7 +1067,7 @@ impl<'a> Builder<'a> {
 
     /// The clip of a box for its content, in page coordinates: the padding box, or the edge that
     /// `overflow-clip-margin` gives to `overflow: clip` and to paint containment (CSS Overflow 4, section 3.2).
-    fn clip_of(&self, f: &Fragment, pos: Point) -> Option<(Rect, Radii)> {
+    fn clip_of(&self, f: &Fragment, pos: Point) -> Option<BoxClip> {
         let b = f.as_box()?;
         let contained = b.style.containment(b.inline).has(Contain::PAINT);
         if !(b.style.clips_overflow() || contained) || b.inline {
@@ -1037,18 +1076,20 @@ impl<'a> Builder<'a> {
         let border_box = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
         let radii = border_radii(&b.style, &border_box);
         let (padding_box, inner) = (border_box.inset(&b.border), radii.shrink(&b.border));
+        let edge = Edge::of(b, border_box, radii);
+        let polygon = |extra: Edges, rect: &Rect| edge.as_ref().map(|e| Rc::new(e.clip(&extra, rect)));
         if b.style.scrolls() {
-            return Some((padding_box, inner));
+            return Some(BoxClip { rect: padding_box, radii: inner, polygon: polygon(Edges::default(), &padding_box) });
         }
         let margin = b.style.overflow_clip_margin;
-        let (edge, edge_radii) = match margin.edge {
+        let (area, edge_radii) = match margin.edge {
             BgBox::ContentBox => (padding_box.inset(&b.padding), inner.shrink(&b.padding)),
             BgBox::BorderBox => (border_box, radii),
             _ => (padding_box, inner),
         };
-        let mut rect = edge.inset(&Edges::new(-margin.distance, -margin.distance, -margin.distance, -margin.distance));
+        let mut rect = area.inset(&Edges::new(-margin.distance, -margin.distance, -margin.distance, -margin.distance));
         let mut radii = edge_radii.grow(margin.distance);
-        // An axis without a clip has no edge.
+        // An axis without a clip has no edge, and the box clips only the other axis with a straight line.
         const FAR: f32 = 1e7;
         let (x, y) = b.style.used_overflow();
         if !contained && x == Overflow::Visible {
@@ -1057,7 +1098,10 @@ impl<'a> Builder<'a> {
         if !contained && y == Overflow::Visible {
             (rect.y, rect.height, radii) = (-FAR, 2.0 * FAR, Radii::ZERO);
         }
-        Some((rect, radii))
+        let p = padding_box;
+        let extra = Edges::new(rect.y - p.y, p.right() - rect.right(), p.bottom() - rect.bottom(), rect.x - p.x);
+        let polygon = if rect.width < FAR && rect.height < FAR { polygon(extra, &rect) } else { None };
+        Some(BoxClip { rect, radii, polygon })
     }
 
     /// Paints a stacking context, or a box that paints as one (a float, an atomic inline, a positioned box).
@@ -1087,7 +1131,7 @@ impl<'a> Builder<'a> {
         }
         let has_transform = group && style.has_transform() && !b.inline;
         if has_transform {
-            let matrix = transform_matrix(style, &rect);
+            let matrix = transform_matrix(style, &rect, b.around());
             match &mut self.hit {
                 Some(h) => {
                     let p = h.points.last().copied().flatten();
@@ -1114,7 +1158,7 @@ impl<'a> Builder<'a> {
     #[inline(never)]
     fn context_3d(&mut self, f: &Fragment, b: &BoxFrag, pos: Point, rect: Rect, space: Option<Box<Space>>) {
         let style = &b.style;
-        let own = if style.has_transform() { transform_matrix_3d(style, &rect) } else { Matrix4::IDENTITY };
+        let own = if style.has_transform() { transform_matrix_3d(style, &rect, b.around()) } else { Matrix4::IDENTITY };
         let (matrix, plane) = space.map_or((own, false), |s| (s.base.mul(&own), s.plane));
         let hidden = style.backface_visibility == BackfaceVisibility::Hidden && matrix.shows_back();
         let keeps = style.preserves_3d();
@@ -1286,9 +1330,24 @@ impl<'a> Builder<'a> {
             self.items.push(DisplayItem::PushOpacity { opacity: style.opacity, bounds: o.union(&rect) });
         }
         let has_effect = effect.is_some();
-        if let Some(item) = effect {
+        let reflect = style.box_reflect.as_deref().filter(|_| group && !b.inline && self.hit.is_none() && !split_planes);
+        let mut reflected = None;
+        if let Some(mut item) = effect {
+            if let (DisplayItem::PushEffect { filters, .. }, Some(_)) = (&mut item, reflect) {
+                reflected = Some(std::mem::take(filters));
+            }
+            if let DisplayItem::PushEffect { bounds, opacity, backdrop, .. } = &mut item {
+                // The backdrop has no polygon: a group before the box has it, in a clip.
+                if let Some(edge) = backdrop.as_ref().and_then(|_| Edge::of(b, rect, border_radii(style, &rect))) {
+                    let group = DisplayItem::PushEffect { bounds: *bounds, opacity: *opacity, filters: Vec::new(), blend: BlendMode::Normal, backdrop: backdrop.take(), mask: None };
+                    self.push_polygon(edge.outer(0.0));
+                    self.items.extend([group, DisplayItem::PopEffect]);
+                    self.pop_clip();
+                }
+            }
             self.items.push(item);
         }
+        let before = reflect.map(|_| self.start_reflect());
 
         self.decorations(f, pos);
         let split = entries.partition_point(|e| e.z < 0);
@@ -1305,6 +1364,10 @@ impl<'a> Builder<'a> {
         }
 
         self.parts(f, pos);
+        if let (Some(before), Some(reflect)) = (before, reflect) {
+            let bounds = b.overflow.translate(pos.x, pos.y).union(&rect);
+            self.end_reflect(before, b, reflect, rect, bounds, reflected.unwrap_or_default());
+        }
         if has_opacity {
             self.items.push(DisplayItem::PopOpacity);
         }
@@ -1335,8 +1398,8 @@ impl<'a> Builder<'a> {
     }
 
     fn entry(&mut self, e: &Entry) {
-        for (rect, radii) in &e.clips {
-            self.push_clip(*rect, *radii);
+        for clip in &e.clips {
+            self.push_box_clip(clip);
         }
         if e.parts {
             let place = e.frag as *const Fragment;
@@ -1351,14 +1414,12 @@ impl<'a> Builder<'a> {
     }
 
     /// Finds the positioned boxes and the stacking contexts below `f` that the stacking context of `f` paints.
-    fn collect<'f>(&self, f: &'f Fragment, pos: Point, clips: &mut Vec<(Rect, Radii)>, out: &mut Vec<Entry<'f>>) {
+    fn collect<'f>(&self, f: &'f Fragment, pos: Point, clips: &mut Vec<BoxClip>, out: &mut Vec<Entry<'f>>) {
         if crate::guard::stack_low() {
             return;
         }
         let clip = self.clip_of(f, pos);
-        if let Some(c) = clip {
-            clips.push(c);
-        }
+        clips.extend(clip.clone());
         let scroll = self.scroll_of(f);
         let viewport = f.as_box().is_some_and(|b| b.role == "viewport");
         let child_off = Point::new(pos.x - scroll.x, pos.y - scroll.y);
@@ -1367,7 +1428,7 @@ impl<'a> Builder<'a> {
             // The legend of a `fieldset` is in the border: the box does not clip it and does not scroll it.
             clips.pop();
             self.collect_list(above, pos, pos, viewport, clips, out);
-            clips.extend(clip);
+            clips.extend(clip.clone());
         }
         self.collect_list(children, pos, child_off, viewport, clips, out);
         if clip.is_some() {
@@ -1376,7 +1437,7 @@ impl<'a> Builder<'a> {
     }
 
     #[inline(always)] // `collect` calls itself through this function for each level of the tree.
-    fn collect_list<'f>(&self, children: &'f [Fragment], pos: Point, child_off: Point, viewport: bool, clips: &mut Vec<(Rect, Radii)>, out: &mut Vec<Entry<'f>>) {
+    fn collect_list<'f>(&self, children: &'f [Fragment], pos: Point, child_off: Point, viewport: bool, clips: &mut Vec<BoxClip>, out: &mut Vec<Entry<'f>>) {
         for c in children {
             match c.as_box() {
                 Some(b) if is_separate(b) => {
@@ -1396,7 +1457,7 @@ impl<'a> Builder<'a> {
                         let o = c.origin();
                         let cpos = Point::new(off.x + o.x, off.y + o.y);
                         let clip = rect_clip(b, Rect::new(cpos.x, cpos.y, c.rect.width, c.rect.height));
-                        clips.extend(clip.map(|c| (c, Radii::default())));
+                        clips.extend(clip.map(|rect| BoxClip { rect, radii: Radii::default(), polygon: None }));
                         let from = out.len();
                         self.collect(c, cpos, clips, out);
                         if out.len() > from {
@@ -1431,7 +1492,9 @@ impl<'a> Builder<'a> {
                 let border_box = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
                 let padding_box = border_box.inset(&b.border);
                 let content = padding_box.inset(&b.padding);
-                self.push_clip(padding_box, border_radii(&b.style, &border_box).shrink(&b.border));
+                let radii = border_radii(&b.style, &border_box);
+                let polygon = Edge::of(b, border_box, radii).map(|e| Rc::new(e.clip(&Edges::default(), &padding_box)));
+                self.push_box_clip(&BoxClip { rect: padding_box, radii: radii.shrink(&b.border), polygon });
                 for item in items {
                     self.items.push(crate::input::text::translate(item, content.x, content.y));
                 }
@@ -1446,8 +1509,8 @@ impl<'a> Builder<'a> {
         // The legend of a `fieldset` is in the border: the clip of the box is for the other child.
         let (above, children) = f.children.split_at(if clip.is_some() && is_fieldset(f) { 1 } else { 0 });
         self.list(above, pos, phase);
-        if let Some((rect, radii)) = clip {
-            self.push_clip(rect, radii);
+        if let Some(clip) = &clip {
+            self.push_box_clip(clip);
         }
         let scroll = self.scroll_of(f);
         let off = Point::new(pos.x - scroll.x, pos.y - scroll.y);
@@ -1527,7 +1590,7 @@ impl<'a> Builder<'a> {
     fn text(&mut self, f: &Fragment, t: &TextFrag, pos: Point) {
         let style = &t.style;
         if self.hit.is_some() {
-            self.region(f, Rect::new(pos.x, pos.y, f.rect.width, f.rect.height), Radii::ZERO, style);
+            self.region(f, Rect::new(pos.x, pos.y, f.rect.width, f.rect.height), Radii::ZERO, None, style);
             return;
         }
         if style.visibility != Visibility::Visible {
@@ -1558,9 +1621,15 @@ impl<'a> Builder<'a> {
         if let Some((rect, background, _)) = selected {
             self.items.push(DisplayItem::Rect { rect, color: background, radii: Radii::ZERO });
         }
-        if let Some((x, color)) = mark.and_then(|m| m.caret) {
-            let at = part(x, x);
-            let rect = if t.flow.is_vertical() { Rect::new(at.x, at.y.round(), w, 1.0) } else { Rect::new(at.x.round(), at.y, 1.0, h) };
+        if let Some((x, advance, color, shape)) = mark.and_then(|m| m.caret) {
+            let at = part(x, x + if matches!(shape, CaretShape::Block | CaretShape::Underscore) { advance } else { 0.0 });
+            let rect = match shape {
+                CaretShape::Block => at,
+                CaretShape::Underscore if t.flow.is_vertical() => Rect::new(at.x, at.y, 1.0, at.height),
+                CaretShape::Underscore => Rect::new(at.x, at.bottom() - 1.0, at.width, 1.0),
+                _ if t.flow.is_vertical() => Rect::new(at.x, at.y.round(), w, 1.0),
+                _ => Rect::new(at.x.round(), at.y, 1.0, h),
+            };
             self.items.push(DisplayItem::Rect { rect, color, radii: Radii::ZERO });
         }
         if t.text.is_empty() {
@@ -1811,6 +1880,14 @@ impl<'a> Builder<'a> {
         let rect = Rect::new(pos.x - grow, pos.y - grow, f.rect.width + 2.0 * grow, f.rect.height + 2.0 * grow);
         let color = style.outline_color.resolve(style.color);
         let inner = border_radii(style, &border_box);
+        if let Some(edge) = Edge::of(b, border_box, inner) {
+            let line = Edge::ring(edge.outer(grow), edge.outer(style.outline_offset));
+            let far = line.0.iter().fold(rect, |r, p| r.union(&Rect::new(p.x, p.y, 0.1, 0.1)));
+            self.push_polygon(line);
+            self.items.push(DisplayItem::Rect { rect: far, color, radii: Radii::ZERO });
+            self.pop_clip();
+            return;
+        }
         let radii = if inner.is_zero() { Radii::ZERO } else { Radii(inner.0.map(|r| (r.0 + grow, r.1 + grow))) };
         self.items.push(DisplayItem::Border {
             rect,
@@ -1829,8 +1906,12 @@ impl<'a> Builder<'a> {
         if let Some(color) = self.input.selection.pieces.get(&n) {
             self.items.push(DisplayItem::Rect { rect, color: *color, radii: Radii::ZERO });
         }
-        if let Some((_, caret, color)) = self.input.selection.caret.filter(|c| c.0 == n) {
-            self.items.push(DisplayItem::Rect { rect: Rect::new((pos.x + caret.x).round(), pos.y + caret.y, caret.width, caret.height), color, radii: Radii::ZERO });
+        if let Some((_, caret, color, shape)) = self.input.selection.caret.filter(|c| c.0 == n) {
+            let mut rect = Rect::new((pos.x + caret.x).round(), pos.y + caret.y, caret.width, caret.height);
+            if shape == CaretShape::Underscore {
+                (rect.y, rect.height) = (rect.bottom() - 1.0, 1.0);
+            }
+            self.items.push(DisplayItem::Rect { rect, color, radii: Radii::ZERO });
         }
     }
 
@@ -1839,8 +1920,9 @@ impl<'a> Builder<'a> {
         let style = &b.style;
         let rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
         let radii = border_radii(style, &rect);
+        let edge = Edge::of(b, rect, radii);
         if self.hit.is_some() {
-            self.region(f, rect, radii, style);
+            self.region(f, rect, radii, edge.as_deref(), style);
             return;
         }
         if style.visibility != Visibility::Visible || b.role == "viewport" {
@@ -1863,6 +1945,9 @@ impl<'a> Builder<'a> {
             }
             return self.box_decorations(&own, Point::new(pos.x + at.x, pos.y + at.y));
         }
+        if let Some(edge) = edge {
+            return self.edge_decorations(f, b, rect, &edge);
+        }
         for s in style.box_shadow.iter().rev().filter(|s| !s.inset) {
             self.items.push(DisplayItem::Shadow {
                 rect,
@@ -1874,12 +1959,14 @@ impl<'a> Builder<'a> {
                 inset: false,
             });
         }
-        self.background(f, b, rect, radii);
-        let padding_box = rect.inset(&b.border);
+        self.background(f, b, rect, radii, None);
+        // The scroll bars are above the background and the inner shadows.
+        let border = b.own_border();
+        let padding_box = rect.inset(&border);
         for s in style.box_shadow.iter().rev().filter(|s| s.inset) {
             self.items.push(DisplayItem::Shadow {
                 rect: padding_box,
-                radii: radii.shrink(&b.border),
+                radii: radii.shrink(&border),
                 offset: Point::new(s.x, s.y),
                 blur: s.blur,
                 spread: s.spread,
@@ -1887,8 +1974,8 @@ impl<'a> Builder<'a> {
                 inset: true,
             });
         }
-        let image = self.border_image(b, rect);
-        if !b.border.is_zero() || image.is_some() {
+        let image = self.border_image(b, BoxImageRef::border(&b.style), rect);
+        if !border.is_zero() || image.is_some() {
             let gap = match b.content {
                 BoxContent::BorderGap(gap) => Some(gap.translate(pos.x, pos.y)),
                 _ => None,
@@ -1902,7 +1989,7 @@ impl<'a> Builder<'a> {
                 Some(image) => self.paint_border_image(b, image, rect),
                 None => self.items.push(DisplayItem::Border {
                     rect,
-                    widths: b.border,
+                    widths: border,
                     colors: [
                         c(&style.border_top_color),
                         c(&style.border_right_color),
@@ -1910,10 +1997,10 @@ impl<'a> Builder<'a> {
                         c(&style.border_left_color),
                     ],
                     styles: [
-                        if b.border.top > 0.0 { style.border_top_style } else { BorderStyle::None },
-                        if b.border.right > 0.0 { style.border_right_style } else { BorderStyle::None },
-                        if b.border.bottom > 0.0 { style.border_bottom_style } else { BorderStyle::None },
-                        if b.border.left > 0.0 { style.border_left_style } else { BorderStyle::None },
+                        if border.top > 0.0 { style.border_top_style } else { BorderStyle::None },
+                        if border.right > 0.0 { style.border_right_style } else { BorderStyle::None },
+                        if border.bottom > 0.0 { style.border_bottom_style } else { BorderStyle::None },
+                        if border.left > 0.0 { style.border_left_style } else { BorderStyle::None },
                     ],
                     radii,
                 }),
@@ -1922,10 +2009,17 @@ impl<'a> Builder<'a> {
                 self.items.push(DisplayItem::PopClip);
             }
         }
-        if b.role == "multicol" {
-            self.column_rules(f, b, pos);
+        self.box_content(f, b, rect, radii);
+    }
+
+    /// Paints the rules between the columns and the replaced content of a box.
+    fn box_content(&mut self, f: &Fragment, b: &BoxFrag, rect: Rect, radii: Radii) {
+        let style = &b.style;
+        let padding_box = rect.inset(&b.own_border());
+        if style.rules.shows() {
+            self.gap_rules(f, b, rect);
         }
-        let content_box = padding_box.inset(&b.padding);
+        let content_box = rect.inset(&b.border).inset(&b.padding);
         match &b.content {
             BoxContent::None => {
                 if let Some(list) = b.node.and_then(|n| self.input.frames.get(&n)).filter(|_| self.hit.is_none()) {
@@ -1979,7 +2073,7 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
-            BoxContent::Fieldset(_) | BoxContent::BorderGap(_) => {}
+            BoxContent::Fieldset(_) | BoxContent::BorderGap(_) | BoxContent::Gaps(_) => {}
             BoxContent::SelectArrow if style.appearance == Appearance::None => {}
             BoxContent::SelectArrow => {
                 // A small arrow at the right side of the padding box.
@@ -2015,45 +2109,89 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Paints the rules of a multi-column container: a line in the middle of each gap between two columns
-    /// (`layout::multicol`). The rules are above the background of the container and below its content.
-    fn column_rules(&mut self, f: &Fragment, b: &BoxFrag, pos: Point) {
+    /// The decorations of a box with an `Edge`: polygons clip the items.
+    #[inline(never)]
+    fn edge_decorations(&mut self, f: &Fragment, b: &BoxFrag, rect: Rect, edge: &Edge) {
         let style = &b.style;
-        let width = style.column_rule_width;
-        if !style.column_rule_style.is_visible() || width <= 0.0 {
-            return;
-        }
-        // The rules move with the content of a scroll container, and the container clips them.
-        let clip = self.clip_of(f, pos);
-        if let Some((rect, radii)) = clip {
-            self.push_clip(rect, radii);
-        }
-        let scroll = self.scroll_of(f);
-        let color = style.column_rule_color.resolve(style.color);
-        for gap in f.children.iter().filter(|c| c.as_box().is_some_and(|g| g.role == crate::layout::multicol::RULE)) {
-            if f.flow().is_vertical() {
-                // The columns of a vertical container are one below the other: the rule is horizontal.
-                let y = pos.y - scroll.y + gap.rect.y + (gap.rect.height - width) / 2.0;
-                self.items.push(DisplayItem::Border {
-                    rect: Rect::new(pos.x - scroll.x + gap.rect.x, y, gap.rect.width, width),
-                    widths: Edges::new(width, 0.0, 0.0, 0.0),
-                    colors: [color; 4],
-                    styles: [style.column_rule_style, BorderStyle::None, BorderStyle::None, BorderStyle::None],
-                    radii: Radii::ZERO,
-                });
-                continue;
+        // The items in a clip can be larger than the box: a shape can go over its box.
+        let reach = |p: &Polygon, more: f32| {
+            let (mut min, mut max) = (Point::new(rect.x, rect.y), Point::new(rect.right(), rect.bottom()));
+            for q in &p.0 {
+                (min, max) = (Point::new(min.x.min(q.x), min.y.min(q.y)), Point::new(max.x.max(q.x), max.y.max(q.y)));
             }
-            let x = pos.x - scroll.x + gap.rect.x + (gap.rect.width - width) / 2.0;
-            self.items.push(DisplayItem::Border {
-                rect: Rect::new(x, pos.y - scroll.y + gap.rect.y, width, gap.rect.height),
-                widths: Edges::new(0.0, 0.0, 0.0, width),
-                colors: [color; 4],
-                styles: [BorderStyle::None, BorderStyle::None, BorderStyle::None, style.column_rule_style],
-                radii: Radii::ZERO,
-            });
-        }
-        if clip.is_some() {
+            Rect::new(min.x - more, min.y - more, max.x - min.x + 2.0 * more, max.y - min.y + 2.0 * more)
+        };
+        let around = |r: Rect| {
+            let mut points = Vec::new();
+            crate::shape::join(&mut points, &[Point::new(r.x, r.y), Point::new(r.right(), r.y), Point::new(r.right(), r.bottom()), Point::new(r.x, r.bottom())]);
+            (points, false)
+        };
+        let fill = |rect: Rect, color: Color| DisplayItem::Rect { rect, color, radii: Radii::ZERO };
+        let outer = edge.outer(0.0);
+        let shadows = |inset: bool| style.box_shadow.iter().rev().filter(move |s| s.inset == inset);
+        for s in shadows(false) {
+            let mut shape = edge.outer(s.spread);
+            shape.0.iter_mut().for_each(|p| *p = Point::new(p.x + s.x, p.y + s.y));
+            let area = reach(&shape, 2.0 * s.blur + 1.0);
+            // The shadow does not show below the box.
+            self.push_polygon(Edge::ring(around(area), outer.clone()));
+            self.blurred(area, s.blur, shape, fill(area, s.color.resolve(style.color)));
             self.pop_clip();
+        }
+        self.background(f, b, rect, Radii::ZERO, Some((edge, reach(&outer, 0.0))));
+        for s in shadows(true) {
+            let mut hole = edge.inner(&Edges::new(s.spread, s.spread, s.spread, s.spread));
+            hole.0.iter_mut().for_each(|p| *p = Point::new(p.x + s.x, p.y + s.y));
+            let area = reach(&outer, 2.0 * s.blur + s.x.abs().max(s.y.abs()) + 1.0);
+            self.push_polygon(edge.inner(&Edges::default()));
+            self.blurred(area, s.blur, Edge::ring(around(area), hole), fill(area, s.color.resolve(style.color)));
+            self.pop_clip();
+        }
+        if let Some(image) = self.border_image(b, BoxImageRef::border(&b.style), rect) {
+            self.paint_border_image(b, image, rect);
+        } else if !b.own_border().is_zero() || !edge.has_sides() {
+            let area = reach(&outer, 0.0);
+            let sides = [
+                (&style.border_top_color, style.border_top_style),
+                (&style.border_right_color, style.border_right_style),
+                (&style.border_bottom_color, style.border_bottom_style),
+                (&style.border_left_color, style.border_left_style),
+            ];
+            self.push_polygon(edge.border());
+            let one = !edge.has_sides() || (1..4).all(|i| sides[i] == sides[0] && edge.width(i) == edge.width(0));
+            for (i, (color, line)) in sides.into_iter().enumerate().take(if one { 1 } else { 4 }) {
+                if !line.is_visible() {
+                    continue;
+                }
+                if !one {
+                    self.push_polygon(edge.side(i));
+                }
+                let marks = edge.marks(line, edge.width(i));
+                let marked = marks.is_some();
+                marks.into_iter().for_each(|m| self.push_polygon(m));
+                self.items.push(fill(area, color.resolve(style.color)));
+                (0..usize::from(marked) + usize::from(!one)).for_each(|_| self.pop_clip());
+            }
+            self.pop_clip();
+        }
+        if style.rules.shows() || !matches!(b.content, BoxContent::None) || b.node.is_some_and(|n| self.input.frames.contains_key(&n)) {
+            self.push_polygon(edge.inner(&Edges::default()));
+            self.box_content(f, b, rect, Radii::ZERO);
+            self.pop_clip();
+        }
+    }
+
+    /// Paints `item` in a polygon with a blur of the edge of the polygon.
+    fn blurred(&mut self, bounds: Rect, blur: f32, shape: Polygon, item: DisplayItem) {
+        if blur > 0.0 {
+            let filters = vec![Filter::Blur(blur / 2.0)];
+            self.items.push(DisplayItem::PushEffect { bounds, opacity: 1.0, filters, blend: BlendMode::Normal, backdrop: None, mask: None });
+        }
+        self.push_polygon(shape);
+        self.items.push(item);
+        self.pop_clip();
+        if blur > 0.0 {
+            self.items.push(DisplayItem::PopEffect);
         }
     }
 
@@ -2112,30 +2250,29 @@ impl<'a> Builder<'a> {
             return;
         }
         let whole = Rect::new(0.0, 0.0, pixels.0, pixels.1);
-        let scale = match style.object_fit {
-            ObjectFit::Fill => {
-                self.image_item(content, id, whole, radii, style);
-                return;
-            }
-            ObjectFit::Contain => (content.width / iw).min(content.height / ih),
-            ObjectFit::Cover => (content.width / iw).max(content.height / ih),
-            ObjectFit::None => 1.0,
-            ObjectFit::ScaleDown => (content.width / iw).min(content.height / ih).min(1.0),
-        };
-        let (w, h) = (iw * scale, ih * scale);
-        // `object-position`: a percentage is a part of the space that the image does not use.
-        let [px, py] = &style.object_position;
-        let dx = px.resolve(content.width - w);
-        let dy = py.resolve(content.height - h);
-        let dest = Rect::new(content.x + dx, content.y + dy, w, h);
+        let view = view_box(style, (iw, ih));
+        if style.object_fit == ObjectFit::Fill && view.is_none() {
+            self.image_item(content, id, whole, radii, style);
+            return;
+        }
+        let dest = object_rect(style, (iw, ih), content);
         // The part of the image outside the content box is not drawn.
         self.push_clip(content, radii);
-        self.image_item(dest, id, whole, Radii::ZERO, style);
+        match view {
+            None => self.image_item(dest, id, whole, Radii::ZERO, style),
+            Some(v) => {
+                let (x, y) = (dest.width / v.width, dest.height / v.height);
+                self.push_clip(dest, Radii::ZERO);
+                self.image_item(Rect::new(dest.x - v.x * x, dest.y - v.y * y, iw * x, ih * y), id, whole, Radii::ZERO, style);
+                self.pop_clip();
+            }
+        }
         self.pop_clip();
     }
 
-    /// Paints the background color and the background layers of a box. `rect` is the border box.
-    fn background(&mut self, f: &Fragment, b: &BoxFrag, rect: Rect, radii: Radii) {
+    /// Paints the background color and the background layers of a box. `rect` is the border box. `edge` has the polygons of a
+    /// box with another form than a rounded rectangle, and the rectangle around them.
+    fn background(&mut self, f: &Fragment, b: &BoxFrag, rect: Rect, radii: Radii, edge: Option<(&Edge, Rect)>) {
         let style = &b.style;
         // Most boxes have no background. A mask shows in the color of the background.
         if style.background_color.resolve(style.color).is_transparent() && style.background_image.0.iter().all(|i| matches!(i, BgImage::None)) {
@@ -2143,6 +2280,11 @@ impl<'a> Builder<'a> {
             return;
         }
         let box_of = |kind: BgBox| layer_box(b, rect, radii, kind);
+        let polygon = |kind: BgBox| edge.map(|(e, _)| match kind {
+            BgBox::PaddingBox => e.inner(&Edges::default()),
+            BgBox::ContentBox => e.inner(&b.padding),
+            _ => e.outer(0.0),
+        });
         let origin_of = |kind: BgBox| layer_origin(b, rect, kind);
         let layers = style.background_image.0.len();
         // The color is below the images. It has the clip of the last layer.
@@ -2174,7 +2316,14 @@ impl<'a> Builder<'a> {
         if !color.is_transparent() && is_text(layers - 1) {
             self.text_layer(&text, Some(color), |b| b.items.push(DisplayItem::Rect { rect, color, radii: Radii::ZERO }));
         } else if !color.is_transparent() && !clip.is_empty() {
-            self.items.push(DisplayItem::Rect { rect: clip, color, radii: clip_radii });
+            match polygon(*style.background_clip.get(layers - 1)).zip(edge) {
+                None => self.items.push(DisplayItem::Rect { rect: clip, color, radii: clip_radii }),
+                Some((polygon, (_, area))) => {
+                    self.push_polygon(polygon);
+                    self.items.push(DisplayItem::Rect { rect: area, color, radii: Radii::ZERO });
+                    self.pop_clip();
+                }
+            }
         }
         // The first layer of the list is the top layer.
         for i in (0..layers).rev() {
@@ -2215,7 +2364,13 @@ impl<'a> Builder<'a> {
                     };
                     self.text_layer(&text, one, |b| b.background_layer(source, style, layer, area, rect, radii));
                 } else {
+                    let polygon = polygon(*style.background_clip.get(i));
+                    let cut = polygon.is_some();
+                    polygon.into_iter().for_each(|p| self.push_polygon(p));
                     self.background_layer(source, style, layer, area, clip, clip_radii);
+                    if cut {
+                        self.pop_clip();
+                    }
                 }
                 if blends(i) {
                     self.items.push(DisplayItem::PopEffect);
@@ -2242,6 +2397,7 @@ impl<'a> Builder<'a> {
     fn group_mask(&mut self, b: &BoxFrag, owner: Option<NodeId>, rect: Rect, bounds: Rect) -> Option<Box<super::GroupMask>> {
         let style = &b.style;
         let radii = border_radii(style, &rect);
+        let edge = Edge::of(b, rect, radii);
         self.full();
         let outer = std::mem::take(&mut self.items);
         self.seen = 0;
@@ -2275,7 +2431,18 @@ impl<'a> Builder<'a> {
             let area = layer_origin(b, rect, *style.mask_origin.get(i));
             if let Some(source) = self.tile(image).filter(|_| !area.is_empty() && !clip.is_empty()) {
                 let layer = Layer { size: style.mask_size.get(i).clone(), repeat: *style.mask_repeat.get(i), position: [style.mask_position_x.get(i).clone(), style.mask_position_y.get(i).clone()] };
+                let polygon = edge.as_ref().and_then(|e| match style.mask_clip.get(i) {
+                    BgBox::NoClip => None,
+                    BgBox::PaddingBox => Some(e.inner(&Edges::default())),
+                    BgBox::ContentBox => Some(e.inner(&b.padding)),
+                    _ => Some(e.outer(0.0)),
+                });
+                let cut = polygon.is_some();
+                polygon.into_iter().for_each(|p| self.push_polygon(p));
                 self.background_layer(source, style, layer, area, clip, clip_radii);
+                if cut {
+                    self.pop_clip();
+                }
             }
             self.full();
             self.seen = 0;
@@ -2287,6 +2454,10 @@ impl<'a> Builder<'a> {
         }
         self.items = outer;
         self.seen = self.items.len();
+        if style.mask_box.source != BgImage::None {
+            let items = self.box_image_layer(b, &style.mask_box, rect);
+            layers.push(super::MaskLayer { items, luminance: false, composite: MaskComposite::Add });
+        }
         (!layers.is_empty()).then(|| Box::new(super::GroupMask { layers }))
     }
 
@@ -2380,7 +2551,7 @@ impl<'a> Builder<'a> {
                         let text = items.iter().filter(|i| matches!(i, DisplayItem::Text { .. }));
                         self.items.extend(text.map(|i| crate::input::text::translate(i, content.x, content.y)));
                     }
-                    if let Some((c, _)) = self.clip_of(f, pos) {
+                    if let Some(c) = self.clip_of(f, pos).map(|c| c.rect) {
                         inner = Some(clip.map_or(c, |o| o.intersect(&c)));
                     }
                 }
@@ -2547,16 +2718,15 @@ impl<'a> Builder<'a> {
     }
 
     /// The border image of a box, or `None` if the box has no image that can show. `rect` is the border box.
-    fn border_image<'s>(&self, b: &'s BoxFrag, rect: Rect) -> Option<BorderImage<'s>> {
-        let style = &b.style;
-        let source = self.tile(&style.border_image_source)?;
+    fn border_image<'s>(&self, b: &BoxFrag, parts: BoxImageRef<'s>, rect: Rect) -> Option<BorderImage<'s>> {
+        let source = self.tile(parts.source)?;
         // The fragments of an inline box show parts of the image of the full box.
         let (whole, border) = match &b.slice {
-            None => (rect, b.border),
+            None => (rect, b.own_border()),
             Some(s) => (rect.inset(&Edges::new(-s.outside.top, -s.outside.right, -s.outside.bottom, -s.outside.left)), s.border),
         };
         let border = [border.top, border.right, border.bottom, border.left];
-        let outset = |i: usize| match &style.border_image_outset[i] {
+        let outset = |i: usize| match &parts.outset[i] {
             BorderImageEdge::Number(n) => n * border[i],
             BorderImageEdge::Lp(l) => l.px,
             BorderImageEdge::Auto => 0.0,
@@ -2572,28 +2742,27 @@ impl<'a> Builder<'a> {
             Tile::Gradient(_) => (area.width, area.height),
         };
         let side = |i: usize, horizontal: f32, vertical: f32| if i % 2 == 1 { horizontal } else { vertical };
-        let slice = |i: usize| match &style.border_image_slice.edges[i] {
+        let slice = |i: usize| match &parts.slice.edges[i] {
             BorderImageEdge::Number(n) => *n,
             BorderImageEdge::Lp(l) => l.resolve_positive(side(i, size.0, size.1)),
             BorderImageEdge::Auto => 0.0,
         };
         let slices = [slice(0), slice(1), slice(2), slice(3)];
-        let width = |i: usize| match &style.border_image_width[i] {
+        let width = |i: usize| match &parts.width[i] {
             BorderImageEdge::Number(n) => n * border[i],
             BorderImageEdge::Lp(l) => l.resolve_positive(side(i, area.width, area.height)),
-            // The natural size of the slice. A gradient has no natural size.
-            BorderImageEdge::Auto if matches!(source, Tile::Image(..)) => slices[i].min(side(i, size.0, size.1)),
-            BorderImageEdge::Auto => border[i],
+            // The natural size of the slice. Chrome gives a gradient the size of the area, and no border width.
+            BorderImageEdge::Auto => slices[i].min(side(i, size.0, size.1)),
         };
         let widths = [width(0), width(1), width(2), width(3)];
-        Some(BorderImage { source, area, size, slices, widths, outset })
+        Some(BorderImage { source, area, size, slices, widths, outset, fill: parts.slice.fill, repeat: parts.repeat })
     }
 
     /// Paints a border image. `rect` is the border box of the fragment.
     fn paint_border_image(&mut self, b: &BoxFrag, image: BorderImage, rect: Rect) {
         let style = &b.style;
-        let BorderImage { source, area, size: (iw, ih), slices, widths, outset } = image;
-        let pieces = super::border_image::pieces(area, (iw, ih), slices, widths, style.border_image_slice.fill, style.border_image_repeat);
+        let BorderImage { source, area, size: (iw, ih), slices, widths, outset, fill, repeat } = image;
+        let pieces = super::border_image::pieces(area, (iw, ih), slices, widths, fill, repeat);
         if pieces.is_empty() {
             return;
         }
@@ -2659,10 +2828,28 @@ struct BorderImage<'s> {
     slices: [f32; 4],
     widths: [f32; 4],
     outset: [f32; 4],
+    fill: bool,
+    repeat: (BorderRepeat, BorderRepeat),
+}
+
+/// The values of a border image, or of a mask with the same parts.
+#[derive(Clone, Copy)]
+struct BoxImageRef<'s> {
+    source: &'s BgImage,
+    slice: &'s BorderSlice,
+    width: &'s [BorderImageEdge; 4],
+    outset: &'s [BorderImageEdge; 4],
+    repeat: (BorderRepeat, BorderRepeat),
+}
+
+impl<'s> BoxImageRef<'s> {
+    fn border(style: &'s ComputedStyle) -> Self {
+        BoxImageRef { source: &style.border_image_source, slice: &style.border_image_slice, width: &style.border_image_width, outset: &style.border_image_outset, repeat: style.border_image_repeat }
+    }
 }
 
 /// True if the point is in the polygon.
-fn polygon_contains(points: &[Point], even_odd: bool, p: Point) -> bool {
+pub(super) fn polygon_contains(points: &[Point], even_odd: bool, p: Point) -> bool {
     let mut winding = 0i32;
     let mut crossings = 0u32;
     for (i, a) in points.iter().enumerate() {
@@ -2732,6 +2919,57 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
     Color::rgba(channel(a.r, b.r), channel(a.g, b.g), channel(a.b, b.b), (alpha * 255.0).round() as u8)
 }
 
+/// The part of an image that `object-view-box` selects, for an image with this natural size. An empty part has no effect.
+pub(crate) fn view_box(style: &ComputedStyle, size: (f32, f32)) -> Option<Rect> {
+    let shape = style.object_view_box.as_ref()?;
+    match shape.form.outline(Rect::new(0.0, 0.0, size.0, size.1), Radii::ZERO, None) {
+        Outline::Rounded(r, _) if !r.is_empty() => Some(r),
+        _ => None,
+    }
+}
+
+/// The rectangle of the image of a replaced box, or of the part of `object-view-box` (`object-fit`, `object-position`).
+pub(crate) fn object_rect(style: &ComputedStyle, size: (f32, f32), content: Rect) -> Rect {
+    let (iw, ih) = view_box(style, size).map_or(size, |v| (v.width, v.height));
+    let scale = match style.object_fit {
+        ObjectFit::Fill => return content,
+        ObjectFit::Contain => (content.width / iw).min(content.height / ih),
+        ObjectFit::Cover => (content.width / iw).max(content.height / ih),
+        ObjectFit::None => 1.0,
+        ObjectFit::ScaleDown => (content.width / iw).min(content.height / ih).min(1.0),
+    };
+    let (w, h) = (iw * scale, ih * scale);
+    // `object-position`: a percentage is a part of the space that the image does not use.
+    let [px, py] = &style.object_position;
+    Rect::new(content.x + px.resolve(content.width - w), content.y + py.resolve(content.height - h), w, h)
+}
+
+/// The rows of a gradient with an alpha above a threshold, in the box `rect` (`FloatShape::of_rows`). `work` is the number of
+/// points that the caller can read. `None`: there was no work for all rows.
+pub(crate) fn gradient_rows(g: &Gradient, style: &ComputedStyle, rect: Rect, work: &mut usize) -> Option<Vec<[f32; 4]>> {
+    if rect.is_empty() {
+        return Some(Vec::new());
+    }
+    let gradient = resolve_gradient(g, style, rect);
+    let limit = crate::shape::alpha_limit(style.shape_image_threshold);
+    let (columns, count) = (rect.width.ceil() as usize, rect.height.ceil() as usize);
+    let mut rows = Vec::new();
+    for y in 0..count {
+        let inside = |x: &usize| {
+            let p = Point::new(rect.x + *x as f32 + 0.5, rect.y + y as f32 + 0.5);
+            gradient.alpha_at(p).round() > f32::from(limit)
+        };
+        // Two stops near each other need more than one step for each point.
+        let cost = (columns + 1) * (1 + gradient.stops.len() / 8);
+        *work = work.checked_sub(cost)?;
+        let Some(first) = (0..columns).find(inside) else { continue };
+        let end = (first..columns).rev().find(inside).map_or(first, |x| x + 1);
+        let top = rect.y + y as f32;
+        rows.push([top, top + 1.0, rect.x + first as f32, (rect.x + end as f32).min(rect.right())]);
+    }
+    Some(rows)
+}
+
 /// Changes a gradient of a style to the gradient of a display item. `rect` is the rectangle of the image
 /// (one tile of the background).
 fn resolve_gradient(g: &Gradient, style: &ComputedStyle, rect: Rect) -> super::Gradient {
@@ -2796,6 +3034,7 @@ fn resolve_gradient(g: &Gradient, style: &ComputedStyle, rect: Rect) -> super::G
             (GradientShape::Radial { center: c, radius_x: rx, radius_y: ry }, rx)
         }
         GradientKind::Conic { from, at } => (GradientShape::Conic { center: center(at), angle: *from }, 1.0),
+        GradientKind::Points { from, to, radii } => return point_gradient(g, style, center(from), center(to), radii.map(|r| r.map(|v| v * zoom))),
     };
 
     // The positions as parts of the length. An item without a color is a color hint.
@@ -2877,6 +3116,45 @@ fn resolve_gradient(g: &Gradient, style: &ComputedStyle, rect: Rect) -> super::G
         stops = interpolated_stops(g, &items, &colors, method, style.color);
     }
     super::Gradient { shape, stops, repeating: g.repeating }
+}
+
+/// The gradient of `-webkit-gradient()`. The display list has circles with one center only: the two circles get the center of
+/// the second one.
+fn point_gradient(g: &Gradient, style: &ComputedStyle, from: Point, to: Point, radii: Option<[f32; 2]>) -> super::Gradient {
+    let mut stops: Vec<(f32, Color)> = Vec::with_capacity(g.stops.len() + 1);
+    for stop in &g.stops {
+        let GradientStop::Color(color, position) = stop else { continue };
+        let at = match position {
+            None => 0.0,
+            Some(crate::css::values::Len::Pct(v) | crate::css::values::Len::Px(v)) => *v,
+            Some(_) => continue,
+        };
+        stops.push((at, color.resolve(style.color)));
+    }
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let same = (from.x - to.x).abs() < 1e-4 && (from.y - to.y).abs() < 1e-4;
+    let (first, last) = radii.map_or((0.0, 1.0), |[a, b]| (a, b));
+    if stops.is_empty() || (same && (radii.is_none() || first == last)) {
+        stops = vec![(0.0, Color::TRANSPARENT); 2];
+    }
+    let shape = match radii {
+        None => GradientShape::Linear { start: from, end: if same { Point::new(to.x + 1.0, to.y) } else { to } },
+        Some(_) => {
+            // The position 0 is on the first circle, and 1 is on the second one.
+            let outer = first.max(last).max(0.01);
+            for s in &mut stops {
+                s.0 = (first + (last - first) * s.0) / outer;
+            }
+            if last < first {
+                stops.reverse();
+            }
+            GradientShape::Radial { center: to, radius_x: outer, radius_y: outer }
+        }
+    };
+    if let [only] = stops[..] {
+        stops.push(only);
+    }
+    super::Gradient { shape, stops, repeating: false }
 }
 
 /// The stops of a gradient in a color space that is not sRGB. `items` has the place of each item of the gradient.

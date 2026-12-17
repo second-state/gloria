@@ -1,0 +1,123 @@
+margin-left: --dbl(5px) | true | --dbl(5px) | 10px
+margin-left: --dbl() | true | --dbl() | 8px
+margin-left: --dbl(5) | true | --dbl(5) | 8px
+margin-left: --dbl(5px, 6px) | true | --dbl(5px, 6px) | 0px
+margin-left: --dbl(1em) | true | --dbl(1em) | 20px
+margin-left: --loc(1px) | true | --loc(1px) | 4px
+margin-left: --loc() | true | --loc() | 0px
+margin-left: --loc(1px, 2px) | true | --loc(1px, 2px) | 3px
+margin-left: --cond(1) | true | --cond(1) | 2px
+margin-left: --outer() | true | --outer() | 7px
+margin-left: --rec() | true | --rec() | 0px
+margin-left: --noresult() | true | --noresult() | 0px
+margin-left: --dyn() | true | --dyn() | 11px
+margin-left: --comma({1px, 2px}) | true | --comma({1px, 2px}) | 0px
+margin-left: --comma({1px}) | true | --comma({1px}) | 1px
+margin-left: --comma(1px,) | false |  | 0px
+margin-left: --num() | true | --num() | 0px
+margin-left: --imp() | true | --imp() | 2px
+margin-left: --def() | true | --def() | 3px
+margin-left: --def(2px) | true | --def(2px) | 6px
+margin-left: --un(auto) | true | --un(auto) | 0px
+margin-left: --un(5) | true | --un(5) | 0px
+margin-left: --bad() | true | --bad() | 0px
+margin-left: --dup() | true | --dup() | 0px
+margin-left: --star(5px) | true | --star(5px) | 5px
+margin-left: --list(1px 2px) | true | --list(1px 2px) | 0px
+margin-left: --em() | true | --em() | 20px
+margin-left: --em2(2em) | true | --em2(2em) | 20px
+margin-left: --at() | true | --at() | 30px
+margin-left: --inh(3px) | true | --inh(3px) | 3px
+margin-left: --nope() | true | --nope() | 0px
+margin-left: --DBL(1px) | true | --DBL(1px) | 0px
+margin-left: --dbl(var(--el, 9px)) | true | --dbl(var(--el, 9px)) | 18px
+margin-left: --sib() | true | --sib() | 1px
+--el: 12px ; margin-left: --outer() | true | --outer() | 12px
+--l: 12px ; margin-left: --dyn() | true | --dyn() | 11px
+--k: 1 ; margin-left: --cond(1) | true | --cond(1) | 2px
+--z: --comma({1px, 2px}) | true | --comma({1px, 2px}) | 1px, 2px
+--z: --comma(1px 2px) | true | --comma(1px 2px) | 1px 2px
+--z: --nope() | true | --nope() | 
+--z: --dbl(1em) | true | --dbl(1em) | 20px
+--z: --em() | true | --em() | 20px
+--z: --em2(2em) | true | --em2(2em) | 20px
+--z: x --loc(1px,2px)y | true | x --loc(1px,2px)y | x calc(1px + 2px)y
+--z: --rec() | true | --rec() | 
+--el: var(--z) ; --z: --outer() | true | --outer() | 
+--z: --dbl(  5px  ) | true | --dbl(  5px  ) | 10px
+--z: -- foo() | true | -- foo() | -- foo()
+--z: --5() | true | --5() | 
+--z: --comma({}) | false |  | 
+--z: --comma({1px} 2px) | false |  | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-w) | true | attr(data-w) | "30"
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-s) | true | attr(data-s) | "x y"
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-none) | true | attr(data-none) | ''
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-none, x) | true | attr(data-none, x) | x
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-none,) | true | attr(data-none,) | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-none px, 5px) | true | attr(data-none px, 5px) | 5px
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-w px) | true | attr(data-w px) | 30px
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-w PX) | true | attr(data-w PX) | 30px
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-n px) | true | attr(data-n px) | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-n type(<length>)) | true | attr(data-n type(<length>)) | 12px
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-n type(<color>), 1) | true | attr(data-n type(<color>), 1) | 1
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-c type(<color>)) | true | attr(data-c type(<color>)) | red
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-l type(<length>+)) | true | attr(data-l type(<length>+)) | 1px 2px
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-l type(<length>#)) | true | attr(data-l type(<length>#)) | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-u type(*)) | true | attr(data-u type(*)) | url(a.png)
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-u) | true | attr(data-u) | "url(a.png)"
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-b type(*)) | true | attr(data-b type(*)) | "abc
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-b) | true | attr(data-b) | "\"abc"
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-q) | true | attr(data-q) | "a\"b"
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-v type(*)) | true | attr(data-v type(*)) | 4px
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-v type(<length>), 1px) | true | attr(data-v type(<length>), 1px) | 4px
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-p number) | true | attr(data-p number) | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-p px) | true | attr(data-p px) | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-p type(<number>)) | true | attr(data-p type(<number>)) | 5
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-star type(<custom-ident>+)) | true | attr(data-star type(<custom-ident>+)) | a b c
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-star type(a | b)) | true | attr(data-star type(a | b)) | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-s string) | true | attr(data-s string) | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-s raw-string) | true | attr(data-s raw-string) | "x y"
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-w %) | true | attr(data-w %) | 30%
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-w deg) | true | attr(data-w deg) | 30deg
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-w foo, 1) | true | attr(data-w foo, 1) | 1
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-w integer) | true | attr(data-w integer) | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-w color) | true | attr(data-w color) | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-e) | true | attr(data-e) | ""
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-e type(*)) | true | attr(data-e type(*)) | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-e type(*), q) | true | attr(data-e type(*), q) | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(DATA-W px) | true | attr(DATA-W px) | 30px
+--n: data-w; --u: px; --el: 4px ; --z: attr(|data-w) | false |  | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(*|data-w) | false |  | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(a|data-w) | false |  | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(var(--n) px) | false |  | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-w var(--u)) | false |  | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-w px px) | false |  | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-w, ,) | true | attr(data-w, ,) | "30"
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-w type(<length>) px) | false |  | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-w url) | true | attr(data-w url) | 
+--n: data-w; --u: px; --el: 4px ; --z: attr( data-w  px , 1px ) | true | attr( data-w  px , 1px ) | 30px
+--n: data-w; --u: px; --el: 4px ; --z: a attr(data-w)b | true | a attr(data-w)b | a "30"b
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-none px) | true | attr(data-none px) | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-w type(<url>)) | false |  | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-w type(<string>)) | true | attr(data-w type(<string>)) | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-w type("<length>")) | false |  | 
+--n: data-w; --u: px; --el: 4px ; --z: attr(data-n type(<length>), var(--zz)) | true | attr(data-n type(<length>), var(--zz)) | 12px
+content: attr(data-w) | true | attr(data-w) | "30"
+content: attr(data-s) "b" | true | attr(data-s) "b" | "x yb"
+content: attr(data-none) | true | attr(data-none) | ""
+content: attr(data-w px) | true | attr(data-w px) | normal
+content: attr(data-none, "q") | true | attr(data-none, "q") | "q"
+content: counter(a) attr(data-w raw-string) | true | counter(a) attr(data-w raw-string) | counter(a) "30"
+background-image: attr(data-u type(*)) | true | attr(data-u type(*)) | none
+background-image: url(attr(data-w)) | false |  | none
+background-image: image-set(attr(data-s raw-string) 1x) | true | image-set(attr(data-s raw-string) 1x) | none
+background-image: image-set("a" type(attr(data-s))) | true | image-set("a" type(attr(data-s))) | image-set(url("a") 1dppx type("x y"))
+--q: attr(data-u type(*)) ; background-image: var(--q) | true | var(--q) | none
+background-image: src(attr(data-s)) | true | src(attr(data-s)) | none
+background-image: linear-gradient(attr(data-c type(<color>)), blue) | true | linear-gradient(attr(data-c type(<color>)), blue) | linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))
+background-image: url(a.png), attr(data-none type(*), none) | true | url(a.png), attr(data-none type(*), none) | url("a.png"), none
+background-image: --star(attr(data-u type(*))) | true | --star(attr(data-u type(*))) | none
+--q: 1 ; background-image: if(style(--q: 1): attr(data-u type(*))) | true | if(style(--q: 1): attr(data-u type(*))) | none
+--q: "30" ; background-image: if(style(--q: attr(data-w raw-string)): url(a.png)) | true | if(style(--q: attr(data-w raw-string)): url(a.png)) | none
+--el:3px ; width: inherit(--el) | false |  | 800px
+cursor: image-set(attr(data-s) 1x), auto | true | image-set(attr(data-s) 1x), auto | auto

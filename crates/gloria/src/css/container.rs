@@ -11,7 +11,8 @@ use super::registered::{Registry, Syntax};
 use super::serialize::{len_text, number};
 use super::sheet::{parse_cmp, Cmp};
 use super::values::{parse_len, parse_number, Ctx, Len};
-use super::vars::{substitute_for_parser, VarText};
+use super::functions::{without_marks, Env, Facts};
+use super::vars::{substitute_for_parser, CustomMap, VarText};
 use crate::dom::{Dom, DomTree, NodeId};
 use crate::geom::Size;
 use crate::layout::fragment::Fragment;
@@ -91,6 +92,51 @@ impl Needs {
     }
 }
 
+/// The content of `style()` in a condition of `if()`: it asks the element, not a container.
+pub(super) struct StyleQuery(Node);
+
+impl std::fmt::Debug for StyleQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("StyleQuery")
+    }
+}
+
+impl StyleQuery {
+    /// Parses the text in the parentheses. `None`: the engine does not know the answer.
+    pub(super) fn parse(input: &mut Parser) -> Option<StyleQuery> {
+        let mut state = State::default();
+        let start = input.state();
+        let (node, _) = condition(input, Leaf::Style, &mut state, 0).filter(|_| input.is_exhausted() && !state.unknown).or_else(|| {
+            input.reset(&start);
+            style_feature(input)
+        })?;
+        node.map(StyleQuery)
+    }
+
+    /// The answer for an element with these custom properties.
+    pub(super) fn matches(&self, custom: &CustomMap, env: &Env) -> bool {
+        self.0.eval(&Subject { size: None, vertical: false, custom, parent: Some(env.parent), ctx: *env.ctx, registry: env.registry, facts: env.facts })
+    }
+
+    /// The texts in the query.
+    pub(super) fn texts<'t>(&'t self, out: &mut Vec<&'t VarText>) {
+        self.0.walk(&mut |n| match n {
+            Node::Custom(_, Some(text)) => out.push(text),
+            Node::Range(_, a, b) => out.extend([a, b]),
+            _ => {}
+        });
+    }
+
+    /// The names of the custom properties that the query compares.
+    pub(super) fn names<'t>(&'t self, out: &mut Vec<&'t str>) {
+        self.0.walk(&mut |n| match n {
+            Node::Custom(name, _) => out.push(name),
+            Node::Range(_, a, b) => out.extend([a, b].into_iter().map(|t| &**t).filter(|t| t.starts_with("--"))),
+            _ => {}
+        });
+    }
+}
+
 enum Node {
     Size(Feature),
     /// `style(--x)` and `style(--x: value)`.
@@ -123,11 +169,15 @@ enum Feature {
 pub(crate) struct Subject<'a> {
     /// The size of the content box. `None`: the query reads no size.
     pub size: Option<Size>,
-    pub style: &'a ComputedStyle,
-    /// The style of the element around the container.
-    pub parent: Option<&'a ComputedStyle>,
+    /// The writing mode of the container is vertical.
+    pub vertical: bool,
+    pub custom: &'a CustomMap,
+    /// The custom properties of the element around the container.
+    pub parent: Option<&'a CustomMap>,
     pub ctx: Ctx,
     pub registry: &'a Registry,
+    /// What the functions in the values of a query read.
+    pub facts: Option<&'a Facts<'a>>,
 }
 
 /// What the parser of a condition finds in parentheses.
@@ -523,6 +573,16 @@ fn rest(input: &mut Parser) -> Option<String> {
 // ---- The answers ----
 
 impl Node {
+    /// Gives `f` each node.
+    fn walk<'t>(&'t self, f: &mut dyn FnMut(&'t Node)) {
+        f(self);
+        match self {
+            Node::Size(_) | Node::Custom(..) | Node::Range(..) => {}
+            Node::Not(n) => n.walk(f),
+            Node::All(list) | Node::Any(list) => list.iter().for_each(|n| n.walk(f)),
+        }
+    }
+
     /// The nesting has the limit `MAX_NESTING`.
     fn eval(&self, s: &Subject) -> bool {
         match self {
@@ -543,8 +603,7 @@ impl Feature {
     fn eval(&self, s: &Subject, size: Size) -> bool {
         match self {
             Feature::Length(name, limit) => {
-                let vertical = is_vertical(s.style);
-                let v = match (name, vertical) {
+                let v = match (name, s.vertical) {
                     (Name::Width, _) | (Name::Inline, false) | (Name::Block, true) => size.width,
                     _ => size.height,
                 };
@@ -564,18 +623,21 @@ impl Feature {
 impl Subject<'_> {
     /// The value of a text in a query: the text with the values of its `var()`.
     fn substitute(&self, text: &VarText) -> Option<Rc<str>> {
-        substitute_for_parser(text, &self.style.custom)
+        let none = CustomMap::new();
+        let env = Env { facts: self.facts, registry: self.registry, ctx: &self.ctx, parent: self.parent.unwrap_or(&none), units: true, calls: Cell::new(0) };
+        substitute_for_parser(text, self.custom, &env)
     }
 
     fn custom(&self, name: &str, value: Option<&VarText>) -> bool {
-        let own = self.style.custom.get(name).map(|v| v.trim_ascii());
+        let own = self.custom.get(name).map(|v| without_marks(v));
+        let own = own.as_deref().map(|v| v.trim_ascii());
         let registered = self.registry.get(name);
         let initial = || registered.and_then(|r| r.initial.clone());
         let Some(value) = value else {
             return own.is_some() && (registered.is_none() || own != initial().as_deref());
         };
         let is = |k: &str| value.eq_ignore_ascii_case(k);
-        let inherited = || self.parent.map_or_else(initial, |p| p.custom.get(name).cloned());
+        let inherited = || self.parent.map_or_else(initial, |p| p.get(name).cloned());
         let wanted = if is("initial") {
             initial()
         } else if is("inherit") {
@@ -589,6 +651,7 @@ impl Subject<'_> {
                 None => return false,
             }
         };
+        let wanted = wanted.as_deref().map(without_marks);
         own == wanted.as_deref().map(|v| v.trim_ascii())
     }
 
@@ -599,7 +662,7 @@ impl Subject<'_> {
         }
         let text = if side.starts_with("--") {
             // The parser reads the text for each container, as it reads the text of `substitute`.
-            let text = self.style.custom.get(&**side).filter(|t| t.len() <= meter::text_room())?.clone();
+            let text = self.custom.get(&**side).filter(|t| t.len() <= meter::text_room())?.clone();
             meter::text(text.len());
             text
         } else {

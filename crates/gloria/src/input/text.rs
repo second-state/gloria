@@ -13,7 +13,7 @@ use crate::layout::linebreak::{plain_breaks, Tailor};
 use crate::linebreak::Break;
 use crate::paint::build::ScrollRange;
 use crate::paint::{BorderStyle, DisplayItem, Gradient, GradientShape};
-use crate::style::{ComputedStyle, Direction, OverflowWrap, TextAlign, TextWrapMode, UnicodeBidi, WordBreak};
+use crate::style::{CaretShape, ComputedStyle, Direction, OverflowWrap, TextAlign, TextWrapMode, UnicodeBidi, WordBreak};
 
 /// The character that a password field shows for each character of its value.
 const BULLET: char = '\u{2022}';
@@ -305,6 +305,19 @@ impl TextLayout {
         }
     }
 
+    /// The two sides of a caret that has the width of the character after it. `x` is the place of the caret in the line
+    /// `i`. The caret at the end of a line has the width of a space. The caret after a text that fills the box is in the box.
+    fn caret_sides(&self, host: &mut dyn TextHost, i: usize, x: f32, caret: usize, width: f32) -> (f32, f32) {
+        let next = edit::next_boundary(&self.display, caret);
+        let run = self.runs[i].iter().find(|r| r.start <= caret && next <= r.end && caret < next);
+        let advance = match run {
+            Some(run) => run.place(host, self.font, self.size, &self.display, next) - run.place(host, self.font, self.size, &self.display, caret),
+            None => host.measure(self.font, self.size, " "),
+        };
+        let from = x.min(x + advance).min(width - advance.abs()).max(0.0);
+        (from, from + advance.abs())
+    }
+
     /// The line and the horizontal place of an offset of the shown text.
     pub fn place(&self, host: &mut dyn TextHost, display: usize) -> (usize, f32) {
         let i = self.line_of(display);
@@ -481,6 +494,7 @@ pub struct TextPaint {
     /// The offset of the caret in the shown text, if the caret shows now.
     pub caret: Option<usize>,
     pub caret_color: Color,
+    pub caret_shape: CaretShape,
     pub focused: bool,
     /// The colors of `::selection`, if a style sheet gives them: the background and the text.
     pub selection_background: Option<Color>,
@@ -529,6 +543,16 @@ pub fn paint(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, out: &
                 }
             }
         }
+    }
+    let caret = p.caret.map(|caret| {
+        let (i, x) = layout.place(host, caret);
+        (i, x, caret)
+    });
+    // The text is above a block.
+    if let Some((i, x, caret)) = caret.filter(|_| p.caret_shape == CaretShape::Block) {
+        let (from, to) = layout.caret_sides(host, i, x - p.scroll.x, caret, p.width);
+        let rect = Rect::new(from, layout.lines[i].y - p.scroll.y + half_leading, to - from, layout.ascent + layout.descent);
+        out.push(DisplayItem::Rect { rect, color: p.caret_color, radii: Radii::ZERO });
     }
     for (i, line) in layout.lines.iter().enumerate().filter(|(_, l)| visible(l)) {
         let text = &layout.display[line.start..line.end];
@@ -583,12 +607,19 @@ pub fn paint(host: &mut dyn TextHost, layout: &TextLayout, p: &TextPaint, out: &
             }
         }
     }
-    if let Some(caret) = p.caret {
-        let (i, x) = layout.place(host, caret);
+    if let Some((i, x, caret)) = caret.filter(|_| p.caret_shape != CaretShape::Block) {
         let line = layout.lines[i];
+        // The caret after a text that fills the box is in the box.
+        let (x, y) = (x - p.scroll.x, line.y - p.scroll.y + half_leading);
+        let height = layout.ascent + layout.descent;
         out.push(DisplayItem::Rect {
-            // The caret after a text that fills the box is in the box.
-            rect: Rect::new((x - p.scroll.x).min(p.width - 1.0).max(0.0).round(), line.y - p.scroll.y + half_leading, 1.0, layout.ascent + layout.descent),
+            rect: match p.caret_shape {
+                CaretShape::Underscore => {
+                    let (from, to) = layout.caret_sides(host, i, x, caret, p.width);
+                    Rect::new(from, y + height - 1.0, to - from, 1.0)
+                }
+                _ => Rect::new(x.min(p.width - 1.0).max(0.0).round(), y, 1.0, height),
+            },
             color: p.caret_color,
             radii: Radii::ZERO,
         });

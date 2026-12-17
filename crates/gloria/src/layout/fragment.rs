@@ -88,6 +88,8 @@ pub enum BoxContent {
     Fieldset(Rect),
     /// The paint of the box of a `fieldset` (`paint::build`): no border shows behind the rectangle.
     BorderGap(Rect),
+    /// The gaps of a container whose rules show (`layout::gaps`).
+    Gaps(std::rc::Rc<super::gaps::Gaps>),
 }
 
 /// The place of a fragment of an inline box in the full box, for a box with a background image or a border image
@@ -118,7 +120,10 @@ pub struct BoxFrag {
     pub inline: bool,
     /// The distance from the top border edge to the first baseline, if the box has one.
     pub first_baseline: Option<f32>,
+    /// The last baseline that a line uses for `baseline-source: auto`. For a table, a flex container, and a grid it is the first one.
     pub last_baseline: Option<f32>,
+    /// For a table, a flex container, and a grid: the last baseline, for `baseline-source: last`.
+    pub end_baseline: Option<f32>,
     /// The scrollable overflow rectangle, relative to the border box of this fragment.
     pub overflow: Rect,
     /// The offset of a box with `position: sticky`, or of a box with an anchor, for the current scroll offsets.
@@ -135,6 +140,23 @@ pub struct BoxFrag {
     pub slice: Option<Box<Slice>>,
     /// A short name for the layout tree dump: `flex`, `table`, `cell`, and so on.
     pub role: &'static str,
+}
+
+impl BoxFrag {
+    /// The boxes that the motion path reads.
+    pub(crate) fn around(&self) -> Option<&crate::shape::Boxes> {
+        self.sticky.around.as_deref()
+    }
+
+    /// The widths of the borders without the space of the scroll bars (`ComputedStyle::bars`).
+    pub(crate) fn own_border(&self) -> Edges {
+        let (b, bars) = (&self.border, &self.style.bars);
+        if bars.is_zero() {
+            return *b;
+        }
+        let less = |a: f32, b: f32| (a - b).max(0.0);
+        Edges::new(less(b.top, bars.top), less(b.right, bars.right), less(b.bottom, bars.bottom), less(b.left, bars.left))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -159,6 +181,9 @@ pub struct TextFrag {
     /// The byte range of the text in the text of the node. The text of the fragment can be shorter than the
     /// range (white space collapsed), and `text-transform` can change its length.
     pub src: (u32, u32),
+    /// The insets of the decorations of the style at the two ends of the fragment, in the order of the list: the left end
+    /// or the top end is first (`text-decoration-inset`).
+    pub insets: Option<std::rc::Rc<[[f32; 2]]>>,
 }
 
 impl Fragment {
@@ -180,7 +205,8 @@ impl Fragment {
             + match &self.kind {
                 FragKind::Box(b) => {
                     let slice = b.slice.as_ref().map_or(0, |_| std::mem::size_of::<Slice>() + BLOCK);
-                    std::mem::size_of::<BoxFrag>() + BLOCK + slice + b.sticky.bytes()
+                    let gaps = if let BoxContent::Gaps(gaps) = &b.content { gaps.bytes() } else { 0 };
+                    std::mem::size_of::<BoxFrag>() + BLOCK + slice + gaps + b.sticky.bytes()
                 }
                 FragKind::Line => 0,
                 FragKind::Text(t) => std::mem::size_of::<TextFrag>() + 2 * BLOCK + t.text.capacity(),
@@ -192,6 +218,15 @@ impl Fragment {
         super::meter::sub(self.own_bytes());
         if let Some(b) = self.as_box_mut() {
             b.sticky.anchor = Some(Box::new(data));
+        }
+        super::meter::add(self.own_bytes());
+    }
+
+    /// Gives a box with a motion path the boxes of its containing block.
+    fn set_around(&mut self, cb: Option<(&BoxFrag, Rect)>) {
+        super::meter::sub(self.own_bytes());
+        if let Some(b) = self.as_box_mut() {
+            b.sticky.around = cb.map(|(of, rect)| Box::new(crate::paint::build::shape_boxes(of, rect)));
         }
         super::meter::add(self.own_bytes());
     }
@@ -255,27 +290,39 @@ impl Fragment {
 
     /// Computes the scrollable overflow of each box fragment below this fragment.
     pub fn compute_overflow(&mut self) -> Rect {
-        self.overflow_in(None, false)
+        self.overflow_in(None, None, false)
     }
 
     /// `compute_overflow` in a space: the style and the border box of the nearest box around this fragment that
     /// makes a space for its children (`ComputedStyle::makes_space`). The rectangle is relative to this fragment.
+    /// `cb` is the containing block of this fragment, if it is not a root, and its border box.
     /// `flow`: the fragment is an anonymous box or a line of a scroll container.
-    fn overflow_in(&mut self, space: Option<(&ComputedStyle, Rect)>, flow: bool) -> Rect {
+    fn overflow_in(&mut self, space: Option<(&ComputedStyle, Rect)>, cb: Option<(&BoxFrag, Rect)>, flow: bool) -> Rect {
         if crate::guard::stack_low() {
             return self.overflow();
         }
         let own = Rect::new(0.0, 0.0, self.rect.width, self.rect.height);
-        let mut all = own;
+        // The space of the scroll bars is not a part of the content.
+        let mut all = self.as_box().filter(|b| !b.style.bars.is_zero()).map_or(own, |b| own.inset(&b.style.bars));
         let style = self.as_box().filter(|b| !b.inline && b.style.makes_space()).map(|b| b.style.clone());
         let space = style.as_deref().map(|s| (s, own)).or(space);
         // A scroll container counts the border box of each box in its flow, without the transform and also without an area.
         // Another box without an area has no scrollable overflow, as in Chrome.
         let flow = flow || self.as_box().is_some_and(|b| b.style.scrolls());
         let area = |r: &Rect| r.width > 0.0 && r.height > 0.0;
+        // An inline box, a table row, and a table row group are not containing blocks.
+        let cb = match &self.kind {
+            FragKind::Box(b) if !b.inline && !matches!(b.role, "row" | "row-group") => Some((&**b, own)),
+            _ => cb,
+        };
         for c in &mut self.children {
             let inner = flow && c.as_box().is_none_or(|b| b.node.is_none());
-            let o = c.overflow_in(space.map(|(s, r)| (s, r.translate(-c.rect.x, -c.rect.y))), inner);
+            let (x, y) = (-c.rect.x, -c.rect.y);
+            let cb = cb.map(|(b, r)| (b, r.translate(x, y)));
+            if c.as_box().is_some_and(|b| b.style.moves_around()) {
+                c.set_around(cb);
+            }
+            let o = c.overflow_in(space.map(|(s, r)| (s, r.translate(x, y))), cb, inner);
             if flow && c.as_box().is_none_or(|b| !b.style.is_out_of_flow()) {
                 all = all.union(&if inner { o.translate(c.rect.x, c.rect.y) } else { c.rect });
             }
@@ -316,7 +363,7 @@ fn transformed(f: &Fragment, r: Rect, space: Option<(&ComputedStyle, Rect)>) -> 
     let Some(b) = f.as_box().filter(|b| !b.inline) else { return Some(r) };
     let parent = space.filter(|_| b.style.in_space);
     if parent.is_none() && !b.style.has_3d_transform() && !b.style.preserves_3d() {
-        return Some(if b.style.has_transform() { bounds(&transform_matrix(&b.style, &f.rect), r) } else { r });
+        return Some(if b.style.has_transform() { bounds(&transform_matrix(&b.style, &f.rect, b.around()), r) } else { r });
     }
     if parent.is_some_and(|(s, _)| s.preserves_3d()) {
         return None;
@@ -332,7 +379,7 @@ fn transformed(f: &Fragment, r: Rect, space: Option<(&ComputedStyle, Rect)>) -> 
 /// The matrix of a box at `rect` with the perspective of its parent.
 fn plane_matrix(b: &BoxFrag, rect: &Rect, parent: Option<(&ComputedStyle, Rect)>) -> Matrix4 {
     use crate::paint::build::{perspective_matrix, transform_matrix_3d};
-    let own = transform_matrix_3d(&b.style, rect);
+    let own = transform_matrix_3d(&b.style, rect, b.around());
     parent.map_or(own, |(s, r)| perspective_matrix(s, &r).mul(&own))
 }
 

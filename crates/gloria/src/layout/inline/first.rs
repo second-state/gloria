@@ -62,6 +62,7 @@ pub(super) fn prepare<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, width: f32, c
     }
     let Collector { mut units, runs, boxes, mut pairs, mut bytes, mut finder, contained, texts, .. } = col;
     bytes += split_words(cx, &mut units, &runs, &mut finder);
+    bytes += autospace::add(cx, &mut units, &runs);
     finder.clear();
     cx.finder = finder;
     let (levels, bidi_bytes) = resolve_bidi(cx, &mut units, &runs, &boxes, &b.style);
@@ -82,7 +83,7 @@ pub(super) fn resume<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, width: f32, cb
     for u in &old.units[..end] {
         match u {
             Unit::Word { run, src, .. } | Unit::Space { run, src, .. } => text = Some((*run, src.1)),
-            Unit::Raw { .. } | Unit::Gap { .. } => {}
+            Unit::Raw { .. } | Unit::Gap { .. } | Unit::Soft(_) => {}
             _ => {
                 pairs += usize::from(matches!(u, Unit::PairOpen(..)));
                 others += 1;
@@ -113,11 +114,18 @@ pub(super) fn resume<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, width: f32, cb
     drop_abs(cx, &mut new.pairs, 0..pairs);
     let mut i = 0;
     while others > 0 && i < new.units.len() {
-        others -= usize::from(!matches!(new.units[i], Unit::Word { .. } | Unit::Space { .. } | Unit::Raw { .. } | Unit::Gap { .. }));
+        others -= usize::from(!matches!(new.units[i], Unit::Word { .. } | Unit::Space { .. } | Unit::Raw { .. } | Unit::Gap { .. } | Unit::Soft(_)));
         i += 1;
     }
     let Some((of_run, at)) = text else { return (new, i) };
-    while let Some(Unit::Word { run, src, .. } | Unit::Space { run, src, .. }) = new.units.get(i) {
+    while let Some(unit) = new.units.get(i) {
+        let (Unit::Word { run, src, .. } | Unit::Space { run, src, .. }) = unit else {
+            if matches!(unit, Unit::Soft(_)) {
+                i += 1;
+                continue;
+            }
+            break;
+        };
         if *run > of_run || (*run == of_run && src.1 > at) {
             break;
         }

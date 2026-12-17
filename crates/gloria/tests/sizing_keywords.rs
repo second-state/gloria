@@ -153,16 +153,16 @@ fn other_boxes_have_the_width_of_their_keyword() {
 }
 
 #[test]
-fn a_keyword_on_the_block_axis_is_the_initial_value() {
-    // CSS Sizing 3, section 3.2: a content keyword is for the inline axis. For a height it is `auto` or `none`.
+fn a_keyword_on_the_block_axis_is_the_height_of_the_content() {
+    // `fit-content()` is for the inline axis only: here it is the initial value.
     for kw in ["min-content", "max-content", "fit-content", "fit-content(5px)"] {
         assert_eq!(height(&format!("<div id=m style='width:30px;height:{kw}'>{TEXT}</div>")), 60.0, "{kw}");
-        assert_eq!(height(&format!("<div id=m style='width:30px;height:10px;min-height:{kw}'>{TEXT}</div>")), 10.0, "{kw}");
+        assert_eq!(height(&format!("<div id=m style='width:30px;height:10px;min-height:{kw}'>{TEXT}</div>")), if kw == "fit-content(5px)" { 10.0 } else { 60.0 }, "{kw}");
         assert_eq!(height(&format!("<div id=m style='width:30px;max-height:{kw}'>{TEXT}</div>")), 60.0, "{kw}");
         // The main axis of a column is the block axis.
         assert_eq!(height(&format!("<div class=col><div id=m style='width:30px;height:{kw}'>{TEXT}</div></div>")), 60.0, "{kw}");
         assert_eq!(height(&format!("<div class=col><div id=m style='width:30px;flex-basis:{kw}'>{TEXT}</div></div>")), 60.0, "{kw}");
-        assert_eq!(height(&format!("<div class=col style='height:200px'><div id=m style='flex:1;max-height:{kw}'>{TEXT}</div></div>")), 200.0, "{kw}");
+        assert_eq!(height(&format!("<div class=col style='height:200px'><div id=m style='flex:1;width:30px;max-height:{kw}'>{TEXT}</div></div>")), if kw == "fit-content(5px)" { 200.0 } else { 60.0 }, "{kw}");
     }
     // An item with a keyword for its height does not stretch: its height is not `auto`.
     assert_eq!(height(&format!("<div class=flex style='height:100px'><div id=m style='height:min-content'>{TEXT}</div></div>")), 20.0);
@@ -249,6 +249,7 @@ fn calc_size_parses_only_the_forms_that_are_implemented() {
         "calc-size(auto, 5)",
         "calc-size(auto, size, size)",
         "calc-size(none, size)",
+        "calc-size(any, size)",
         "calc(size + 1px)",
         // The limits of the implementation: `size` in `min()`, `max()`, or `clamp()`, and `calc-size()` as a basis.
         "calc-size(auto, min(size, 10px))",
@@ -266,7 +267,7 @@ fn calc_size_parses_only_the_forms_that_are_implemented() {
     let supports = "[CSS.supports('width', 'calc-size(auto, size)'), CSS.supports('height', 'calc-size(min-content, size + 1px)'), \
                     CSS.supports('min-height', 'calc-size(auto, size)'), CSS.supports('flex-basis', 'calc-size(auto, size)'), \
                     CSS.supports('interpolate-size', 'allow-keywords'), CSS.supports('interpolate-size', 'numeric-only')].join()";
-    assert_eq!(p.eval(supports).unwrap(), "true,true,false,false,true,true");
+    assert_eq!(p.eval(supports).unwrap(), "true,true,true,true,true,true");
 }
 
 // ---- `stretch` (CSS Sizing 4) ----

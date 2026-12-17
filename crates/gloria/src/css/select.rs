@@ -1,5 +1,6 @@
 //! The glue between the `selectors` crate and the DOM tree API.
 
+use crate::bars::state;
 use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode};
 use cssparser::{CowRcStr, ParseError, SourceLocation, ToCss};
 use html5ever::{LocalName, Namespace};
@@ -155,6 +156,10 @@ pub enum PseudoClass {
     Modal,
     /// `:popover-open`: a popover that shows.
     PopoverOpen,
+    /// An element that is in the top layer as a modal dialog or as a popover, also while it leaves. Only the style sheet
+    /// of the engine has these two (`for_engine`).
+    InternalModalLayer,
+    InternalPopoverLayer,
     /// `:open`: a `details` element or a `dialog` element that is open, and a `select` whose list shows.
     Open,
     /// `:fullscreen`: an element on the full screen.
@@ -162,6 +167,9 @@ pub enum PseudoClass {
     /// A pseudo-class of a feature that the engine does not have: a selector with it is valid, and it matches no
     /// element.
     Never(&'static str),
+    /// A state of a part of a scroll bar (`crate::bars`): `:horizontal`, `:increment`, and the others. The number is a bit
+    /// of `bars::state`. It matches no element.
+    Bar(u16),
     /// `:autofill` matches no element, because the page has no such element.
     Autofill,
     /// `:lang(range, ...)`: the content language of the element matches a language range (RFC 4647, section 3.3.2).
@@ -219,6 +227,7 @@ impl ToCss for PseudoClass {
                 dest.write_str(")")
             }
             PseudoClass::Never(name) => write!(dest, ":{name}"),
+            PseudoClass::Bar(bit) => write!(dest, ":{}", crate::bars::STATES.iter().find(|s| s.1 == *bit).map_or("", |s| s.0)),
             _ => write!(dest, ":{}", kebab(self)),
         }
     }
@@ -230,9 +239,10 @@ impl selectors::parser::NonTSPseudoClass for PseudoClass {
         matches!(self, PseudoClass::Hover | PseudoClass::Active)
     }
     fn is_user_action_state(&self) -> bool {
+        // The pseudo-classes after a part of a scroll bar. No other pseudo-element of `PseudoElement` has states.
         matches!(
             self,
-            PseudoClass::Hover | PseudoClass::Active | PseudoClass::Focus
+            PseudoClass::Hover | PseudoClass::Active | PseudoClass::Enabled | PseudoClass::Disabled | PseudoClass::Bar(_)
         )
     }
 }
@@ -247,7 +257,10 @@ pub enum PseudoElement {
     Selection,
     FirstLetter,
     FirstLine,
-    Scrollbar,
+    /// `::-webkit-scrollbar`, its parts, and `::-webkit-resizer`.
+    Bar(crate::bars::Piece),
+    /// `::details-content`.
+    DetailsContent,
     Backdrop,
     FileSelectorButton,
     /// `::highlight(name)`.
@@ -267,12 +280,18 @@ impl ToCss for PseudoElement {
             name.to_css(dest)?;
             return dest.write_str(")");
         }
+        if let PseudoElement::Bar(piece) = self {
+            return write!(dest, "::{}", piece.name());
+        }
         write!(dest, "::{}", kebab(self))
     }
 }
 
 impl selectors::parser::PseudoElement for PseudoElement {
     type Impl = Impl;
+    fn accepts_state_pseudo_classes(&self) -> bool {
+        matches!(self, PseudoElement::Bar(_))
+    }
     /// `::slotted(S)::before` is a selector. CSS Scoping permits the tree-abiding pseudo-elements there.
     fn valid_after_slotted(&self) -> bool {
         matches!(self, PseudoElement::Before | PseudoElement::After | PseudoElement::Marker | PseudoElement::Placeholder)
@@ -296,11 +315,23 @@ impl SelectorImpl for Impl {
 }
 
 /// The names of `PseudoClass::Never`.
-const NEVER: [&str; 21] = [
+const NEVER: [&str; 18] = [
     "target-current", "target-before", "target-after", "picture-in-picture", "playing", "paused", "seeking", "buffering", "stalled", "muted",
-    "volume-locked", "current", "past", "future", "active-view-transition", "interest-source", "interest-target", "window-inactive", "horizontal",
-    "vertical", "xr-overlay",
+    "volume-locked", "current", "past", "future", "active-view-transition", "interest-source", "interest-target", "xr-overlay",
 ];
+
+thread_local! {
+    /// The parser reads the style sheet of the engine.
+    static ENGINE_SHEET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs the parser for the style sheet of the engine. Its selectors can have the internal pseudo-classes.
+pub(crate) fn for_engine<T>(f: impl FnOnce() -> T) -> T {
+    ENGINE_SHEET.set(true);
+    let out = f();
+    ENGINE_SHEET.set(false);
+    out
+}
 
 /// The parser of the selectors. `&` parses in each selector: outside of a style rule it is `:scope`.
 pub struct SelectorParser {
@@ -374,12 +405,15 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
             "out-of-range" => PseudoClass::OutOfRange,
             "modal" => PseudoClass::Modal,
             "popover-open" => PseudoClass::PopoverOpen,
+            "-internal-modal-layer" if ENGINE_SHEET.get() => PseudoClass::InternalModalLayer,
+            "-internal-popover-layer" if ENGINE_SHEET.get() => PseudoClass::InternalPopoverLayer,
             "open" => PseudoClass::Open,
             "fullscreen" | "-webkit-full-screen" => PseudoClass::Fullscreen,
             "autofill" | "-webkit-autofill" => PseudoClass::Autofill,
-            lower => match NEVER.iter().find(|n| **n == lower) {
-                Some(n) => PseudoClass::Never(n),
-                None => return Err(location.new_custom_error(SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name))),
+            lower => match (NEVER.iter().find(|n| **n == lower), crate::bars::STATES.iter().find(|s| s.0 == lower)) {
+                (Some(n), _) => PseudoClass::Never(n),
+                (None, Some((_, bit))) => PseudoClass::Bar(*bit),
+                (None, None) => return Err(location.new_custom_error(SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name))),
             },
         })
     }
@@ -428,7 +462,7 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
             "placeholder" | "-webkit-input-placeholder" => PseudoElement::Placeholder,
             "selection" => PseudoElement::Selection,
             "first-letter" => PseudoElement::FirstLetter,
-            "-webkit-scrollbar" => PseudoElement::Scrollbar,
+            "details-content" => PseudoElement::DetailsContent,
             "backdrop" => PseudoElement::Backdrop,
             "file-selector-button" | "-webkit-file-upload-button" => PseudoElement::FileSelectorButton,
             "target-text" => PseudoElement::TargetText,
@@ -436,7 +470,7 @@ impl<'i> selectors::parser::Parser<'i> for SelectorParser {
             "grammar-error" => PseudoElement::GrammarError,
             "search-text" => PseudoElement::SearchText,
             "first-line" => PseudoElement::FirstLine,
-            n if n.starts_with("-webkit-") => PseudoElement::Other,
+            n if n.starts_with("-webkit-") => crate::bars::Piece::of_name(n).map_or(PseudoElement::Other, PseudoElement::Bar),
             _ => {
                 return Err(location.new_custom_error(
                     SelectorParseErrorKind::UnsupportedPseudoClassOrElement(name),
@@ -624,6 +658,9 @@ fn walk() -> bool {
 pub struct El<'a> {
     pub dom: &'a Dom,
     pub id: NodeId,
+    /// The states of a part of a scroll bar of the element (`bars::state`): the matcher is at the compound selector of the
+    /// pseudo-element.
+    part: Option<u16>,
 }
 
 impl fmt::Debug for El<'_> {
@@ -634,7 +671,7 @@ impl fmt::Debug for El<'_> {
 
 impl<'a> El<'a> {
     fn el(&self, id: NodeId) -> El<'a> {
-        El { dom: self.dom, id }
+        El { dom: self.dom, id, part: None }
     }
     fn is_html(&self) -> bool {
         self.dom
@@ -688,7 +725,10 @@ impl<'a> selectors::Element for El<'a> {
         self.dom.assigned_slot(self.id).map(|s| self.el(s))
     }
     fn is_pseudo_element(&self) -> bool {
-        false
+        self.part.is_some()
+    }
+    fn pseudo_element_originating_element(&self) -> Option<Self> {
+        Some(self.el(self.id))
     }
     fn prev_sibling_element(&self) -> Option<Self> {
         if !walk() {
@@ -763,6 +803,16 @@ impl<'a> selectors::Element for El<'a> {
         pc: &PseudoClass,
         context: &mut MatchingContext<Impl>,
     ) -> bool {
+        if let Some(part) = self.part {
+            return match pc {
+                PseudoClass::Hover => part & state::HOVER != 0,
+                PseudoClass::Active => part & state::ACTIVE != 0,
+                PseudoClass::Enabled => part & state::ENABLED != 0,
+                PseudoClass::Disabled => part & state::ENABLED == 0,
+                PseudoClass::Bar(bit) => part & bit != 0,
+                _ => false,
+            };
+        }
         let state = self.dom.state(self.id);
         let attr = |name: &str| self.dom.has_attr(self.id, name);
         match pc {
@@ -786,7 +836,7 @@ impl<'a> selectors::Element for El<'a> {
             PseudoClass::Enabled => self.is_form_control() && !self.disabled(),
             PseudoClass::Link | PseudoClass::AnyLink => self.is_link(),
             PseudoClass::Target => state.contains(ElementState::TARGET),
-            PseudoClass::Visited | PseudoClass::Never(_) => false,
+            PseudoClass::Visited | PseudoClass::Never(_) | PseudoClass::Bar(_) => false,
             PseudoClass::Required => {
                 self.name_is(&["input", "select", "textarea"]) && attr("required")
             }
@@ -869,8 +919,10 @@ impl<'a> selectors::Element for El<'a> {
                 state.contains(ElementState::CUSTOM_DEFINED)
                     || !(self.is_html() && (self.dom.local_name(self.id).is_some_and(|n| n.contains('-')) || crate::dom::is_value(self.dom, self.id).is_some()))
             }
-            PseudoClass::Modal => state.contains(ElementState::MODAL),
-            PseudoClass::PopoverOpen => state.contains(ElementState::POPOVER_OPEN),
+            PseudoClass::Modal => state.contains(ElementState::MODAL) && !state.contains(ElementState::LEAVING),
+            PseudoClass::PopoverOpen => state.contains(ElementState::POPOVER_OPEN) && !state.contains(ElementState::LEAVING),
+            PseudoClass::InternalModalLayer => state.contains(ElementState::MODAL),
+            PseudoClass::InternalPopoverLayer => state.contains(ElementState::POPOVER_OPEN),
             PseudoClass::Open => {
                 (self.name_is(&["details", "dialog"]) && attr("open")) || (self.name_is(&["select"]) && state.contains(ElementState::PICKER_OPEN))
             }
@@ -988,7 +1040,8 @@ pub fn pseudo_slot(p: &PseudoElement) -> Option<Pseudo> {
         PseudoElement::Selection => Pseudo::Selection,
         PseudoElement::FirstLetter => Pseudo::FirstLetter,
         PseudoElement::FirstLine => Pseudo::FirstLine,
-        PseudoElement::Scrollbar => Pseudo::Scrollbar,
+        PseudoElement::Bar(_) => Pseudo::Scrollbar,
+        PseudoElement::DetailsContent => Pseudo::DetailsContent,
         PseudoElement::Backdrop => Pseudo::Backdrop,
         PseudoElement::FileSelectorButton => Pseudo::FileButton,
         PseudoElement::Highlight(_) => Pseudo::Highlight,
@@ -1017,6 +1070,8 @@ pub struct Matcher {
     depth: usize,
     /// The element is the host of the shadow tree of the selector (`matches_host`).
     featureless: bool,
+    /// The states of the part of a scroll bar whose rules the cascade looks for (`bars::state`).
+    pub(crate) part: u16,
     /// The element that `:scope` matches. `None`: `:scope` matches the root element of the document.
     scope: Option<NodeId>,
     /// The caches for the selectors that match with a scope element, and that element. A cache has answers for
@@ -1043,6 +1098,7 @@ impl Matcher {
             ancestors: BloomFilter::new(),
             depth: 0,
             featureless: false,
+            part: 0,
             scope: None,
             scoped_caches: (None, SelectorCaches::default()),
             nested: NestedAnswers::default(),
@@ -1168,7 +1224,8 @@ impl Matcher {
             QuirksMode::LimitedQuirks => selectors::context::QuirksMode::LimitedQuirks,
             QuirksMode::NoQuirks => selectors::context::QuirksMode::NoQuirks,
         };
-        let mode = if pseudo.is_some() {
+        let part = (pseudo == Some(Pseudo::Scrollbar)).then_some(self.part);
+        let mode = if pseudo.is_some() && part.is_none() {
             MatchingMode::ForStatelessPseudoElement
         } else {
             MatchingMode::Normal
@@ -1182,12 +1239,12 @@ impl Matcher {
             MatchingForInvalidation::No,
         );
         context.extra_data = Some(&self.nested);
-        let element = El { dom, id: node };
-        context.scope_element = self.scope.filter(|n| dom.is_element(*n)).map(|id| selectors::Element::opaque(&El { dom, id }));
+        let element = El { dom, id: node, part };
+        context.scope_element = self.scope.filter(|n| dom.is_element(*n)).map(|id| selectors::Element::opaque(&El { dom, id, part: None }));
         let featureless = self.featureless;
         match host {
             None => selectors::matching::matches_selector(selector, 0, hashes, &element, &mut context),
-            Some(h) => context.with_shadow_host(Some(El { dom, id: h }), |context| {
+            Some(h) => context.with_shadow_host(Some(El { dom, id: h, part: None }), |context| {
                 context.with_featureless(featureless, |context| selectors::matching::matches_selector(selector, 0, hashes, &element, context))
             }),
         }

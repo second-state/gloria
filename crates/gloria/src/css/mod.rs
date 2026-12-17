@@ -9,6 +9,7 @@ pub mod container;
 pub mod counter;
 pub(crate) mod custom;
 pub mod declarations;
+pub(crate) mod feature_values;
 pub mod font_face;
 pub mod grid;
 pub(crate) mod invalidate;
@@ -23,6 +24,7 @@ mod shape;
 pub mod sheet;
 pub mod ua;
 pub mod values;
+pub mod functions;
 pub mod vars;
 
 /// The largest nesting of functions, parentheses, brackets, and braces in one declaration value or in one list

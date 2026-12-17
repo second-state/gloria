@@ -89,6 +89,9 @@ pub(crate) struct TopLayer {
     items: HashMap<NodeId, TopItem>,
     /// The elements of each kind (`TopKind::index`).
     kinds: [Ordered; 5],
+    /// The elements that closed and that a transition of `overlay` can keep in the top layer. They have a place in
+    /// `order`, and they are not in `items` and `kinds`.
+    leaving: Ordered,
     /// The topmost element on the full screen left the document.
     left: bool,
     /// The connected `dialog` elements with the `open` attribute, in the order in which they opened.
@@ -102,7 +105,7 @@ pub(crate) struct TopLayer {
 
 impl TopLayer {
     pub(crate) fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.items.iter().flat_map(|(n, i)| [Some(*n), i.source]).flatten().chain(self.dialogs.iter()).chain(self.changed.iter().copied())
+        self.items.iter().flat_map(|(n, i)| [Some(*n), i.source]).flatten().chain(self.leaving.iter()).chain(self.dialogs.iter()).chain(self.changed.iter().copied())
     }
 
     /// True if a press of the Escape key or of the mouse can close something.
@@ -163,8 +166,9 @@ impl TopLayer {
     }
 
     fn take(&mut self, n: NodeId) {
+        self.order.remove(n);
+        self.leaving.remove(n);
         if let Some(i) = self.items.remove(&n) {
-            self.order.remove(n);
             self.kinds[i.kind as usize].remove(n);
         }
     }
@@ -220,6 +224,32 @@ pub(crate) fn take_out(dom: &mut Dom, n: NodeId) {
     dom.set_state(n, ElementState::IN_TOP, false);
 }
 
+/// A modal dialog or a popover closes. A transition of `overlay` can keep it in the top layer for a time (CSS Positioned
+/// Layout 4, section 3.3). The next cascade pass knows the transitions, and then `settle` takes the other elements out. A
+/// script does not see the element in the top layer any more, and the user cannot use it.
+pub(crate) fn leave(dom: &mut Dom, n: NodeId) {
+    let shows = crate::css::properties::has_discrete_transitions() && dom.style(n).is_some_and(|s| s.display != crate::style::Display::None);
+    let document = dom.document_of(n);
+    let top = &mut dom.doc_data_mut(document).top;
+    let Some(kind) = top.kind(n).filter(|k| shows && *k != TopKind::Fullscreen) else { return take_out(dom, n) };
+    top.items.remove(&n);
+    top.kinds[kind as usize].remove(n);
+    top.leaving.add(n);
+    dom.set_state(n, ElementState::LEAVING, true);
+}
+
+/// The work after a cascade pass: an element that closed stays in the top layer only while its style has
+/// `overlay: auto`. Returns true if an element went out, and then the styles need one more pass.
+pub(crate) fn settle(dom: &mut Dom) -> bool {
+    let leaving = &dom.document_data().top.leaving;
+    if leaving.nodes.is_empty() {
+        return false;
+    }
+    let out: Vec<NodeId> = leaving.iter().filter(|n| dom.style(*n).is_none_or(|s| s.overlay == crate::style::Overlay::None)).collect();
+    out.iter().for_each(|n| take_out(dom, *n));
+    !out.is_empty()
+}
+
 /// The work after a node left the tree of `document`: the top layer loses the elements `gone`, which went with the
 /// node. A popover that goes away closes the popovers that came after it in its list. No event tells it.
 pub(crate) fn after_remove(dom: &mut Dom, document: NodeId, gone: Vec<NodeId>) {
@@ -270,11 +300,12 @@ pub(crate) fn popover_attr_changed(dom: &mut Dom, n: NodeId) {
 
 /// True if the document of the page can have inert elements.
 pub(crate) fn can_have_inert(dom: &Dom) -> bool {
-    dom::has_inert(dom) || dom.document_data().top.modal().is_some()
+    let top = &dom.document_data().top;
+    dom::has_inert(dom) || top.modal().is_some() || !top.leaving.nodes.is_empty()
 }
 
 /// True if the user cannot use the node: the node or an ancestor of it in the flat tree has the `inert` attribute,
-/// or a modal dialog that does not contain the node blocks the document.
+/// it closed and is still in the top layer, or a modal dialog that does not contain the node blocks the document.
 pub(crate) fn is_inert(dom: &Dom, n: NodeId) -> bool {
     InertNodes::default().has(dom, n)
 }
@@ -285,9 +316,10 @@ pub(crate) struct InertNodes(HashMap<NodeId, bool>);
 
 impl InertNodes {
     pub(crate) fn has(&mut self, dom: &Dom, n: NodeId) -> bool {
-        let modal = dom.doc_data(dom.document_of(n)).top.modal();
+        let top = &dom.doc_data(dom.document_of(n)).top;
+        let (modal, leaving) = (top.modal(), &top.leaving.places);
         let attrs = dom::has_inert(dom);
-        if modal.is_none() && !attrs {
+        if modal.is_none() && !attrs && leaving.is_empty() {
             return false;
         }
         let mut path = Vec::new();
@@ -298,7 +330,7 @@ impl InertNodes {
                 break *known;
             }
             path.push(x);
-            if attrs && is_html(dom, x) && dom.has_attr(x, "inert") {
+            if leaving.contains_key(&x) || (attrs && is_html(dom, x) && dom.has_attr(x, "inert")) {
                 break true;
             }
             if modal == Some(x) {

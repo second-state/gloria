@@ -188,6 +188,20 @@ impl Random {
 }
 
 const RULES: &[&str] = &[
+    "dialog, [popover] { transition: all 1s allow-discrete; overlay: none }", "::backdrop { transition: overlay 1s allow-discrete; overlay: auto }", ".a { display: flex; flex-flow: row-reverse wrap; reading-flow: flex-visual; reading-order: 2 }",
+    ".b { display: grid; reading-flow: grid-columns; border-spacing: var(--x) 1px }", "p { -webkit-user-modify: read-write; caret-shape: block; caret-animation: manual; -webkit-transform-origin-x: var(--x) }",
+    "@function --f(--a) { --l: calc(var(--a) * 2); result: var(--l); @media (width > 400px) { result: attr(data-x px, 3px) } }",
+    ".a { width: --f(4px); margin-left: calc(sibling-index() * 1px); --y: sibling-count() }", "p { padding: attr(data-x px); min-height: calc-size(min-content, size + 2px); --x: attr(data-x type(<length>)) }",
+    ".b { height: if(style(--y: 4): attr(data-x px, 9px); media(width > 400px): 8px; else: --f(var(--x))) }", ".c { margin-top: random(--k element-scoped, 0px, 9px); &::before { content: attr(data-x) } }",
+    ".a { offset-path: circle(var(--x)) content-box; offset-distance: 30%; offset-position: 10% 1cqw }", ".b { offset-path: ray(30deg sides contain at right 10px top); overflow: auto }", "p { border-radius: 8px; corner-shape: scoop superellipse(var(--y)); border-shape: circle(var(--x)) inset(1cqw) }",
+    ".d { float: left; shape-outside: linear-gradient(to right, var(--z), transparent); shape-image-threshold: calc(var(--y) / 9); object-view-box: inset(var(--x)); corner-top-shape: bevel }",
+    ".a { columns: 2 / var(--x); gap: var(--x); rule: repeat(auto, var(--x) solid var(--z), 2px dotted); rule-inset: overlap-join / 1cqw; column-wrap: wrap }", "p { -webkit-box-reflect: below var(--x) linear-gradient(var(--z), transparent); margin-trim: block-start }",
+    ".b { display: grid; gap: 4px; rule: 1px solid, repeat(2, 3px dashed var(--z)); rule-break: intersection; rule-visibility-items: around }", ".d { -webkit-mask-box-image: linear-gradient(var(--z), transparent) 3 / var(--x); column-height: calc(var(--y) * 5px) }",
+    ".c::first-letter { initial-letter: calc(var(--y) / 2) 2; padding: var(--x) }", "p { text-autospace: normal; ruby-overhang: none; text-decoration: underline; text-decoration-inset: var(--x) 10%; baseline-source: last }",
+    "@font-feature-values serif2 { @styleset { a: 1 } }", ".a { font-family: serif2; font-variant-alternates: styleset(a) historical-forms }",
+    "@media all { .c { overflow: auto; max-height: 20px } .c::-webkit-scrollbar { width: 6px; height: 4px } .c::-webkit-scrollbar-thumb:hover { color: var(--z) } }",
+    "@media all { ::-webkit-scrollbar { width: var(--x) } .b { overflow: scroll; scrollbar-gutter: stable both-edges } }", "::details-content { color: var(--z); content-visibility: visible; padding: 2px }",
+    "@media all { .a::details-content { display: contents } [open]::details-content { display: flex; --y: 6 } }",
     "@container (width > 200px) { .a { color: red } p { padding: 1cqw } }", "@container n (width < 300px) { .b { --x: 3px } }", "@container style(--x: 2px) { .c { color: blue; .a { --y: 4 } } }",
     "@container style(--y > 3) { * { outline: 1px solid } }", "@container not style(--x) { .b { width: 50% } }", "@container (orientation: portrait) or (height > 40px) { .c::before { content: 'q'; width: 2cqh } }",
     "@property --x { syntax: '<length>'; inherits: false; initial-value: 1px }", "@property --y { syntax: '<number>'; inherits: true; initial-value: 2 }", "@property --x { syntax: '*'; inherits: true }", "@property --z { syntax: '<color>'; inherits: true; initial-value: green }",
@@ -212,23 +226,24 @@ fn random_changes_give_the_result_of_a_full_update() {
         let mut r = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut h = harness("<!DOCTYPE html><style id=st></style><body></body>");
         eval(&mut h, "var made = 0; const at = (root, i) => { const l = root.querySelectorAll('.n'); return l[i % l.length]; };
-          const build = (root, depth) => { for (let i = 0; i < 3; i++) { const e = document.createElement(['section', 'div', 'p', 'dialog', 'input', 'div'][(made * 7 + i) % 6]); made++; e.className = 'n ' + 'abcd'[made % 4]; if (e.localName === 'input') e.type = 'file'; else e.append('t'); if (made % 5 === 0) e.popover = 'auto'; root.append(e); if (depth > 0 && e.localName !== 'input') { if (made % 4 === 1 && ['div', 'section', 'p'].includes(e.localName)) { const s = e.attachShadow({ mode: 'open' }); s.innerHTML = '<style></style><slot></slot>'; build(s, depth - 1); hosts.push(s); } build(e, depth - 1); } } };
+          const build = (root, depth) => { for (let i = 0; i < 3; i++) { const e = document.createElement(['section', 'div', 'p', 'dialog', 'input', 'div', 'details'][(made * 7 + i) % 7]); made++; e.className = 'n ' + 'abcd'[made % 4]; if (e.localName === 'input') e.type = 'file'; else e.append('t'); if (made % 5 === 0) e.popover = 'auto'; root.append(e); if (depth > 0 && e.localName !== 'input') { if (made % 4 === 1 && ['div', 'section', 'p'].includes(e.localName)) { const s = e.attachShadow({ mode: 'open' }); s.innerHTML = '<style></style><slot></slot>'; build(s, depth - 1); hosts.push(s); } build(e, depth - 1); } } };
           var hosts = [document], loose = document.createElement('p'); build(document.body, 2); var sheets = () => hosts.map((h) => h.querySelector('style')?.sheet).filter((s) => s); const node = (a, b) => at(hosts[a % hosts.length], b) ?? loose; 0");
         let mut log: Vec<String> = Vec::new();
         for _ in 0..40 {
             let (a, b, c, d) = (r.below(64), r.below(64), r.below(64), r.below(64));
             let (class, rule) = (r.of(CLASSES), r.of(RULES));
-            let op = match r.below(16) {
+            let op = match r.below(17) {
                 0..=3 => format!("sheets()[{a} % sheets().length].insertRule({rule:?}, 0)"),
                 4 => format!("{{ const s = sheets()[{a} % sheets().length]; if (s.cssRules.length) s.deleteRule({b} % s.cssRules.length) }}"),
                 5 | 6 => format!("node({a}, {b}).classList.toggle('{class}')"),
                 7 => format!("node({a}, {b}).style.setProperty('--{}', '{}')", ["x", "y", "z"][c % 3], ["2px", "4", "red", "", "var(--y)", "1em"][d % 6]),
-                8 => format!("{{ const e = node({a}, {b}); try {{ if (e.localName === 'dialog') e.open ? e.close() : {c} % 2 ? e.showModal() : e.show(); else if (e.popover) e.togglePopover(); }} catch {{}} }}"),
+                8 => format!("{{ const e = node({a}, {b}); try {{ if (e.localName === 'details') e.open = !e.open; else if (e.localName === 'dialog') e.open ? e.close() : {c} % 2 ? e.showModal() : e.show(); else if (e.popover) e.togglePopover(); }} catch {{}} }}"),
                 9 => format!("{{ const e = node({a}, {b}), t = node({c}, {d}); if (!e.contains(t) && !t.contains(e) && e.getRootNode() === t.getRootNode()) t.after(e); }}"),
                 10 => format!("{{ const e = node({a}, {b}); e.style.colorScheme = ['dark', 'light', ''][{c} % 3]; }}"),
                 11 => format!("{{ const e = node({a}, {b}); e.style.containerType = ['size', 'inline-size', 'normal', ''][{c} % 4]; e.style.width = ['', '150px', '350px', '10cqw'][{d} % 4]; }}"),
                 12 => format!("{{ const s = sheets()[{a} % sheets().length], g = [...s.cssRules].filter((x) => x.cssRules); if (g.length) {{ const x = g[{b} % g.length]; if ({c} % 3 === 0 && x.cssRules.length) x.deleteRule(0); else if (x.selectorText && {c} % 3 === 1) x.selectorText = '.{class}, p'; else try {{ x.insertRule('.{class} {{ --x: 3px; color: var(--z) }}', 0) }} catch {{}} }} }}"),
                 13 => format!("node({a}, {b}).remove()"),
+                15 => format!("{{ const e = node({a}, {b}); {c} % 4 ? e.setAttribute('data-x', ['2', '11', 'var(--x)'][{c} % 4 - 1]) : e.removeAttribute('data-x'); }}"),
                 14 => format!("{{ const e = node({a}, {b}); if (e.localName === 'div' && !e.shadowRoot) {{ try {{ const s = e.attachShadow({{ mode: 'open' }}); s.innerHTML = '<style></style><p class=\"n {class}\">s<slot></slot></p>'; hosts.push(s); }} catch {{}} }} }}"),
                 _ => {
                     h.page.set_viewport(gloria::page::Viewport { width: [500.0, 300.0, 800.0][a % 3], height: [400.0, 700.0][b % 2], device_pixel_ratio: 1.0 });

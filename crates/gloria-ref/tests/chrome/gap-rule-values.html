@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<style>
+@font-face { font-family: blocks; src: url(../../pages/blocks.ttf) }
+body { margin: 0 } #m { width: 100px; height: 60px }
+</style>
+<div id=m></div>
+<script src=lib.js></script>
+<script>
+const m = el('#m');
+test(() => {
+    const computed = (name) => getComputedStyle(m).getPropertyValue(name);
+    const value = (name, v) => {
+        m.style.cssText = '';
+        m.style.setProperty(name, v);
+        const text = m.style.cssText;
+        out(name, '|', v, '|', CSS.supports(name, v), '|', m.style.getPropertyValue(name), '|', computed(name).replace(/url\("[^"]*\//g, 'url("'), text === `${name}: ${m.style.getPropertyValue(name)};` ? '' : '| ' + text);
+    };
+    const values = {
+        'margin-trim': ['none', 'block', 'inline', 'block-start', 'block-end', 'block-start block-end', 'all'],
+        'column-height': ['auto', '10px', '-1px', '10%', '0', 'calc(1px + 2px)', 'min-content'],
+        'column-wrap': ['auto', 'nowrap', 'wrap', 'no-wrap'],
+        'columns': ['2 100px', '2 / 100px', '100px / 50px', 'auto / 50px', '2 100px / 50px', '50px / auto', '/ 10px'],
+        '-webkit-box-reflect': ['none', 'below', 'below 10px', 'left 5% url(a.png)', 'right 0 linear-gradient(red, blue)', 'above calc(1px + 1%)', 'url(a.png) below', 'below url(a.png)'],
+        '-webkit-mask-box-image-source': ['none', 'url(a.png)', 'linear-gradient(red, blue)'],
+        '-webkit-mask-box-image-slice': ['1', '1 2', '10%', '1 fill'],
+        '-webkit-mask-box-image-width': ['1', '1px', 'auto', '10%', '1 2px 3%'],
+        '-webkit-mask-box-image-outset': ['1', '1px'],
+        '-webkit-mask-box-image-repeat': ['stretch', 'round space'],
+        'rule-overlap': ['row-over-column', 'column-over-row'],
+    };
+    for (const p of ['column-rule', 'row-rule', 'rule']) {
+        Object.assign(values, {
+            [p]: ['none', '1px solid red', 'solid', 'thick dotted', 'red', '1px solid red, 2px dotted blue', 'repeat(2, 1px solid red)', 'repeat(auto, 1px solid red)', '1px solid red, repeat(auto, 2px dotted blue), 3px', '0', '1px solid red repeat(2, red)', 'repeat(2, 1px solid red, 3px dotted blue), dotted', 'calc(1px + 1em) solid', 'red, blue'],
+            [p + '-color']: ['red', 'red, blue', 'repeat(2, red)', 'repeat(auto, red, blue)', 'repeat(auto, red), repeat(auto, blue)', 'repeat(0, red)', 'repeat(2, red) blue', 'currentcolor, red', 'repeat(2)', 'repeat(2, red,)'],
+            [p + '-style']: ['solid', 'solid, dotted', 'repeat(2, solid, dotted)', 'none'],
+            [p + '-width']: ['1px', 'thin, 2px', 'repeat(auto, 1px)', 'repeat(2, medium)', '-1px'],
+            [p + '-break']: ['none', 'normal', 'intersection', 'spanning-item'],
+            [p + '-inset']: ['1px', '1px 2px', '1px / 2px', '1px 2px / 3px', '1px 2px / 3px 4px', '10%', 'auto', 'overlap-join', '-5px'],
+            [p + '-inset-cap']: ['1px', '1px 2px', 'overlap-join'],
+            [p + '-inset-junction']: ['1px', '1px 2px', 'overlap-join', '10%'],
+            [p + '-inset-start']: ['1px', '1px 2px', 'overlap-join'],
+            [p + '-inset-end']: ['1px'],
+            [p + '-inset-cap-start']: ['1px', 'calc(1px + 10%)', 'auto'],
+            [p + '-visibility-items']: ['all', 'around', 'between', 'normal', 'none'],
+        });
+    }
+    for (const name in values) for (const v of values[name]) value(name, v);
+    const some = ['rule', 'column-rule', 'row-rule', 'rule-width', 'rule-color', 'rule-inset', 'column-rule-inset', 'column-rule-inset-cap', 'column-rule-inset-start', 'rule-inset-start', 'rule-inset-cap', 'rule-break'];
+    for (const t of ['rule-width:1px', 'column-rule-width:1px;row-rule-width:1px', 'column-rule-inset-start:1px', 'column-rule-inset-start:1px;column-rule-inset-end:2px', 'rule-inset-start:1px;rule-inset-end:2px', 'rule-inset-cap:1px 2px', 'rule-inset:1px 2px / 3px 4px',
+        'column-rule-inset-cap:1px;', 'rule: 1px solid red;rule-break:none', 'rule: repeat(2,1px solid red, 3px dotted blue), dotted', 'rule:1px solid red;row-rule-color:blue', 'column-rule:1px solid red', 'column-rule: 1px solid red; row-rule: 1px solid red', 'rule:red, blue',
+        'column-rule: 1px solid red, 2px dotted blue; column-rule-color: red', 'columns: 2; column-height: 10px', 'columns: 2 / 10px; column-wrap: nowrap']) {
+        m.style.cssText = t;
+        out(t, '|', m.style.cssText, '|', some.map((n) => n + '=' + m.style.getPropertyValue(n) + '~' + computed(n)).filter((x) => !x.includes('=~')).join(' ; '));
+    }
+    m.style.cssText = '';
+    const mid = (name, from, to, t = 50) => {
+        const a = m.animate({ [name.replace(/-(.)/g, (_, c) => c.toUpperCase())]: [from, to] }, { duration: 100, fill: 'both' });
+        a.pause();
+        a.currentTime = t;
+        out(name, from, to, t, '|', computed(name));
+        a.cancel();
+    };
+    for (const list of [['column-rule-width', '10px', '20px'], ['row-rule-width', '10px, 20px', '20px, 40px'], ['row-rule-width', '10px', '20px, 40px'], ['row-rule-width', 'repeat(2, 10px)', '20px, 40px'], ['row-rule-width', 'repeat(auto, 10px)', 'repeat(auto, 20px)'],
+        ['row-rule-width', 'repeat(auto, 10px)', '20px'], ['row-rule-width', 'repeat(auto, 10px)', '20px', 30], ['row-rule-color', 'red', 'blue'], ['row-rule-color', 'red', 'blue, red'], ['row-rule-color', 'repeat(2, red)', 'repeat(4, blue)'], ['row-rule-color', 'repeat(auto, red, lime)', 'repeat(auto, blue)'],
+        ['column-rule-inset-cap-start', '10px', '20px'], ['column-rule-inset-cap-start', '10px', '50%'], ['column-rule-inset-cap-start', '10px', 'overlap-join'], ['column-rule-break', 'none', 'intersection'], ['column-rule-style', 'solid', 'dotted'], ['column-height', '10px', '20px'], ['column-height', '10px', 'auto'], ['margin-trim', 'none', 'block']]) mid(...list);
+    m.style.cssText = 'zoom: 2; rule-width: 3px; rule-inset: 2px; column-height: 5px; rule-style: solid; -webkit-box-reflect: left 4px; -webkit-mask-box-image: linear-gradient(red, blue) 2 / 3px';
+    for (const n of ['column-rule-width', 'row-rule-inset-cap-end', 'column-height', '-webkit-box-reflect', '-webkit-mask-box-image-width']) out(n, computed(n));
+});
+</script>

@@ -50,7 +50,7 @@ fn the_values_parse_to_computed_values() {
         #a { color: rgb(0, 0, 255); font-size: 10px; filter: blur(1em) grayscale(50%) sepia(2) hue-rotate(0.5turn) drop-shadow(1px 2px 3px); }
         #b { filter: brightness() contrast(150%) invert(.25) opacity(1.5) saturate(0) url(#f); mix-blend-mode: Multiply; isolation: isolate; }
         #c { filter: blur(2px); filter: blur(-1px); backdrop-filter: blur(4px) saturate(1.8); }
-        #d { filter: grayscale(-1); mix-blend-mode: plus-lighter; }
+        #d { filter: grayscale(-1); mix-blend-mode: plus-darker; }
         #e { filter: blur(2px), grayscale(1); backdrop-filter: none; }
         #f { filter: drop-shadow(red 0 0) hue-rotate(0) blur(); }
         </style><div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div><div id=f></div>",
@@ -84,6 +84,7 @@ fn each_property_makes_a_stacking_context() {
         ("filter: url(#nothing)", true),
         ("backdrop-filter: blur(1px)", true),
         ("mix-blend-mode: multiply", true),
+        ("mix-blend-mode: plus-lighter", true),
         ("isolation: isolate", true),
         ("filter: none; mix-blend-mode: normal; isolation: auto", false),
     ] {

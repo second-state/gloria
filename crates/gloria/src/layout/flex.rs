@@ -1,5 +1,6 @@
 //! Flex layout: the algorithm of CSS Flexible Box Layout Level 1, section 9.
 
+use super::gaps::Gaps;
 use super::fragment::Fragment;
 use super::tree::{BoxKind, LayoutBox};
 use super::{AbsPending, BoxHeight, Cb, Dims, LayoutCx};
@@ -196,10 +197,10 @@ pub fn intrinsic<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, height: Option<f32
         // The flex base size, if it does not come from the content and does not need the size of the container.
         let basis = match &c.style.flex_basis {
             _ if !row => None,
-            Size::Lp(lp) if !lp.has_percent() => Some(LayoutCx::content_size(&c.style, lp.px.max(0.0), dims.bp_h())),
-            Size::Auto | Size::Lp(_) | Size::Stretch => None,
-            _ if matches!(c.kind, BoxKind::Replaced(_)) => None,
-            kw => Some(cx.keyword_width(c, kw, f32::INFINITY, 0.0, &dims)),
+            Size::Lp(lp) if !lp.has_percent() => Some(LayoutCx::inner_width(&c.style, lp.px.max(0.0), &dims)),
+            Size::Auto => None,
+            size if size.is_given() || size.of_auto().is_some() || matches!(c.kind, BoxKind::Replaced(_)) => None,
+            kw => Some(cx.limit_width(c, kw, 0.0, f32::INFINITY, 0.0, &dims)),
         };
         if let Some(base) = basis {
             // The size of an item that can neither grow nor shrink is its hypothetical size. An item that can do
@@ -317,7 +318,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         };
         let bp_main = if row { idims.bp_h() } else { idims.bp_v() };
         let to_content = |v: f32| match cs.box_sizing {
-            BoxSizing::ContentBox => v,
+            BoxSizing::ContentBox => LayoutCx::without_bars(v, if row { cs.bars.horizontal() } else { cs.bars.vertical() }),
             BoxSizing::BorderBox => (v - bp_main).max(0.0),
         };
         // `stretch`: the margin box has the main size of the container. `None` without a definite main size.
@@ -325,6 +326,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         let definite = |size: &Size| match size {
             Size::Lp(lp) => lp.resolve_opt(if row { Some(content_w) } else { item_cb.height }).map(to_content),
             Size::Stretch => stretch,
+            Size::Calc(c) if c.basis == SizeBasis::Stretch => stretch.map(|v| c.used(v, definite_main, bp_main, cs.box_sizing)),
             _ => None,
         };
         let main_prop = if row { &cs.width } else { &cs.height };
@@ -335,10 +337,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
             Size::MinContent | Size::MaxContent | Size::FitContent | Size::FitContentFn(_) if row && !matches!(c.kind, BoxKind::Replaced(_)) => {
                 Some(cx.keyword_width(c, size, content_w, content_w, &idims))
             }
+            Size::Calc(calc) if row && !matches!(c.kind, BoxKind::Replaced(_)) && calc.basis != SizeBasis::Auto => Some(cx.limit_width(c, size, 0.0, content_w, content_w, &idims)),
             _ => None,
         };
         let definite_basis = match basis {
-            Size::Lp(_) | Size::Stretch => definite(basis).map(|v| v.max(0.0)),
+            size if size.is_given() => definite(size).map(|v| v.max(0.0)),
             Size::Auto => None,
             kw => keyword(cx, kw),
         };
@@ -400,15 +403,20 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         // The minimum and the maximum on the main axis. `min-width: auto` is the content size (section 4.5).
         let (min_prop, max_prop) = if row { (&cs.min_width, &cs.max_width) } else { (&cs.min_height, &cs.max_height) };
         item.max_main = match max_prop {
-            Size::Lp(_) | Size::Stretch => definite(max_prop).unwrap_or(f32::INFINITY),
+            size if size.is_given() => definite(size).unwrap_or(f32::INFINITY),
+            // The maximum of an item in a column from the height of its content.
+            size if !row && size.of_content().is_some() => {
+                let content = content_size(cx, &mut item);
+                size.of_content().map_or(f32::INFINITY, |c| c.used(content, Some(definite_main.unwrap_or(0.0)), bp_main, cs.box_sizing))
+            }
             kw => keyword(cx, kw).unwrap_or(f32::INFINITY),
         };
         let min_keyword = keyword(cx, min_prop);
         item.min_main = match min_prop {
-            Size::Lp(_) | Size::Stretch => definite(min_prop).unwrap_or(0.0),
+            size if size.is_given() => definite(size).unwrap_or(0.0),
             _ if min_keyword.is_some() => min_keyword.unwrap_or(0.0),
             // `auto` is zero in an old flexible box.
-            _ if cs.scrolls() || style.legacy_box => 0.0,
+            Size::Auto if cs.scrolls() || style.legacy_box => 0.0,
             _ => {
                 let content = match &c.kind {
                     // The size of the content does not read the main size property.
@@ -420,7 +428,12 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                     Some(s) => content.min(s),
                     None => content,
                 };
-                suggestion.min(item.max_main)
+                let auto = if cs.scrolls() { 0.0 } else { suggestion.min(item.max_main) };
+                // `calc-size(auto, ...)`, and a content keyword in a column: `size` is this height or the height of the content.
+                match min_prop.of_content() {
+                    Some(c) => c.used(if c.basis == SizeBasis::Auto { auto } else { content }, Some(definite_main.unwrap_or(0.0)), bp_main, cs.box_sizing),
+                    None => auto,
+                }
             }
         };
         item.hyp = item.base.max(item.min_main).min(item.max_main.max(item.min_main)).max(0.0);
@@ -740,6 +753,9 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     if n_lines == 1 && !wrap {
         line_pos = 0.0;
     }
+    // The lines with the gaps between their items, for the rules in the gaps.
+    let ruled = style.rules.shows();
+    let mut ruled_lines: Vec<super::gaps::FlexLine> = Vec::new();
     for (li, &(s, e)) in lines.iter().enumerate() {
         let lc = line_cross[li];
         for item in &mut items[s..e] {
@@ -781,6 +797,25 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
                 item.cross_pos = cross_size - item.cross_pos - item.cross;
             }
         }
+        if ruled {
+            let start = if cross_flipped { cross_size - line_pos - lc } else { line_pos };
+            let boxes: Vec<(f32, f32)> = items[s..e]
+                .iter()
+                .map(|item| {
+                    let m = &item.dims.margin;
+                    let before = item.auto_margins[usize::from(reverse)] + if row { m.left } else { m.top };
+                    (item.main_pos - before, item.outer_main(row) + item.auto_margins[0] + item.auto_margins[1])
+                })
+                .collect();
+            let between = boxes.windows(2).filter_map(|w| {
+                let end = (w[0].0 + w[0].1).min(w[1].0 + w[1].1);
+                let gap = w[0].0.max(w[1].0) - end;
+                (gap > 0.01).then_some((end, gap))
+            });
+            let rtl = style.direction == Direction::Rtl;
+            let mirror = |(at, size): (f32, f32), horizontal: bool| if rtl && horizontal { (content_w - at - size, size) } else { (at, size) };
+            ruled_lines.push((mirror((start, lc), !row), between.map(|g| mirror(g, row)).collect()));
+        }
         line_pos += lc + cross_gap + line_between;
     }
 
@@ -788,6 +823,25 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     let content = if row { GSize::new(content_w, cross_size) } else { GSize::new(content_w, main_size) };
     let mut frag = cx.make_box(b, content, &dims, "flex");
     let (ox, oy) = (dims.content_x(), dims.content_y());
+    let reading = matches!(style.reading_flow, ReadingFlow::FlexVisual | ReadingFlow::FlexFlow);
+    if ruled || reading {
+        let mut gaps = if ruled { Gaps::flex(&ruled_lines, usize::from(!row), main_size) } else { Gaps::default() };
+        gaps.mirror = (style.direction == Direction::Rtl).then_some(content_w);
+        if reading {
+            // The visual order follows the reversed directions, and it does not follow `direction`, as in Chrome.
+            let visual = style.reading_flow == ReadingFlow::FlexVisual;
+            let backward = visual && matches!(style.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse);
+            let mut order: Vec<&(usize, usize)> = lines.iter().collect();
+            if visual && wrap_reverse {
+                order.reverse();
+            }
+            for &(s, e) in order {
+                let line = items[s..e].iter().filter_map(|i| i.b.item_node());
+                if backward { gaps.reading.extend(line.rev()) } else { gaps.reading.extend(line) }
+            }
+        }
+        frag.children.extend(gaps.fragment(cx, ox, oy));
+    }
     // The static position of a box out of flow is the place that it has as the only item (section 4.1).
     for c in b.children.iter().filter(|c| c.is_out_of_flow()) {
         let flip = |part: f32, reversed: bool| if reversed { 1.0 - part } else { part };
@@ -819,7 +873,11 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     let (s, e) = if style.wrap() == FlexWrap::WrapReverse { lines[lines.len() - 1] } else { lines[0] };
     let shown_first = if matches!(style.flex_direction, FlexDirection::RowReverse | FlexDirection::ColumnReverse) { e.saturating_sub(1) } else { s };
     let leader = (s..e).find(|i| on_baseline(items[*i].b, style, false)).unwrap_or(shown_first);
+    let (last_s, last_e) = if style.flex_wrap == FlexWrap::WrapReverse { lines[0] } else { lines[lines.len() - 1] };
+    let shown_last = if shown_first == s { last_e.saturating_sub(1) } else { last_s };
+    let trailer = (last_s..last_e).rev().find(|i| on_baseline(items[*i].b, style, true)).unwrap_or(if row { last_s } else { shown_last });
     let mut first_baseline = None;
+    let mut end_baseline = None;
     for (index, item) in items.into_iter().enumerate() {
         let Some(mut f) = item.frag else { continue };
         let (x, y) = if row { (item.main_pos, item.cross_pos) } else { (item.cross_pos, item.main_pos) };
@@ -842,6 +900,9 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         if index == leader {
             first_baseline = Some(f.rect.y + f.as_box().and_then(|bf| bf.first_baseline).unwrap_or(f.rect.height));
         }
+        if index == trailer {
+            end_baseline = Some(f.rect.y + f.as_box().and_then(|bf| bf.end_baseline.or(bf.last_baseline)).unwrap_or(f.rect.height));
+        }
         for mut e in item.abs {
             e.pos.x += f.rect.x;
             e.pos.y += f.rect.y;
@@ -852,6 +913,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
     if let Some(bf) = frag.as_box_mut() {
         bf.first_baseline = first_baseline;
         bf.last_baseline = first_baseline;
+        bf.end_baseline = end_baseline;
     }
     frag
 }

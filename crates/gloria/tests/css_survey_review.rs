@@ -274,6 +274,9 @@ fn the_path_of_a_property_has_no_fill_rule() {
         assert_eq!(js(&mut h, &format!("CSS.supports('d', {text:?})")), ok, "{text}");
     }
     assert_eq!(js(&mut h, "CSS.supports('clip-path', \"path(evenodd, 'M0 0H9')\")"), "true");
+    for (text, ok) in [("polygon(evenodd, 0 0, 9px 0, 9px 9px)", "true"), ("shape(evenodd from 0 0, line to 9px 9px)", "true"), ("padding-box path(evenodd, 'M0 0H9')", "false"), ("path('')", "false")] {
+        assert_eq!(js(&mut h, &format!("CSS.supports('offset-path', {text:?})")), ok, "{text}");
+    }
 }
 
 /// The style of an element with effects has the values of the geometry attributes: a change of an attribute gives a

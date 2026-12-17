@@ -132,12 +132,20 @@ pub(crate) enum Value {
     FontTags(FontTags),
     /// The value of `clip-path` or `shape-outside`.
     Shape(ShapeValue<LP>),
+    Shapes([ShapeValue<LP>; 2]),
+    Corner(Curve),
+    RuleWidths(GapList<f32>),
+    RuleColors(GapList<Color>),
+    RuleInset(RuleInset),
     /// The value of a property that has no other `Value`: a style that has the value. Two such values have no
     /// values between them.
     Discrete(Whole),
     Custom(CustomValue),
-    /// The text of a property of SVG without a color (`svg_value`), or of `offset-path`.
+    /// The text of a property of SVG without a color (`svg_value`).
     Svg(Rc<str>),
+    Route(OffsetPath),
+    /// `offset-position`.
+    Place(OffsetPosition),
     OffsetRotate(OffsetRotate),
 }
 
@@ -154,6 +162,13 @@ pub(crate) struct CustomValue {
 const LARGE_TEXTS: usize = 4096;
 
 impl CustomValue {
+    /// A value that an effect calculates from two values. Data of an attribute keeps its mark.
+    fn new(value: crate::css::registered::Value, a: &CustomValue, b: &CustomValue) -> CustomValue {
+        use crate::css::functions::{is_tainted, mark};
+        let from = [a, b].into_iter().filter_map(|v| v.text.as_deref()).find(|t| is_tainted(t)).unwrap_or_default();
+        CustomValue { text: Some(mark(value.text(), from).into()), value: Some(value) }
+    }
+
     /// The bytes of the value. A text has more than one owner, so this is its part.
     fn bytes(&self) -> usize {
         self.text.as_ref().map_or(0, |t| t.len() / Rc::strong_count(t)) + self.value.as_ref().map_or(0, |v| v.bytes())
@@ -197,14 +212,16 @@ fn value_of(p: Prop, s: &Rc<ComputedStyle>) -> Value {
 /// `interpolate-size: allow-keywords` (CSS Values 5, section 11): `auto` and a content keyword of `width` or
 /// `height` are `calc-size(<keyword>, size)`, which has values between it and a length.
 fn keyword_size(p: Prop, s: &ComputedStyle, v: Value) -> Value {
-    if s.interpolate_size != InterpolateSize::AllowKeywords || !matches!(p, Prop::Width | Prop::Height) {
+    if s.interpolate_size != InterpolateSize::AllowKeywords || !matches!(p, Prop::Width | Prop::Height | Prop::MinWidth | Prop::MinHeight | Prop::MaxWidth | Prop::MaxHeight | Prop::FlexBasis) {
         return v;
     }
     let basis = match v {
+        Value::Size(Size::Auto) if matches!(p, Prop::MaxWidth | Prop::MaxHeight) => return Value::Size(Size::Auto),
         Value::Size(Size::Auto) => SizeBasis::Auto,
         Value::Size(Size::MinContent) => SizeBasis::MinContent,
         Value::Size(Size::MaxContent) => SizeBasis::MaxContent,
         Value::Size(Size::FitContent) => SizeBasis::FitContent,
+        Value::Size(Size::Stretch) => SizeBasis::Stretch,
         other => return other,
     };
     Value::Size(Size::Calc(CalcSize { basis, ..CalcSize::AUTO }))
@@ -284,6 +301,20 @@ animate_plain!(Rc<[TransformOp<LP>]>, Transform);
 animate_plain!(Visibility, Visibility);
 animate_plain!(LineHeight, LineHeight);
 animate_plain!(ShapeValue<LP>, Shape);
+animate_plain!([ShapeValue<LP>; 2], Shapes);
+animate_plain!(Curve, Corner);
+animate_plain!(GapList<f32>, RuleWidths);
+animate_plain!(RuleInset, RuleInset);
+
+impl Animate for GapList<CssColor> {
+    fn value(&self, style: &ComputedStyle) -> Value {
+        Value::RuleColors(self.map(|c| c.resolve(style.color)))
+    }
+    fn from_value(v: &Value) -> Option<Self> {
+        if let Value::RuleColors(list) = v { Some(list.map(|c| CssColor::Rgba(*c))) } else { None }
+    }
+}
+
 animate_plain!(Layers<LP>, Positions);
 animate_plain!(Layers<BgSize>, BgSizes);
 animate_plain!(Rc<TrackList<LP>>, Tracks);
@@ -413,11 +444,23 @@ impl Animate for SvgValue {
 
 impl Animate for OffsetPath {
     fn value(&self, _style: &ComputedStyle) -> Value {
-        Value::Svg(self.0.as_ref().map_or_else(|| "none".into(), |p| p.text.clone()))
+        Value::Route(self.clone())
     }
     fn from_value(v: &Value) -> Option<Self> {
         match v {
-            Value::Svg(text) => Some(OffsetPath((&**text != "none").then(|| MotionPath::new(text.clone())))),
+            Value::Route(path) => Some(path.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl Animate for OffsetPosition {
+    fn value(&self, _style: &ComputedStyle) -> Value {
+        Value::Place(self.clone())
+    }
+    fn from_value(v: &Value) -> Option<Self> {
+        match v {
+            Value::Place(place) => Some(place.clone()),
             _ => None,
         }
     }
@@ -474,14 +517,14 @@ fn svg_value(p: Prop, s: &ComputedStyle, v: Value) -> Value {
 }
 
 macro_rules! animatable {
-    ($($prop:ident => $($field:ident).+,)*) => {
+    ($($prop:ident => $($field:ident).+ $([$part:literal])?,)*) => {
         /// The properties that have a `Value`. A transition is possible only for them.
         pub(crate) const ANIMATABLE: &[Prop] = &[$(Prop::$prop),*];
 
         /// The value of a property in a style, or `None` for a property that is not in `ANIMATABLE`.
         pub(crate) fn get(p: Prop, s: &ComputedStyle) -> Option<Value> {
             let v = match p {
-                $(Prop::$prop => s.$($field).+.value(s),)*
+                $(Prop::$prop => s.$($field).+ $([$part])?.value(s),)*
                 _ => return None,
             };
             Some(svg_value(p, s, keyword_size(p, s, v)))
@@ -489,7 +532,7 @@ macro_rules! animatable {
 
         fn set_field(p: Prop, s: &mut ComputedStyle, v: &Value) {
             match p {
-                $(Prop::$prop => if let Some(x) = Animate::from_value(v) { s.$($field).+ = x; },)*
+                $(Prop::$prop => if let Some(x) = Animate::from_value(v) { s.$($field).+ $([$part])? = x; },)*
                 _ => {}
             }
         }
@@ -541,6 +584,7 @@ animatable! {
     GridAutoRows => grid_auto_rows,
     Order => order,
     ZIndex => z_index,
+    ReadingOrder => reading_order,
     CaretColor => inherited.text.caret_color,
     AccentColor => inherited.accent_color,
     FontWeight => font_weight,
@@ -562,14 +606,26 @@ animatable! {
     ColumnGap => column_gap,
     ColumnCount => column_count,
     ColumnWidth => column_width,
-    ColumnRuleColor => column_rule_color,
-    ColumnRuleWidth => column_rule_width,
+    ColumnHeight => column_height,
+    ColumnRuleColor => rules.column.color,
+    ColumnRuleWidth => rules.column.width,
+    ColumnRuleInsetCapStart => rules.column.cap_start,
+    ColumnRuleInsetCapEnd => rules.column.cap_end,
+    ColumnRuleInsetJunctionStart => rules.column.junction_start,
+    ColumnRuleInsetJunctionEnd => rules.column.junction_end,
+    RowRuleColor => rules.row.color,
+    RowRuleWidth => rules.row.width,
+    RowRuleInsetCapStart => rules.row.cap_start,
+    RowRuleInsetCapEnd => rules.row.cap_end,
+    RowRuleInsetJunctionStart => rules.row.junction_start,
+    RowRuleInsetJunctionEnd => rules.row.junction_end,
     BoxShadow => box_shadow,
     TextShadow => text_shadow,
     Filter => filter,
     ClipPath => clip_path,
     ShapeOutside => shape_outside,
     ShapeMargin => shape_margin,
+    ShapeImageThreshold => shape_image_threshold,
     BackdropFilter => backdrop_filter,
     Transform => transform,
     TransformOrigin => transform_origin,
@@ -582,7 +638,14 @@ animatable! {
     OffsetDistance => motion.distance,
     OffsetRotate => motion.rotate,
     OffsetAnchor => motion.anchor,
+    OffsetPosition => motion.position,
     ObjectPosition => object_position,
+    ObjectViewBox => object_view_box,
+    CornerTopLeftShape => edge.top_left,
+    CornerTopRightShape => edge.top_right,
+    CornerBottomRightShape => edge.bottom_right,
+    CornerBottomLeftShape => edge.bottom_left,
+    BorderShape => edge.border,
     ScrollPaddingTop => scroll_padding_top,
     ScrollPaddingRight => scroll_padding_right,
     ScrollPaddingBottom => scroll_padding_bottom,
@@ -600,7 +663,8 @@ animatable! {
     TextIndent => inherited.text.indent.length,
     TextDecorationThickness => text_decoration_thickness,
     TextUnderlineOffset => inherited.text.underline_offset,
-    BorderSpacing => border_spacing,
+    BorderSpacingX => border_spacing[0],
+    BorderSpacingY => border_spacing[1],
     Visibility => visibility,
     Fill => inherited.fill,
     Stroke => inherited.stroke,
@@ -631,7 +695,7 @@ fn non_negative(p: Prop) -> bool {
             | P::PaddingBottom | P::PaddingLeft | P::BorderTopWidth | P::BorderRightWidth | P::BorderBottomWidth
             | P::BorderLeftWidth | P::BorderTopLeftRadius | P::BorderTopRightRadius | P::BorderBottomRightRadius
             | P::BorderBottomLeftRadius | P::OutlineWidth | P::FontSize | P::FlexGrow | P::FlexShrink | P::FlexBasis
-            | P::RowGap | P::ColumnGap | P::ColumnWidth | P::ColumnRuleWidth
+            | P::RowGap | P::ColumnGap | P::ColumnWidth | P::ColumnHeight | P::ColumnRuleWidth | P::RowRuleWidth
     )
 }
 
@@ -646,6 +710,7 @@ fn set(p: Prop, s: &mut ComputedStyle, v: &Value) {
         let lp = |l: LP| if !l.has_percent() { LP::px(l.px.max(0.0)) } else { l };
         let v = match v {
             Value::Num(n) => Value::Num(n.max(0.0)),
+            Value::RuleWidths(list) => Value::RuleWidths(list.map(|n| n.max(0.0))),
             Value::Lp(l) => Value::Lp(lp(l.clone())),
             Value::Size(Size::Lp(l)) => Value::Size(Size::Lp(lp(l.clone()))),
             // The end of a transition to a keyword is the keyword.
@@ -756,12 +821,22 @@ fn interpolate(a: &Value, b: &Value, t: f32) -> Option<Value> {
             Value::FontTags(FontTags(Some(x.iter().zip(y).map(axis).collect::<Option<_>>()?)))
         },
         (Value::Shape(x), Value::Shape(y)) => Value::Shape(crate::shape::mix(x, y, t, &|a, b| lp_mix(a, b, t))?),
+        (Value::Shapes([a, b]), Value::Shapes([c, d])) if b.is_some() == d.is_some() => {
+            let one = |a, b| crate::shape::mix(a, b, t, &|a, b| lp_mix(a, b, t));
+            Value::Shapes([one(a, c)?, if b.is_some() { one(b, d)? } else { None }])
+        }
+        (Value::RuleWidths(x), Value::RuleWidths(y)) => Value::RuleWidths(x.mix(y, |x, y| Some(lerp(*x, *y, t)))?),
+        (Value::RuleColors(x), Value::RuleColors(y)) => Value::RuleColors(x.mix(y, |x, y| Some(color_mix(*x, *y, t)))?),
+        (Value::RuleInset(RuleInset(Some(x))), Value::RuleInset(RuleInset(Some(y)))) => Value::RuleInset(RuleInset(Some(lp_mix(x, y, t)?))),
+        (Value::Corner(x), Value::Corner(y)) => Value::Corner(x.mix(*y, t)),
         (Value::LineHeight(LineHeight::Number(x)), Value::LineHeight(LineHeight::Number(y))) => Value::LineHeight(LineHeight::Number(lerp(*x, *y, t))),
         (Value::LineHeight(LineHeight::Px(x)), Value::LineHeight(LineHeight::Px(y))) => Value::LineHeight(LineHeight::Px(lerp(*x, *y, t))),
         (Value::Custom(x), Value::Custom(y)) => {
             let value = x.value.as_ref()?.mix(y.value.as_ref()?, t)?;
-            Value::Custom(CustomValue { text: Some(value.text().into()), value: Some(value) })
+            Value::Custom(CustomValue::new(value, x, y))
         }
+        (Value::Route(OffsetPath(Some(x))), Value::Route(OffsetPath(Some(y)))) => Value::Route(OffsetPath(Some(x.mix(y, t, &|a, b| lp_mix(a, b, t))?))),
+        (Value::Place(OffsetPosition::At(x)), Value::Place(OffsetPosition::At(y))) => Value::Place(OffsetPosition::At([lp_mix(&x[0], &y[0], t)?, lp_mix(&x[1], &y[1], t)?])),
         (Value::Svg(x), Value::Svg(y)) => svg_sum(x, y, 1.0 - t, t).or_else(|| Some(Value::Svg(crate::svg::path::text_between(x, y, t)?.into())))?,
         // `visibility`: the box is visible for the full time when one end is `visible`.
         (Value::Visibility(x), Value::Visibility(y)) if *x == Visibility::Visible || *y == Visibility::Visible => {
@@ -782,6 +857,7 @@ fn hides(p: Prop, s: &ComputedStyle) -> bool {
     match p {
         Prop::Display => s.display == Display::None,
         Prop::ContentVisibility => s.content_visibility == ContentVisibility::Hidden,
+        Prop::Overlay => s.overlay == Overlay::None,
         _ => false,
     }
 }
@@ -1236,7 +1312,7 @@ fn combine(prop: Prop, u: &Value, v: &Value, accumulate: bool) -> Value {
         (Value::Shadows(a), Value::Shadows(b)) => shadows_accumulate(a, b).map(Value::Shadows),
         (Value::Filters(a), Value::Filters(b)) if !accumulate => Some(Value::Filters(a.iter().chain(b.iter()).cloned().collect())),
         (Value::Filters(a), Value::Filters(b)) => filters_accumulate(a, b).map(Value::Filters),
-        (Value::Custom(a), Value::Custom(b)) => b.value.as_ref().zip(a.value.as_ref()).and_then(|(b, a)| b.add_to(a)).map(|v| Value::Custom(CustomValue { text: Some(v.text().into()), value: Some(v) })),
+        (Value::Custom(a), Value::Custom(b)) => b.value.as_ref().zip(a.value.as_ref()).and_then(|(b, a)| b.add_to(a)).map(|v| Value::Custom(CustomValue::new(v, a, b))),
         _ => None,
     };
     done.unwrap_or_else(|| v.clone())
@@ -1370,9 +1446,10 @@ fn damage_of(p: Prop) -> Damage {
     match p {
         P::Opacity | P::BackgroundColor | P::BorderTopColor | P::BorderRightColor | P::BorderBottomColor | P::BorderLeftColor
         | P::BorderTopLeftRadius | P::BorderTopRightRadius | P::BorderBottomRightRadius | P::BorderBottomLeftRadius
-        | P::OutlineColor | P::OutlineWidth | P::OutlineOffset | P::ColumnRuleColor | P::ColumnRuleWidth | P::BoxShadow | P::Transform | P::TransformOrigin
+        | P::CornerTopLeftShape | P::CornerTopRightShape | P::CornerBottomRightShape | P::CornerBottomLeftShape | P::BorderShape
+        | P::OutlineColor | P::OutlineWidth | P::OutlineOffset | P::ColumnRuleColor | P::RowRuleColor | P::WebkitMaskBoxImageWidth | P::WebkitBoxReflect | P::BoxShadow | P::Transform | P::TransformOrigin
         | P::StopColor | P::StopOpacity | P::Translate | P::Rotate | P::Scale
-        | P::OffsetPath | P::OffsetDistance | P::OffsetRotate | P::OffsetAnchor | P::PerspectiveOrigin | P::BackfaceVisibility | P::Filter | P::BackdropFilter => Damage::Paint,
+        | P::OffsetPath | P::OffsetDistance | P::OffsetRotate | P::OffsetAnchor | P::OffsetPosition | P::PerspectiveOrigin | P::BackfaceVisibility | P::Filter | P::BackdropFilter => Damage::Paint,
         _ => Damage::Layout,
     }
 }
@@ -1387,6 +1464,7 @@ pub(crate) enum Part {
     Before,
     After,
     Backdrop,
+    DetailsContent,
     /// A pseudo-element that has no effects in the engine (`::first-letter`, for example). An effect for it has
     /// its timing, and it shows nothing.
     Other,
@@ -1394,7 +1472,7 @@ pub(crate) enum Part {
 
 impl Part {
     /// The parts that have a style slot.
-    const STYLED: [Part; 5] = [Part::Element, Part::Marker, Part::Before, Part::After, Part::Backdrop];
+    const STYLED: [Part; 6] = [Part::Element, Part::Marker, Part::Before, Part::After, Part::Backdrop, Part::DetailsContent];
 
     pub(crate) fn of(pseudo: Pseudo) -> Part {
         match pseudo {
@@ -1402,6 +1480,7 @@ impl Part {
             Pseudo::Before => Part::Before,
             Pseudo::After => Part::After,
             Pseudo::Backdrop => Part::Backdrop,
+            Pseudo::DetailsContent => Part::DetailsContent,
             _ => Part::Other,
         }
     }
@@ -1412,6 +1491,7 @@ impl Part {
             Part::Before => Some(Pseudo::Before),
             Part::After => Some(Pseudo::After),
             Part::Backdrop => Some(Pseudo::Backdrop),
+            Part::DetailsContent => Some(Pseudo::DetailsContent),
             Part::Element | Part::Other => None,
         }
     }
@@ -1432,6 +1512,7 @@ impl Part {
             Part::Before => "::before",
             Part::After => "::after",
             Part::Backdrop => "::backdrop",
+            Part::DetailsContent => "::details-content",
             Part::Element | Part::Other => "",
         }
     }
@@ -2016,12 +2097,12 @@ fn can_transition(a: &Value, b: &Value, discrete: bool) -> bool {
 
 /// True for a property that can have a transition. The properties of the effects have none.
 fn transitionable(p: Prop) -> bool {
-    !p.name().starts_with("animation-") && !p.name().starts_with("transition-") && !matches!(p, Prop::ContainerType | Prop::ContainerName)
+    !p.name().starts_with("animation-") && !p.name().starts_with("transition-") && !matches!(p, Prop::ContainerType | Prop::ContainerName) && !p.is_part()
 }
 
 /// `display` and the properties of the effects are not animated.
 fn animated(p: Prop) -> bool {
-    !matches!(p, Prop::Display | Prop::Position | Prop::Float | Prop::ContainerType | Prop::ContainerName) && !p.name().starts_with("animation-") && !p.name().starts_with("transition-")
+    !matches!(p, Prop::Display | Prop::Position | Prop::Float | Prop::ContainerType | Prop::ContainerName) && !p.is_part() && !p.name().starts_with("animation-") && !p.name().starts_with("transition-")
 }
 
 /// The properties that the declarations of the keyframes of a script name.
@@ -3522,7 +3603,8 @@ impl Animator {
                 Some((_, text)) => text.clone(),
                 None => self.elements.get(&node)?.base.custom.get(&**name).cloned(),
             };
-            Some((name.clone(), text?))
+            let text = text?;
+            Some((name.clone(), if crate::css::functions::is_tainted(&text) { crate::css::functions::without_marks(&text).into() } else { text }))
         };
         Some((node.node, style, e.props.clone(), e.customs.iter().filter_map(own).collect()))
     }

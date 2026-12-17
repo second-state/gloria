@@ -300,6 +300,10 @@ pub fn logical_style(style: &Rc<ComputedStyle>, mode: Mode) -> Rc<ComputedStyle>
     if p.contain_intrinsic_width != p.contain_intrinsic_height {
         (s.contain_intrinsic_width, s.contain_intrinsic_height) = (p.contain_intrinsic_height, p.contain_intrinsic_width);
     }
+    if !p.bars.is_zero() {
+        let [top, right, bottom, left] = mode.sides_in([p.bars.top, p.bars.right, p.bars.bottom, p.bars.left]);
+        s.bars = Edges::new(top, right, bottom, left);
+    }
     s.aspect_ratio.sides = p.aspect_ratio.sides.map(|[w, h]| [h, w]);
     // The first length of `border-spacing` is the horizontal distance.
     s.border_spacing = [p.border_spacing[1], p.border_spacing[0]];

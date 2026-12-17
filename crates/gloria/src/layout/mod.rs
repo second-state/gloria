@@ -9,6 +9,7 @@ pub mod flex;
 pub mod flip;
 pub mod float;
 pub mod fragment;
+pub(crate) mod gaps;
 pub mod grid;
 pub mod inline;
 mod kana;
@@ -209,7 +210,17 @@ pub struct LayoutCx<'a> {
     alts: &'a anchor::Alts,
     anchor_walk: usize,
     option_room: usize,
+    /// The images of `shape-outside`, and the number of points of gradients that the layout can read for it.
+    shape_rows: &'a ShapeRows<'a>,
+    shape_work: usize,
 }
+
+/// Gives the rows of the image with a URL for a threshold (`shape::ImageRows`). `None`: the image is not there, or the document
+/// must not read its pixels.
+pub type ShapeRows<'a> = dyn Fn(&str, f32, &mut dyn TextHost) -> Option<Rc<crate::shape::ImageRows>> + 'a;
+
+/// The points of gradients that one layout pass reads for `shape-outside`. After them, a float has its margin box.
+const SHAPE_WORK: usize = 1 << 23;
 
 /// The properties that select a font: the address of the family list, the weight, the style, and the address of the
 /// other font properties.
@@ -226,8 +237,9 @@ type BoxResult<'a> = (Fragment, Vec<AbsPending<'a>>);
 /// Lays out the box tree of a document. Returns the fragment of the viewport: its children are the root box and
 /// the positioned boxes whose containing block is the viewport. `direction` is the principal direction of the
 /// document (`crate::direction::principal`): the direction of the viewport and of the initial containing block.
-/// `top_layer` has the boxes of the top layer (`tree::Boxes`). `anchors` is for the boxes with an anchor.
-pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn TextHost, viewport: GSize, direction: Direction, anchors: &anchor::AnchorInput) -> Fragment {
+/// `top_layer` has the boxes of the top layer (`tree::Boxes`). `anchors` is for the boxes with an anchor,
+/// and `shape_rows` is for the images of `shape-outside`.
+pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn TextHost, viewport: GSize, direction: Direction, anchors: &anchor::AnchorInput, shape_rows: &ShapeRows) -> Fragment {
     let alts = anchor::Alts::default();
     let mut cx = LayoutCx {
         text,
@@ -256,6 +268,8 @@ pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn
         alts: &alts,
         anchor_walk: anchor::ROOM.0,
         option_room: anchor::ROOM.1,
+        shape_rows,
+        shape_work: SHAPE_WORK,
     };
     // The layout is in the logical space of the principal writing mode: the root box has that mode (`tree::modes`).
     let mode = root.style.space;
@@ -290,6 +304,7 @@ pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn
             inline: false,
             first_baseline: None,
             last_baseline: None,
+        end_baseline: None,
             overflow: Rect::default(),
             sticky: Default::default(),
             flow: Default::default(),
@@ -444,6 +459,7 @@ impl<'a> LayoutCx<'a> {
                 inline: false,
                 first_baseline: None,
                 last_baseline: None,
+        end_baseline: None,
                 overflow: Rect::default(),
                 sticky: Default::default(),
                 flow: Default::default(),
@@ -454,12 +470,25 @@ impl<'a> LayoutCx<'a> {
         )
     }
 
-    /// Changes a width or a height of the style to a content-box length.
-    fn content_size(style: &ComputedStyle, v: f32, bp: f32) -> f32 {
+    /// Changes a width of the style to the width of the content box. The scroll bars of `crate::bars` take their space
+    /// from it.
+    fn inner_width(style: &ComputedStyle, v: f32, dims: &Dims) -> f32 {
         match style.box_sizing {
-            BoxSizing::ContentBox => v,
-            BoxSizing::BorderBox => (v - bp).max(0.0),
+            BoxSizing::ContentBox => Self::without_bars(v, style.bars.horizontal()),
+            BoxSizing::BorderBox => (v - dims.bp_h()).max(0.0),
         }
+    }
+
+    /// The same for a height.
+    fn inner_height(style: &ComputedStyle, v: f32, dims: &Dims) -> f32 {
+        match style.box_sizing {
+            BoxSizing::ContentBox => Self::without_bars(v, style.bars.vertical()),
+            BoxSizing::BorderBox => (v - dims.bp_v()).max(0.0),
+        }
+    }
+
+    fn without_bars(v: f32, bars: f32) -> f32 {
+        if bars > 0.0 { (v - bars).max(0.0) } else { v }
     }
 
     /// The content-box width of `stretch` (CSS Sizing 4): the margin box has the width of the containing block. An
@@ -479,7 +508,8 @@ impl<'a> LayoutCx<'a> {
     fn width_of(style: &ComputedStyle, size: &Size, cb_width: f32, dims: &Dims) -> Option<f32> {
         match size {
             Size::Stretch => Some(Self::stretch_width(style, cb_width, dims)),
-            _ => size.resolve(Some(cb_width)).map(|v| Self::content_size(style, v, dims.bp_h())),
+            Size::Calc(c) if c.basis == SizeBasis::Stretch => Some(c.used(Self::stretch_width(style, cb_width, dims), Some(cb_width), dims.bp_h(), style.box_sizing)),
+            _ => size.resolve(Some(cb_width)).map(|v| Self::inner_width(style, v, dims)),
         }
     }
 
@@ -487,7 +517,8 @@ impl<'a> LayoutCx<'a> {
     fn height_of(style: &ComputedStyle, size: &Size, cb_height: Option<f32>, dims: &Dims) -> Option<f32> {
         match size {
             Size::Stretch => cb_height.map(|h| Self::stretch_height(style, h, dims)),
-            _ => size.resolve(cb_height).map(|v| Self::content_size(style, v, dims.bp_v())),
+            Size::Calc(c) if c.basis == SizeBasis::Stretch => cb_height.map(|h| c.used(Self::stretch_height(style, h, dims), cb_height, dims.bp_v(), style.box_sizing)),
+            _ => size.resolve(cb_height).map(|v| Self::inner_height(style, v, dims)),
         }
     }
 
@@ -591,6 +622,14 @@ impl<'a> LayoutCx<'a> {
         self.keyword_width_in(b, size, available, cb_width, None, dims)
     }
 
+    /// The content-box width of a minimum, of a maximum, or of `flex-basis` with a keyword. `calc-size()` gives the width
+    /// from the width of its basis. The basis `auto` of a minimum is `auto`, and a percentage has the base `cb_width`.
+    pub(super) fn limit_width(&mut self, b: &'a LayoutBox, size: &Size, auto: f32, available: f32, cb_width: f32, dims: &Dims) -> f32 {
+        let Size::Calc(c) = size else { return self.keyword_width(b, size, available, cb_width, dims) };
+        let base = if c.basis == SizeBasis::Auto { auto } else { self.keyword_width(b, &c.keyword(), available, cb_width, dims) };
+        c.used(base, Some(cb_width), dims.bp_h(), b.style.box_sizing)
+    }
+
     /// `keyword_width` for a box with the content-box height `height`, if it is definite.
     fn keyword_width_in(&mut self, b: &'a LayoutBox, size: &Size, available: f32, cb_width: f32, height: Option<f32>, dims: &Dims) -> f32 {
         let (min, max) = self.intrinsic_in(b, height);
@@ -598,7 +637,7 @@ impl<'a> LayoutCx<'a> {
             Size::MinContent => min,
             Size::MaxContent => max,
             Size::FitContentFn(lp) => {
-                let limit = Self::content_size(&b.style, lp.resolve(cb_width).max(0.0), dims.bp_h());
+                let limit = Self::inner_width(&b.style, lp.resolve(cb_width).max(0.0), dims);
                 min.max(limit).min(max).max(0.0)
             }
             _ => min.max(available - dims.bp_h() - dims.margin.horizontal()).min(max).max(0.0),
@@ -612,14 +651,14 @@ impl<'a> LayoutCx<'a> {
         // `fit-content` is the max-content width, but not more than the width that is available in the
         // containing block, and not less than the min-content width (CSS Sizing 3, section 2.1).
         match &style.max_width {
-            Size::Lp(_) | Size::Stretch => w = w.min(Self::width_of(style, &style.max_width, cb_width, dims).unwrap_or(w)),
+            size if size.is_given() => w = w.min(Self::width_of(style, size, cb_width, dims).unwrap_or(w)),
             Size::Auto => {}
-            kw => w = w.min(self.keyword_width(b, kw, cb_width, cb_width, dims)),
+            kw => w = w.min(self.limit_width(b, kw, f32::INFINITY, cb_width, cb_width, dims)),
         }
         match &style.min_width {
-            Size::Lp(_) | Size::Stretch => w = w.max(Self::width_of(style, &style.min_width, cb_width, dims).unwrap_or(w)),
+            size if size.is_given() => w = w.max(Self::width_of(style, size, cb_width, dims).unwrap_or(w)),
             Size::Auto => {}
-            kw => w = w.max(self.keyword_width(b, kw, cb_width, cb_width, dims)),
+            kw => w = w.max(self.limit_width(b, kw, 0.0, cb_width, cb_width, dims)),
         }
         w.max(0.0)
     }
@@ -627,7 +666,7 @@ impl<'a> LayoutCx<'a> {
     /// Applies the limits of the width that are lengths: no percentage, no keyword, and no `stretch`.
     fn clamp_by_lengths(style: &ComputedStyle, w: f32, dims: &Dims) -> f32 {
         let limit = |size: &Size| match size {
-            Size::Lp(lp) if !lp.has_percent() => Some(Self::content_size(style, lp.px, dims.bp_h())),
+            Size::Lp(lp) if !lp.has_percent() => Some(Self::inner_width(style, lp.px, dims)),
             _ => None,
         };
         w.min(limit(&style.max_width).unwrap_or(f32::INFINITY)).max(limit(&style.min_width).unwrap_or(0.0)).max(0.0)
@@ -660,7 +699,7 @@ impl<'a> LayoutCx<'a> {
             Size::Calc(c) => c.used(content, cb_height, dims.bp_v(), style.box_sizing),
             _ => content,
         };
-        self.clamp_height(style, h, cb_height, dims)
+        Self::clamp_height_in(style, h, Some(content), cb_height, dims)
     }
 
     /// The content-box height of a box before the layout of its content, if it is known.
@@ -674,18 +713,31 @@ impl<'a> LayoutCx<'a> {
     /// `auto_height` for a box that `layout_box` lays out with `height`.
     pub(super) fn content_height(&self, b: &LayoutBox, height: BoxHeight, content: f32, cb_height: Option<f32>, dims: &Dims) -> f32 {
         match height {
-            BoxHeight::Content => self.clamp_height(&b.style, self.contained(b).1.unwrap_or(content), cb_height, dims),
+            BoxHeight::Content => {
+                let content = self.contained(b).1.unwrap_or(content);
+                Self::clamp_height_in(&b.style, content, Some(content), cb_height, dims)
+            }
             _ => self.auto_height(b, content, cb_height, dims),
         }
     }
 
     /// Applies `min-height` and `max-height` to a content-box height.
     pub fn clamp_height(&self, style: &ComputedStyle, h: f32, cb_height: Option<f32>, dims: &Dims) -> f32 {
+        Self::clamp_height_in(style, h, None, cb_height, dims)
+    }
+
+    /// `clamp_height` for a box whose content has the height `content`: the limits with a content keyword read it.
+    pub(super) fn clamp_height_in(style: &ComputedStyle, h: f32, content: Option<f32>, cb_height: Option<f32>, dims: &Dims) -> f32 {
+        let limit = |size: &Size| match size.of_content() {
+            // `auto` of a minimum is zero here. The automatic minimum of a flex item is in `flex.rs`.
+            Some(c) => content.map(|v| if c.basis == SizeBasis::Auto { 0.0 } else { v }).map(|v| c.used(v, Some(cb_height.unwrap_or(0.0)), dims.bp_v(), style.box_sizing)),
+            None => Self::height_of(style, size, cb_height, dims),
+        };
         let mut h = h;
-        if let Some(max) = Self::height_of(style, &style.max_height, cb_height, dims) {
+        if let Some(max) = limit(&style.max_height) {
             h = h.min(max);
         }
-        if let Some(min) = Self::height_of(style, &style.min_height, cb_height, dims) {
+        if let Some(min) = limit(&style.min_height) {
             h = h.max(min);
         }
         h.max(0.0)
@@ -694,11 +746,25 @@ impl<'a> LayoutCx<'a> {
     /// The intrinsic size of a replaced element in the space of the style of its box: width, height. In a
     /// vertical formatting context, the width of that space is the height of the picture.
     fn replaced_intrinsic(&self, b: &LayoutBox, r: &Replaced) -> (f32, f32) {
-        let (w, h) = self.replaced_physical(r);
-        let (w, h) = (w * b.style.used_zoom(), h * b.style.used_zoom());
+        let (w, h) = self.viewed_size(b, r);
         let (w, h) = if b.style.space.is_vertical() { (h, w) } else { (w, h) };
         let contained = self.contained(b);
         (contained.0.unwrap_or(w), contained.1.unwrap_or(h))
+    }
+
+    /// The natural size of a replaced element with the zoom.
+    fn natural_size(&self, r: &Replaced, zoom: f32) -> (f32, f32) {
+        let (w, h) = self.replaced_physical(r);
+        (w * zoom, h * zoom)
+    }
+
+    /// `natural_size`, or the size of the part of the image that `object-view-box` selects.
+    fn viewed_size(&self, b: &LayoutBox, r: &Replaced) -> (f32, f32) {
+        let size = self.natural_size(r, b.style.used_zoom());
+        match r {
+            Replaced::Image { info: Some(_), .. } | Replaced::Canvas(..) => crate::paint::build::view_box(&b.style, size).map_or(size, |v| (v.width, v.height)),
+            _ => size,
+        }
     }
 
     /// The intrinsic size of a replaced element on the screen: width, height.
@@ -750,7 +816,7 @@ impl<'a> LayoutCx<'a> {
     fn replaced_ratio(&self, b: &LayoutBox, r: &Replaced) -> Option<Ratio> {
         let style = &b.style;
         let contained = self.contained(b).0.is_some();
-        let (iw, ih) = if contained { self.replaced_physical(r) } else { self.replaced_intrinsic(b, r) };
+        let (iw, ih) = if contained { self.viewed_size(b, r) } else { self.replaced_intrinsic(b, r) };
         // The box of an image that is not loaded has a default size, but no ratio.
         let missing = matches!(r, Replaced::Image { info: None, .. } | Replaced::Control(..));
         let ratio = if iw > 0.0 && ih > 0.0 && !missing { Some(iw / ih) } else { None };
@@ -1024,10 +1090,10 @@ impl<'a> LayoutCx<'a> {
         let dims = self.dims(style, 0.0);
         let extra = dims.bp_h() + dims.margin.horizontal();
         // A percentage in a limit of `fit-content()` has no base here: the size is `auto`.
-        let limit = |lp: &crate::css::values::LP| (!lp.has_percent()).then(|| Self::content_size(style, lp.px.max(0.0), dims.bp_h()));
+        let limit = |lp: &crate::css::values::LP| (!lp.has_percent()).then(|| Self::inner_width(style, lp.px.max(0.0), &dims));
         let (mut min, mut max) = match &style.width {
             Size::Lp(lp) if !lp.has_percent() => {
-                let w = Self::content_size(style, lp.px.max(0.0), dims.bp_h());
+                let w = Self::inner_width(style, lp.px.max(0.0), &dims);
                 (w, w)
             }
             Size::MinContent => {
@@ -1048,8 +1114,8 @@ impl<'a> LayoutCx<'a> {
                 let (imin, imax) = self.intrinsic_in(b, height);
                 let (lo, hi) = match c.basis {
                     SizeBasis::MinContent => (imin, imin),
-                    SizeBasis::MaxContent => (imax, imax),
-                    SizeBasis::Auto | SizeBasis::FitContent => (imin, imax),
+                    SizeBasis::MaxContent | SizeBasis::Content => (imax, imax),
+                    SizeBasis::Auto | SizeBasis::FitContent | SizeBasis::Stretch => (imin, imax),
                 };
                 let used = |v: f32| c.used(v, None, dims.bp_h(), style.box_sizing);
                 (used(lo).min(used(hi)), used(hi).max(used(lo)))
@@ -1078,7 +1144,21 @@ impl<'a> LayoutCx<'a> {
                 (m, m)
             }),
             // `stretch` has no containing block here.
-            Size::Auto | Size::FitContent | Size::Stretch | Size::Calc(_) => None,
+            Size::Auto | Size::FitContent | Size::Stretch => None,
+            Size::Calc(c) => match c.basis {
+                SizeBasis::Auto | SizeBasis::Stretch => None,
+                basis => {
+                    let (lo, hi) = cx.intrinsic_in(b, height);
+                    let (lo, hi) = match basis {
+                        SizeBasis::MinContent => (lo, lo),
+                        SizeBasis::FitContent => (lo, hi),
+                        _ => (hi, hi),
+                    };
+                    // A percentage is zero here.
+                    let used = |v: f32| c.used(v, Some(0.0), dims.bp_h(), style.box_sizing);
+                    Some((used(lo).min(used(hi)), used(hi).max(used(lo))))
+                }
+            },
         };
         if let Some((a, z)) = bound(self, &style.max_width) {
             min = min.min(a);
@@ -1098,19 +1178,19 @@ impl<'a> LayoutCx<'a> {
         if b.kind == BoxKind::Orthogonal && !parallel(b) {
             // The width is the block size of the orthogonal flow: the content gives it.
             let w = match style.width {
-                Size::Lp(_) | Size::Stretch => self.definite_width(style, cb.width, dims).unwrap_or(0.0),
+                ref w if w.is_given() => self.definite_width(style, cb.width, dims).unwrap_or(0.0),
                 _ => self.orthogonal_width(b, Some(cb)),
             };
             return self.clamp_width(b, w, cb.width, dims);
         }
         // `calc-size()`: the width of its basis first, then the calculation.
         let calc = match &style.width {
-            Size::Calc(c) => Some(c),
+            Size::Calc(c) if c.basis != SizeBasis::Stretch => Some(c),
             _ => None,
         };
         let height = self.own_height(style, cb.height, dims);
         let w = match calc.map_or(style.width.clone(), |c| c.keyword()) {
-            Size::Lp(_) | Size::Stretch => self.definite_width(style, cb.width, dims).unwrap_or(0.0),
+            w if w.is_given() => self.definite_width(style, cb.width, dims).unwrap_or(0.0),
             Size::Auto | Size::FitContent => match self.control_size(b).0.or_else(|| self.ratio_box_width(b, cb.height, dims)) {
                 Some(w) => w,
                 // The shrink-to-fit width (CSS 2.2, section 10.3.5).

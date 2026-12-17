@@ -15,9 +15,11 @@ use crate::writing::TextFlow;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
+mod autospace;
 mod emphasis;
 mod first;
 mod hanging;
+mod insets;
 mod ruby;
 
 use emphasis::Mark;
@@ -131,6 +133,9 @@ enum Unit<'a> {
     /// pair, or `None` if the bidirectional algorithm did not run.
     PairOpen(usize, Option<u8>),
     PairClose(usize),
+    /// Space that goes away at the two ends of a line: `text-autospace`, and the overhang of an annotation as a negative
+    /// width.
+    Soft(f32),
     /// Empty space in a ruby base or in an annotation.
     Gap { width: f32, level: u8 },
 }
@@ -822,7 +827,7 @@ fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32) -> O
                 0.0
             }
             _ if in_pair.is_some() => 0.0,
-            Unit::Gap { width, .. } => *width,
+            Unit::Gap { width, .. } | Unit::Soft(width) => *width,
             Unit::Open(k) => boxes[*k].start_edge(),
             Unit::Close(k) => {
                 let edge = boxes[*k].end_edge();
@@ -1041,6 +1046,13 @@ pub fn layout_inline<'a>(
                         if fits {
                             let frag = cx.layout_float(fb, cb, floats, origin, y);
                             flow.fragments.push(frag);
+                            if let Some(raise) = fb.style.initial_box.map(|b| b.raise).filter(|r| *r > 0.0) {
+                                // The first line is below a part of its initial letter.
+                                y += raise;
+                                units[j] = Unit::Done;
+                                retry_lower = true;
+                                break;
+                            }
                             (left, right) = band(floats, y);
                         } else {
                             deferred.push(fb);
@@ -1057,7 +1069,7 @@ pub fn layout_inline<'a>(
                     }
                 }
                 _ if in_pair.is_some() => {}
-                Unit::Gap { width, .. } => w += *width,
+                Unit::Gap { width, .. } | Unit::Soft(width) => w += *width,
                 Unit::Open(k) => w += boxes[*k].open_room(),
                 Unit::Close(k) => w += boxes[*k].close_room(),
                 Unit::Space { text, run, .. } if text == TAB && tab_at != Some(j) => {
@@ -1285,6 +1297,9 @@ pub fn layout_inline<'a>(
     if !measuring && flow.fragments.len() > 1 {
         slice_backgrounds(&mut flow, &boxes);
     }
+    if !measuring {
+        insets::place(&mut flow, b, &boxes);
+    }
     if !contained.is_empty() && !super::meter::over() {
         place_contained(cx, &mut flow, abs_mark, &boxes, contained, cb, style.direction == Direction::Rtl);
     }
@@ -1305,7 +1320,7 @@ fn slice_backgrounds(flow: &mut Flow, boxes: &[IBox]) {
         .iter()
         .filter(|ib| {
             let s = &ib.b.style;
-            s.background_image.0.iter().chain(s.mask_image.0.iter()).chain([&s.border_image_source]).any(|i| !matches!(i, BgImage::None))
+            s.background_image.0.iter().chain(s.mask_image.0.iter()).chain([&s.border_image_source, &s.mask_box.source]).any(|i| !matches!(i, BgImage::None))
         })
         .map(|ib| (ib.b.order, (ib, 0.0, 0, 0.0)))
         .collect();
@@ -1444,6 +1459,7 @@ fn inline_box(b: &LayoutBox, border: Edges, padding: Edges) -> BoxFrag {
         inline: true,
         first_baseline: None,
         last_baseline: None,
+        end_baseline: None,
         overflow: Rect::default(),
         sticky: Default::default(),
         flow: Default::default(),
@@ -1652,10 +1668,15 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 let h = frag.rect.height + dims.margin.vertical();
                 // The baseline of an inline-block is its last line, unless it is a scroll container or has no line. A box
                 // with `overflow: clip` is not a scroll container.
+                let source = ab.style.baseline_source;
                 let own_baseline = frag
                     .as_box()
-                    .filter(|bf| !bf.style.scrolls() && !matches!(ab.kind, BoxKind::Replaced(_)))
-                    .and_then(|bf| bf.last_baseline)
+                    .filter(|bf| (source != BaselineSource::Auto || !bf.style.scrolls()) && !matches!(ab.kind, BoxKind::Replaced(_)))
+                    .and_then(|bf| match source {
+                        BaselineSource::Auto => bf.last_baseline,
+                        BaselineSource::First => bf.first_baseline,
+                        BaselineSource::Last => bf.end_baseline.or(bf.last_baseline),
+                    })
                     .map(|v| v + dims.margin.top)
                     .unwrap_or(h);
                 let align = &ab.style.vertical_align;
@@ -1791,6 +1812,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 }
                 Unit::PairClose(_) => depth -= 1,
                 Unit::Gap { width, .. } => content_width += width,
+                Unit::Soft(width) if seen && last_content.is_some_and(|l| idx < l) => content_width += *width,
                 _ => {}
             }
         }
@@ -1980,6 +2002,19 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 let leaf = Leaf { kind: LeafKind::Gap, width: *width, level: *level, node };
                 add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
             }
+            Unit::Soft(width) => {
+                if seen && last_content.is_some_and(|l| idx < l) {
+                    let mut width = *width;
+                    match leaves.last_mut() {
+                        // The space is a part of the character before it, as in Chrome.
+                        Some(leaf) if width > 0.0 && leaf.level % 2 == 0 && matches!(leaf.kind, LeafKind::Text { .. }) => leaf.width += std::mem::take(&mut width),
+                        _ => {}
+                    }
+                    // The text after the space is another fragment.
+                    let leaf = Leaf { kind: LeafKind::Gap, width, level: prev_level, node };
+                    add(leaf, &mut leaves, &stack, &mut lines, &mut pending_first);
+                }
+            }
             Unit::Float(_) | Unit::Done | Unit::Raw { .. } => {}
         }
     }
@@ -2072,6 +2107,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     rtl,
                     flow,
                     src: run.source(src),
+                    insets: None,
                 })),
                 marks,
             )
@@ -2332,15 +2368,15 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
     super::meter::sub(leaf_bytes);
 
     let overflows = if rtl { left + offset < left - 0.01 } else { x > right + 0.01 };
-    if style.text_overflow == TextOverflow::Ellipsis
+    if style.text_overflow != TextOverflow::Clip
         && style.used_overflow().0 != Overflow::Visible
         && container_width.is_finite()
         && !cx.is_measuring()
         && overflows
     {
-        // The content of the line is wider than the line: an ellipsis replaces the end of the content. The end
-        // is at the left in a paragraph from right to left.
-        ellipsize(cx, &b.style, &mut line_children, (left, right), baseline, rtl);
+        // The content of the line is wider than the line: an ellipsis or the string of `text-overflow` replaces the end
+        // of the content. The end is at the left in a paragraph from right to left.
+        ellipsize(cx, &b.style, style.text_overflow.text(), &mut line_children, (left, right), baseline, rtl);
     }
 
     let line_width = if container_width.is_finite() { container_width } else { content_width };
@@ -2378,7 +2414,7 @@ pub(super) fn put_ellipsis(cx: &mut LayoutCx, style: &Rc<ComputedStyle>, line: &
         let shift = need.min(room) * if rtl { 1.0 } else { -1.0 };
         line.children.iter_mut().for_each(|c| c.rect.x += shift);
     }
-    ellipsize(cx, style, &mut line.children, (0.0, full), baseline, rtl);
+    ellipsize(cx, style, ELLIPSIS, &mut line.children, (0.0, full), baseline, rtl);
     baseline
 }
 
@@ -2392,14 +2428,15 @@ fn first_line_style(children: &[Fragment]) -> Option<Rc<ComputedStyle>> {
     }
 }
 
-/// Puts an ellipsis at the end of the content of a line between the two edges. Content that has no room goes away.
-fn ellipsize(cx: &mut LayoutCx, style: &Rc<ComputedStyle>, children: &mut Vec<Fragment>, (left, right): (f32, f32), baseline: f32, rtl: bool) {
+/// Puts an ellipsis or another text at the end of the content of a line between the two edges. Content that has no room goes away.
+#[allow(clippy::too_many_arguments)]
+fn ellipsize(cx: &mut LayoutCx, style: &Rc<ComputedStyle>, text: &str, children: &mut Vec<Fragment>, (left, right): (f32, f32), baseline: f32, rtl: bool) {
     if let Some(style) = first_line_style(children) {
         // The ellipsis is a part of the first line. The box keeps its width.
         let Rect { x, y, .. } = children[0].rect;
-        return ellipsize(cx, &style, &mut children[0].children, (left - x, right - x), baseline - y, rtl);
+        return ellipsize(cx, &style, text, &mut children[0].children, (left - x, right - x), baseline - y, rtl);
     }
-    let width = cx.measure(style, ELLIPSIS);
+    let width = cx.measure(style, text);
     let m = cx.metrics(style);
     let mut first = true;
     let limit = if rtl { left + width } else { right - width };
@@ -2409,16 +2446,17 @@ fn ellipsize(cx: &mut LayoutCx, style: &Rc<ComputedStyle>, children: &mut Vec<Fr
     let dots = Fragment::new(
         Rect::new(if rtl { end - width } else { end }, baseline - m.ascent, width, m.ascent + m.descent),
         FragKind::Text(Box::new(TextFrag {
-            text: ELLIPSIS.to_string(),
+            text: text.to_string(),
             style: style.clone(),
             node: None,
             font: cx.font(style),
             ascent: m.ascent,
             justify: 0.0,
             spread: 0.0,
-            rtl: false,
-            flow: crate::writing::text_flow(style, '\u{2026}'),
+            rtl: crate::direction::first_strong(text) == Some(Direction::Rtl),
+            flow: crate::writing::text_flow(style, text.chars().next().unwrap_or(' ')),
             src: (0, 0),
+            insets: None,
         })),
         Vec::new(),
     );

@@ -676,7 +676,7 @@ impl Page {
                 page.dom.document_data_mut().pointers.retain(|p| p.id != f.pointer.id);
             }
             if slider {
-                page.input.part = None;
+                page.release_part();
                 page.slider_release();
             }
             go

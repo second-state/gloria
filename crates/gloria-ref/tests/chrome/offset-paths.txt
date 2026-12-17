@@ -1,0 +1,297 @@
+offset-path: ray(0deg); offset-distance: 0  | 200,140,20,40
+offset-path: ray(0deg); offset-distance: 30px  | 200,110,20,40
+offset-path: ray(0deg); offset-distance: 50%  | 200,75,20,40
+offset-path: ray(0deg); offset-distance: 110%  | 200,-3,20,40
+offset-path: ray(90deg); offset-distance: 0  | 190,150,40,20
+offset-path: ray(90deg); offset-distance: 30px  | 220,150,40,20
+offset-path: ray(90deg); offset-distance: 50%  | 255,150,40,20
+offset-path: ray(90deg); offset-distance: 110%  | 333,150,40,20
+offset-path: ray(45deg); offset-distance: 0  | 188.8,138.8,42.4,42.4
+offset-path: ray(45deg); offset-distance: 30px  | 210,117.6,42.4,42.4
+offset-path: ray(45deg); offset-distance: 50%  | 234.7,92.8,42.4,42.4
+offset-path: ray(45deg); offset-distance: 110%  | 289.9,37.7,42.4,42.4
+offset-path: ray(90deg closest-side); offset-distance: 0  | 190,150,40,20
+offset-path: ray(90deg closest-side); offset-distance: 30px  | 220,150,40,20
+offset-path: ray(90deg closest-side); offset-distance: 50%  | 255,150,40,20
+offset-path: ray(90deg closest-side); offset-distance: 110%  | 333,150,40,20
+offset-path: ray(90deg closest-corner); offset-distance: 0  | 190,150,40,20
+offset-path: ray(90deg closest-corner); offset-distance: 30px  | 220,150,40,20
+offset-path: ray(90deg closest-corner); offset-distance: 50%  | 301,150,40,20
+offset-path: ray(90deg closest-corner); offset-distance: 110%  | 434.2,150,40,20
+offset-path: ray(90deg farthest-side); offset-distance: 0  | 190,150,40,20
+offset-path: ray(90deg farthest-side); offset-distance: 30px  | 220,150,40,20
+offset-path: ray(90deg farthest-side); offset-distance: 50%  | 280,150,40,20
+offset-path: ray(90deg farthest-side); offset-distance: 110%  | 388,150,40,20
+offset-path: ray(90deg farthest-corner); offset-distance: 0  | 190,150,40,20
+offset-path: ray(90deg farthest-corner); offset-distance: 30px  | 220,150,40,20
+offset-path: ray(90deg farthest-corner); offset-distance: 50%  | 301,150,40,20
+offset-path: ray(90deg farthest-corner); offset-distance: 110%  | 434.2,150,40,20
+offset-path: ray(90deg sides); offset-distance: 0  | 190,150,40,20
+offset-path: ray(90deg sides); offset-distance: 30px  | 220,150,40,20
+offset-path: ray(90deg sides); offset-distance: 50%  | 280,150,40,20
+offset-path: ray(90deg sides); offset-distance: 110%  | 388,150,40,20
+offset-path: ray(60deg sides); offset-distance: 0  | 187.7,141.3,44.6,37.3
+offset-path: ray(60deg sides); offset-distance: 30px  | 213.7,126.3,44.6,37.3
+offset-path: ray(60deg sides); offset-distance: 50%  | 277.7,89.4,44.6,37.3
+offset-path: ray(60deg sides); offset-distance: 110%  | 385.7,27,44.6,37.3
+offset-path: ray(200deg sides contain); offset-distance: 0  | 193.8,137.8,32.5,44.4
+offset-path: ray(200deg sides contain); offset-distance: 30px  | 183.5,166,32.5,44.4
+offset-path: ray(200deg sides contain); offset-distance: 50%  | 173.5,193.4,32.5,44.4
+offset-path: ray(200deg sides contain); offset-distance: 110%  | 149.2,260.1,32.5,44.4
+offset-path: ray(90deg contain); offset-distance: 0  | 190,150,40,20
+offset-path: ray(90deg contain); offset-distance: 30px  | 220,150,40,20
+offset-path: ray(90deg contain); offset-distance: 50%  | 245,150,40,20
+offset-path: ray(90deg contain); offset-distance: 110%  | 311,150,40,20
+offset-path: ray(90deg at 10px 20px); offset-distance: 0  | 20,40,40,20
+offset-path: ray(90deg at 10px 20px); offset-distance: 30px  | 50,40,40,20
+offset-path: ray(90deg at 10px 20px); offset-distance: 50%  | 25,40,40,20
+offset-path: ray(90deg at 10px 20px); offset-distance: 110%  | 31,40,40,20
+offset-path: ray(90deg sides at right 10px bottom 0); offset-distance: 0  | 360,280,40,20
+offset-path: ray(90deg sides at right 10px bottom 0); offset-distance: 30px  | 390,280,40,20
+offset-path: ray(90deg sides at right 10px bottom 0); offset-distance: 50%  | 360,280,40,20
+offset-path: ray(90deg sides at right 10px bottom 0); offset-distance: 110%  | 360,280,40,20
+offset-path: ray(135deg farthest-side at center); offset-distance: 0  | 188.8,138.8,42.4,42.4
+offset-path: ray(135deg farthest-side at center); offset-distance: 30px  | 210,160,42.4,42.4
+offset-path: ray(135deg farthest-side at center); offset-distance: 50%  | 252.4,202.4,42.4,42.4
+offset-path: ray(135deg farthest-side at center); offset-distance: 110%  | 328.8,278.8,42.4,42.4
+offset-path: ray(90deg) content-box; offset-distance: 0  | 190,150,40,20
+offset-path: ray(90deg) content-box; offset-distance: 30px  | 220,150,40,20
+offset-path: ray(90deg) content-box; offset-distance: 50%  | 240,150,40,20
+offset-path: ray(90deg) content-box; offset-distance: 110%  | 300,150,40,20
+offset-path: ray(90deg at center) padding-box; offset-distance: 0  | 190,150,40,20
+offset-path: ray(90deg at center) padding-box; offset-distance: 30px  | 220,150,40,20
+offset-path: ray(90deg at center) padding-box; offset-distance: 50%  | 250,150,40,20
+offset-path: ray(90deg at center) padding-box; offset-distance: 110%  | 322,150,40,20
+offset-path: ray(90deg sides at -20px 50%); offset-distance: 0  | -10,150,40,20
+offset-path: ray(90deg sides at -20px 50%); offset-distance: 30px  | 20,150,40,20
+offset-path: ray(90deg sides at -20px 50%); offset-distance: 50%  | -10,150,40,20
+offset-path: ray(90deg sides at -20px 50%); offset-distance: 110%  | -10,150,40,20
+offset-path: ray(-90deg sides at -20px 50%); offset-distance: 0  | -10,150,40,20
+offset-path: ray(-90deg sides at -20px 50%); offset-distance: 30px  | -40,150,40,20
+offset-path: ray(-90deg sides at -20px 50%); offset-distance: 50%  | -10,150,40,20
+offset-path: ray(-90deg sides at -20px 50%); offset-distance: 110%  | -10,150,40,20
+offset-path: ray(90deg closest-side at -20px 50%); offset-distance: 0  | -10,150,40,20
+offset-path: ray(90deg closest-side at -20px 50%); offset-distance: 30px  | 20,150,40,20
+offset-path: ray(90deg closest-side at -20px 50%); offset-distance: 50%  | 0,150,40,20
+offset-path: ray(90deg closest-side at -20px 50%); offset-distance: 110%  | 12,150,40,20
+offset-path: content-box; offset-distance: 0  | 40,50,40,20
+offset-path: content-box; offset-distance: 30px  | 70,50,40,20
+offset-path: content-box; offset-distance: 50%  | 350,240,20,40
+offset-path: content-box; offset-distance: 110%  | 140,50,40,20
+offset-path: border-box; offset-distance: 0  | 10,20,40,20
+offset-path: border-box; offset-distance: 30px  | 40,20,40,20
+offset-path: border-box; offset-distance: 50%  | 380,270,20,40
+offset-path: border-box; offset-distance: 110%  | 134,20,40,20
+offset-path: padding-box; offset-distance: 0  | 20,30,40,20
+offset-path: padding-box; offset-distance: 30px  | 50,30,40,20
+offset-path: padding-box; offset-distance: 50%  | 370,260,20,40
+offset-path: padding-box; offset-distance: 110%  | 136,30,40,20
+offset-path: fill-box; offset-distance: 0  | 40,50,40,20
+offset-path: fill-box; offset-distance: 30px  | 70,50,40,20
+offset-path: fill-box; offset-distance: 50%  | 350,240,20,40
+offset-path: fill-box; offset-distance: 110%  | 140,50,40,20
+offset-path: stroke-box; offset-distance: 0  | 10,20,40,20
+offset-path: stroke-box; offset-distance: 30px  | 40,20,40,20
+offset-path: stroke-box; offset-distance: 50%  | 380,270,20,40
+offset-path: stroke-box; offset-distance: 110%  | 134,20,40,20
+offset-path: view-box; offset-distance: 0  | 10,20,40,20
+offset-path: view-box; offset-distance: 30px  | 40,20,40,20
+offset-path: view-box; offset-distance: 50%  | 380,270,20,40
+offset-path: view-box; offset-distance: 110%  | 134,20,40,20
+offset-path: circle(50px); offset-distance: 0  | 250,140,20,40
+offset-path: circle(50px); offset-distance: 30px  | 231.7,166.1,39.1,44.3
+offset-path: circle(50px); offset-distance: 50%  | 150,140,20,40
+offset-path: circle(50px); offset-distance: 110%  | 230.6,167.3,39.7,44.1
+offset-path: circle(); offset-distance: 0  | 330,140,20,40
+offset-path: circle(); offset-distance: 30px  | 322.3,167.9,28.6,43.5
+offset-path: circle(); offset-distance: 50%  | 70,140,20,40
+offset-path: circle(); offset-distance: 110%  | 295.3,214.3,39.7,44.1
+offset-path: circle(50px at 10px 20px); offset-distance: 0  | 80,30,20,40
+offset-path: circle(50px at 10px 20px); offset-distance: 30px  | 61.7,56.1,39.1,44.3
+offset-path: circle(50px at 10px 20px); offset-distance: 50%  | -20,30,20,40
+offset-path: circle(50px at 10px 20px); offset-distance: 110%  | 60.6,57.3,39.7,44.1
+offset-path: circle(25%); offset-distance: 0  | 278.5,140,20,40
+offset-path: circle(25%); offset-distance: 30px  | 266.1,167,33.5,44.6
+offset-path: circle(25%); offset-distance: 50%  | 121.5,140,20,40
+offset-path: circle(25%); offset-distance: 110%  | 253.7,184.1,39.7,44.1
+offset-path: ellipse(50px 20px); offset-distance: 0  | 250,140,20,40
+offset-path: ellipse(50px 20px); offset-distance: 25%  | 190,170,40,20
+offset-path: ellipse(50px 20px); offset-distance: 50%  | 150,140,20,40
+offset-path: ellipse(50px 20px); offset-distance: 110%  | 221.8,158.3,44.5,32.7
+offset-path: ellipse(50px 20px at 0 0) content-box; offset-distance: 0  | 100,40,20,40
+offset-path: ellipse(50px 20px at 0 0) content-box; offset-distance: 25%  | 40,70,40,20
+offset-path: ellipse(50px 20px at 0 0) content-box; offset-distance: 50%  | 0,40,20,40
+offset-path: ellipse(50px 20px at 0 0) content-box; offset-distance: 110%  | 71.8,58.3,44.5,32.7
+offset-path: inset(10px); offset-distance: 0  | 20,30,40,20
+offset-path: inset(10px); offset-distance: 30px  | 50,30,40,20
+offset-path: inset(10px); offset-distance: 50%  | 370,260,20,40
+offset-path: inset(10px); offset-distance: 110%  | 136,30,40,20
+offset-path: inset(10px round 20px); offset-distance: 0  | 40,30,40,20
+offset-path: inset(10px round 20px); offset-distance: 30px  | 70,30,40,20
+offset-path: inset(10px round 20px); offset-distance: 50%  | 340,270,40,20
+offset-path: inset(10px round 20px); offset-distance: 110%  | 152.5,30,40,20
+offset-path: inset(10px 20px 30px 40px) content-box; offset-distance: 0  | 80,60,40,20
+offset-path: inset(10px 20px 30px 40px) content-box; offset-distance: 30px  | 110,60,40,20
+offset-path: inset(10px 20px 30px 40px) content-box; offset-distance: 50%  | 330,210,20,40
+offset-path: inset(10px 20px 30px 40px) content-box; offset-distance: 110%  | 160,60,40,20
+offset-path: rect(10px 100px 90px 5px); offset-distance: 0  | 15,30,40,20
+offset-path: rect(10px 100px 90px 5px); offset-distance: 30px  | 45,30,40,20
+offset-path: rect(10px 100px 90px 5px); offset-distance: 50%  | 120,100,20,40
+offset-path: rect(10px 100px 90px 5px); offset-distance: 110%  | 50,30,40,20
+offset-path: xywh(10px 20px 50% 60px round 5px); offset-distance: 0  | 25,40,40,20
+offset-path: xywh(10px 20px 50% 60px round 5px); offset-distance: 30px  | 55,40,40,20
+offset-path: xywh(10px 20px 50% 60px round 5px); offset-distance: 50%  | 195,100,40,20
+offset-path: xywh(10px 20px 50% 60px round 5px); offset-distance: 110%  | 72.1,40,40,20
+offset-path: polygon(0 0, 100% 0, 100% 100%); offset-distance: 0  | 10,20,40,20
+offset-path: polygon(0 0, 100% 0, 100% 100%); offset-distance: 30px  | 40,20,40,20
+offset-path: polygon(0 0, 100% 0, 100% 100%); offset-distance: 50%  | 380,182,20,40
+offset-path: polygon(0 0, 100% 0, 100% 100%); offset-distance: 110%  | 116.4,20,40,20
+offset-path: polygon(10px 10px, 50% 20px, 60px 90%) padding-box; offset-distance: 0  | 29.4,38.8,41.2,22.5
+offset-path: polygon(10px 10px, 50% 20px, 60px 90%) padding-box; offset-distance: 30px  | 59.4,40.6,41.2,22.5
+offset-path: polygon(10px 10px, 50% 20px, 60px 90%) padding-box; offset-distance: 50%  | 123.8,158.2,37,44.7
+offset-path: polygon(10px 10px, 50% 20px, 60px 90%) padding-box; offset-distance: 110%  | 89,42.5,41.2,22.5
+offset-path: shape(from 10px 10px, line to 50% 50%, hline by 20px); offset-distance: 0  | 17.9,20.3,44.2,39.4
+offset-path: shape(from 10px 10px, line to 50% 50%, hline by 20px); offset-distance: 30px  | 42.4,37.6,44.2,39.4
+offset-path: shape(from 10px 10px, line to 50% 50%, hline by 20px); offset-distance: 50%  | 111.1,86.1,44.2,39.4
+offset-path: shape(from 10px 10px, line to 50% 50%, hline by 20px); offset-distance: 110%  | 36.5,33.5,44.2,39.4
+offset-path: shape(from 0 0, curve to 100px 0 with 50px 80px); offset-distance: 0  | 10.9,7.7,38.2,44.5
+offset-path: shape(from 0 0, curve to 100px 0 with 50px 80px); offset-distance: 30px  | 27.1,32.6,42.3,42.5
+offset-path: shape(from 0 0, curve to 100px 0 with 50px 80px); offset-distance: 50%  | 60,60,40,20
+offset-path: shape(from 0 0, curve to 100px 0 with 50px 80px); offset-distance: 110%  | 17.6,19.1,39.8,44.1
+offset-path: shape(from 0 0, line to 100px 0, line to 100px 50px, close); offset-distance: 0  | 10,20,40,20
+offset-path: shape(from 0 0, line to 100px 0, line to 100px 50px, close); offset-distance: 30px  | 40,20,40,20
+offset-path: shape(from 0 0, line to 100px 0, line to 100px 50px, close); offset-distance: 50%  | 120,40.9,20,40
+offset-path: shape(from 0 0, line to 100px 0, line to 100px 50px, close); offset-distance: 110%  | 36.2,20,40,20
+offset-path: path("M0 0L100 0"); offset-distance: 0  | 90,50,40,20
+offset-path: path("M0 0L100 0"); offset-distance: 30px  | 120,50,40,20
+offset-path: path("M0 0L100 0"); offset-distance: 50%  | 140,50,40,20
+offset-path: path("M0 0L100 0"); offset-distance: 110%  | 190,50,40,20
+offset-path: path("M0 0L100 0") content-box; offset-distance: 0  | 90,50,40,20
+offset-path: path("M0 0L100 0") content-box; offset-distance: 30px  | 120,50,40,20
+offset-path: path("M0 0L100 0") content-box; offset-distance: 50%  | 140,50,40,20
+offset-path: path("M0 0L100 0") content-box; offset-distance: 110%  | 190,50,40,20
+offset-path: path("M0 0L100 0L100 100Z") padding-box; offset-distance: 0  | 90,50,40,20
+offset-path: path("M0 0L100 0L100 100Z") padding-box; offset-distance: 30px  | 120,50,40,20
+offset-path: path("M0 0L100 0L100 100Z") padding-box; offset-distance: 50%  | 200,110.7,20,40
+offset-path: path("M0 0L100 0L100 100Z") padding-box; offset-distance: 110%  | 124.1,50,40,20
+offset-path: ray(90deg); offset-distance: 20px; offset-rotate: auto  | 210,150,40,20
+offset-path: ray(30deg closest-side); offset-distance: 20px; offset-rotate: auto  | 201.3,120.4,37.3,44.6
+offset-path: circle(50px); offset-distance: 20px; offset-rotate: auto  | 239,157.2,34,44.6
+offset-path: border-box; offset-distance: 20px; offset-rotate: auto  | 30,20,40,20
+offset-path: ray(90deg); offset-distance: 20px; offset-rotate: reverse  | 210,150,40,20
+offset-path: ray(30deg closest-side); offset-distance: 20px; offset-rotate: reverse  | 201.3,120.4,37.3,44.6
+offset-path: circle(50px); offset-distance: 20px; offset-rotate: reverse  | 239,157.2,34,44.6
+offset-path: border-box; offset-distance: 20px; offset-rotate: reverse  | 30,20,40,20
+offset-path: ray(90deg); offset-distance: 20px; offset-rotate: 0deg  | 210,150,40,20
+offset-path: ray(30deg closest-side); offset-distance: 20px; offset-rotate: 0deg  | 200,132.7,40,20
+offset-path: circle(50px); offset-distance: 20px; offset-rotate: 0deg  | 236,169.5,40,20
+offset-path: border-box; offset-distance: 20px; offset-rotate: 0deg  | 30,20,40,20
+offset-path: ray(90deg); offset-distance: 20px; offset-rotate: auto 90deg  | 220,140,20,40
+offset-path: ray(30deg closest-side); offset-distance: 20px; offset-rotate: auto 90deg  | 197.7,124,44.6,37.3
+offset-path: circle(50px); offset-distance: 20px; offset-rotate: auto 90deg  | 233.7,162.5,44.6,34
+offset-path: border-box; offset-distance: 20px; offset-rotate: auto 90deg  | 40,10,20,40
+offset-path: none; offset-distance: 20px; offset-position: auto  | 110,60,40,20
+offset-path: ray(90deg); offset-distance: 20px; offset-position: auto  | 110,50,40,20
+offset-path: ray(90deg at 5px 5px); offset-distance: 20px; offset-position: auto  | 35,25,40,20
+offset-path: circle(50px); offset-distance: 20px; offset-position: auto  | 139,57.2,34,44.6
+offset-path: ellipse(50px 20px); offset-distance: 20px; offset-position: auto  | 124.4,56.4,44.7,34.3
+offset-path: border-box; offset-distance: 20px; offset-position: auto  | 30,20,40,20
+offset-path: path("M0 0L100 0"); offset-distance: 20px; offset-position: auto  | 110,50,40,20
+offset-path: polygon(0 0, 100% 0); offset-distance: 20px; offset-position: auto  | 30,20,40,20
+offset-path: shape(from 0 0, line to 50px 0); offset-distance: 20px; offset-position: auto  | 30,20,40,20
+offset-path: none; offset-distance: 20px; offset-position: normal  | 110,60,40,20
+offset-path: ray(90deg); offset-distance: 20px; offset-position: normal  | 210,150,40,20
+offset-path: ray(90deg at 5px 5px); offset-distance: 20px; offset-position: normal  | 35,25,40,20
+offset-path: circle(50px); offset-distance: 20px; offset-position: normal  | 239,157.2,34,44.6
+offset-path: ellipse(50px 20px); offset-distance: 20px; offset-position: normal  | 224.4,156.4,44.7,34.3
+offset-path: border-box; offset-distance: 20px; offset-position: normal  | 30,20,40,20
+offset-path: path("M0 0L100 0"); offset-distance: 20px; offset-position: normal  | 110,50,40,20
+offset-path: polygon(0 0, 100% 0); offset-distance: 20px; offset-position: normal  | 30,20,40,20
+offset-path: shape(from 0 0, line to 50px 0); offset-distance: 20px; offset-position: normal  | 30,20,40,20
+offset-path: none; offset-distance: 20px; offset-position: 10px 20px  | 110,60,40,20
+offset-path: ray(90deg); offset-distance: 20px; offset-position: 10px 20px  | 40,40,40,20
+offset-path: ray(90deg at 5px 5px); offset-distance: 20px; offset-position: 10px 20px  | 35,25,40,20
+offset-path: circle(50px); offset-distance: 20px; offset-position: 10px 20px  | 69,47.2,34,44.6
+offset-path: ellipse(50px 20px); offset-distance: 20px; offset-position: 10px 20px  | 54.4,46.4,44.7,34.3
+offset-path: border-box; offset-distance: 20px; offset-position: 10px 20px  | 30,20,40,20
+offset-path: path("M0 0L100 0"); offset-distance: 20px; offset-position: 10px 20px  | 110,50,40,20
+offset-path: polygon(0 0, 100% 0); offset-distance: 20px; offset-position: 10px 20px  | 30,20,40,20
+offset-path: shape(from 0 0, line to 50px 0); offset-distance: 20px; offset-position: 10px 20px  | 30,20,40,20
+offset-path: none; offset-distance: 20px; offset-position: right bottom  | 110,60,40,20
+offset-path: ray(90deg); offset-distance: 20px; offset-position: right bottom  | 390,280,40,20
+offset-path: ray(90deg at 5px 5px); offset-distance: 20px; offset-position: right bottom  | 35,25,40,20
+offset-path: circle(50px); offset-distance: 20px; offset-position: right bottom  | 419,287.2,34,44.6
+offset-path: ellipse(50px 20px); offset-distance: 20px; offset-position: right bottom  | 404.4,286.4,44.7,34.3
+offset-path: border-box; offset-distance: 20px; offset-position: right bottom  | 30,20,40,20
+offset-path: path("M0 0L100 0"); offset-distance: 20px; offset-position: right bottom  | 110,50,40,20
+offset-path: polygon(0 0, 100% 0); offset-distance: 20px; offset-position: right bottom  | 30,20,40,20
+offset-path: shape(from 0 0, line to 50px 0); offset-distance: 20px; offset-position: right bottom  | 30,20,40,20
+offset-path: none; offset-distance: 20px; offset-position: 25% 75%  | 110,60,40,20
+offset-path: ray(90deg); offset-distance: 20px; offset-position: 25% 75%  | 120,215,40,20
+offset-path: ray(90deg at 5px 5px); offset-distance: 20px; offset-position: 25% 75%  | 35,25,40,20
+offset-path: circle(50px); offset-distance: 20px; offset-position: 25% 75%  | 149,222.2,34,44.6
+offset-path: ellipse(50px 20px); offset-distance: 20px; offset-position: 25% 75%  | 134.4,221.4,44.7,34.3
+offset-path: border-box; offset-distance: 20px; offset-position: 25% 75%  | 30,20,40,20
+offset-path: path("M0 0L100 0"); offset-distance: 20px; offset-position: 25% 75%  | 110,50,40,20
+offset-path: polygon(0 0, 100% 0); offset-distance: 20px; offset-position: 25% 75%  | 30,20,40,20
+offset-path: shape(from 0 0, line to 50px 0); offset-distance: 20px; offset-position: 25% 75%  | 30,20,40,20
+offset-path: none; offset-anchor: auto; offset-position: auto; transform-origin: 5px 5px; offset-distance: 10px  | 110,60,40,20
+offset-path: ray(90deg); offset-anchor: auto; offset-position: auto; transform-origin: 5px 5px; offset-distance: 10px  | 115,55,40,20
+offset-path: circle(50px); offset-anchor: auto; offset-position: auto; transform-origin: 5px 5px; offset-distance: 10px  | 137.4,62,27.5,43.2
+offset-path: none; offset-anchor: auto; offset-position: normal; transform-origin: 5px 5px; offset-distance: 10px  | 110,60,40,20
+offset-path: ray(90deg); offset-anchor: auto; offset-position: normal; transform-origin: 5px 5px; offset-distance: 10px  | 215,155,40,20
+offset-path: circle(50px); offset-anchor: auto; offset-position: normal; transform-origin: 5px 5px; offset-distance: 10px  | 237.4,162,27.5,43.2
+offset-path: none; offset-anchor: auto; offset-position: 10px 20px; transform-origin: 5px 5px; offset-distance: 10px  | 110,60,40,20
+offset-path: ray(90deg); offset-anchor: auto; offset-position: 10px 20px; transform-origin: 5px 5px; offset-distance: 10px  | 45,45,40,20
+offset-path: circle(50px); offset-anchor: auto; offset-position: 10px 20px; transform-origin: 5px 5px; offset-distance: 10px  | 67.4,52,27.5,43.2
+offset-path: none; offset-anchor: 0 0; offset-position: auto; transform-origin: 5px 5px; offset-distance: 10px  | 110,60,40,20
+offset-path: ray(90deg); offset-anchor: 0 0; offset-position: auto; transform-origin: 5px 5px; offset-distance: 10px  | 120,60,40,20
+offset-path: circle(50px); offset-anchor: 0 0; offset-position: auto; transform-origin: 5px 5px; offset-distance: 10px  | 131.5,66,27.5,43.2
+offset-path: none; offset-anchor: 0 0; offset-position: normal; transform-origin: 5px 5px; offset-distance: 10px  | 110,60,40,20
+offset-path: ray(90deg); offset-anchor: 0 0; offset-position: normal; transform-origin: 5px 5px; offset-distance: 10px  | 220,160,40,20
+offset-path: circle(50px); offset-anchor: 0 0; offset-position: normal; transform-origin: 5px 5px; offset-distance: 10px  | 231.5,166,27.5,43.2
+offset-path: none; offset-anchor: 0 0; offset-position: 10px 20px; transform-origin: 5px 5px; offset-distance: 10px  | 110,60,40,20
+offset-path: ray(90deg); offset-anchor: 0 0; offset-position: 10px 20px; transform-origin: 5px 5px; offset-distance: 10px  | 50,50,40,20
+offset-path: circle(50px); offset-anchor: 0 0; offset-position: 10px 20px; transform-origin: 5px 5px; offset-distance: 10px  | 61.5,56,27.5,43.2
+offset-path: none; offset-anchor: right bottom; offset-position: auto; transform-origin: 5px 5px; offset-distance: 10px  | 110,60,40,20
+offset-path: ray(90deg); offset-anchor: right bottom; offset-position: auto; transform-origin: 5px 5px; offset-distance: 10px  | 80,40,40,20
+offset-path: circle(50px); offset-anchor: right bottom; offset-position: auto; transform-origin: 5px 5px; offset-distance: 10px  | 159,30.7,27.5,43.2
+offset-path: none; offset-anchor: right bottom; offset-position: normal; transform-origin: 5px 5px; offset-distance: 10px  | 110,60,40,20
+offset-path: ray(90deg); offset-anchor: right bottom; offset-position: normal; transform-origin: 5px 5px; offset-distance: 10px  | 180,140,40,20
+offset-path: circle(50px); offset-anchor: right bottom; offset-position: normal; transform-origin: 5px 5px; offset-distance: 10px  | 259,130.7,27.5,43.2
+offset-path: none; offset-anchor: right bottom; offset-position: 10px 20px; transform-origin: 5px 5px; offset-distance: 10px  | 110,60,40,20
+offset-path: ray(90deg); offset-anchor: right bottom; offset-position: 10px 20px; transform-origin: 5px 5px; offset-distance: 10px  | 10,30,40,20
+offset-path: circle(50px); offset-anchor: right bottom; offset-position: 10px 20px; transform-origin: 5px 5px; offset-distance: 10px  | 89,20.7,27.5,43.2
+offset-path: none; offset-anchor: 10px 5px; offset-position: auto; transform-origin: 5px 5px; offset-distance: 10px  | 110,60,40,20
+offset-path: ray(90deg); offset-anchor: 10px 5px; offset-position: auto; transform-origin: 5px 5px; offset-distance: 10px  | 110,55,40,20
+offset-path: circle(50px); offset-anchor: 10px 5px; offset-position: auto; transform-origin: 5px 5px; offset-distance: 10px  | 138.3,57.1,27.5,43.2
+offset-path: none; offset-anchor: 10px 5px; offset-position: normal; transform-origin: 5px 5px; offset-distance: 10px  | 110,60,40,20
+offset-path: ray(90deg); offset-anchor: 10px 5px; offset-position: normal; transform-origin: 5px 5px; offset-distance: 10px  | 210,155,40,20
+offset-path: circle(50px); offset-anchor: 10px 5px; offset-position: normal; transform-origin: 5px 5px; offset-distance: 10px  | 238.3,157.1,27.5,43.2
+offset-path: none; offset-anchor: 10px 5px; offset-position: 10px 20px; transform-origin: 5px 5px; offset-distance: 10px  | 110,60,40,20
+offset-path: ray(90deg); offset-anchor: 10px 5px; offset-position: 10px 20px; transform-origin: 5px 5px; offset-distance: 10px  | 40,45,40,20
+offset-path: circle(50px); offset-anchor: 10px 5px; offset-position: 10px 20px; transform-origin: 5px 5px; offset-distance: 10px  | 68.3,47.1,27.5,43.2
+offset-path: ray(90deg); offset-distance: 20px; position: absolute  | 210,150,40,20
+offset-path: ray(90deg at 5px 5px); offset-distance: 20px; position: absolute  | 35,25,40,20
+offset-path: content-box; offset-distance: 20px; position: absolute  | 60,50,40,20
+offset-path: circle(50px); offset-distance: 20px; position: absolute  | 239,157.2,34,44.6
+offset-path: ray(90deg); offset-distance: 20px; position: absolute; left: 100px; top: 50px  | 210,150,40,20
+offset-path: ray(90deg at 5px 5px); offset-distance: 20px; position: absolute; left: 100px; top: 50px  | 35,25,40,20
+offset-path: content-box; offset-distance: 20px; position: absolute; left: 100px; top: 50px  | 60,50,40,20
+offset-path: circle(50px); offset-distance: 20px; position: absolute; left: 100px; top: 50px  | 239,157.2,34,44.6
+offset-path: ray(90deg); offset-distance: 20px; position: relative; left: 10px; top: 5px  | 210,150,40,20
+offset-path: ray(90deg at 5px 5px); offset-distance: 20px; position: relative; left: 10px; top: 5px  | 35,25,40,20
+offset-path: content-box; offset-distance: 20px; position: relative; left: 10px; top: 5px  | 60,50,40,20
+offset-path: circle(50px); offset-distance: 20px; position: relative; left: 10px; top: 5px  | 239,157.2,34,44.6
+offset-path: ray(90deg); offset-distance: 20px; float: right  | 210,150,40,20
+offset-path: ray(90deg at 5px 5px); offset-distance: 20px; float: right  | 35,25,40,20
+offset-path: content-box; offset-distance: 20px; float: right  | 60,50,40,20
+offset-path: circle(50px); offset-distance: 20px; float: right  | 239,157.2,34,44.6
+offset-path: ray(90deg); offset-distance: 20px; transform: translateX(10px) rotate(90deg)  | 230,140,20,40
+offset-path: ray(90deg at 5px 5px); offset-distance: 20px; transform: translateX(10px) rotate(90deg)  | 55,15,20,40
+offset-path: content-box; offset-distance: 20px; transform: translateX(10px) rotate(90deg)  | 80,40,20,40
+offset-path: circle(50px); offset-distance: 20px; transform: translateX(10px) rotate(90deg)  | 229.8,171.7,44.6,34
+offset-path: ray(90deg); offset-distance: 20px; translate: 5px 10px  | 215,160,40,20
+offset-path: ray(90deg at 5px 5px); offset-distance: 20px; translate: 5px 10px  | 40,35,40,20
+offset-path: content-box; offset-distance: 20px; translate: 5px 10px  | 65,60,40,20
+offset-path: circle(50px); offset-distance: 20px; translate: 5px 10px  | 244,167.2,34,44.6

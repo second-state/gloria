@@ -1,0 +1,30 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<!-- -webkit-gradient(), plus-lighter, and a string for text-overflow. -->
+<body>
+<div id=w></div>
+<script src=lib.js></script>
+<script>
+const e = document.createElement('p');
+w.append(e);
+const value = (name, v) => {
+    e.style.cssText = '';
+    e.style.setProperty(name, v);
+    out(name, v, CSS.supports(name, v), e.style.getPropertyValue(name), style(e, name));
+};
+for (const args of ['linear, left top, left bottom, from(red), to(blue)', 'linear, 0 0, 100% 50%, from(red), to(#00f), color-stop(.5, lime)', 'linear, left top, right top, color-stop(50%, red), color-stop(0.2, blue)',
+    'linear, center center, 10 20, from(red)', 'linear, left top, left bottom', 'linear, 1.5 0, 20% bottom, to(red)', 'LINEAR, LEFT TOP, RIGHT TOP, FROM(red), TO(currentcolor)',
+    'radial, center center, 0, center center, 50, from(red), to(blue)', 'radial, 10 20, 5, 30% 40%, 70.5, from(red), color-stop(0.25, rgba(0,0,0,.5)), to(blue)', 'radial, center, 0, center, 50, from(red)',
+    'linear, left top, 10px 20px, from(red), to(blue)', 'linear, top left, left bottom, from(red), to(blue)', 'linear, left, right, from(red), to(blue)', 'radial, 0 0, 10px, 0 0, 20, from(red)', 'radial, 0 0, -1, 0 0, 20, from(red)',
+    'radial, 0 0, 0 0, from(red)', 'conic, 0 0, 10 10, from(red)', 'linear, 0 0, 10 10, color-stop(red, 0.5)', 'linear, 0 0, 10 10, color-stop(0.5)', 'linear, 0 0, 10 10, red, blue', 'linear, 0 0, 10 10, from(red) to(blue)',
+    'linear 0 0, 10 10, from(red)', 'linear, 0 0 10 10, from(red)', 'linear, 0 0, 10 10, from(red), ', 'linear, 0 0, 10 10, color-stop(-20%, red), color-stop(1.5, blue)', 'linear, right bottom, left center, from(oklab(0.5 0 0))'])
+    value('background-image', `-webkit-gradient(${args})`);
+value('background', '-webkit-gradient(linear, 0 0, 0 100%, from(red), to(blue)) no-repeat');
+value('-webkit-mask-image', '-webkit-gradient(linear, 0 0, 0 100%, from(red), to(blue))');
+value('border-image-source', '-webkit-gradient(linear, 0 0, 0 100%, from(red), to(blue))');
+value('mix-blend-mode', 'plus-lighter');
+value('mix-blend-mode', 'plus-darker');
+value('background-blend-mode', 'plus-lighter');
+for (const v of ['"…"', '""', '"ab"', 'clip "a"', '"a" "b"', 'ellipsis', 'fade', 'ellipsis ellipsis', "'a\"b'"])
+    value('text-overflow', v);
+test(() => {});
+</script>

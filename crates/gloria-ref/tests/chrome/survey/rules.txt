@@ -195,6 +195,14 @@ svg|a : -
 ::-webkit-scrollbar-track-piece : =
 ::-webkit-resizer : =
 ::-webkit-scrollbar-thumb:hover : =
+::-webkit-scrollbar-button:vertical:start:decrement : =
+::-webkit-scrollbar-track:not(:active) : =
+::-webkit-scrollbar-corner:window-inactive : =
+::-webkit-resizer:hover : =
+::-webkit-scrollbar-thumb:focus : -
+:start : =
+:no-button : =
+:corner-present : =
 ::-webkit-search-cancel-button : =
 ::-webkit-search-decoration : !=
 ::-webkit-inner-spin-button : =

@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<style>
+@font-face { font-family: blocks; src: url(../../pages/blocks.ttf) }
+body { margin: 0; font: 10px/18px blocks }
+#m { width: 100px; overflow: hidden; background: #eee }
+#m div { margin: 10px 4px; height: 10px }
+#m .in { height: auto; padding: 0 }
+</style>
+<div id=m></div>
+<script src=lib.js></script>
+<script>
+const m = el('#m');
+const all = () => [...document.querySelectorAll('#m, #m *')].map(rect).join(' ; ');
+test(() => {
+    const one = '<div></div>';
+    const contents = {
+        one,
+        two: one + one,
+        nested: `<div class=in>${one}${one}</div>`,
+        'nested with a border': `<div class=in style="border: 1px solid">${one}</div>`,
+        deep: `<div class=in><div class=in>${one}</div></div>${one}<div class=in><div class=in>${one}</div></div>`,
+        'empty first': `<div style="height: 0"></div>${one}<div style="height: 0"></div>`,
+        'only empty': '<div style="height: 0"></div>',
+        negative: '<div style="margin: -5px 0"></div><div style="margin: -5px 0"></div>',
+        text: `a${one}b`,
+        'text and a box': `${one}b${one}`,
+        float: `<div style="float: left; width: 20px"></div><div style="float: left; width: 20px"></div>${one}`,
+        'float last': `${one}<div style="float: left; width: 20px"></div>`,
+        abs: `<div style="position: absolute; width: 5px"></div>${one}<div style="position: absolute; width: 5px"></div>`,
+        'inline-block': '<div style="display: inline-block; width: 20px"></div>',
+        bfc: `<div style="display: flow-root"></div>${one}<div style="display: flow-root"></div>`,
+        'bfc nested': `<div class=in style="display: flow-root">${one}</div>`,
+        flex: `<div style="display: flex"></div>`,
+        table: `<div style="display: table"></div><div style="display: table"></div>`,
+        replaced: '<canvas width=10 height=10 style="display: block; margin: 10px"></canvas>',
+        clear: `<div style="float: left; width: 20px"></div><div style="clear: left"></div>`,
+        relative: `<div style="position: relative; top: 2px"></div>`,
+        auto: `<div style="margin: auto"></div>`,
+    };
+    for (const css of ['', 'margin-trim: block', 'margin-trim: block-start', 'margin-trim: block-end']) {
+        for (const name in contents) {
+            m.style.cssText = css;
+            m.innerHTML = contents[name];
+            out(css, '|', name, '|', all(), '|', [...m.querySelectorAll('*')].map((e) => getComputedStyle(e).marginTop + ' ' + getComputedStyle(e).marginBottom).join(', '));
+        }
+    }
+    const trim = 'margin-trim: block;';
+    for (const css of ['overflow: visible', 'overflow: visible; padding: 5px', 'overflow: visible; border: 1px solid', 'height: 80px', 'display: inline-block; width: auto', 'display: flex', 'display: flex; flex-direction: column', 'display: flex; flex-wrap: wrap', 'display: grid', 'display: grid; grid: auto / 1fr 1fr', 'columns: 2; column-gap: 0', 'position: relative', 'display: list-item', 'writing-mode: vertical-rl', 'float: left', 'display: block; overflow: visible; display: table-cell']) {
+        // Chrome gives the columns of the two other contents 5 pixels more.
+        for (const name of css.startsWith('columns') ? ['deep'] : ['two', 'nested', 'deep']) {
+            m.style.cssText = trim + css;
+            m.innerHTML = contents[name];
+            out(css, '|', name, '|', all());
+        }
+    }
+    m.style.cssText = '';
+    for (const inner of ['margin-trim: block', 'margin-trim: block; overflow: hidden', 'margin-trim: block; padding: 1px']) {
+        m.innerHTML = `${one}<div class=in style="${inner}">${one}${one}</div>${one}`;
+        out(inner, '|', all());
+    }
+});
+</script>

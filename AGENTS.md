@@ -689,6 +689,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   with the scroll offset of its element: new code that reads the range of a fragment uses `paint::build::range_of`, and a
   native function that reads the offset of an element calls `Core::measure_text` first. A new place that paints a caret uses
   `ComputedStyle::caret_color`.
+- The scroll bars with a style of the page (`::-webkit-scrollbar` and its parts with their states) are done
+  (`crates/gloria/src/bars.rs`; `docs/browser-design.md`, section 6, "Overflow and scrolling"; tests:
+  `crates/gloria/tests/scrollbar_parts.rs`). They take space: `BoxFrag::border` has it, so code that paints a border or a
+  background reads `BoxFrag::own_border`. The styles of the parts have no slot (`bars::Look`). `::details-content` has a slot and a
+  box: code that needs the style that a node inherits asks `DomTree::details_content` first.
 - Subgrid is done for columns and rows (`crates/gloria/src/layout/grid.rs`; `docs/browser-design.md`, section 6,
   "Grid layout", has the rules and the limits). The grid that owns the tracks collects the contributions of the
   items of its subgrids (`column_spans`, `row_spans`), and it gives each subgrid its tracks before the layout
@@ -745,11 +750,21 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   names it. A place that a property does not want for a break is in a list of `Strip` (`avoid`, `nested`, `blocks`),
   and `Strip::judge` says how bad a break is. A block that breaks has more than one fragment for one node: the first has the role `block`, the others
   `block-part`. A box with `column-span: all` records its place in `LayoutCx::spanners`; a new path into a formatting
-  context that does not go through `layout_box` must take that list away. The rules are fragments with the role
-  `column-rule`, and the paint reads their style from the container. A flex container, a grid, a table, a
+  context that does not go through `layout_box` must take that list away. The columns wrap into rows with
+  `Wrapping`. A flex container, a grid, a table, a
   multi-column container, and a box with a transform or a filter do not break between columns. The first column
   is at the right for `direction: rtl`. The tests are `crates/gloria/tests/multicol.rs`,
   `tests/pages/multicol-*.html`, and `crates/gloria-ref/pages/multicol.html`.
+- The gap decorations, `margin-trim`, `-webkit-mask-box-image`, and `-webkit-box-reflect` are done (`layout/gaps.rs`, `paint/build/gaps.rs`,
+  `paint/build/reflect.rs`; `docs/browser-design.md`, section 6, "Gap decorations"; tests: `crates/gloria/tests/box_decorations.rs`). A
+  layout mode with gaps gives its gaps and their pieces to the paint as one `Gaps`, and only if `GapRules::shows` is true. New code
+  that paints a thing two times counts its items, as `MAX_REFLECTED` does.
+- `initial-letter`, `text-autospace`, `baseline-source`, `ruby-overhang`, `text-decoration-inset`, and `@font-feature-values` are done
+  (`InitialBox` in `style/text.rs`, `layout/inline/autospace.rs`, `insets.rs`, `css/feature_values.rs`; `docs/browser-design.md`, section 6; tests:
+  `crates/gloria/tests/text_lines.rs`, `tests/font_props.rs`). A layout mode writes the last baseline of its box into `BoxFrag::end_baseline`.
+- `caret-shape`, `caret-animation`, `reading-flow`, `overlay`, `color-interpolation`, and `-webkit-user-modify` are done (`docs/browser-design.md`,
+  section 5, "Small properties"; tests: `crates/gloria/tests/small_props.rs`). A dialog or a popover that closes can stay in the top layer with the
+  state `LEAVING`: code that closes one calls `toplayer::leave`, and code that reads `MODAL` or `POPOVER_OPEN` decides what this state means.
 - The math functions of CSS Values 4 are done (`crates/gloria/src/css/math.rs`; `docs/browser-design.md`, section 5,
   "The math functions", has the rules and the limits; tests: `crates/gloria/tests/css_math.rs`). A new value parser
   reads a number, an integer, a percentage, a time, or an angle with the functions of `values.rs` (`parse_number_in`,
@@ -771,6 +786,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   A large parent list is `PseudoClass::Nested`, whose answers the matcher keeps: new code that reads the lists of a
   selector (`Component::Is`) reads this pseudo-class too. The specificity of a rule is `StyleRule::weights`, if it has
   one, not `Selector::specificity`.
+- The functions in values are done: typed `attr()`, `if()`, `@function`, `random()`, `progress()`, `sibling-index()`, and
+  `sibling-count()` (`crates/gloria/src/css/functions.rs`, `css/vars.rs`, `css/math.rs`; `docs/browser-design.md`, section 5,
+  "Functions in values"; tests: `crates/gloria/tests/css_functions.rs`, `functions*.html` of `crates/gloria-ref/tests/chrome`). The
+  data of an attribute has a mark in the text of a value, and it must not go into a URL: new code that gives a text of
+  `var()` to a parser, to a script, or to a comparison uses `vars::substitute_for_parser` or `functions::without_marks`, and a new
+  function with a URL in a string goes into `tainted_urls`. Code that parses a value for an element does it in `math::with_element`.
 - Registered custom properties are done: `@property`, `CSS.registerProperty`, and their transitions and animations
   (`crates/gloria/src/css/registered.rs`, `css/custom.rs`; `docs/browser-design.md`, section 5, "Registered custom
   properties", has the rules and the limits; tests: `crates/gloria/tests/css_property.rs`). `ComputedStyle::custom` has the
@@ -792,7 +813,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   container calls `container::note_read`, or the element keeps an old style. The size containment and the style
   containment of a container come from `ComputedStyle::containment`.
 - The sizes with a keyword are done: `min-content`, `max-content`, `fit-content`, and `fit-content()` for the widths
-  and `flex-basis`, `stretch` for each size property, `calc-size()` for `width` and `height`, and `interpolate-size` (`docs/browser-design.md`,
+  and `flex-basis`, `stretch` and `calc-size()` for each size property, and `interpolate-size` (`docs/browser-design.md`,
   section 6, "The content keywords of a size", and section 5, "The sizes with a keyword"; tests:
   `crates/gloria/tests/sizing_keywords.rs`, `tests/animation.rs`). `style::Size` has a variant for each form.
   New code that finds a width from `style.width` uses `LayoutCx::auto_or_specified_width` or
@@ -843,6 +864,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   and needs no group. `shape.rs` has the shapes of `clip-path` and `shape-outside`, and `css/shape.rs` is their parser.
   New code that reads the image of a property matches `BgImage::used()` (the option of an `image-set()`), and
   `BgImage::url()` for a file. A new loop over the lines next to a float uses `FloatCtx::line_band`.
+- `corner-shape`, `border-shape`, images in `shape-outside`, `object-view-box`, and each form of `offset-path` but `url()` are
+  done (`paint/edge.rs`, `style/motion.rs`; `docs/browser-design.md`, section 6, "Masks and shapes", and section 7, "The
+  motion path"; tests: `crates/gloria/tests/box_shapes.rs`). New code that paints or clips with `border_radii` asks `Edge::of`
+  first. New code that calculates the transform of a box gives `transform_matrix` the boxes of `BoxFrag::around` or `Core::around`.
 - Containment is done: `contain`, `content-visibility`, `contain-intrinsic-size`, `will-change`, and `overflow-clip-margin`
   (`docs/browser-design.md`, section 6, "Containment"; tests: `crates/gloria/tests/containment.rs`).
   `ComputedStyle::containment` is the one function that gives the containment of a box, and `LayoutCx::contained` gives

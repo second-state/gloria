@@ -390,7 +390,7 @@ impl Page {
             if let Some(b) = f.as_box() {
                 let mut rect = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
                 if !b.inline {
-                    map = map.enter(&b.style, &rect, space.as_ref().map(|(s, r)| (*s, r)));
+                    map = map.enter(&b.style, &rect, b.around(), space.as_ref().map(|(s, r)| (*s, r)));
                     if b.style.makes_space() {
                         space = Some((&b.style, rect));
                     }
@@ -462,6 +462,7 @@ impl Page {
         }
         let to = self.element_at(x, y);
         self.set_hover(to);
+        self.hover_bar(x, y);
         if self.input.drag.is_some() {
             self.drag_selection(x, y);
         }
@@ -558,7 +559,7 @@ impl Page {
         self.input.drag = None;
         self.input.doc_drag = None;
         self.release_drag_press();
-        self.input.part = None;
+        self.release_part();
         self.slider_release();
         let pressed = self.dom.document_data_mut().active.take();
         self.set_chain(pressed, crate::dom::ElementState::ACTIVE, false);
@@ -574,7 +575,8 @@ impl Page {
         self.input.press = None;
         self.input.drag = None;
         self.input.doc_drag = None;
-        self.input.part = None;
+        self.release_part();
+        self.c.set_hot_bar(0, None);
         self.slider_release();
         let pressed = self.dom.document_data_mut().active.take();
         self.set_chain(pressed, crate::dom::ElementState::ACTIVE, false);
@@ -624,6 +626,7 @@ impl Page {
         self.highlights_before_update();
         // The caret shows only in the frame that gets the keys.
         let on = match self.editable_focus().or_else(|| self.editing_focus()) {
+            Some(n) if self.c.has_focus && self.caret_stays(n) => true,
             Some(_) if self.c.has_focus => (((self.c.hosts.clock.now() - self.input.blink_start) / BLINK).floor() as i64) % 2 == 0,
             _ => false,
         };
@@ -681,9 +684,15 @@ impl Page {
         self.c.show_rect(&mut self.dom, at.node, rect, crate::scroll::NEAREST, Behavior::Instant, Intent::End, Around::Focus);
     }
 
+    /// True if the caret does not blink (`caret-animation: manual`).
+    fn caret_stays(&self, n: NodeId) -> bool {
+        let at = self.dom.doc_selection().filter(|_| text_control_kind(&self.dom, n).is_none()).and_then(|(_, focus)| crate::editing::element_of(&self.dom, focus.node));
+        self.dom.style(at.unwrap_or(n)).is_some_and(|s| s.inherited.text.caret_animation == crate::style::CaretAnimation::Manual)
+    }
+
     /// The time of the next change of the caret, if a caret shows.
     pub(crate) fn input_next_timer(&self) -> Option<f64> {
-        self.editable_focus().or_else(|| self.editing_focus())?;
+        self.editable_focus().or_else(|| self.editing_focus()).filter(|n| !self.caret_stays(*n))?;
         let now = self.c.hosts.clock.now();
         let periods = ((now - self.input.blink_start) / BLINK).floor() + 1.0;
         Some(self.input.blink_start + periods * BLINK)

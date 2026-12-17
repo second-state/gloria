@@ -27,7 +27,7 @@ viewport <anon> 0,0 400x300
           block <p#p3> 10,180 180x20
             line 10,180 180x20
               text "oooo pppp" 10,180 90x20
-        column-rule <anon> 190,90 20x40
+        gaps <anon> 0,0 0x0
       multicol <div#n> 0,210 400x85
         block <div#w0> 0,210 400x15
         block <div#a> 0,225 133.33x20
@@ -36,4 +36,3 @@ viewport <anon> 0,0 400x300
         block <div#d> 133.33,245 133.33x20
         block <div#w1> 0,265 400x15
         block <div#w2> 0,280 400x15
-        column-rule <anon> 133.33,225 0x40

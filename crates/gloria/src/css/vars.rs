@@ -1,9 +1,11 @@
-//! The text of a value with references: `var()` and `env()` (CSS Custom Properties 1).
+//! The text of a value with references: `var()` and `env()` (CSS Custom Properties 1), and the functions of
+//! `super::functions`: `attr()`, `if()`, and the functions of `@function`.
 //!
 //! A sheet parses each such text one time into a flat list of operations. The substitution runs the list, so its time
 //! is the number of operations plus the bytes of its result, and no text nests on the stack. The limits for input that is
 //! not trusted are in docs/browser-design.md, section 5, "The limits of `var()`".
 
+use super::functions::{self, AttrRef, Condition, Env, Frame};
 use crate::layout::meter;
 use cssparser::{ParseError, Parser, ParserInput, Token};
 use std::cell::Cell;
@@ -29,6 +31,23 @@ enum Op {
     Zero,
     /// The reference has no value and no fallback.
     Missing,
+    /// Adds the value of an attribute and goes to the operation with the index, as `Var` does.
+    Attr(Rc<AttrRef>, u32),
+    /// Adds the empty string: `attr(name)` without the attribute.
+    Empty,
+    /// The start of an `if()`, and its end.
+    Open,
+    Close,
+    /// The branch after this operation does not apply if the condition is false: goes to the operation with the index.
+    Test(Rc<Condition>, u32),
+    Goto(u32),
+    /// Adds the result of a function of `@function` for the arguments.
+    Call(Rc<str>, Rc<[VarText]>),
+}
+
+/// True for the name of a function that the substitution replaces.
+pub(super) fn is_reference(name: &str) -> bool {
+    (name.starts_with("--") && name.len() > 2) || ["var", "env", "attr", "if"].iter().any(|n| name.eq_ignore_ascii_case(n))
 }
 
 /// True for an environment variable that is zero: the viewport is a rectangle without a cut, and the host makes the
@@ -63,9 +82,15 @@ impl std::ops::Deref for VarText {
 }
 
 impl VarText {
+    /// A text without references.
+    pub(super) fn plain(text: &str) -> Option<VarText> {
+        (text.len() <= MAX_VALUE_BYTES).then(|| VarText { text: text.into(), ops: Rc::from([]), units: Cell::new(None) })
+    }
+
     /// `None`: a reference in the text is not valid, or the text is too long.
     pub fn new(text: &str) -> Option<VarText> {
-        if text.len() > MAX_VALUE_BYTES {
+        // U+FFFF is in the marks of `functions::mark`.
+        if text.len() > MAX_VALUE_BYTES || functions::is_tainted(text) {
             return None;
         }
         // Most custom properties have no function. A name can have an escape (`\76 ar(--a)`).
@@ -73,10 +98,13 @@ impl VarText {
         if text.contains('(') {
             let mut input = ParserInput::new(text);
             let mut from = 0;
-            scan(&mut Parser::new(&mut input), text, &mut ops, &mut from).ok()?;
+            scan(&mut Parser::new(&mut input), text, &mut ops, &mut from, false).ok()?;
             if !ops.is_empty() {
                 push_text(&mut ops, from, text.len());
             }
+        }
+        if super::math::reads_element(text) || ops.iter().any(|op| matches!(op, Op::Attr(..) | Op::Call(..) | Op::Test(..))) {
+            functions::note_use();
         }
         Some(VarText { text: text.into(), ops: ops.into(), units: Cell::new(None) })
     }
@@ -91,7 +119,37 @@ impl VarText {
 
     /// The names of the custom properties in the text, also in the fallbacks.
     pub(super) fn names(&self) -> impl Iterator<Item = &str> {
-        self.ops.iter().filter_map(|op| if let Op::Var(name, _) = op { Some(&**name) } else { None })
+        let mut names = Vec::new();
+        self.each_name(&mut |name| names.push(name));
+        names.into_iter()
+    }
+
+    /// Gives `f` each name of `names`. The nesting of the texts has the limit of a value.
+    pub(super) fn each_name<'t>(&'t self, f: &mut dyn FnMut(&'t str)) {
+        for op in self.ops.iter() {
+            match op {
+                Op::Var(name, _) => f(name),
+                Op::Call(_, args) => args.iter().for_each(|a| a.each_name(f)),
+                Op::Test(condition, _) => {
+                    let (mut names, mut texts) = (Vec::new(), Vec::new());
+                    condition.names(&mut names);
+                    condition.texts(&mut texts);
+                    names.into_iter().for_each(&mut *f);
+                    texts.into_iter().for_each(|t| t.each_name(f));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// True if the text has `attr()`.
+    pub(super) fn has_attributes(&self) -> bool {
+        self.ops.iter().any(|op| matches!(op, Op::Attr(..)) || matches!(op, Op::Call(_, args) if args.iter().any(VarText::has_attributes)))
+    }
+
+    /// True if the text has a function whose result can depend on the font of the element, also without a unit in the text.
+    pub(super) fn has_functions(&self) -> bool {
+        self.ops.iter().any(|op| matches!(op, Op::Attr(..) | Op::Call(..) | Op::Test(..)))
     }
 }
 
@@ -101,7 +159,7 @@ fn push_text(ops: &mut Vec<Op>, from: usize, to: usize) {
     }
 }
 
-type Parsed = Result<(), ParseError<'static, ()>>;
+type Parsed<T = ()> = Result<T, ParseError<'static, ()>>;
 
 /// The error of a reference that is not valid.
 fn invalid(input: &Parser) -> ParseError<'static, ()> {
@@ -109,22 +167,29 @@ fn invalid(input: &Parser) -> ParseError<'static, ()> {
 }
 
 /// Puts the operations of the tokens up to the end of the input into `ops`. `from` is the place of the first byte that no
-/// operation has.
-fn scan(input: &mut Parser, text: &str, ops: &mut Vec<Op>, from: &mut usize) -> Parsed {
+/// operation has. With `stops`, a `;` ends the text. The result is the place of the end.
+fn scan(input: &mut Parser, text: &str, ops: &mut Vec<Op>, from: &mut usize, stops: bool) -> Parsed<usize> {
     if crate::guard::stack_low() {
         return Err(invalid(input));
     }
     loop {
         let start = input.position().byte_index();
-        let Ok(token) = input.next_including_whitespace_and_comments().cloned() else { return Ok(()) };
+        let Ok(token) = input.next_including_whitespace_and_comments().cloned() else { return Ok(start) };
         // The errors of `parse_nested_block` need the lifetime of the input, so the result of a block is a value here.
         let mut ok = true;
         match &token {
-            Token::Function(name) if name.eq_ignore_ascii_case("var") || name.eq_ignore_ascii_case("env") => {
+            Token::Semicolon if stops => return Ok(start),
+            Token::Function(name) if is_reference(name) => {
                 push_text(ops, *from, start);
                 let custom = name.eq_ignore_ascii_case("var");
                 let _: Result<(), ParseError<()>> = input.parse_nested_block(|i| {
-                    ok = reference(i, text, ops, custom).is_ok();
+                    ok = match &**name {
+                        n if n.starts_with("--") => call(i, n, ops),
+                        n if n.eq_ignore_ascii_case("attr") => attribute(i, text, ops),
+                        n if n.eq_ignore_ascii_case("if") => branches(i, text, ops),
+                        _ => reference(i, text, ops, custom),
+                    }
+                    .is_ok();
                     while i.next().is_ok() {}
                     Ok(())
                 });
@@ -132,7 +197,7 @@ fn scan(input: &mut Parser, text: &str, ops: &mut Vec<Op>, from: &mut usize) -> 
             }
             Token::Function(_) | Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock => {
                 let _: Result<(), ParseError<()>> = input.parse_nested_block(|i| {
-                    ok = scan(i, text, ops, from).is_ok();
+                    ok = scan(i, text, ops, from, false).is_ok();
                     while i.next().is_ok() {}
                     Ok(())
                 });
@@ -143,6 +208,90 @@ fn scan(input: &mut Parser, text: &str, ops: &mut Vec<Op>, from: &mut usize) -> 
             return Err(invalid(input));
         }
     }
+}
+
+/// The content of one `attr()`.
+fn attribute(input: &mut Parser, text: &str, ops: &mut Vec<Op>) -> Parsed {
+    let Some(attr) = AttrRef::parse(input) else { return Err(invalid(input)) };
+    let at = ops.len();
+    let plain = attr.is_plain();
+    let attr = Rc::new(attr);
+    ops.push(Op::Attr(attr.clone(), 0));
+    if input.is_exhausted() {
+        ops.push(if plain { Op::Empty } else { Op::Missing });
+    } else {
+        fallback(input, text, ops)?;
+    }
+    ops[at] = Op::Attr(attr, ops.len() as u32);
+    Ok(())
+}
+
+/// The content of one call of a function of `@function`.
+fn call(input: &mut Parser, name: &str, ops: &mut Vec<Op>) -> Parsed {
+    let mut args = Vec::new();
+    while !input.is_exhausted() {
+        if !args.is_empty() && input.expect_comma().is_err() {
+            return Err(invalid(input));
+        }
+        match functions::argument(input).and_then(|a| VarText::new(&a)) {
+            Some(a) => args.push(a),
+            None => return Err(invalid(input)),
+        }
+    }
+    ops.push(Op::Call(name.into(), args.into()));
+    Ok(())
+}
+
+/// The content of one `if()`.
+fn branches(input: &mut Parser, text: &str, ops: &mut Vec<Op>) -> Parsed {
+    ops.push(Op::Open);
+    let mut ends = Vec::new();
+    while !input.is_exhausted() {
+        let mut test = None;
+        if input.try_parse(|i| i.expect_ident_matching("else")).is_err() {
+            let Some(condition) = Condition::parse(input) else { return Err(invalid(input)) };
+            test = Some((ops.len(), Rc::new(condition)));
+            ops.push(Op::Missing);
+        }
+        if input.expect_colon().is_err() {
+            return Err(invalid(input));
+        }
+        input.skip_whitespace();
+        let mut from = input.position().byte_index();
+        let end = scan(input, text, ops, &mut from, true)?;
+        push_text(ops, from, end);
+        ends.push(ops.len());
+        ops.push(Op::Missing);
+        let next = ops.len() as u32;
+        if let Some((at, condition)) = test {
+            ops[at] = Op::Test(condition, next);
+        }
+    }
+    if ends.is_empty() {
+        return Err(invalid(input));
+    }
+    // No branch applies.
+    ops.push(Op::Missing);
+    let close = ops.len() as u32;
+    for at in ends {
+        ops[at] = Op::Goto(close);
+    }
+    ops.push(Op::Close);
+    Ok(())
+}
+
+/// The fallback of a reference, with the comma before it.
+fn fallback(input: &mut Parser, text: &str, ops: &mut Vec<Op>) -> Parsed {
+    if input.expect_comma().is_err() {
+        return Err(invalid(input));
+    }
+    input.skip_whitespace();
+    let mut from = input.position().byte_index();
+    scan(input, text, ops, &mut from, false)?;
+    let end = input.position().byte_index();
+    let end = from + text[from..end].trim_ascii_end().len();
+    push_text(ops, from, end);
+    Ok(())
 }
 
 /// The content of one `var()` (`custom`) or `env()`.
@@ -164,15 +313,7 @@ fn reference(input: &mut Parser, text: &str, ops: &mut Vec<Op>, custom: bool) ->
     if input.is_exhausted() {
         ops.push(Op::Missing);
     } else {
-        if input.expect_comma().is_err() {
-            return Err(invalid(input));
-        }
-        input.skip_whitespace();
-        let mut from = input.position().byte_index();
-        scan(input, text, ops, &mut from)?;
-        let end = input.position().byte_index();
-        let end = from + text[from..end].trim_ascii_end().len();
-        push_text(ops, from, end);
+        fallback(input, text, ops)?;
     }
     if zero {
         ops.truncate(at);
@@ -210,44 +351,82 @@ pub(super) struct Substitution {
     seam: bool,
     /// The text has no value. The substitution goes on, because it must find each cycle.
     failed: bool,
+    /// The `if()` functions around the place. True: a condition read data of an attribute, so the result has the mark.
+    open: Vec<bool>,
 }
 
 impl Substitution {
     /// Runs up to the end or up to a reference that has no value yet. Returns false for the second.
-    pub(super) fn run(&mut self, text: &VarText, find: &mut dyn FnMut(&str) -> Found) -> bool {
+    pub(super) fn run(&mut self, text: &VarText, find: &mut dyn FnMut(&str) -> Found, env: &Env, frame: Option<&Frame>) -> bool {
         while let Some(op) = text.ops.get(self.at) {
             match op {
                 Op::Text(from, to) => self.push(&text.text[*from as usize..*to as usize]),
-                Op::Zero => {
-                    self.seam = true;
-                    self.push("0px");
-                    self.seam = true;
-                }
+                Op::Zero => self.join("0px"),
                 Op::Missing => self.failed = true,
-                Op::Var(name, end) => match find(name) {
+                Op::Empty => self.join("''"),
+                Op::Open => self.open.push(false),
+                Op::Close => {
+                    if self.open.pop() == Some(true) {
+                        self.join(functions::TAINT[1]);
+                    }
+                }
+                Op::Goto(to) => {
+                    self.at = *to as usize;
+                    continue;
+                }
+                Op::Test(condition, other) => {
+                    let Some((applies, tainted)) = env.test(condition, find, frame) else { return false };
+                    if tainted && self.open.last() == Some(&false) {
+                        self.open.pop();
+                        self.open.push(true);
+                        self.join(functions::TAINT[0]);
+                    }
+                    if !applies {
+                        self.at = *other as usize;
+                        continue;
+                    }
+                }
+                Op::Call(name, args) => match env.function(name, args, find, frame) {
                     Found::Later => return false,
-                    Found::Cycle => {
+                    Found::Value(Some(value)) => self.join(&value),
+                    Found::Cycle | Found::Value(None) => self.failed = true,
+                },
+                Op::Var(..) | Op::Attr(..) => match match op {
+                    Op::Var(name, end) => (end, match frame {
+                        Some(f) => f.find(name, env, find),
+                        None => find(name),
+                    }),
+                    Op::Attr(attr, end) => (end, env.attribute(attr, find)),
+                    _ => return true,
+                } {
+                    (_, Found::Later) => return false,
+                    (end, Found::Cycle) => {
                         self.failed = true;
                         self.at = *end as usize;
                         continue;
                     }
-                    Found::Value(Some(value)) => {
+                    (end, Found::Value(Some(value))) => {
                         self.at = *end as usize;
                         if self.at == text.ops.len() && self.out.is_empty() && !self.failed {
                             self.whole = Some(value);
                         } else {
-                            self.seam = true;
-                            self.push(&value);
-                            self.seam = true;
+                            self.join(&value);
                         }
                         continue;
                     }
-                    Found::Value(None) => self.seam = true,
+                    (_, Found::Value(None)) => self.seam = true,
                 },
             }
             self.at += 1;
         }
         true
+    }
+
+    /// Adds a text that does not come from the text with the operations.
+    fn join(&mut self, text: &str) {
+        self.seam = true;
+        self.push(text);
+        self.seam = true;
     }
 
     fn push(&mut self, text: &str) {
@@ -293,18 +472,20 @@ fn makes_one_token(last: u8, first: u8) -> bool {
 }
 
 /// The text with a value for each reference. `None`: a name has no value and no fallback, or the result is above a limit.
-pub(super) fn substitute(text: &VarText, values: &CustomMap) -> Option<Rc<str>> {
+pub(super) fn substitute(text: &VarText, values: &CustomMap, env: &Env) -> Option<Rc<str>> {
     if !text.has_references() {
         return Some(text.text.clone());
     }
     let mut work = Substitution::default();
-    work.run(text, &mut |name| Found::Value(values.get(name).cloned()));
+    work.run(text, &mut |name| Found::Value(values.get(name).cloned()), env, None);
     work.end(text).0
 }
 
-/// The value of a property after the substitution, for a parser. The parser reads each byte of it.
-pub(super) fn substitute_for_parser(text: &VarText, values: &CustomMap) -> Option<Rc<str>> {
-    substitute(text, values).filter(|t| {
+/// The value of a property after the substitution, for a parser. The parser reads each byte of it. `None` also for a value
+/// with data of an attribute in a URL.
+pub(super) fn substitute_for_parser(text: &VarText, values: &CustomMap, env: &Env) -> Option<Rc<str>> {
+    let text = substitute(text, values, env).filter(|t| !functions::has_tainted_url(t))?;
+    Some(if functions::is_tainted(&text) { functions::without_marks(&text).into() } else { text }).filter(|t| {
         let room = t.len() <= meter::text_room();
         if room {
             meter::text(t.len());
@@ -319,7 +500,8 @@ mod tests {
 
     fn run(text: &str, values: &[(&str, &str)]) -> Option<String> {
         let values = values.iter().map(|(n, v)| (Rc::from(*n), Rc::from(*v))).collect();
-        substitute(&VarText::new(text)?, &values).map(|t| t.to_string())
+        let env = Env { facts: None, registry: &Default::default(), ctx: &super::super::values::Ctx::new(16.0, 16.0, 800.0, 600.0), parent: &CustomMap::new(), units: true, calls: Cell::new(0) };
+        substitute(&VarText::new(text)?, &values, &env).map(|t| t.to_string())
     }
 
     /// The results are from Chrome 159.

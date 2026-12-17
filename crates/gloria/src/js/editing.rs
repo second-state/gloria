@@ -918,11 +918,11 @@ fn command_value(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(vm.str(&text))
 }
 
-/// `$.editable(node)`: 0 if the user cannot edit the node, 2 for an editing host, 1 for the other nodes.
+/// `$.editable(node)`: 0 if the attributes do not make the node editable, 2 for an editing host, 1 for the other nodes.
 fn editable(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let n = super::node_arg(vm, arg(args, 0))?;
     let host = editing::editing_host(vm, n) == Some(n);
-    Ok(Value::num(if host { 2.0 } else if editing::is_editable(vm, n) { 1.0 } else { 0.0 }))
+    Ok(Value::num(if !editing::is_attr_editable(vm, n) { 0.0 } else if host { 2.0 } else { 1.0 }))
 }
 
 /// `$.designMode(document)` and `$.designMode(document, on)`: the state of `document.designMode`.

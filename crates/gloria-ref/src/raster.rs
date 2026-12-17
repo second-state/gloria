@@ -933,6 +933,7 @@ fn skia_blend(mode: BlendMode) -> tiny_skia::BlendMode {
         BlendMode::Saturation => B::Saturation,
         BlendMode::Color => B::Color,
         BlendMode::Luminosity => B::Luminosity,
+        BlendMode::PlusLighter => B::Plus,
     }
 }
 

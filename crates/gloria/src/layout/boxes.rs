@@ -4,9 +4,10 @@
 //! at the first read after a layout (`page::Core::boxes`).
 
 use super::fragment::{FragKind, Fragment};
-use crate::dom::{Dom, DomTree, NodeId};
+use crate::dom::{Dom, DomTree, NodeId, Pseudo};
 use crate::geom::{Edges, Rect};
 use crate::style::{ComputedStyle, Content, Display};
+use std::collections::HashSet;
 
 /// One fragment of the box of an element.
 #[derive(Clone, Copy, Debug)]
@@ -33,6 +34,8 @@ pub struct Boxes {
     texts: Vec<(NodeId, Rect)>,
     /// The fragments of the pseudo-elements, with the address of the style in the slot of the element.
     pseudos: Vec<(*const ComputedStyle, ElementBox)>,
+    /// The styles of `::details-content` that the walk found.
+    contents: HashSet<*const ComputedStyle>,
     /// True if a block is in an inline element of the document: the block splits the box of that element
     /// (CSS 2.2, section 9.2.1.1).
     split: bool,
@@ -53,7 +56,7 @@ impl Boxes {
     /// Finds the fragments below `root`, the fragment of the viewport.
     pub fn new(dom: &Dom, root: &Fragment) -> Boxes {
         // The box of a pseudo-element has no node: it gets `root` in its place.
-        fn walk(f: &Fragment, ox: f32, oy: f32, root: Option<NodeId>, out: &mut Boxes) {
+        fn walk(dom: &Dom, f: &Fragment, ox: f32, oy: f32, root: Option<NodeId>, out: &mut Boxes) {
             if crate::guard::stack_low() {
                 return;
             }
@@ -64,8 +67,11 @@ impl Boxes {
                 FragKind::Box(b) => {
                     let made = |node| ElementBox { node, place: 0, rect, border: b.border, padding: b.padding, margin: b.margin, inset: b.inset, inline: b.inline };
                     match b.node {
-                        Some(node) => out.elements.push(made(node)),
-                        None if b.role == "control" || matches!(b.style.content, Content::Items(_)) => {
+                        Some(node) => {
+                            out.elements.push(made(node));
+                            out.contents.extend(dom.pseudo_style(node, Pseudo::DetailsContent).map(std::rc::Rc::as_ptr));
+                        }
+                        None if b.role == "control" || out.contents.contains(&std::rc::Rc::as_ptr(&b.style)) || matches!(b.style.content, Content::Items(_)) => {
                             out.pseudos.extend(root.map(|node| (std::rc::Rc::as_ptr(&b.style), made(node))));
                         }
                         None => {}
@@ -74,17 +80,18 @@ impl Boxes {
                 FragKind::Line => {}
             }
             for c in &f.children {
-                walk(c, x, y, root, out);
+                walk(dom, c, x, y, root, out);
             }
         }
         let mut boxes = Boxes::default();
-        walk(root, 0.0, 0.0, dom.root_element(), &mut boxes);
+        walk(dom, root, 0.0, 0.0, dom.root_element(), &mut boxes);
         for (i, b) in boxes.elements.iter_mut().enumerate() {
             b.place = i as u32;
             boxes.split = boxes.split
                 || dom.style(b.node).is_some_and(|s| is_block(s))
                     && dom.flat_parent_element(b.node).and_then(|p| dom.style(p)).is_some_and(|s| is_inline(s));
         }
+        boxes.contents = HashSet::new();
         // The sort is stable: the fragments of one node keep their order.
         boxes.elements.sort_by_key(|b| b.node);
         boxes.texts.sort_by_key(|t| t.0);

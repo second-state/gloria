@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<style>
+@font-face { font-family: blocks; src: url(../../pages/blocks.ttf) }
+body { margin: 0 } #m { width: 100px; height: 60px } img { display: inline-block; }
+</style>
+<div id=m></div><div id=w></div>
+<script src=lib.js></script>
+<script>
+const m = el('#m'), w = el('#w');
+test(async () => {
+    const mid = (from, to, name, t = 50) => { const a = m.animate({ [name]: [from, to] }, { duration: 100, fill: 'both' }); a.pause(); a.currentTime = t; out(name, from, to, t, '|', getComputedStyle(m)[name]); a.cancel(); };
+    mid('inset(0)', 'inset(10px)', 'objectViewBox'); mid('inset(0)', 'none', 'objectViewBox'); mid('xywh(0 0 10px 10px)', 'inset(5px)', 'objectViewBox'); mid('0', '1', 'shapeImageThreshold', 25);
+    const value = (name, v) => { m.style.cssText = ''; m.style.setProperty(name, v); out(name, '|', v, '|', CSS.supports(name, v), '|', m.style.getPropertyValue(name), '|', style(m, name)); };
+    for (const v of ['0', '0.5', '1.5', '-1', '50%', 'auto', 'calc(0.2 + 0.1)']) value('shape-image-threshold', v);
+    for (const v of ['none', 'inset(10px)', 'inset(10px 20px round 5px)', 'rect(0 10px 20px auto)', 'xywh(0 0 10px 20px)', 'circle(5px)', 'auto', 'inset(10%) content-box', 'content-box', 'inset(1em)']) value('object-view-box', v);
+    for (const v of ['linear-gradient(red, blue)', 'linear-gradient(red, blue) content-box', 'url("data:,x")', 'image-set("data:,x" 2x)', 'none', 'url("data:,x") margin-box']) value('shape-outside', v);
+    m.style.cssText = '';
+    // object-view-box
+    const svg = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><rect width="50" height="50" fill="red"/></svg>');
+    await new Promise((done) => { const i = new Image(); i.onload = done; i.src = svg; });
+    for (const css of ['', 'object-view-box: inset(10px)', 'object-view-box: inset(10%)', 'object-view-box: xywh(10px 10px 30px 20px)', 'object-view-box: rect(0 30px 20px auto)', 'object-view-box: inset(10px); width: 160px', 'object-view-box: inset(10px); height: 90px', 'object-view-box: inset(10px); max-width: 40px', 'object-view-box: inset(60px)', 'object-view-box: inset(0 50px)', 'object-view-box: inset(0 50px); width: 30px', 'object-view-box: inset(-10px)', 'object-view-box: inset(10px); zoom: 2', 'object-view-box: inset(10px); width: min-content', 'object-view-box: inset(10px); contain: size; contain-intrinsic-size: 20px 30px', 'object-view-box: inset(10px); aspect-ratio: 1; width: 50px', 'object-view-box: inset(10px); aspect-ratio: auto 1; width: 50px']) {
+        w.innerHTML = `<img src='${svg}' style="${css}">`; const i = w.firstChild; await ready; out(css, '|', rect(i), i.naturalWidth);
+        w.innerHTML = `<canvas width=100 height=50 style="${css}"></canvas>`; out('canvas', '|', rect(w.firstChild));
+        w.innerHTML = `<svg width=100 height=50 style="${css}"></svg>`; out('svg', '|', rect(w.firstChild));
+        w.innerHTML = `<video style="${css}"></video>`; out('video', '|', rect(w.firstChild));
+    }
+});
+</script>

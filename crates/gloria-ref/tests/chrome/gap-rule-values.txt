@@ -1,0 +1,287 @@
+margin-trim | none | true | none | none 
+margin-trim | block | true | block | block 
+margin-trim | inline | false |  | none | 
+margin-trim | block-start | true | block-start | block-start 
+margin-trim | block-end | true | block-end | block-end 
+margin-trim | block-start block-end | true | block | block 
+margin-trim | all | false |  | none | 
+column-height | auto | true | auto | auto 
+column-height | 10px | true | 10px | 10px 
+column-height | -1px | false |  | auto | 
+column-height | 10% | false |  | auto | 
+column-height | 0 | true | 0px | 0px 
+column-height | calc(1px + 2px) | true | calc(3px) | 3px 
+column-height | min-content | false |  | auto | 
+column-wrap | auto | true | auto | auto 
+column-wrap | nowrap | true | nowrap | nowrap 
+column-wrap | wrap | true | wrap | wrap 
+column-wrap | no-wrap | false |  | auto | 
+columns | 2 100px | true | 100px 2 | 100px 2 
+columns | 2 / 100px | true | 2 / 100px | 2 / 100px 
+columns | 100px / 50px | true | 100px / 50px | 100px / 50px 
+columns | auto / 50px | true | auto / 50px | auto / 50px 
+columns | 2 100px / 50px | true | 100px 2 / 50px | 100px 2 / 50px 
+columns | 50px / auto | true | 50px | 50px 
+columns | / 10px | false |  | auto | 
+-webkit-box-reflect | none | false |  | none | 
+-webkit-box-reflect | below | true | below 0px | below 0px none 
+-webkit-box-reflect | below 10px | true | below 10px | below 10px none 
+-webkit-box-reflect | left 5% url(a.png) | true | left 5% url("a.png") | left 5% url("a.png") 0 fill / auto / 0 stretch 
+-webkit-box-reflect | right 0 linear-gradient(red, blue) | true | right 0px linear-gradient(red, blue) | right 0px linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) 0 fill / auto / 0 stretch 
+-webkit-box-reflect | above calc(1px + 1%) | true | above calc(1% + 1px) | above calc(1% + 1px) none 
+-webkit-box-reflect | url(a.png) below | false |  | none | 
+-webkit-box-reflect | below url(a.png) | false |  | none | 
+-webkit-mask-box-image-source | none | true | none | none 
+-webkit-mask-box-image-source | url(a.png) | true | url("a.png") | url("a.png") 
+-webkit-mask-box-image-source | linear-gradient(red, blue) | true | linear-gradient(red, blue) | linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) 
+-webkit-mask-box-image-slice | 1 | true | 1 | 1 
+-webkit-mask-box-image-slice | 1 2 | true | 1 2 | 1 2 
+-webkit-mask-box-image-slice | 10% | true | 10% | 10% 
+-webkit-mask-box-image-slice | 1 fill | true | 1 fill | 1 fill 
+-webkit-mask-box-image-width | 1 | true | 1 | 1 
+-webkit-mask-box-image-width | 1px | true | 1px | 1px 
+-webkit-mask-box-image-width | auto | true | auto | auto 
+-webkit-mask-box-image-width | 10% | true | 10% | 10% 
+-webkit-mask-box-image-width | 1 2px 3% | true | 1 2px 3% | 1 2px 3% 
+-webkit-mask-box-image-outset | 1 | true | 1 | 1 
+-webkit-mask-box-image-outset | 1px | true | 1px | 1px 
+-webkit-mask-box-image-repeat | stretch | true | stretch | stretch 
+-webkit-mask-box-image-repeat | round space | true | round space | round space 
+rule-overlap | row-over-column | true | row-over-column | row-over-column 
+rule-overlap | column-over-row | true | column-over-row | column-over-row 
+column-rule | none | true | medium | 3px rgb(0, 0, 0) 
+column-rule | 1px solid red | true | 1px solid red | 1px solid rgb(255, 0, 0) 
+column-rule | solid | true | solid | 3px solid rgb(0, 0, 0) 
+column-rule | thick dotted | true | thick dotted | 5px dotted rgb(0, 0, 0) 
+column-rule | red | true | red | 3px rgb(255, 0, 0) 
+column-rule | 1px solid red, 2px dotted blue | true | 1px solid red, 2px dotted blue | 1px solid rgb(255, 0, 0), 2px dotted rgb(0, 0, 255) 
+column-rule | repeat(2, 1px solid red) | true | repeat(2, 1px solid red) | repeat(2, 1px solid rgb(255, 0, 0)) 
+column-rule | repeat(auto, 1px solid red) | true | repeat(auto, 1px solid red) | repeat(auto, 1px solid rgb(255, 0, 0)) 
+column-rule | 1px solid red, repeat(auto, 2px dotted blue), 3px | true | 1px solid red, repeat(auto, 2px dotted blue), 3px | 1px solid rgb(255, 0, 0), repeat(auto, 2px dotted rgb(0, 0, 255)), 3px rgb(0, 0, 0) 
+column-rule | 0 | true | 0px | 0px rgb(0, 0, 0) 
+column-rule | 1px solid red repeat(2, red) | false |  | 3px rgb(0, 0, 0) | 
+column-rule | repeat(2, 1px solid red, 3px dotted blue), dotted | true | repeat(2, 1px solid red, 3px dotted blue), dotted | repeat(2, 1px solid rgb(255, 0, 0), 3px dotted rgb(0, 0, 255)), 3px dotted rgb(0, 0, 0) 
+column-rule | calc(1px + 1em) solid | true | calc(1em + 1px) solid | 17px solid rgb(0, 0, 0) 
+column-rule | red, blue | true | red, blue | 3px rgb(255, 0, 0), 3px rgb(0, 0, 255) 
+column-rule-color | red | true | red | rgb(255, 0, 0) 
+column-rule-color | red, blue | true | red, blue | rgb(255, 0, 0), rgb(0, 0, 255) 
+column-rule-color | repeat(2, red) | true | repeat(2, red) | repeat(2, rgb(255, 0, 0)) 
+column-rule-color | repeat(auto, red, blue) | true | repeat(auto, red, blue) | repeat(auto, rgb(255, 0, 0), rgb(0, 0, 255)) 
+column-rule-color | repeat(auto, red), repeat(auto, blue) | false |  | rgb(0, 0, 0) | 
+column-rule-color | repeat(0, red) | false |  | rgb(0, 0, 0) | 
+column-rule-color | repeat(2, red) blue | false |  | rgb(0, 0, 0) | 
+column-rule-color | currentcolor, red | true | currentcolor, red | rgb(0, 0, 0), rgb(255, 0, 0) 
+column-rule-color | repeat(2) | false |  | rgb(0, 0, 0) | 
+column-rule-color | repeat(2, red,) | false |  | rgb(0, 0, 0) | 
+column-rule-style | solid | true | solid | solid 
+column-rule-style | solid, dotted | true | solid, dotted | solid, dotted 
+column-rule-style | repeat(2, solid, dotted) | true | repeat(2, solid, dotted) | repeat(2, solid, dotted) 
+column-rule-style | none | true | none | none 
+column-rule-width | 1px | true | 1px | 1px 
+column-rule-width | thin, 2px | true | thin, 2px | 1px, 2px 
+column-rule-width | repeat(auto, 1px) | true | repeat(auto, 1px) | repeat(auto, 1px) 
+column-rule-width | repeat(2, medium) | true | repeat(2, medium) | repeat(2, 3px) 
+column-rule-width | -1px | false |  | 3px | 
+column-rule-break | none | true | none | none 
+column-rule-break | normal | true | normal | normal 
+column-rule-break | intersection | true | intersection | intersection 
+column-rule-break | spanning-item | false |  | normal | 
+column-rule-inset | 1px | true | 1px | 1px 
+column-rule-inset | 1px 2px | true | 1px 2px / 1px 2px | 1px 2px / 1px 2px 
+column-rule-inset | 1px / 2px | true | 1px 1px / 2px 2px | 1px 1px / 2px 2px 
+column-rule-inset | 1px 2px / 3px | true | 1px 2px / 3px 3px | 1px 2px / 3px 3px 
+column-rule-inset | 1px 2px / 3px 4px | true | 1px 2px / 3px 4px | 1px 2px / 3px 4px 
+column-rule-inset | 10% | true | 10% | 10% 
+column-rule-inset | auto | false |  | 0px | 
+column-rule-inset | overlap-join | true | overlap-join | overlap-join 
+column-rule-inset | -5px | true | -5px | -5px 
+column-rule-inset-cap | 1px | true | 1px | 1px 
+column-rule-inset-cap | 1px 2px | true | 1px 2px | 1px 2px 
+column-rule-inset-cap | overlap-join | true | overlap-join | overlap-join 
+column-rule-inset-junction | 1px | true | 1px | 1px 
+column-rule-inset-junction | 1px 2px | true | 1px 2px | 1px 2px 
+column-rule-inset-junction | overlap-join | true | overlap-join | overlap-join 
+column-rule-inset-junction | 10% | true | 10% | 10% 
+column-rule-inset-start | 1px | true | 1px | 1px 
+column-rule-inset-start | 1px 2px | false |  | 0px | 
+column-rule-inset-start | overlap-join | true | overlap-join | overlap-join 
+column-rule-inset-end | 1px | true | 1px | 1px 
+column-rule-inset-cap-start | 1px | true | 1px | 1px 
+column-rule-inset-cap-start | calc(1px + 10%) | true | calc(10% + 1px) | calc(10% + 1px) 
+column-rule-inset-cap-start | auto | false |  | 0px | 
+column-rule-visibility-items | all | true | all | all 
+column-rule-visibility-items | around | true | around | around 
+column-rule-visibility-items | between | true | between | between 
+column-rule-visibility-items | normal | true | normal | normal 
+column-rule-visibility-items | none | false |  | normal | 
+row-rule | none | true | medium | 3px rgb(0, 0, 0) 
+row-rule | 1px solid red | true | 1px solid red | 1px solid rgb(255, 0, 0) 
+row-rule | solid | true | solid | 3px solid rgb(0, 0, 0) 
+row-rule | thick dotted | true | thick dotted | 5px dotted rgb(0, 0, 0) 
+row-rule | red | true | red | 3px rgb(255, 0, 0) 
+row-rule | 1px solid red, 2px dotted blue | true | 1px solid red, 2px dotted blue | 1px solid rgb(255, 0, 0), 2px dotted rgb(0, 0, 255) 
+row-rule | repeat(2, 1px solid red) | true | repeat(2, 1px solid red) | repeat(2, 1px solid rgb(255, 0, 0)) 
+row-rule | repeat(auto, 1px solid red) | true | repeat(auto, 1px solid red) | repeat(auto, 1px solid rgb(255, 0, 0)) 
+row-rule | 1px solid red, repeat(auto, 2px dotted blue), 3px | true | 1px solid red, repeat(auto, 2px dotted blue), 3px | 1px solid rgb(255, 0, 0), repeat(auto, 2px dotted rgb(0, 0, 255)), 3px rgb(0, 0, 0) 
+row-rule | 0 | true | 0px | 0px rgb(0, 0, 0) 
+row-rule | 1px solid red repeat(2, red) | false |  | 3px rgb(0, 0, 0) | 
+row-rule | repeat(2, 1px solid red, 3px dotted blue), dotted | true | repeat(2, 1px solid red, 3px dotted blue), dotted | repeat(2, 1px solid rgb(255, 0, 0), 3px dotted rgb(0, 0, 255)), 3px dotted rgb(0, 0, 0) 
+row-rule | calc(1px + 1em) solid | true | calc(1em + 1px) solid | 17px solid rgb(0, 0, 0) 
+row-rule | red, blue | true | red, blue | 3px rgb(255, 0, 0), 3px rgb(0, 0, 255) 
+row-rule-color | red | true | red | rgb(255, 0, 0) 
+row-rule-color | red, blue | true | red, blue | rgb(255, 0, 0), rgb(0, 0, 255) 
+row-rule-color | repeat(2, red) | true | repeat(2, red) | repeat(2, rgb(255, 0, 0)) 
+row-rule-color | repeat(auto, red, blue) | true | repeat(auto, red, blue) | repeat(auto, rgb(255, 0, 0), rgb(0, 0, 255)) 
+row-rule-color | repeat(auto, red), repeat(auto, blue) | false |  | rgb(0, 0, 0) | 
+row-rule-color | repeat(0, red) | false |  | rgb(0, 0, 0) | 
+row-rule-color | repeat(2, red) blue | false |  | rgb(0, 0, 0) | 
+row-rule-color | currentcolor, red | true | currentcolor, red | rgb(0, 0, 0), rgb(255, 0, 0) 
+row-rule-color | repeat(2) | false |  | rgb(0, 0, 0) | 
+row-rule-color | repeat(2, red,) | false |  | rgb(0, 0, 0) | 
+row-rule-style | solid | true | solid | solid 
+row-rule-style | solid, dotted | true | solid, dotted | solid, dotted 
+row-rule-style | repeat(2, solid, dotted) | true | repeat(2, solid, dotted) | repeat(2, solid, dotted) 
+row-rule-style | none | true | none | none 
+row-rule-width | 1px | true | 1px | 1px 
+row-rule-width | thin, 2px | true | thin, 2px | 1px, 2px 
+row-rule-width | repeat(auto, 1px) | true | repeat(auto, 1px) | repeat(auto, 1px) 
+row-rule-width | repeat(2, medium) | true | repeat(2, medium) | repeat(2, 3px) 
+row-rule-width | -1px | false |  | 3px | 
+row-rule-break | none | true | none | none 
+row-rule-break | normal | true | normal | normal 
+row-rule-break | intersection | true | intersection | intersection 
+row-rule-break | spanning-item | false |  | normal | 
+row-rule-inset | 1px | true | 1px | 1px 
+row-rule-inset | 1px 2px | true | 1px 2px / 1px 2px | 1px 2px / 1px 2px 
+row-rule-inset | 1px / 2px | true | 1px 1px / 2px 2px | 1px 1px / 2px 2px 
+row-rule-inset | 1px 2px / 3px | true | 1px 2px / 3px 3px | 1px 2px / 3px 3px 
+row-rule-inset | 1px 2px / 3px 4px | true | 1px 2px / 3px 4px | 1px 2px / 3px 4px 
+row-rule-inset | 10% | true | 10% | 10% 
+row-rule-inset | auto | false |  | 0px | 
+row-rule-inset | overlap-join | true | overlap-join | overlap-join 
+row-rule-inset | -5px | true | -5px | -5px 
+row-rule-inset-cap | 1px | true | 1px | 1px 
+row-rule-inset-cap | 1px 2px | true | 1px 2px | 1px 2px 
+row-rule-inset-cap | overlap-join | true | overlap-join | overlap-join 
+row-rule-inset-junction | 1px | true | 1px | 1px 
+row-rule-inset-junction | 1px 2px | true | 1px 2px | 1px 2px 
+row-rule-inset-junction | overlap-join | true | overlap-join | overlap-join 
+row-rule-inset-junction | 10% | true | 10% | 10% 
+row-rule-inset-start | 1px | true | 1px | 1px 
+row-rule-inset-start | 1px 2px | false |  | 0px | 
+row-rule-inset-start | overlap-join | true | overlap-join | overlap-join 
+row-rule-inset-end | 1px | true | 1px | 1px 
+row-rule-inset-cap-start | 1px | true | 1px | 1px 
+row-rule-inset-cap-start | calc(1px + 10%) | true | calc(10% + 1px) | calc(10% + 1px) 
+row-rule-inset-cap-start | auto | false |  | 0px | 
+row-rule-visibility-items | all | true | all | all 
+row-rule-visibility-items | around | true | around | around 
+row-rule-visibility-items | between | true | between | between 
+row-rule-visibility-items | normal | true | normal | normal 
+row-rule-visibility-items | none | false |  | normal | 
+rule | none | true | medium | 3px rgb(0, 0, 0) 
+rule | 1px solid red | true | 1px solid red | 1px solid rgb(255, 0, 0) 
+rule | solid | true | solid | 3px solid rgb(0, 0, 0) 
+rule | thick dotted | true | thick dotted | 5px dotted rgb(0, 0, 0) 
+rule | red | true | red | 3px rgb(255, 0, 0) 
+rule | 1px solid red, 2px dotted blue | true | 1px solid red, 2px dotted blue | 1px solid rgb(255, 0, 0), 2px dotted rgb(0, 0, 255) 
+rule | repeat(2, 1px solid red) | true | repeat(2, 1px solid red) | repeat(2, 1px solid rgb(255, 0, 0)) 
+rule | repeat(auto, 1px solid red) | true | repeat(auto, 1px solid red) | repeat(auto, 1px solid rgb(255, 0, 0)) 
+rule | 1px solid red, repeat(auto, 2px dotted blue), 3px | true | 1px solid red, repeat(auto, 2px dotted blue), 3px | 1px solid rgb(255, 0, 0), repeat(auto, 2px dotted rgb(0, 0, 255)), 3px rgb(0, 0, 0) 
+rule | 0 | true | 0px | 0px rgb(0, 0, 0) 
+rule | 1px solid red repeat(2, red) | false |  | 3px rgb(0, 0, 0) | 
+rule | repeat(2, 1px solid red, 3px dotted blue), dotted | true | repeat(2, 1px solid red, 3px dotted blue), dotted | repeat(2, 1px solid rgb(255, 0, 0), 3px dotted rgb(0, 0, 255)), 3px dotted rgb(0, 0, 0) 
+rule | calc(1px + 1em) solid | true | calc(1em + 1px) solid | 17px solid rgb(0, 0, 0) 
+rule | red, blue | true | red, blue | 3px rgb(255, 0, 0), 3px rgb(0, 0, 255) 
+rule-color | red | true | red | rgb(255, 0, 0) 
+rule-color | red, blue | true | red, blue | rgb(255, 0, 0), rgb(0, 0, 255) 
+rule-color | repeat(2, red) | true | repeat(2, red) | repeat(2, rgb(255, 0, 0)) 
+rule-color | repeat(auto, red, blue) | true | repeat(auto, red, blue) | repeat(auto, rgb(255, 0, 0), rgb(0, 0, 255)) 
+rule-color | repeat(auto, red), repeat(auto, blue) | false |  | rgb(0, 0, 0) | 
+rule-color | repeat(0, red) | false |  | rgb(0, 0, 0) | 
+rule-color | repeat(2, red) blue | false |  | rgb(0, 0, 0) | 
+rule-color | currentcolor, red | true | currentcolor, red | rgb(0, 0, 0), rgb(255, 0, 0) 
+rule-color | repeat(2) | false |  | rgb(0, 0, 0) | 
+rule-color | repeat(2, red,) | false |  | rgb(0, 0, 0) | 
+rule-style | solid | true | solid | solid 
+rule-style | solid, dotted | true | solid, dotted | solid, dotted 
+rule-style | repeat(2, solid, dotted) | true | repeat(2, solid, dotted) | repeat(2, solid, dotted) 
+rule-style | none | true | none | none 
+rule-width | 1px | true | 1px | 1px 
+rule-width | thin, 2px | true | thin, 2px | 1px, 2px 
+rule-width | repeat(auto, 1px) | true | repeat(auto, 1px) | repeat(auto, 1px) 
+rule-width | repeat(2, medium) | true | repeat(2, medium) | repeat(2, 3px) 
+rule-width | -1px | false |  | 3px | 
+rule-break | none | true | none | none 
+rule-break | normal | true | normal | normal 
+rule-break | intersection | true | intersection | intersection 
+rule-break | spanning-item | false |  | normal | 
+rule-inset | 1px | true | 1px | 1px 
+rule-inset | 1px 2px | true | 1px 2px / 1px 2px | 1px 2px / 1px 2px 
+rule-inset | 1px / 2px | true | 1px 1px / 2px 2px | 1px 1px / 2px 2px 
+rule-inset | 1px 2px / 3px | true | 1px 2px / 3px 3px | 1px 2px / 3px 3px 
+rule-inset | 1px 2px / 3px 4px | true | 1px 2px / 3px 4px | 1px 2px / 3px 4px 
+rule-inset | 10% | true | 10% | 10% 
+rule-inset | auto | false |  | 0px | 
+rule-inset | overlap-join | true | overlap-join | overlap-join 
+rule-inset | -5px | true | -5px | -5px 
+rule-inset-cap | 1px | true | 1px | 1px 
+rule-inset-cap | 1px 2px | true | 1px 2px | 1px 2px 
+rule-inset-cap | overlap-join | true | overlap-join | overlap-join 
+rule-inset-junction | 1px | true | 1px | 1px 
+rule-inset-junction | 1px 2px | true | 1px 2px | 1px 2px 
+rule-inset-junction | overlap-join | true | overlap-join | overlap-join 
+rule-inset-junction | 10% | true | 10% | 10% 
+rule-inset-start | 1px | true | 1px | 1px 
+rule-inset-start | 1px 2px | false |  | 0px | 
+rule-inset-start | overlap-join | true | overlap-join | overlap-join 
+rule-inset-end | 1px | true | 1px | 1px 
+rule-inset-cap-start | 1px | false |  |  | 
+rule-inset-cap-start | calc(1px + 10%) | false |  |  | 
+rule-inset-cap-start | auto | false |  |  | 
+rule-visibility-items | all | true | all | all 
+rule-visibility-items | around | true | around | around 
+rule-visibility-items | between | true | between | between 
+rule-visibility-items | normal | true | normal | normal 
+rule-visibility-items | none | false |  | normal | 
+rule-width:1px | rule-width: 1px; | rule-width=1px~1px
+column-rule-width:1px;row-rule-width:1px | rule-width: 1px; | rule-width=1px~1px
+column-rule-inset-start:1px | column-rule-inset-start: 1px; | column-rule-inset-start=1px~1px
+column-rule-inset-start:1px;column-rule-inset-end:2px | column-rule-inset: 1px 2px / 1px 2px; | column-rule-inset=1px 2px / 1px 2px~1px 2px / 1px 2px ; column-rule-inset-cap=1px 2px~1px 2px ; column-rule-inset-start=1px~1px
+rule-inset-start:1px;rule-inset-end:2px | rule-inset: 1px 2px / 1px 2px; | rule-inset=1px 2px / 1px 2px~1px 2px / 1px 2px ; column-rule-inset=1px 2px / 1px 2px~1px 2px / 1px 2px ; column-rule-inset-cap=1px 2px~1px 2px ; column-rule-inset-start=1px~1px ; rule-inset-start=1px~1px ; rule-inset-cap=1px 2px~1px 2px
+rule-inset-cap:1px 2px | rule-inset-cap: 1px 2px; | column-rule-inset-cap=1px 2px~1px 2px ; rule-inset-cap=1px 2px~1px 2px
+rule-inset:1px 2px / 3px 4px | rule-inset: 1px 2px / 3px 4px; | rule-inset=1px 2px / 3px 4px~1px 2px / 3px 4px ; column-rule-inset=1px 2px / 3px 4px~1px 2px / 3px 4px ; column-rule-inset-cap=1px 2px~1px 2px ; rule-inset-cap=1px 2px~1px 2px
+column-rule-inset-cap:1px; | column-rule-inset-cap: 1px; | column-rule-inset-cap=1px~1px
+rule: 1px solid red;rule-break:none | rule: 1px solid red; rule-break: none; | rule=1px solid red~1px solid rgb(255, 0, 0) ; column-rule=1px solid red~1px solid rgb(255, 0, 0) ; row-rule=1px solid red~1px solid rgb(255, 0, 0) ; rule-width=1px~1px ; rule-color=red~rgb(255, 0, 0) ; rule-break=none~none
+rule: repeat(2,1px solid red, 3px dotted blue), dotted | rule: repeat(2, 1px solid red, 3px dotted blue), dotted; | rule=repeat(2, 1px solid red, 3px dotted blue), dotted~repeat(2, 1px solid rgb(255, 0, 0), 3px dotted rgb(0, 0, 255)), 3px dotted rgb(0, 0, 0) ; column-rule=repeat(2, 1px solid red, 3px dotted blue), dotted~repeat(2, 1px solid rgb(255, 0, 0), 3px dotted rgb(0, 0, 255)), 3px dotted rgb(0, 0, 0) ; row-rule=repeat(2, 1px solid red, 3px dotted blue), dotted~repeat(2, 1px solid rgb(255, 0, 0), 3px dotted rgb(0, 0, 255)), 3px dotted rgb(0, 0, 0) ; rule-width=repeat(2, 1px, 3px), medium~repeat(2, 1px, 3px), 3px ; rule-color=repeat(2, red, blue), currentcolor~repeat(2, rgb(255, 0, 0), rgb(0, 0, 255)), rgb(0, 0, 0)
+rule:1px solid red;row-rule-color:blue | column-rule: 1px solid red; row-rule: 1px solid blue; | column-rule=1px solid red~1px solid rgb(255, 0, 0) ; row-rule=1px solid blue~1px solid rgb(0, 0, 255) ; rule-width=1px~1px
+column-rule:1px solid red | column-rule: 1px solid red; | column-rule=1px solid red~1px solid rgb(255, 0, 0)
+column-rule: 1px solid red; row-rule: 1px solid red | rule: 1px solid red; | rule=1px solid red~1px solid rgb(255, 0, 0) ; column-rule=1px solid red~1px solid rgb(255, 0, 0) ; row-rule=1px solid red~1px solid rgb(255, 0, 0) ; rule-width=1px~1px ; rule-color=red~rgb(255, 0, 0)
+rule:red, blue | rule: red, blue; | rule=red, blue~3px rgb(255, 0, 0), 3px rgb(0, 0, 255) ; column-rule=red, blue~3px rgb(255, 0, 0), 3px rgb(0, 0, 255) ; row-rule=red, blue~3px rgb(255, 0, 0), 3px rgb(0, 0, 255) ; rule-width=medium, medium~3px, 3px ; rule-color=red, blue~rgb(255, 0, 0), rgb(0, 0, 255)
+column-rule: 1px solid red, 2px dotted blue; column-rule-color: red | column-rule-width: 1px, 2px; column-rule-style: solid, dotted; column-rule-color: red; | 
+columns: 2; column-height: 10px | columns: 2 / 10px; | 
+columns: 2 / 10px; column-wrap: nowrap | columns: 2 / 10px; | 
+column-rule-width 10px 20px 50 | 15px
+row-rule-width 10px, 20px 20px, 40px 50 | 15px, 30px
+row-rule-width 10px 20px, 40px 50 | 15px, 25px
+row-rule-width repeat(2, 10px) 20px, 40px 50 | 15px, 25px
+row-rule-width repeat(auto, 10px) repeat(auto, 20px) 50 | repeat(auto, 15px)
+row-rule-width repeat(auto, 10px) 20px 50 | 20px
+row-rule-width repeat(auto, 10px) 20px 30 | repeat(auto, 10px)
+row-rule-color red blue 50 | rgb(128, 0, 128)
+row-rule-color red blue, red 50 | rgb(128, 0, 128), rgb(255, 0, 0)
+row-rule-color repeat(2, red) repeat(4, blue) 50 | rgb(128, 0, 128), rgb(128, 0, 128), rgb(128, 0, 128), rgb(128, 0, 128)
+row-rule-color repeat(auto, red, lime) repeat(auto, blue) 50 | repeat(auto, rgb(128, 0, 128), rgb(0, 128, 128))
+column-rule-inset-cap-start 10px 20px 50 | 15px
+column-rule-inset-cap-start 10px 50% 50 | calc(25% + 5px)
+column-rule-inset-cap-start 10px overlap-join 50 | overlap-join
+column-rule-break none intersection 50 | intersection
+column-rule-style solid dotted 50 | dotted
+column-height 10px 20px 50 | 15px
+column-height 10px auto 50 | auto
+margin-trim none block 50 | block
+column-rule-width 3px
+row-rule-inset-cap-end 2px
+column-height 5px
+-webkit-box-reflect left 4px none
+-webkit-mask-box-image-width 3px

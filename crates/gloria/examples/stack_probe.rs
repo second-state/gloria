@@ -85,6 +85,11 @@ fn cases() -> Vec<(&'static str, String)> {
         // The formula stays in the style: the layout, the animation, the text, and the drop read its tree.
         ("css-formula-at-limit", js(format!("var b=document.body;b.style.cssText='width:{o}1px{c}';var w=b.offsetWidth;var f=b.animate([{{width:'50%'}},{{width:'{o}9%{c}'}}],1000);f.currentTime=500;var t=getComputedStyle(b).maxWidth+b.offsetWidth;b.style.cssText='';f.cancel();[w,t,getComputedStyle(b).width]", o = rep("abs(1% - max(1px, 0.5 * ", 9), c = rep("))", 9)))),
         ("css-long-calc", js(format!("document.body.style.cssText='width:calc(1em{})';[document.body.style.width,getComputedStyle(document.body).width]", rep(" + 1em", 50000)))),
+        ("css-deep-if", format!("html:<style>b{{--a:{}x{};width:var(--a)}}i{{--a:if({}style(--b){}: 1px)}}</style><b><i>x", rep("if(style(--b): ", 5000), rep(")", 5000), rep("(", 5000), rep(")", 5000))),
+        ("css-deep-function", format!("html:<style>@function --f(--x){{result:{}1px{}}}@function --g(--x){{result:--g({{--g(1)}})}}{}b{{width:--f(1px);height:--g(1px)}}</style><b>x", rep("--f(", 5000), rep(")", 5000), rep("@function --h(){@media all{", 2000))),
+        ("css-call-functions", format!("html:<style>@function --f0(){{result:1px}}{}b{{width:--f2000();height:--f20()}}</style><b>x", (1..=2000).map(|i| format!("@function --f{i}(){{--a:--f{0}();result:var(--a)}}", i - 1)).collect::<String>())),
+        ("css-deep-attr", js(format!("var b=document.body;for(var i=0;i<3000;i++)b.setAttribute('d'+i,'attr(d'+(i+1)+' type(*))');b.setAttribute('u',{:?}+'url(x)');b.style.cssText='--a:attr(d0 type(*));width:attr(d2900 type(*));background:attr(u type(*))';getComputedStyle(b).width", rep("f(", 5000)))),
+        ("css-deep-sibling", format!("html:<div style='width:{}sibling-index(){}'>x", rep("calc(1px * ", 5000), rep(")", 5000))),
         ("css-deep-blocks", format!("html:<style>{}a{{color:red}}{}</style>x", rep("@media all{", 5000), rep("}", 5000))),
         ("css-deep-scope", format!("html:<style>{}a{{color:red}}{}</style><a>x", rep("@scope (:scope, *) to (.x) {", 5000), rep("}", 5000))),
         ("css-deep-container", format!("html:<style>b{{container-type:inline-size;display:block}}@container {}(width>1px){}{{i{{color:red}}}}</style><b><i>x", rep("(", 5000), rep(")", 5000))),

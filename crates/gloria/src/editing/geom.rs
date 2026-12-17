@@ -1011,6 +1011,26 @@ impl Map {
         Some(((t.node, t.src.0 as u32, t.src.1 as u32), self.leaf(at).rect))
     }
 
+    /// The advance of the character after the caret, for `caret-shape`. It is negative in text from right to left. The
+    /// caret after the last character has the width of a space.
+    pub(crate) fn caret_advance(&self, dom: &Dom, host: &mut dyn TextHost, pos: Pos, place: &Place) -> f32 {
+        let Some((at, t)) = place.leaf.and_then(|at| Some((at, self.text_leaf(at)?))) else {
+            let style = place.boxed.and_then(|n| dom.style(n));
+            return style.map_or(1.0, |s| {
+                let font = crate::font::font_of(host, s);
+                host.measure(font, s.font_size, " ")
+            });
+        };
+        let here = if t.node == pos.node { t.to_display(dom, pos.offset) } else { t.text.len() };
+        let next = edit::next_boundary(&t.text, here);
+        if next > here {
+            let r = self.lines[at.0].mode.plane_in(self.leaf(at).rect);
+            return t.x_of(host, next, r.width) - t.x_of(host, here, r.width);
+        }
+        let space = host.measure(t.font, t.size, " ");
+        if t.rtl { -space } else { space }
+    }
+
     /// The border box of the first fragment of an element in the viewport.
     pub(crate) fn box_rect(&self, n: NodeId) -> Option<Rect> {
         self.boxes.get(&n).map(|i| i.first)

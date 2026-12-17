@@ -21,7 +21,6 @@ mod smil;
 pub mod stroke;
 pub mod style;
 mod text;
-pub(crate) use text::Measured;
 pub mod xml;
 
 use crate::budget::Charge;

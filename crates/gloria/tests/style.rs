@@ -388,6 +388,11 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("clip-path", "content-box circle(5px)"),
         ("clip-path", "path(evenodd, 'M0 0h1v1z')"),
         ("shape-outside", "circle() border-box"),
+        ("shape-outside", "url(a.png)"),
+        ("offset-path", "ray(45deg closest-corner contain) padding-box"),
+        ("object-view-box", "inset(1px 10%)"),
+        ("corner-shape", "squircle superellipse(-1.5)"),
+        ("border-shape", "circle(10px) inset(5px) content-box"),
         ("mask", "url(a.svg), url(b.svg)"),
         ("-webkit-mask-image", "linear-gradient(red, blue)"),
         ("-webkit-mask-composite", "source-in, xor"),
@@ -468,7 +473,6 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("clip-path", "path('')"),
         ("clip-path", "shape(line to 1px 1px)"),
         ("clip-path", "shape(from 0 0, curve to 1px 1px)"),
-        ("shape-outside", "url(a.png)"),
         ("shape-outside", "fill-box"),
         ("shape-margin", "-1px"),
         ("image-orientation", "none"),
@@ -478,7 +482,7 @@ fn supports_is_true_only_for_what_layout_and_paint_implement() {
         ("clip-path", "circle(-1px)"),
         ("clip-path", "polygon(0 0, 10px)"),
         ("clip-path", "inset()"),
-        ("mix-blend-mode", "plus-lighter"),
+        ("mix-blend-mode", "plus-darker"),
         ("filter", "url(f.svg#f)"),
         ("mask-clip", "text"),
         ("mask-origin", "no-clip"),
@@ -525,8 +529,9 @@ fn generated_content_properties_parse_to_computed_values() {
         items.to_vec(),
         vec![
             text("x"),
-            ContentItem::Attr(name("title"), name("")),
-            ContentItem::Attr(name("t2"), name("f")),
+            // The element does not have the attributes.
+            text(""),
+            text("f"),
             ContentItem::Counter(name("c"), CounterStyle::named("decimal")),
             ContentItem::Counters(name("d"), name("."), CounterStyle::named("upper-roman")),
             ContentItem::OpenQuote,
@@ -751,10 +756,10 @@ fn text_shadow_and_clip_path_parse_to_computed_values() {
     let (px, pct) = (LP::px, LP::percent);
     assert_eq!(form(&a), Form::Inset([px(10.0), pct(0.1), px(10.0), pct(0.1)], [[px(2.0), px(2.0)], [pct(0.5), pct(0.5)], [px(2.0), px(2.0)], [pct(0.5), pct(0.5)]]));
     assert!(a.is_stacking_context());
-    assert_eq!(form(&style(&dom, "c")), Form::Circle(ShapeRadius::Length(pct(0.4)), [px(10.0), pct(0.25)]));
+    assert_eq!(form(&style(&dom, "c")), Form::Circle(ShapeRadius::Length(pct(0.4)), Some([px(10.0), pct(0.25)])));
     assert_eq!(
         form(&style(&dom, "d")),
-        Form::Ellipse(ShapeRadius::FarthestSide, ShapeRadius::Length(px(5.0)), [pct(0.5), pct(0.5)])
+        Form::Ellipse(ShapeRadius::FarthestSide, ShapeRadius::Length(px(5.0)), None)
     );
     assert_eq!(form(&style(&dom, "e")), Form::Polygon(vec![[px(0.0), px(0.0)], [pct(1.0), px(0.0)], [pct(0.5), px(10.0)]], false));
 }

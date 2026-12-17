@@ -183,10 +183,6 @@ impl Measured {
         out
     }
 
-    pub fn bytes(&self) -> usize {
-        std::mem::size_of_val(self.lines.as_slice())
-    }
-
     /// The number of lines.
     pub fn points(&self) -> usize {
         self.lines.len()

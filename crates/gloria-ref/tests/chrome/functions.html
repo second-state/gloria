@@ -1,0 +1,93 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<!-- attr() and the functions of @function. -->
+<style>
+@function --dbl(--x <length>: 4px) returns <length> { result: calc(var(--x) * 2); }
+@function --loc(--a, --b: 3px) { --c: calc(var(--a) + var(--b)); result: var(--c); }
+@function --cond(--x) { result: 1px; @media (width > 1px) { result: 2px; } @supports (color: red) { --q: 5; } @container style(--k: 1) { result: 9px; } }
+@function --outer() { result: var(--el, 7px); }
+@function --rec() { result: --rec(); }
+@function --noresult() { --x: 1; }
+@function --dyn() { --l: 11px; result: --outer2(); }
+@function --outer2() { result: var(--l, 8px); }
+@function --comma(--x) { result: var(--x); }
+@function --num() returns <number> { result: 5px; }
+@function --imp() { result: 1px !important; result: 2px; }
+@function --def(--x: 1px, --y: calc(var(--x) * 3)) { result: var(--y); }
+@function --un(--x type(<length> | auto)) { result: var(--x); }
+@function --bad(x) { result: 3px; }
+@function --dup(--x, --x) { result: 3px; }
+@function --star(--x type(*)) { result: var(--x); }
+@function --list(--x <length>+) { result: var(--x); }
+@function --em() returns <length> { result: 2em; }
+@function --em2(--x <length>) { result: var(--x); }
+@function --at() { result: attr(data-w px); }
+@function --inh(--x) { --x: initial; result: var(--x, 6px); }
+@function --sib() { result: calc(1px * sibling-index()); }
+</style>
+<body>
+<div id=a data-w=30 data-c=red data-s="x y" data-u="url(a.png)" data-n="12px" data-b='"abc' data-l="1px 2px" data-e="" data-q="a&quot;b" data-v="var(--el)" data-p=" 5 " data-star="a b c" style="font-size:10px"></div>
+<script src=lib.js></script>
+<script>
+const line = (...parts) => out(parts.join(' | ').replace(/url\("[^"]*\//g, 'url("'));
+// The answer of `CSS.supports`, the text of the declaration, and the computed value.
+const t = (name, value, before = '') => {
+    const old = a.getAttribute('style');
+    a.style.cssText += ';' + before;
+    a.style.setProperty(name, value);
+    const answers = [CSS.supports(name, value), a.style.getPropertyValue(name), getComputedStyle(a).getPropertyValue(name)];
+    a.setAttribute('style', old);
+    line((before ? before + ' ; ' : '') + name + ': ' + value, ...answers);
+};
+const W=v=>t('margin-left',v);const C=(v,pre)=>t('--z',v,pre);
+for(const f of ['dbl(5px)','dbl()','dbl(5)','dbl(5px, 6px)','dbl(1em)','loc(1px)','loc()','loc(1px, 2px)','cond(1)','outer()','rec()','noresult()',
+    'dyn()','comma({1px, 2px})','comma({1px})','comma(1px,)','num()','imp()','def()','def(2px)','un(auto)','un(5)','bad()','dup()','star(5px)',
+    'list(1px 2px)','em()','em2(2em)','at()','inh(3px)','nope()','DBL(1px)','dbl(var(--el, 9px))','sib()'] ) W('--'+f);
+t('margin-left','--outer()','--el: 12px');
+t('margin-left','--dyn()','--l: 12px');
+t('margin-left','--cond(1)','--k: 1');
+C('--comma({1px, 2px})');
+C('--comma(1px 2px)');
+C('--nope()');
+C('--dbl(1em)');
+C('--em()');
+C('--em2(2em)');
+C('x --loc(1px,2px)y');
+C('--rec()');
+C('--outer()','--el: var(--z)');
+C('--dbl(  5px  )');
+C('-- foo()');
+C('--5()');
+C('--comma({})');
+C('--comma({1px} 2px)');
+for(const v of ['attr(data-w)','attr(data-s)','attr(data-none)','attr(data-none, x)','attr(data-none,)','attr(data-none px, 5px)','attr(data-w px)',
+    'attr(data-w PX)','attr(data-n px)','attr(data-n type(<length>))','attr(data-n type(<color>), 1)','attr(data-c type(<color>))',
+    'attr(data-l type(<length>+))','attr(data-l type(<length>#))','attr(data-u type(*))','attr(data-u)','attr(data-b type(*))','attr(data-b)',
+    'attr(data-q)','attr(data-v type(*))','attr(data-v type(<length>), 1px)','attr(data-p number)','attr(data-p px)','attr(data-p type(<number>))',
+    'attr(data-star type(<custom-ident>+))','attr(data-star type(a | b))','attr(data-s string)','attr(data-s raw-string)','attr(data-w %)',
+    'attr(data-w deg)','attr(data-w foo, 1)','attr(data-w integer)','attr(data-w color)','attr(data-e)','attr(data-e type(*))',
+    'attr(data-e type(*), q)','attr(DATA-W px)','attr(|data-w)','attr(*|data-w)','attr(a|data-w)','attr(var(--n) px)','attr(data-w var(--u))',
+    'attr(data-w px px)','attr(data-w, ,)', 'attr(data-w type(<length>) px)','attr(data-w url)','attr( data-w  px , 1px )',
+    'a attr(data-w)b','attr(data-none px)','attr(data-w type(<url>))','attr(data-w type(<string>))','attr(data-w type("<length>"))',
+    'attr(data-n type(<length>), var(--zz))'])
+    C(v,'--n: data-w; --u: px; --el: 4px');
+t('content','attr(data-w)');
+t('content','attr(data-s) "b"');
+t('content','attr(data-none)');
+t('content','attr(data-w px)');
+t('content','attr(data-none, "q")');
+t('content','counter(a) attr(data-w raw-string)');
+t('background-image','attr(data-u type(*))');
+t('background-image','url(attr(data-w))');
+t('background-image','image-set(attr(data-s raw-string) 1x)');
+t('background-image','image-set("a" type(attr(data-s)))');
+t('background-image','var(--q)','--q: attr(data-u type(*))');
+t('background-image','src(attr(data-s))');
+t('background-image','linear-gradient(attr(data-c type(<color>)), blue)');
+t('background-image','url(a.png), attr(data-none type(*), none)');
+t('background-image','--star(attr(data-u type(*)))');
+t('background-image','if(style(--q: 1): attr(data-u type(*)))','--q: 1');
+t('background-image','if(style(--q: attr(data-w raw-string)): url(a.png))','--q: "30"');
+t('width','inherit(--el)','--el:3px');
+t('cursor','image-set(attr(data-s) 1x), auto');
+test(() => {});
+</script>

@@ -33,7 +33,7 @@ fn top_add(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 
 fn top_remove(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
-    toplayer::take_out(vm, el);
+    toplayer::leave(vm, el);
     Ok(Value::UNDEFINED)
 }
 

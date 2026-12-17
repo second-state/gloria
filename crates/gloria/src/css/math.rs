@@ -10,7 +10,7 @@
 
 use super::values::{Cq, Ctx, FontUnit, Len, LP, PR};
 use cssparser::{Parser, Token};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The step of `round()`, `mod()`, and `rem()`.
@@ -97,11 +97,17 @@ pub enum Fun {
     Exp,
     Abs,
     Sign,
+    Progress,
+    /// `random()` with its base value before the other arguments (CSS Values 5, section 9).
+    Random,
+    /// `sibling-index()` and `sibling-count()` without an element (CSS Values 5, section 8).
+    Index,
+    Count,
 }
 
 /// The math functions without `calc()`, and the number of their arguments. The first argument of `round()` can be a
 /// keyword: `rounding` reads it.
-const FUNCTIONS: [(&str, Fun, usize, usize); 20] = [
+const FUNCTIONS: [(&str, Fun, usize, usize); 21] = [
     ("min", Fun::Min, 1, usize::MAX),
     ("max", Fun::Max, 1, usize::MAX),
     ("clamp", Fun::Clamp, 3, 3),
@@ -122,7 +128,95 @@ const FUNCTIONS: [(&str, Fun, usize, usize); 20] = [
     ("exp", Fun::Exp, 1, 1),
     ("abs", Fun::Abs, 1, 1),
     ("sign", Fun::Sign, 1, 1),
+    ("progress", Fun::Progress, 3, 3),
 ];
+
+// ---- The functions that read the element ----
+
+/// What `sibling-index()`, `sibling-count()`, and `random()` read.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Place {
+    pub index: u32,
+    pub count: u32,
+    /// The number of the document and the number of the element for `random()`.
+    pub seed: u64,
+    pub node: u64,
+}
+
+/// The declaration that the parser reads now. `None` for `place`: the parser reads a sheet, and the functions have no value.
+struct Owner {
+    property: String,
+    place: Option<Place>,
+    /// The places of the `random()` functions that the parser read. The parser can read one function more than one time.
+    randoms: Vec<usize>,
+    /// The declaration has one of the functions.
+    found: bool,
+}
+
+thread_local! {
+    /// `None`: the functions are not valid, for example in a media query.
+    static OWNER: RefCell<Option<Owner>> = const { RefCell::new(None) };
+    /// A text of CSS of the thread had the name of one of the functions for the siblings.
+    static SIBLINGS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// True if a text can have one of the functions. The cascade then finds the place of each element.
+pub(crate) fn reads_element(text: &str) -> bool {
+    let has = |name: &str| text.contains('(') && text.as_bytes().windows(name.len()).any(|w| w.eq_ignore_ascii_case(name.as_bytes()));
+    let siblings = has("sibling-index(") || has("sibling-count(");
+    if siblings {
+        SIBLINGS.set(true);
+    }
+    siblings || has("random(")
+}
+
+/// False if no text of CSS of the thread reads the siblings of an element.
+pub(crate) fn has_sibling_functions() -> bool {
+    SIBLINGS.get()
+}
+
+/// Runs a parser of the value of `property`, in which the functions are valid. The second result is true if the value has
+/// one of them.
+pub(crate) fn with_element<T>(property: &str, place: Option<Place>, f: impl FnOnce() -> T) -> (T, bool) {
+    let outer = OWNER.replace(Some(Owner { property: property.to_string(), place, randoms: Vec::new(), found: false }));
+    let out = f();
+    (out, OWNER.replace(outer).is_some_and(|o| o.found))
+}
+
+/// The parser reads the texts of the parts of the same declaration now.
+pub(crate) fn restart() {
+    OWNER.with_borrow_mut(|o| if let Some(o) = o { o.randoms.clear() });
+}
+
+/// A number from 0 up to 1 for a key: the same key has the same number in one document.
+fn random_base(place: Place, key: &str) -> f64 {
+    let node = if key.split(' ').any(|w| w == "element-scoped") { place.node } else { u64::MAX };
+    let mut h = place.seed ^ 0x9E37_79B9_7F4A_7C15;
+    for part in node.to_le_bytes().iter().chain(key.as_bytes()) {
+        h = (h ^ u64::from(*part)).wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    // The last step of SplitMix64 mixes all bits.
+    h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((h ^ (h >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// The result of `random()` for a base value.
+fn random(base: f64, min: f64, max: f64, step: Option<f64>) -> f64 {
+    let range = max - min;
+    if range.is_nan() || range.is_infinite() {
+        return f64::NAN;
+    }
+    let range = range.max(0.0);
+    match step.filter(|s| *s > 0.0 && s.is_finite()) {
+        Some(step) => {
+            // A small error of the division does not take the last step away.
+            let last = (range / step + 1e-9).floor();
+            min + (base * (last + 1.0)).floor().min(last) * step
+        }
+        None => min + base * range,
+    }
+}
 
 fn is_calc(name: &str) -> bool {
     ["calc", "-webkit-calc", "-moz-calc"].iter().any(|n| name.eq_ignore_ascii_case(n))
@@ -135,7 +229,11 @@ pub fn function(name: &str) -> Option<(Fun, usize, usize)> {
 
 /// True for the name of a math function.
 pub fn is_math(name: &str) -> bool {
-    is_calc(name) || function(name).is_some()
+    is_calc(name) || function(name).is_some() || (is_element_function(name) && OWNER.with_borrow(Option::is_some))
+}
+
+pub(super) fn is_element_function(name: &str) -> bool {
+    ["sibling-index", "sibling-count", "random"].iter().any(|n| name.eq_ignore_ascii_case(n))
 }
 
 /// The keyword of the first argument of `round()`, with the comma after it.
@@ -210,6 +308,13 @@ pub fn calculate(fun: Fun, args: &[f64]) -> f64 {
         Fun::Abs => a.abs(),
         Fun::Sign if a == 0.0 || a.is_nan() => a,
         Fun::Sign => a.signum(),
+        Fun::Progress => {
+            let (from, to) = (b.unwrap_or(0.0), args.get(2).copied().unwrap_or(1.0));
+            let v = (a - from) / (to - from);
+            if v.is_nan() { v } else { v.clamp(0.0, 1.0) }
+        }
+        Fun::Random => random(a, b.unwrap_or(0.0), args.get(2).copied().unwrap_or(0.0), args.get(3).copied()),
+        Fun::Index | Fun::Count => 1.0,
     }
 }
 
@@ -334,6 +439,11 @@ fn find_unit(name: &str) -> Option<&'static Unit> {
     UNITS.iter().find(|u| name.eq_ignore_ascii_case(u.name)).or_else(|| name.eq_ignore_ascii_case("ms").then_some(&MILLISECOND))
 }
 
+/// True for the name of a unit that `attr()` can give to a number.
+pub(super) fn is_unit(name: &str) -> bool {
+    find_unit(name).is_some() || ["fr", "dpi", "dpcm", "dppx", "x"].iter().any(|u| name.eq_ignore_ascii_case(u))
+}
+
 /// Changes a number with a unit to a length. Returns `None` for a unit that is not the unit of a length.
 pub fn dimension(value: f32, name: &str) -> Option<Len> {
     let unit = find_unit(name)?;
@@ -366,6 +476,8 @@ enum Node {
     Negate(Box<Node>),
     Invert(Box<Node>),
     Call(Fun, Vec<Node>),
+    /// `random()` in a sheet: the text of its key, and its calculation.
+    Random(String, Box<Node>),
     /// `anchor()` or `anchor-size()`: a length that the layout finds.
     Anchor(Box<AnchorFn>),
 }
@@ -534,6 +646,7 @@ impl PartialEq for Node {
             (Node::Sum(a), Node::Sum(b)) | (Node::Product(a), Node::Product(b)) => a == b,
             (Node::Negate(a), Node::Negate(b)) | (Node::Invert(a), Node::Invert(b)) => a == b,
             (Node::Call(f, a), Node::Call(g, b)) => f == g && a == b,
+            (Node::Random(f, a), Node::Random(g, b)) => f == g && a == b,
             (Node::Anchor(a), Node::Anchor(b)) => a == b,
             _ => false,
         }
@@ -599,6 +712,9 @@ impl Reader {
             input.expect_exhausted().map_err(|_| ())?;
             return Ok((Node::Anchor(Box::new(f)), [1, 0, 0, 0]));
         }
+        if is_element_function(name) {
+            return self.element_function(name, input);
+        }
         let (mut fun, least, most) = function(name).ok_or(())?;
         if fun == Fun::Step(Step::Nearest) {
             fun = rounding(input).map_or(fun, Fun::Step);
@@ -640,7 +756,7 @@ impl Reader {
             // The type of the two sides must be the type of a length without a percentage.
             Fun::Atan2 if same && !args.iter().any(Node::has_percent) => angle,
             Fun::Pow | Fun::Sqrt | Fun::Log | Fun::Exp if numbers => number,
-            Fun::Sign if same => number,
+            Fun::Sign | Fun::Progress if same => number,
             _ => return Err(()),
         };
         Ok(match (no_low, no_high) {
@@ -649,6 +765,104 @@ impl Reader {
             (false, true) => (Node::Call(Fun::Max, args), ty),
             (true, true) => (args.remove(0), ty),
         })
+    }
+
+    /// `sibling-index()`, `sibling-count()`, and `random()`.
+    fn element_function(&self, name: &str, input: &mut Parser) -> PR<(Node, Type)> {
+        let place = OWNER.with_borrow_mut(|o| {
+            let o = o.as_mut().ok_or(())?;
+            o.found = true;
+            Ok::<_, ()>(o.place)
+        })?;
+        if !name.eq_ignore_ascii_case("random") {
+            input.expect_exhausted().map_err(|_| ())?;
+            let index = name.eq_ignore_ascii_case("sibling-index");
+            let node = match place {
+                Some(p) => Node::Leaf(f64::from(if index { p.index } else { p.count }), &NUMBER),
+                None => Node::Call(if index { Fun::Index } else { Fun::Count }, Vec::new()),
+            };
+            return Ok((node, [0; 4]));
+        }
+        let (key, fixed) = self.random_key(input)?;
+        let base = match (place, fixed) {
+            (Some(_), Some(node)) => node,
+            (Some(p), None) => Node::Leaf(random_base(p, &key), &NUMBER),
+            (None, _) => Node::Leaf(0.0, &NUMBER),
+        };
+        let mut args = vec![base];
+        let mut ty = None;
+        loop {
+            let (node, t) = self.sum(input)?;
+            if ty.is_some_and(|ty| ty != t) || Kind::of(t).is_none() || args.len() > 3 {
+                return Err(());
+            }
+            ty = Some(t);
+            args.push(node);
+            if input.is_exhausted() {
+                break;
+            }
+            input.expect_comma().map_err(|_| ())?;
+        }
+        let ty = ty.filter(|_| args.len() > 2).ok_or(())?;
+        let call = Node::Call(Fun::Random, args);
+        Ok((if place.is_some() { call } else { Node::Random(key, Box::new(call)) }, ty))
+    }
+
+    /// The `<random-key>` of `random()` with the comma after it: its text, and the number of `fixed`.
+    fn random_key(&self, input: &mut Parser) -> PR<(String, Option<Node>)> {
+        if input.try_parse(|i| i.expect_ident_matching("fixed")).is_ok() {
+            let literal = input.try_parse(|i| i.expect_number());
+            let (node, text) = match literal {
+                Ok(v) if (0.0..=1.0).contains(&v) => (Node::Leaf(exact(v), &NUMBER), super::serialize::number(v)),
+                Ok(_) => return Err(()),
+                Err(_) => {
+                    let (node, ty) = self.value(input)?;
+                    let text = function_text(&node.simplify());
+                    (Node::Call(Fun::Clamp, vec![Node::Leaf(0.0, &NUMBER), node, Node::Leaf(1.0, &NUMBER)]), (ty == [0; 4]).then_some(text).ok_or(())?)
+                }
+            };
+            input.expect_comma().map_err(|_| ())?;
+            return Ok((format!("fixed {text}"), Some(node)));
+        }
+        let start = input.position().byte_index();
+        let (property, number) = OWNER.with_borrow_mut(|o| o.as_mut().map(|o| {
+            let at = o.randoms.iter().position(|p| *p == start).unwrap_or_else(|| {
+                o.randoms.push(start);
+                o.randoms.len() - 1
+            });
+            (o.property.clone(), at + 1)
+        })).ok_or(())?;
+        let whole = format!("element-scoped ua-{property}-{number}");
+        let words = input.try_parse(|i| {
+            let (mut name, mut element, mut scope) = (None, false, None);
+            while let Ok(word) = i.try_parse(|i| i.expect_ident_cloned()) {
+                let is = |w: &str| word.eq_ignore_ascii_case(w);
+                if is("auto") && name.is_none() && !element && scope.is_none() {
+                    i.expect_comma().map_err(|_| ())?;
+                    return Ok(whole.clone());
+                }
+                if word.starts_with("--") && word.len() > 2 && name.is_none() {
+                    let mut text = String::new();
+                    let _ = cssparser::serialize_identifier(&word, &mut text);
+                    name = Some(text);
+                } else if is("element-scoped") && !element {
+                    element = true;
+                } else if is("property-scoped") && scope.is_none() {
+                    scope = Some(format!("ua-{property}"));
+                } else if is("property-index-scoped") && scope.is_none() {
+                    scope = Some(format!("ua-{property}-{number}"));
+                } else if word.starts_with("ua-") && scope.is_none() {
+                    // The text of a declaration has such a name.
+                    scope = Some(word.to_string());
+                } else {
+                    return Err(());
+                }
+            }
+            let parts: Vec<String> = name.into_iter().chain(element.then(|| "element-scoped".to_string())).chain(scope).collect();
+            i.expect_comma().map_err(|_| ())?;
+            if parts.is_empty() { Err(()) } else { Ok(parts.join(" ")) }
+        });
+        Ok((words.unwrap_or(whole), None))
     }
 
     fn sum(&self, input: &mut Parser) -> PR<(Node, Type)> {
@@ -853,6 +1067,7 @@ impl Node {
                 }
             },
             Node::Size => Val::plain(size),
+            Node::Random(_, call) => return call.value(ctx, size),
             Node::Anchor(_) => return None,
             Node::Sum(items) => {
                 let mut sum = items.first()?.value(ctx, size)?;
@@ -907,7 +1122,7 @@ impl Node {
         1 + match self {
             Node::Leaf(..) | Node::Size => 0,
             Node::Sum(items) | Node::Product(items) | Node::Call(_, items) => items.iter().map(Node::count).sum(),
-            Node::Negate(a) | Node::Invert(a) => a.count(),
+            Node::Negate(a) | Node::Invert(a) | Node::Random(_, a) => a.count(),
             Node::Anchor(a) => a.fallback.as_ref().map_or(0, Node::count),
         }
     }
@@ -917,7 +1132,7 @@ impl Node {
         1 + match self {
             Node::Leaf(..) | Node::Size => 0,
             Node::Sum(items) | Node::Product(items) | Node::Call(_, items) => items.iter().map(Node::depth).max().unwrap_or(0),
-            Node::Negate(a) | Node::Invert(a) => a.depth(),
+            Node::Negate(a) | Node::Invert(a) | Node::Random(_, a) => a.depth(),
             Node::Anchor(a) => a.fallback.as_ref().map_or(0, Node::depth),
         }
     }
@@ -936,6 +1151,7 @@ impl Node {
             Node::Call(fun, items) => Node::Call(*fun, all(items)),
             Node::Negate(a) => Node::Negate(Box::new(a.resolved(ctx, scale))),
             Node::Invert(a) => Node::Invert(Box::new(a.resolved(ctx, scale))),
+            Node::Random(_, a) => a.resolved(ctx, scale),
             Node::Anchor(a) => Node::Anchor(Box::new(AnchorFn { name: a.name.clone(), part: a.part, fallback: a.fallback.as_ref().map(|f| f.resolved(ctx, scale)) })),
         }
     }
@@ -950,6 +1166,7 @@ impl Node {
             Node::Product(items) => items.iter().map(|i| i.at(base)).product(),
             Node::Negate(a) => -a.at(base),
             Node::Invert(a) => 1.0 / a.at(base),
+            Node::Random(_, a) => a.at(base),
             Node::Anchor(a) => a.fallback.as_ref().map_or(0.0, |f| f.at(base)),
             Node::Call(fun, items) => calculate(*fun, &items.iter().map(|i| i.at(base)).collect::<Vec<_>>()),
         }
@@ -969,6 +1186,7 @@ impl Node {
             },
             Node::Negate(a) => a.size_use()?,
             Node::Invert(a) => return a.size_use().filter(|s| !s),
+            Node::Random(_, a) => a.size_use()?,
             Node::Call(_, args) => return count(args).filter(|n| *n == 0).map(|_| false),
         })
     }
@@ -978,7 +1196,7 @@ impl Node {
             Node::Leaf(_, unit) => unit.base == Base::Percent,
             Node::Size => false,
             Node::Sum(items) | Node::Product(items) | Node::Call(_, items) => items.iter().any(Node::has_percent),
-            Node::Negate(a) | Node::Invert(a) => a.has_percent(),
+            Node::Negate(a) | Node::Invert(a) | Node::Random(_, a) => a.has_percent(),
             // The layout finds the value, as it does for a percentage.
             Node::Anchor(_) => true,
         }
@@ -988,7 +1206,7 @@ impl Node {
         match self {
             Node::Leaf(..) | Node::Size => false,
             Node::Sum(items) | Node::Product(items) | Node::Call(_, items) => items.iter().any(Node::has_anchor),
-            Node::Negate(a) | Node::Invert(a) => a.has_anchor(),
+            Node::Negate(a) | Node::Invert(a) | Node::Random(_, a) => a.has_anchor(),
             Node::Anchor(_) => true,
         }
     }
@@ -1004,6 +1222,7 @@ impl Node {
             Node::Call(fun, items) => Node::Call(*fun, all(items)?),
             Node::Negate(a) => Node::Negate(Box::new(a.place_anchors(find)?)),
             Node::Invert(a) => Node::Invert(Box::new(a.place_anchors(find)?)),
+            Node::Random(_, a) => a.place_anchors(find)?,
             Node::Anchor(a) => match (find(a), &a.fallback) {
                 (Some(v), _) => Node::Leaf(f64::from(v), &PX),
                 (None, Some(f)) => f.place_anchors(find)?,
@@ -1027,14 +1246,20 @@ impl Node {
                 Node::Invert(a) => *a,
                 a => Node::Invert(Box::new(a)),
             },
+            Node::Random(key, call) => match &**call {
+                Node::Call(fun, args) => Node::Random(key.clone(), Box::new(Node::Call(*fun, args.iter().map(Node::simplify).collect()))),
+                _ => self.clone(),
+            },
             Node::Call(fun, args) => {
                 let args: Vec<Node> = args.iter().map(Node::simplify).collect();
                 let Some(Node::Leaf(_, unit)) = args.first() else { return Node::Call(*fun, args) };
                 let values: Option<Vec<f64>> = args.iter().map(|a| matches!(a, Node::Leaf(_, u) if u == unit && u.absolute()).then(|| a.number())).collect();
+                // The progress of three values with one unit does not read the unit.
+                let values = values.or_else(|| (*fun == Fun::Progress && args.iter().all(|a| matches!(a, Node::Leaf(_, u) if u == unit))).then(|| args.iter().map(Node::number).collect()));
                 let Some(values) = values else { return Node::Call(*fun, args) };
                 let unit = match fun {
                     Fun::Asin | Fun::Acos | Fun::Atan | Fun::Atan2 => &DEG,
-                    Fun::Sin | Fun::Cos | Fun::Tan | Fun::Sign => &NUMBER,
+                    Fun::Sin | Fun::Cos | Fun::Tan | Fun::Sign | Fun::Progress => &NUMBER,
                     _ => *unit,
                 };
                 Node::Leaf(calculate(*fun, &values), unit)
@@ -1110,6 +1335,10 @@ impl Node {
             Node::Call(fun, args) => {
                 call_text(*fun, &args.iter().map(Node::text).collect::<Vec<_>>())
             }
+            Node::Random(key, call) => {
+                let args = if let Node::Call(_, args) = &**call { &args[1..] } else { &[] };
+                format!("random({})", std::iter::once(key.clone()).chain(args.iter().map(Node::text)).collect::<Vec<_>>().join(", "))
+            }
             Node::Sum(items) | Node::Product(items) => {
                 let mut out = String::new();
                 for (i, item) in items.iter().enumerate() {
@@ -1133,7 +1362,7 @@ impl Node {
     fn inner(&self) -> String {
         match self {
             Node::Leaf(v, unit) if !v.is_finite() && !unit.name.is_empty() => format!("({})", self.text()),
-            Node::Leaf(..) | Node::Size | Node::Call(..) | Node::Anchor(_) => self.text(),
+            Node::Leaf(..) | Node::Size | Node::Call(..) | Node::Random(..) | Node::Anchor(_) => self.text(),
             _ => format!("({})", self.text()),
         }
     }
@@ -1343,6 +1572,11 @@ impl Calc {
         Kind::of(ty).filter(|k| *k == Kind::Length).map(|_| calc).ok_or(())
     }
 
+    /// True if the calculation of a `calc-size()` has the keyword `size`.
+    pub fn uses_size(&self) -> bool {
+        self.node.size_use() == Some(true)
+    }
+
     /// `100%` minus the lengths.
     pub fn from_end(lengths: &[Len]) -> Calc {
         let node = |length: &Len| match length.clone() {
@@ -1424,6 +1658,8 @@ pub fn text(input: &mut Parser) -> Option<String> {
 pub(super) fn call_text(fun: Fun, args: &[String]) -> String {
     let start = match fun {
         Fun::Step(step) => step.text().to_string(),
+        Fun::Index => "sibling-index(".to_string(),
+        Fun::Count => "sibling-count(".to_string(),
         fun => FUNCTIONS.iter().find(|f| f.1 == fun).map_or("", |f| f.0).to_string() + "(",
     };
     start + &args.join(", ") + ")"
@@ -1437,7 +1673,7 @@ pub(super) fn size_text(input: &mut Parser) -> PR<String> {
 /// The text of a calculation with its function.
 fn function_text(node: &Node) -> String {
     match node {
-        Node::Call(..) | Node::Anchor(_) => node.text(),
+        Node::Call(..) | Node::Random(..) | Node::Anchor(_) => node.text(),
         node => format!("calc({})", node.text()),
     }
 }

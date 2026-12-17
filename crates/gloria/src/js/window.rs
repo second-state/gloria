@@ -292,7 +292,8 @@ pub(crate) fn place(vm: &mut Vm, n: NodeId, scroll: Point, sticky: &HashMap<Node
         if let Some((s, r)) = vm.transformable_style(*b).filter(wanted).cloned().zip(vm.layout_rect(*b)) {
             let shift = sticky.get(b).copied().unwrap_or_default();
             let rect = r.translate(shift.x - scroll.x, shift.y - scroll.y);
-            map = map.enter(&s, &rect, space.as_ref().map(|(s, r)| (&**s, r)));
+            let around = if s.moves_around() { with_core(vm, |_, c| c.around.get(b).cloned()).flatten() } else { None };
+            map = map.enter(&s, &rect, around.as_ref(), space.as_ref().map(|(s, r)| (&**s, r)));
             if s.makes_space() {
                 space = Some((s, rect));
             }
@@ -369,9 +370,10 @@ pub(super) fn rect_list(vm: &mut Vm, list: Vec<Rect>) -> R {
 }
 
 /// `$.rect(el)`: the box of an element. The result is `[x, y, width, height, pageX, pageY, box, left, top, boundsWidth,
-/// boundsHeight, zoom]`: the bounds of the border boxes of all its fragments in viewport coordinates without the
+/// boundsHeight, zoom, barWidth, barHeight, barLeft]`: the bounds of the border boxes of all its fragments in viewport coordinates without the
 /// transforms, the offset of the first fragment from the page, the kind of the box (0: no box, 1: a box, 2: an
-/// inline box), the bounds with the transforms, and the zoom of the element. `width` and `height` have no zoom.
+/// inline box), the bounds with the transforms, the zoom of the element, and the space of its scroll bars (`crate::bars`: the sum of
+/// the two sides, the height, and the left side). `width`, `height`, and the space have no zoom.
 /// An element without a box gives zeros.
 fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let el = this_el(vm, arg(args, 0))?;
@@ -381,9 +383,11 @@ fn rect(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             let b = around(c.page.iter().map(|r| c.place.bounds(c.scrolled(r))));
             let kind = if c.drawn { 0.0 } else if c.inline { 2.0 } else { 1.0 };
             let zoom = zoom_of(vm, el);
-            [r.x, r.y, r.width / zoom, r.height / zoom, c.page[0].x, c.page[0].y, kind, b.x, b.y, b.width, b.height, zoom]
+            let bars = with_core(vm, |_, c| c.bars.space.get(&el).copied()).flatten().unwrap_or_default();
+            let bars = [bars.horizontal() / zoom, bars.vertical() / zoom, bars.left / zoom];
+            [r.x, r.y, r.width / zoom, r.height / zoom, c.page[0].x, c.page[0].y, kind, b.x, b.y, b.width, b.height, zoom, bars[0], bars[1], bars[2]]
         }
-        None => [0.0; 12],
+        None => [0.0; 15],
     };
     Ok(numbers(vm, &v))
 }
@@ -419,10 +423,6 @@ fn check_visibility(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     while let Some(n) = at.filter(|_| visible) {
         visible = vm.style(n).is_some_and(|s| s.display != crate::style::Display::None && (!opacity || s.opacity != 0.0));
         let parent = vm.flat_parent_element(n);
-        // The content of a closed `details` element has no boxes.
-        if parent.is_some_and(|p| vm.is_html(p, "details") && !vm.has_attr(p, "open")) && !crate::input::focus::is_details_summary(vm, n) {
-            visible = false;
-        }
         at = parent;
     }
     Ok(Value::bool(visible))

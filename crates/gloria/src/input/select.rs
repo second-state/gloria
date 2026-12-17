@@ -9,7 +9,7 @@ use crate::editing::{self, geom::Map};
 use crate::geom::{Color, Point, Rect};
 use crate::page::{DomEvent, Key, Modifiers, Page};
 use crate::paint::build::{SelectionPaint, TextMark};
-use crate::style::{Direction, UserSelect};
+use crate::style::{CaretShape, Direction, UserSelect};
 use crate::writing::Mode;
 use std::cmp::Ordering;
 
@@ -392,14 +392,23 @@ impl Page {
         }
         // The caret of the editing host.
         let Some(place) = map.place(&self.dom, self.c.hosts.text.get_mut().as_mut(), focus) else { return out };
-        let color = editing::element_of(&self.dom, focus.node).and_then(|e| self.dom.style(e)).map_or(Color::BLACK, |s| s.caret_color());
+        let style = editing::element_of(&self.dom, focus.node).and_then(|e| self.dom.style(e));
+        let (color, shape) = style.map_or((Color::BLACK, CaretShape::Auto), |s| (s.caret_color(), s.inherited.text.caret_shape));
+        let advance = match shape {
+            CaretShape::Auto | CaretShape::Bar => 0.0,
+            _ => map.caret_advance(&self.dom, self.c.hosts.text.get_mut().as_mut(), focus, &place),
+        };
         match (place.leaf.and_then(|at| map.leaf_key(at)), place.boxed) {
             (Some((key, rect)), _) => {
-                out.text.entry(key).or_insert_with(TextMark::default).caret = Some((place.along_in(rect), color));
+                out.text.entry(key).or_insert_with(TextMark::default).caret = Some((place.along_in(rect), advance, color, shape));
             }
             (None, Some(n)) => {
                 if let Some(rect) = map.box_rect(n) {
-                    out.caret = Some((n, Rect::new(place.rect.x - rect.x, place.rect.y - rect.y, place.rect.width, place.rect.height), color));
+                    let mut caret = Rect::new(place.rect.x - rect.x, place.rect.y - rect.y, place.rect.width, place.rect.height);
+                    if advance > 0.0 && !place.mode.is_vertical() {
+                        caret.width = advance;
+                    }
+                    out.caret = Some((n, caret, color, shape));
                 }
             }
             _ => {}

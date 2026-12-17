@@ -717,7 +717,12 @@ Each rule of a sheet has an object of the class of CSSOM, also the rules in the 
   animation but `animation-timing-function` (`declarations::BlockKind`).
 - **An `@page` rule** has its declarations before its `CSSMarginRule` objects (`name`, `style`). They change nothing: the
   engine does not print.
-- **Not implemented:** `CSSFontFeatureValuesRule` and the descriptor `size` of `@page`. Chrome drops an `@import` rule with
+- **A `CSSFunctionRule`** has `name`, `getParameters()`, and `returnType`. The declarations in its block are
+  `CSSFunctionDeclarations` objects. The interface of their `style` is `CSSStyleDeclaration`, not `CSSFunctionDescriptors`.
+- **A `CSSFontFeatureValuesRule`** has `fontFamily` and one map for each block (`styleset`, `swash`, and the others). Each
+  operation of a map reads the text of the rule and makes a new one (`$.featureValues`, `$.featureValuesSet`). The order of the
+  names is the order of the text; Chrome has no fixed order. `set` with too many numbers or with an empty list changes nothing.
+- **Not implemented:** the descriptor `size` of `@page`. Chrome drops an `@import` rule with
   a `supports()` condition that is false; here the rule stays, and its `styleSheet` is `null`.
   `@page` and `@namespace` have objects, and they change nothing on the page. `@document` is a plain `CSSRule`.
 
@@ -837,7 +842,8 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
 - **The text.** A specified value is the simplified calculation (section 10.12 and 10.13): `calc(2px + 1em)` gives
   `calc(1em + 2px)`, and `calc(1px + 2px)` gives `calc(3px)`.
 - A component of a color uses the same functions (`math::calculate`) with its own list of steps ("Colors").
-- **Not implemented.** `progress()`, `random()`, `sibling-index()`, and the typed arithmetic of two percentages.
+- `progress()`, `random()`, `sibling-index()`, and `sibling-count()` are parts of the tree ("Functions in values").
+- **Not implemented.** The typed arithmetic of two percentages.
 
 ### Colors
 
@@ -919,7 +925,7 @@ Round 1 (this round):
 
 `display`, `position`, `top`, `right`, `bottom`, `left`, `float`, `clear`, `box-sizing`, `width`, `height`, `min-width`,
 `min-height`, `max-width`, `max-height`, `margin-*`, `padding-*`, `border-*-width`, `border-*-style`, `border-*-color`,
-`border-*-radius`, `background-color`, `background-image` (`url()` and the six gradient functions), `background-position`, `background-size`,
+`border-*-radius`, `background-color`, `background-image` (`url()`, the six gradient functions, and their old forms with `-webkit-`), `background-position`, `background-size`,
 `background-repeat`, `background-origin`, `background-clip`, `background-attachment`, `border-image-source`, `border-image-slice`, `border-image-width`, `border-image-outset`, `border-image-repeat`, `color`, `opacity`, `visibility`, `overflow-x`, `overflow-y`, `z-index`, `font-family`, `font-size`,
 `font-weight`, `font-style`, `font-stretch` (also with the name `font-width`), the six `font-variant-*` properties, `font-kerning`, `font-feature-settings`,
 `font-variation-settings`, `font-optical-sizing`, `font-size-adjust`, the three `font-synthesis-*` properties, `line-height`, `text-align`, `text-align-last`, `text-justify`, `text-decoration-line`, `text-decoration-style`,
@@ -928,9 +934,8 @@ Round 1 (this round):
 `white-space-collapse`, `text-wrap-mode`, `text-wrap-style`, `interpolate-size`, `letter-spacing`, `word-spacing`, `text-indent`, `vertical-align`, `list-style-type`, `list-style-position`,
 `list-style-image`, `flex-direction`,
 `flex-wrap`, `flex-grow`, `flex-shrink`, `flex-basis`, `justify-content`, `align-items`, `align-self`, `align-content`,
-`row-gap`, `column-gap`, `column-count`, `column-width`, `column-fill`, `column-span`, `column-rule-width`,
-`column-rule-style`, `column-rule-color`, `break-before`, `break-after`, `break-inside`, `orphans`, `widows`, `text-box-trim`, `text-box-edge`, `hanging-punctuation`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
-`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path`, `shape-outside`, `shape-margin`, the `mask` properties, `image-orientation` (section 6, "Masks and shapes"), `clip`, `filter`,
+`row-gap`, `column-gap`, `column-count`, `column-width`, `column-fill`, `column-span`, `column-height`, `column-wrap`, the gap decorations (`column-rule-*`, `row-rule-*`, `rule-overlap`; section 6, "Gap decorations"), `margin-trim`, `break-before`, `break-after`, `break-inside`, `orphans`, `widows`, `text-box-trim`, `text-box-edge`, `hanging-punctuation`, `order`, `table-layout`, `border-collapse`, `border-spacing`, `caption-side`, `cursor`,
+`outline-width`, `outline-style`, `outline-color`, `outline-offset`, `box-shadow`, `text-shadow`, `clip-path`, `shape-outside`, `shape-margin`, `shape-image-threshold`, `object-view-box`, the `corner-*-shape` properties, `border-shape`, the `mask` properties, the `-webkit-mask-box-image-*` properties, `-webkit-box-reflect`, `image-orientation` (section 6, "Masks and shapes"), `clip`, `filter`,
 `backdrop-filter`, `mix-blend-mode`, `isolation` (section 6, "Filters and blend modes"), `transform`, `transform-origin`,
 `perspective`, `perspective-origin`, `transform-style`, `backface-visibility` (section 7, "3D transforms"),
 `translate`, `rotate`, `scale`, `content`, `word-break`,
@@ -941,7 +946,7 @@ Round 1 (this round):
 `transition-timing-function`, `transition-behavior`, `animation-name`, `animation-duration`, `animation-delay`, `animation-timing-function`,
 `animation-iteration-count`, `animation-direction`, `animation-fill-mode`, `animation-play-state`, and the custom properties.
 
-`content` is `normal`, `none`, or a list of strings, `attr()`, `counter()`, `counters()`, `open-quote`, `close-quote`,
+`content` is `normal`, `none`, or a list of strings, `counter()`, `counters()`, `open-quote`, `close-quote`,
 `no-open-quote`, `no-close-quote`, and `url()` images. `list-style-type` is `none`, a string, the name of a counter
 style, or `symbols()` ("Counter styles" below).
 
@@ -976,24 +981,44 @@ has the rules for the third dimension.
 
 The pseudo-elements: `::before`, `::after`, `::marker` (the color and the font properties, and `content`),
 `::placeholder` (on `input` and `textarea`), `::selection` (the color and the background color), `::first-letter`, `::first-line` ("The first line" below), `::highlight(name)` (section 7, "The highlights of scripts"), `::file-selector-button`
-(section 12), and `::-webkit-scrollbar` (only to hide the scroll bars of a box). The cascade computes the style of a
+(section 12), `::-webkit-scrollbar` with its parts (section 6, "Overflow and scrolling"), and `::details-content`. The cascade computes the style of a
 pseudo-element only on an element that can use it, and only if a selector of an active rule has that pseudo-element.
 
 More properties, which the survey of CSS found: `animation-composition`, `background-blend-mode`, `background-position-x`,
 `background-position-y`, the old flexible box (`-webkit-box-align`, `-webkit-box-direction`, `-webkit-box-flex`,
 `-webkit-box-ordinal-group`, `-webkit-box-pack`), `box-decoration-break`, `empty-cells`, `-webkit-text-security`,
-`-webkit-text-stroke-width`, `-webkit-text-stroke-color`, `-webkit-user-drag`, the motion path (section 7), and the geometry of SVG
+`-webkit-text-stroke-width`, `-webkit-text-stroke-color`, `-webkit-user-drag`, `initial-letter`, `text-autospace`, `baseline-source`,
+`ruby-overhang`, `text-decoration-inset`, the motion path (section 7), and the geometry of SVG
 (`cx`, `cy`, `x`, `y`, `r`, `rx`, `ry`, `d`; `svg::inline::fill_geometry` gives them the attributes of the element).
 `-webkit-text-security` masks each character, also for the copy, the text search, and `innerText`: no text of the box goes to
 another place in clear. `String(getSelection())` is the exception: it gives the characters of the tree.
 `properties::WEBKIT_ALIASES` has the names with the prefix `-webkit-`: the ones of Chrome.
+
+Small properties (tests: `crates/gloria/tests/small_props.rs`, and `small-props.html` of `crates/gloria-ref/tests/chrome`):
+
+- `caret-shape`: `block` and `underscore` have the width of the next character, or of a space after the last one. The block is
+  below the text. In text from right to left, the block covers the next character; in Chrome it is at the right of the
+  caret. `caret-animation: manual` stops the blink (`Page::caret_stays`).
+- `reading-flow` and `reading-order` change only the order of the Tab key. The layout of a flex container and of a grid
+  writes its items in their order into `Gaps::reading`, and only if the property asks for it. `input::focus::focus_order` sorts the children
+  of such a container. A positive `tabindex` has no effect in it. `sequential_focus_order` is for hosts: it does not
+  know the layout, and it gives the order without these properties.
+- `overlay` (section 12, "The top layer").
+- `color-interpolation` has an effect on the gradients of SVG: `linearRGB` mixes the stops in linear light.
+- `-webkit-user-modify` makes an element editable without `contenteditable` (`editing::editable_state`). The attribute is a
+  presentational hint for the property: a hint has a value that a page cannot write (`UserModify`), because `isContentEditable`
+  follows only the attribute.
+- The parts of `transform-origin` and `perspective-origin` with the prefix `-webkit-` (`Prop::is_part`) change one value of the
+  other property. They have no computed value, no transition, and no animation, as in Chrome.
+- `border-spacing` is a shorthand of `-webkit-border-horizontal-spacing` and `-webkit-border-vertical-spacing`.
 
 A border or an outline that is not zero has at least one device pixel, and its other widths are rounded down to device pixels
 (CSS Values 4, "snap a length as a border width"). An animated width is rounded in the same way (`ComputedStyle::snap_lines`).
 
 The shorthands: `margin`, `padding`, `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-width`,
 `border-style`, `border-color`, `border-radius`, `border-image`, `background`, `font`, `font-variant`, `font-synthesis`, `flex`, `flex-flow`, `gap`, `overflow`, `list-style`,
-`outline`, `text-decoration`, `text-emphasis`, `text-box`, `inset`, `transition`, `animation`, `columns`, `column-rule`, `offset`.
+`outline`, `text-decoration`, `text-emphasis`, `text-box`, `inset`, `transition`, `animation`, `columns`, `offset`, `-webkit-mask-box-image`, and the ones of the gap decorations
+(`rule`, `column-rule`, `row-rule`, `rule-width`, `rule-inset`, `column-rule-inset-cap`, and the others).
 `page-break-inside` and `-webkit-column-break-inside` are names of `break-inside`, and `-webkit-column-break-before`
 and `-webkit-column-break-after` are names of `break-before` and `break-after`. `page-break-before` and
 `page-break-after` are old shorthands of them, with `always` as the name of `page`.
@@ -1017,14 +1042,12 @@ its line names: `[a]` lists and `repeat()` with a number or with `auto-fill`. `g
   (`animation-timeline`, `animation-range-*`, `scroll-timeline-*`, `view-timeline-*`, `timeline-*`, `animation-trigger`,
   `trigger-scope`), the scroll markers (`scroll-marker-group`, `scroll-target-group`, `scroll-initial-target`), the paged
   media (`page`, `size`, `page-orientation`), and MathML (`math-depth`, `math-shift`, `math-style`).
-- With an effect: `-webkit-mask-box-image-*`, `-webkit-box-reflect`, `font-palette`, `-webkit-user-modify`, `corner-shape` and its
-  longhands, `initial-letter`, `shape-image-threshold` (an image is no shape), `offset-position` and the forms of
-  `offset-path` that are not `path()`, `object-view-box`, `text-autospace`, `text-spacing-trim`, `margin-trim`, the gap
-  decorations (`row-rule-*`, `rule-*`, and the lists and the insets of `column-rule-*`), `column-height`, `column-wrap`,
-  `font-variant-emoji`, `baseline-source`, `color-interpolation`, `ruby-overhang`, `reading-flow`, `reading-order`,
-  `caret-animation`, `caret-shape`, `text-decoration-inset`, `text-fit`, `border-shape`, `overlay`, `flex-line-count`,
-  `frame-sizing`, `scroll-axis-lock`, `-webkit-text-combine`, `-webkit-border-horizontal-spacing`,
-  `-webkit-border-vertical-spacing`, and the parts of `-webkit-transform-origin-*` and `-webkit-perspective-origin-*`.
+- With an effect, and the Text interface does not give what they need. `font-palette` with `@font-palette-values` needs the
+  color tables of the font: the host draws the glyphs, and `TextHost` has no color glyphs. `font-variant-emoji` needs the choice
+  between the text font and the emoji font for one character: the host selects the fallback font. `text-spacing-trim` needs to
+  know if the font has the features `halt` and `chws`: without them, Chrome trims nothing, and the page cannot ask the host.
+- With an effect, and the layout does not have it: `text-fit`. It needs a second layout of the lines with another font size.
+- With an effect: `flex-line-count`, `frame-sizing`, `scroll-axis-lock`, and `-webkit-text-combine`.
 
 **The survey.** `crates/gloria-ref/tests/chrome/survey/values.js` has sample values for each property of Chrome, and samples of
 selectors, at-rules, and media queries. `css_survey.rs` compares the text of each specified value, each computed value, and each
@@ -1271,6 +1294,56 @@ because the host gives a viewport without a cut and without its keyboard. For ea
 The tests are `crates/gloria/tests/css_var_limits.rs`. They read the
 counters of the memory and of the work (`gloria::work::items_done`).
 
+### Functions in values
+
+The functions of CSS Values 5 and of CSS Mixins 1 that read the element, the page, or a rule. The values of Chrome are in
+`crates/gloria-ref/tests/chrome/functions*.html`, and the updates, the limits, and the attacks are in
+`crates/gloria/tests/css_functions.rs`.
+
+**The functions that make text.** `attr()`, `if()`, and the functions of `@function` (`css/functions.rs`) run in the
+substitution of `var()`. `vars::VarText` compiles them one time into its flat list of operations, so they have the limits of
+"The limits of `var()`". The parser of the property gets the result.
+
+- `attr(<name> <type>?, <fallback>?)` has the types `raw-string`, `number`, `%`, each unit, and `type(<syntax>)`. Without a
+  type the value is a string, and an attribute that is not there is the empty string. An attribute with a `type()` can have
+  `var()` and `attr()`; a cycle has no value. A name with a namespace is not valid.
+- `if(<condition>: <value>; else: <value>)` has the conditions `style()`, `media()`, and `supports()` with `not`, `and`, and
+  `or`. A `style()` condition reads the custom properties of the element itself. Only the branch that applies runs.
+- `@function --name(--a <type>: <default>, ...) returns <type> { ... }` has local custom properties, `result`, `@media`, and
+  `@supports`. A function sees the parameters and the locals of its callers (the dynamic scope). An `@container` in the
+  block is skipped. A function belongs to the tree of its sheet: a shadow tree sees also the functions of the trees around it.
+- **The URL rule** (CSS Values 5, "attr() security"). The data of an attribute must not go into a URL, or a sheet sends the
+  secrets of a page to a server. `functions::mark` puts a mark around the data: a comment with the character U+FFFF. A text of
+  a page with this character is not valid, so a page cannot write a mark or end one. The marks stay in the
+  custom properties, in the registered properties, and in the values of an animation. A declaration is not valid at
+  computed-value time if a URL has a marked part: `url()`, `src()`, `image()`, and a string in `image-set()`
+  (`has_tainted_url`). The test uses the bytes of the marks, because a string without an end hides a mark from the
+  tokens. The parser of a property, a comparison, and a script get the text without the marks (`without_marks`). New code that
+  gives a text of a custom property to one of them calls that function.
+
+**The functions that make a number.** `css::math` has them as parts of a calculation.
+
+- `progress(<value>, <start>, <end>)` is a number.
+- `sibling-index()` and `sibling-count()` count the elements of the tree of the element.
+- `random(<key>?, <min>, <max>, <step>?)` hashes a seed, the key, and the element. The key has `auto`, `element-scoped`, a
+  name, and `fixed <number>`. The seed is a number of the host's entropy for each document. Thus a number stays until the
+  document goes away, and the numbers of Gloria are not the numbers of Chrome.
+- **The place of the element.** `math::with_element` gives the parser the place of the element (`math::Place`) and the name of
+  the property. Without it the functions do not parse: a media query, an initial value of `@property`, a canvas. A sheet
+  parses a declaration with a placeholder. A declaration with such a function keeps its text (`Decl::WithVar`), and the cascade
+  parses it for each element.
+- The computed value has the number. Chrome does the same, but not in `repeat()`.
+- The functions with lengths in relative units in a number (`progress(1em, 0px, 10px)`) use a font size of 16px.
+
+**The updates.** `functions::ATTRS` has the names of the attributes that a sheet reads: a change of one of them restyles the
+element. With `sibling-index()` or `sibling-count()` a change of the children restyles each child of the parent. A condition
+`media()` follows the device, as a media query does. The cascade reads the facts of an element only if a text has one
+of these functions (`functions::in_use`).
+
+**The limits.** At most 32 functions and attributes can wait for another one, and a function that calls itself has no value.
+Each call counts 256 bytes in the work of the pass, so functions that double their calls end at the limit of the pass. With
+more than 4096 names of attributes, a change of each attribute restyles its element.
+
 ### Counter styles
 
 `css/counter.rs` has CSS Counter Styles Level 3: the `@counter-style` rule, `symbols()`, the predefined styles, and
@@ -1375,8 +1448,9 @@ exception). `visibility` is `visible` for the full time when one end is `visible
 
 **The sizes with a keyword** (CSS Values 5, sections 10 and 11; `style::CalcSize`; tests:
 `crates/gloria/tests/sizing_keywords.rs`, `tests/animation.rs`, `tests/pages/calc-size.html`).
-`width` and `height` take `calc-size(<basis>, <calculation>)`. The basis is `auto`, `min-content`, `max-content`,
-`fit-content`, `any`, or a length; the calculation is a length with the keyword `size`, which is the size that the
+`width`, `height`, their minimums and maximums, and `flex-basis` take `calc-size(<basis>, <calculation>)`. The basis is
+`auto` (not for a maximum), `min-content`, `max-content`, `fit-content`, `stretch`, `content` (only for `flex-basis`),
+`any`, or a length; the calculation is a length with the keyword `size`, which is the size that the
 basis gives. The computed value is `calc-size(basis, size * a + b)` with a number `a` and a length `b`
 (`Size::Calc`); with the basis `any` or a length it is a length. Thus a length (`a` is zero) and a `calc-size()`
 have values between them, and two `calc-size()` values with the same basis too. Two different bases have none.
@@ -1390,15 +1464,15 @@ have values between them, and two `calc-size()` values with the same basis too. 
   an item of a column flex container, and the height of an item in the one line of a row flex container with a
   definite height. In each other place `auto` is the size of the content: a grid item with `calc-size()` does not
   stretch, and a flex item in a line that has its size from the items does not stretch.
-- `interpolate-size: allow-keywords` (inherited; initial value `numeric-only`): for `width` and `height`, the
-  effects read `auto`, `min-content`, `max-content`, and `fit-content` as `calc-size(<keyword>, size)`
+- For a minimum with the basis `auto`, `size` is the automatic minimum of a flex item, and zero for each other box. The values
+  of Chrome are in `crates/gloria-ref/tests/chrome/calc-size-limits.html`.
+- `interpolate-size: allow-keywords` (inherited; initial value `numeric-only`): for these seven properties, the
+  effects read `auto` and each content keyword as `calc-size(<keyword>, size)`
   (`animate::keyword_size`). A transition or an animation between a length and such a keyword then has values
   between its ends: `calc-size(auto, size * (1 - p) + L * p)`. The property changes no layout.
 - The limits: the calculation must have the form `size * a + b`. `size` in `min()`, `max()`, `clamp()`, or a
   divisor, a product of two `size`, and `calc-size()` as a basis do not parse. A basis that is a length with the
-  limits of `min()` or `max()` keeps them only if the calculation is `size`. `calc-size()` is not a value of
-  `min-width`, `max-width`, `min-height`, `max-height`, and `flex-basis`, and `interpolate-size` does not change
-  these properties. A replaced element, a table, and a table cell read `calc-size()` as `auto`.
+  limits of `min()` or `max()` keeps them only if the calculation is `size`. A replaced element, a table, and a table cell read `calc-size()` as `auto`.
   `composite: add` of the Web Animations API does not add two `calc-size()` values.
 
 **Transitions.** The cascade gives the style of an element to `Animator::restyle` if the style has a transition
@@ -1432,7 +1506,7 @@ keeps its box until the end, and an element that changes from `none` gets its bo
   `animation-name`.
 - A change of `display` by an effect has the damage `Inherit`: the descendants of a box without `display` have
   no styles, so the cascade runs for them when the box comes or goes.
-- `overlay` is not a property of the engine.
+- `overlay` keeps an element that closed in the top layer (section 12, "The top layer").
 
 **The starting style** (`@starting-style`; CSS Transitions 2, section 3.3). An element that has no style before a
 change (its first style, or the style after a time without a box) starts no transition, because it has no value
@@ -1615,7 +1689,7 @@ defined); effects on the pseudo-elements other than `::before`, `::after`, and `
 `getKeyframes` of an animation of CSS gives only the keyframes of the rule, without the keyframes that the
 specification adds at 0% and at 100%. The API is not in the global scope of a worker.
 
-Not implemented: `overlay`; the special steps of `content-visibility` (it changes as the other discrete properties);
+Not implemented: the special steps of `content-visibility` (it changes as the other discrete properties);
 `display` in a keyframe; `animation-composition` and `animation-timeline`;
 interpolation of gradients, `background-position`, `background-size`, `z-index`, and `font-weight`
 (they change at the middle of an animation, and they have a transition only with `allow-discrete`). A length in `em` in a keyframe uses the font
@@ -1728,6 +1802,19 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
     Thus they are not overflow. Spaces that do not have their full width are a text fragment of their own, and a
     caret or a selection in them is at the end of the line (`TextLeaf::scaled` in `editing/geom.rs`).
   - Not done: U+3000 and the other space separators do not hang in the inline layout. U+3000 hangs in a `textarea`.
+- `text-autospace: normal` (CSS Text 4, section 8.1; `layout/inline/autospace.rs`): one eighth of the font size is between an
+  ideograph and a letter or a digit of another script. The space is `Unit::Soft`, and it goes away at the end of a line. The
+  initial value is `no-autospace`, as in Chrome. There is no space between the base of a ruby and the text after it.
+- `baseline-source` (CSS Inline 3, section 4.2.1): a box in a line gives its first or its last baseline. Each layout mode
+  records the last one in `BoxFrag::end_baseline`. `vertical-align` is its shorthand: it sets the initial value.
+  Limit: a block container whose last child is a flex container gives its first baseline.
+- `initial-letter` (CSS Inline 3, section 7) has an effect on `::first-letter` only, as in Chrome. The cascade calculates the font
+  size and the line height from the metrics of the two fonts (`InitialBox`): the capital goes from the top of the capitals of
+  the first line to the baseline of the last line. The box is a float (`DerivedPart::Initial` of `layout/tree.rs`) with the
+  height of its lines. With `raise` or with a smaller number of lines, the first line of the block starts lower.
+  The tests are `crates/gloria/tests/text_lines.rs` and `initial-letter.html` of `crates/gloria-ref/tests/chrome`. The differences
+  from Chrome: `getClientRects` of a range gives the rectangle of the large letter (Chrome gives the small one), a word that is wider
+  than the room next to the letter goes below the letter, and a block formatting context is as high as the letter.
 - `text-wrap-style: balance` (CSS Text 4, section 5.2; `balanced_width` in `layout/inline.rs`; tests:
   `tests/text_balance.rs`, `tests/pages/text-balance.html`): the lines of a paragraph have about the same width.
   A forced line break ends a paragraph, and each paragraph is balanced alone.
@@ -1860,7 +1947,8 @@ A line in a float, a flex container, a table, or another formatting context does
 - `text-overflow: ellipsis`: if the content of a line is wider than the line and `overflow-x` of the block
   container is not `visible`, the end of the content goes away and U+2026 comes after it. A text fragment keeps the
   characters that fit, and an atomic inline that does not fit goes away. The first character of the line always
-  stays. The ellipsis has the style of the block container. The text of a text control has no ellipsis.
+  stays. The ellipsis has the style of the block container. With `text-overflow: "…"` the string of the page (its first 512
+  characters) is in the place of U+2026. The text of a text control has no ellipsis.
   The content of a paragraph from right to left overflows at the left: there the left part of the content goes
   away, and the ellipsis is at the left end of the line. The cut is visual: a text fragment loses the characters
   on the side of the cut, which are its last characters if the fragment and the cut have the same direction, and
@@ -2097,10 +2185,13 @@ collapse; then the next row starts. A block around the box has parts in the two 
 places away for the box that it lays out, so a box in a float, in an inline-block, or in a flex item is not a
 spanning box. A box with this value always makes a block formatting context.
 
-**The rules.** For each gap between two columns that have content, the container has a fragment with the role
-`column-rule`: the rectangle of the gap. The paint puts a border item with one side into the middle of each gap,
-above the background of the container (`Builder::column_rules`). `column-rule-width`, `column-rule-style`, and
-`column-rule-color` are paint properties: a change needs no layout. The display list has no new item.
+**The rows of columns.** With a `column-height`, or with `column-wrap: wrap` and a height or a `max-height`, the content
+that does not fit into the columns makes a new row of columns below the first one (`Wrapping`; CSS Multi-column Layout 2).
+`row-gap` is between the rows, and `normal` is 1em. Each row is as high as `column-height`; the columns of the last row are
+balanced. `column-wrap: nowrap` keeps the columns in one row. A spanning box that does not fit below the columns of a row
+starts the next row. The step to a later row is a division, and a container has at most 1000 columns in all its rows.
+
+**The rules.** "Gap decorations" below has them.
 
 **Intrinsic widths.** The min-content width of a container is the min-content width of its content (not more than
 `column-width`), and the max-content width is the max-content width of its content (not less than `column-width`);
@@ -2132,6 +2223,43 @@ The limits of multi-column layout:
 
 The tests are `crates/gloria/tests/multicol.rs`, the pages `tests/pages/multicol-*.html`, and
 `crates/gloria-ref/pages/multicol.html`.
+
+### Gap decorations
+
+The rules in the gaps of a grid, a flex container, and a multi-column container are CSS Gap Decorations 1
+(`layout/gaps.rs`, `paint/build/gaps.rs`, `style/rules.rs`). `column-rule-*` has the rules between columns, and `row-rule-*` has
+the rules between rows. Each has `width`, `style`, `color`, `break`, `visibility-items`, and four insets
+(`inset-cap-start`, `inset-cap-end`, `inset-junction-start`, `inset-junction-end`). `rule-overlap` says which rules are on top.
+
+- The layout makes a list of the gaps of the two axes (`Gaps`). A gap has pieces: a piece is between two gaps of the other axis. A
+  piece records the gap before it and after it, if an item goes across it, and if an item is at each side.
+  The list is in a fragment without a size, the first child of the container (`BoxContent::Gaps`). A container whose rules do
+  not show has no list.
+- The paint joins the pieces (`runs`) and puts a border item with one side into the middle of each gap, above the background
+  of the container and below its items. The display list has no new item. The rules take no events.
+- A change of the width, the style, the color, the break, or the insets needs only a paint.
+- `rule-break: normal` joins the pieces, but not across an item that covers the gap. `none` makes one line, and `intersection` ends the
+  line at each crossing. The row rules of columns go through the crossings, and the column rules end at them.
+- `rule-visibility-items`: `normal` is `all` in a grid and in a flex container, and `between` in columns.
+- An inset is from the end of the content (`cap`) or from a crossing (`junction`). A percentage is a part of the crossing gap.
+  `overlap-join` puts the end into the middle of the crossing gap, and it adds one half of the width of the crossing rule.
+- `width`, `style`, and `color` are lists with `repeat(N, ...)` and one `repeat(auto, ...)` (`GapList`). `GapList::values` gives the values for
+  all gaps in one pass. A list has at most 10000 values, and an interpolation makes at most 1000.
+- A grid with more than 2^18 cells has no rules (`MAX_CELLS`).
+
+A gap without a distance has no rule in a grid and in a flex container, as in Chrome. The differences from Chrome: the last row of columns
+that forced breaks fill, the rows before a spanning box that starts the next row (Chrome makes the rules longer), and a hidden track of `auto-fit`.
+
+The tests are `crates/gloria/tests/box_decorations.rs` (the rectangles are the pixels of Chrome) and the pages
+`gap-rule-values.html` and `column-rows.html` of `crates/gloria-ref/tests/chrome`.
+
+### `margin-trim`
+
+`margin-trim: block`, `block-start`, and `block-end` have an effect in a block container with block-level children
+(`LayoutCx::layout_flow`), as in Chrome. The margins before the first child with a size and after the last one are zero, also the margins that
+collapse with them from the descendants. The margins of floats and of positioned boxes stay. The margins of a container with
+`block-start` do not collapse with the margins of its children. The computed margins of the children do not change. The test is
+the page `margin-trim.html` of `crates/gloria-ref/tests/chrome`.
 
 ### Vertical writing
 
@@ -2300,6 +2428,9 @@ all other text.
 - `place_pairs` lays out each annotation with its max-content width. The width of a pair is the width of its widest
   part. The narrower parts get `Unit::Gap` units as `ruby-align` says. A justification opportunity is at each space
   and at the two sides of each wide character (`linebreak::is_wide`); Latin text has none, so it is in the middle.
+- `ruby-overhang: auto` (the initial value): an annotation that is wider than its base goes over the text next to the pair, and
+  not over an annotation, another box, or the end of the line. The part is at most the room next to the base, one half of the
+  font size of the annotation, and one half of the width of the text (`ruby::overhang`).
 - The line breaks before a pair if the text permits a break before the first character of the base. It does not
   break in a pair. A forced line break in a base or in an annotation does nothing.
 - The annotations do not change the height of the line if `line-height` of the `ruby` element has room for the
@@ -2332,8 +2463,7 @@ the right side for `right`; the overline is then at the left side.
 
 The limits:
 
-- `ruby-merge`, `ruby-overhang`, and `ruby-position: inter-character` are not done: they do not parse. An
-  annotation that is wider than its base makes the pair wide, and it does not go over the text next to the pair.
+- `ruby-merge` and `ruby-position: inter-character` are not done: they do not parse.
 - An annotation with the same text as its base shows (the specification hides it).
 - `rtc` and `rbc` give only their styles to their content. They have no fragment, so their borders, their
   backgrounds, and `getBoundingClientRect` show nothing.
@@ -2480,9 +2610,11 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
 - The min-content and the max-content contribution of a box to its container read the keywords of the three
   properties (`LayoutCx::outer_intrinsic`). A flex container reads also the keyword of `flex-basis` of an item in
   a row.
-- On the block axis a keyword is the initial value of its property: `auto` for `height`, `min-height`, and
-  `flex-basis` in a column, and `none` for `max-height`. The computed value stays the keyword, so a flex item or a
-  grid item with `height: min-content` does not stretch.
+- On the block axis a keyword is the height of the content. For `height` and for `flex-basis` in a column this is `auto`, but
+  the computed value stays the keyword, so a flex item or a grid item with `height: min-content` does not stretch.
+  `min-height` and `max-height` read the height of the content in `LayoutCx::clamp_height_in`, as in Chrome.
+  `fit-content()` is the initial value there. A flex container, a grid, and a stretched item with a definite height do not read the
+  content for these two properties.
 - `stretch` (CSS Sizing 4, also for `height`, `min-height`, and `max-height`; `-webkit-fill-available` is an alias)
   gives the margin box the size of the containing block. An `auto` margin is zero, and the collapse of margins has
   no effect on the size. The size is definite when the containing block has a definite size on the axis, so a
@@ -2498,8 +2630,7 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   - For the min-content and the max-content contributions, `stretch` is `auto` (or no limit).
   The tests are in `sizing_keywords.rs` and `tests/pages/size-stretch.html`.
 - Not done: the content keywords for a replaced element (they are `auto`); each keyword for a table cell and for a
-  column of a table; `flex-basis: content` (it is `auto`); `stretch` as the basis of `calc-size()` (it does not
-  parse); the function `stretch()`.
+  column of a table; `flex-basis: content` (it is `max-content`); the function `stretch()`.
 
 ### Overflow and scrolling
 
@@ -2583,11 +2714,36 @@ tests: `crates/gloria/tests/sizing_keywords.rs`, `tests/pages/size-keywords.html
   and `clip` have no bar. The viewport has the bars of its own `overflow` (above).
 - A bar is 6 pixels thick, 2 pixels from the edge of the padding box, with round ends. The length of the thumb is
   the part of the content that shows (20 pixels or more), and its place is the scroll offset.
+- A page can give the bars its own style ("The scroll bars with a style of the page", below).
 - `scrollbar-width: none` and a `::-webkit-scrollbar` rule with `display: none` or a zero `width` or `height` hide
   the bars. `scrollbar-width: thin` makes them 4 pixels thick. `Page::set_scrollbars(false)` removes all bars for a
   host that draws its own.
-- `scrollbar-color` gives the colors of the thumb and of the track. The track then shows also for `overflow: auto`. The
+- `scrollbar-color` gives the colors of the thumb and of the track. The track then shows also for `overflow: auto`. These
   bars take no space, so `scrollbar-gutter` has no effect on the layout.
+- **The scroll bars with a style of the page** (`crates/gloria/src/bars.rs`). A rule for `::-webkit-scrollbar` that matches an
+  element gives it scroll bars that take space, as in Chrome. `scrollbar-width` and `scrollbar-color` win over the rule.
+  - The thickness is the `width` (the vertical bar) or the `height` (the horizontal bar) of `::-webkit-scrollbar`, with its
+    limits. `auto` is 16 pixels, and a percentage is zero.
+  - The space is between the border and the padding. The box tree gives the box a derived style with the space in
+    `ComputedStyle::bars` (`DerivedPart::Bars`), and `border_widths` adds it. Thus the padding box, the percentages of the
+    children, and `clientWidth` do not have it. The paint of the border and of the background uses `BoxFrag::own_border`.
+  - The layout does not know the overflow before its end. `Core::layout_pass` reads the bars that show from the fragment
+    tree (`Bars::settle`) and runs the layout again if the space changed, at most 8 times (`bars::MAX_PASSES`). The two bars go
+    away together if the content fits without them. A bar that went away one time in an update stays when it comes back, so a
+    layout that does not settle ends.
+  - `scrollbar-gutter` reserves the space of these bars. `direction: rtl` puts the vertical bar at the left.
+  - The parts are `-button`, `-thumb`, `-track`, `-track-piece`, `-corner`, and `::-webkit-resizer`. The states after a part are
+    `:hover`, `:active`, `:enabled`, `:disabled`, `:horizontal`, `:vertical`, `:start`, `:end`, `:increment`, `:decrement`,
+    `:no-button`, and `:corner-present`. `:single-button`, `:double-button`, and `:window-inactive` parse and match no part: the bars
+    of the engine have no buttons of their own, and the host does not say if its window is active. A bar has the four buttons of
+    WebKit with `display: block`; the page selects them with the states.
+  - The styles of the parts have no style slot. The page makes them before a paint (`bars::Look`, `Core::show_bars`) and keeps
+    them while the styles and the states are the same. Their bytes count for the layout limit. The paint and the hit test
+    read one geometry (`styled_bars` in `paint/build/parts.rs`). A press on a button scrolls by 40 pixels.
+  - Not done: the bars of the viewport and of a text control take no space (Chrome gives them space). The parts have no
+    transitions, as in Chrome.
+  - The values are the values of Chrome (`crates/gloria-ref/tests/chrome/scrollbar-parts.html`). The tests of the paint and of
+    the input are in `crates/gloria/tests/scrollbar_parts.rs`.
 - The user drags the thumb, and a press on the track scrolls by 0.875 of the scrollport, as in Chrome
   (`input/parts.rs`). The margins of a bar are a part of it. The press gives `pointerdown` and `mousedown` to the
   element, and no `click`. It moves no focus and no selection, and a listener that cancels `mousedown` does not stop
@@ -2856,6 +3012,12 @@ A page that does not use them makes no settings, and a host that does not implem
   it has priority.
 - `TextHost::font_abilities` says which parts the host reads. `CSS.supports` is false for a property whose part the host
   does not read (`properties::FONT_ABILITIES`). The abilities are those of the last page that the thread made.
+- The functions of `font-variant-alternates` (`styleset(a)`, `swash(b)`, and the others) name numbers of an
+  `@font-feature-values` rule (`css/feature_values.rs`). The cascade finds them and keeps the features in the style
+  (`Alternates::features`): `ss01`, `cv01`, `swsh` with `cswh`, `salt`, `ornm`, `nalt`. The rules of the shadow tree of the
+  element are before the rules of the document. The page does not know which font the host selects for a character: the first
+  family of `font-family` that has a rule gives the numbers for all the text. A function has at most 100 names, and the
+  rules of a tree have at most 10,000 names.
 - `font-stretch` selects a face of the page (`@font-face` with `font-stretch`) before the style and the weight
   (`font::rank`), so it has an effect also if the host does not read the width of its own fonts.
 - `font-size-adjust` is in the page: the x-height of `TextHost::metrics` gives a factor for the size. `PageText` gives
@@ -3030,7 +3192,7 @@ interfaces did not change: the host draws an `Image` item.
    `stroke-opacity`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `stroke-dasharray`,
    `stroke-dashoffset`, `fill-rule`, `clip-rule`, `stop-color`, `stop-opacity`, `text-anchor`, `dominant-baseline`,
    `alignment-baseline`, `baseline-shift`, `marker-start`, `marker-mid`, `marker-end`, `paint-order`,
-   `vector-effect`, `shape-rendering`, `mask-type`, `transform-box`, `color-interpolation-filters`, `flood-color`, `flood-opacity`, and
+   `vector-effect`, `shape-rendering`, `mask-type`, `transform-box`, `color-interpolation`, `color-interpolation-filters`, `flood-color`, `flood-opacity`, and
    `lighting-color`. A computed style keeps the text of their values. The font properties,
    `letter-spacing`, `word-spacing`, `direction`, and `text-transform` are the ones of CSS; a number without a unit
    is a number of pixels in their attributes. `clip-path`, `mask`, and `filter` are the properties of CSS. Of `clip-path` and
@@ -3371,8 +3533,40 @@ structure have values between them (`shape::mix`). In `shape()`, the words `from
 `FloatCtx::line_band`). A line asks for the part of the shape between its top and the height of its strut. A line
 whose first word does not fit goes down to the first place with room, in steps of at least one pixel
 (`FloatCtx::next_line`). A box that makes a block formatting context, `clear`, and another float use the margin box.
-The corners of `margin-box` grow with the margin as the specification says; the corners of Chrome do not grow. An
-image as the shape (`url()`, a gradient) does not parse. A shape with more than 4096 points is the margin box. A float in a vertical formatting context has no shape.
+The corners of `margin-box` grow with the margin as the specification says; the corners of Chrome do not grow. A shape with more than 4096 points is the margin box. A float in a vertical formatting context has no shape.
+
+**An image in `shape-outside`.** The shape is the pixels whose alpha is above `shape-image-threshold`. The image fills the
+content box, and each row of pixels gives one interval (`shape::ImageRows`, `FloatShape::of_rows`). A gradient is read at one
+point for each pixel (`paint::build::gradient_rows`); one layout reads at most 2^23 points, and then a float has its margin
+box. The page keeps the rows of a file for each threshold (`page::ShapeRowsCache`), not for each float. The place of the text tells
+a script which pixels are transparent. Thus the page loads the file with CORS, as in Chrome, and a file that the page loaded
+without CORS has no shape (the attack test is in `tests/box_shapes.rs`). The difference to Chrome: a file of another origin
+that the same document shows as a usual image has no shape, also if its server gives the permission.
+
+**`object-view-box`** has `inset()`, `rect()`, and `xywh()`. The part of the image is in the place of the image: it gives the
+natural size and the ratio (`LayoutCx::viewed_size`), and `object-fit` and `object-position` use it.
+
+**`corner-shape` and `border-shape`** (CSS Borders 4). `style/edge.rs` has the values, and `paint/edge.rs` makes the polygons.
+A box without them, or with `corner-shape` and no `border-radius`, has the usual items.
+
+- `Edge` has the outer line of the box. The other lines (the inner edge, a spread of a shadow, an outline) are that line
+  with each part moved across its direction (`move_contour`). A part that is smaller than the distance makes a loop that goes
+  the other way, and `untangle` removes it. It does this for contours with at most 256 points.
+- A corner is a superellipse with at most 33 points. In a hollow corner, the width of the left border is the distance where
+  the curve is horizontal, as in Chrome.
+- The display list has no new item. The background, the shadows, and the border are rectangles in `PushClipPolygon`, and the
+  blur of a shadow is a group with a filter. The four sides of a border with different colors meet in a line across the
+  middle of the corner.
+- `border-shape` with one shape is a line of the width of the top border along the shape. With two shapes, the border is the
+  area between them. The color is the one of the top border, and the line is solid, as in Chrome. The layout does not read
+  the shape.
+- The clip of `overflow` and the hit test read the polygons. The hit test does not go over the border box.
+- The limits: a line has at most 8192 points.
+- Not done: the reference boxes of `clip-path` and `shape-outside` with a `corner-shape` (they have round corners); the styles
+  `groove`, `ridge`, `inset`, and `outset` are solid on such a box; `border-image` has no clip.
+
+The tests are `tests/box_shapes.rs` and `corner-shapes.html`, `border-shapes.html`, `shape-images.html`, and
+`object-view-box.html` of `crates/gloria-ref/tests/chrome`.
 
 **`image-set()`** is in each property with an image, also as `-webkit-image-set()`. The cascade selects the option
 (`style::select_option`): the smallest density that is not less than the density of the device, without the options
@@ -3385,6 +3579,18 @@ The density divides the natural size in a background, a mask, and a border image
 
 The tests are `crates/gloria/tests/masks.rs`, `tests/shapes.rs`, and `a_mask_multiplies_the_group` in
 `crates/gloria-ref/tests/render.rs`.
+
+**`-webkit-mask-box-image`.** The image has the parts of a border image (`style::BoxImage`), and `Builder::box_image_layer` paints it with the
+code of the border images into one more layer of the mask. The layer is added to the layers of `mask-image`. The shorthand
+always has `fill`.
+
+**`-webkit-box-reflect`.** The paint puts the items of the stacking context two times into the list: first in a `PushTransform` with the
+mirror matrix, then in their place (`paint/build/reflect.rs`). The mask of the reflection is a group in the transform. The filters of the
+box apply before the reflection; its opacity, its mask, and its clip apply to the two pictures. The reflection takes no events and no space. An inline box has
+none. Reflections in reflections double the items for each level, so all reflections of a display list have at most 20000 items
+(`MAX_REFLECTED`): above the limit, a box has no reflection.
+
+`auto` in the width of a border image and of a mask image is the size of the slice, also for a gradient, as in Chrome.
 
 ### Containment
 
@@ -3435,7 +3641,8 @@ Blending 1). `style::FilterFn` is the computed value of a function, `css::proper
 or a percentage; without an argument it is 1 (`blur()` is 0px, `hue-rotate()` is 0deg). A negative amount or a
 negative blur makes the declaration invalid. The computed value clamps `grayscale`, `invert`, `opacity`, and `sepia`
 to 1, gives the amounts as numbers and `hue-rotate` in degrees, and resolves `currentColor` of `drop-shadow`.
-`mix-blend-mode` has the 16 blend modes of Compositing and Blending 1. `plus-lighter` does not parse.
+`mix-blend-mode` has the 16 blend modes of Compositing and Blending 1, and `plus-lighter` (`BlendMode::PlusLighter`: the sum of the
+premultiplied colors). `plus-lighter` is not a value of `background-blend-mode`.
 
 **`url()`.** The parser accepts a reference to an SVG `filter` element, so that the other declarations of a fallback
 stay. `paint_filters` gives a name of the document to the store (`svg::inline::Store::filter`), and the result is the
@@ -3490,7 +3697,7 @@ a canvas are in the table of "Canvas", "The work of a draw".
 **Not implemented.**
 
 - `url()` with a name in another file.
-- `plus-lighter`, `background-blend-mode`, and `mask-border`.
+- `mask-border`.
 - The reference backend: `clip-path` and `mask` do not end a backdrop, and a group that only isolates a blend
   mode ends it (the specification does not end it there). The filter of a group sees only the pixels
   of the viewport, so a blur at the edge of the viewport does not get the content outside of it.
@@ -3972,6 +4179,8 @@ pub enum DisplayItem {
   `Smooth` is a filter that mixes the pixels around the point (the reference rasterizer uses a bilinear filter).
   `Nearest` takes the nearest pixel, so each pixel of the image stays a sharp rectangle.
 - The push and pop items are balanced.
+- `-webkit-gradient()` is a linear gradient between its two points, or a radial gradient around the center of its second circle: the
+  display list has no gradient between two circles with different centers.
 - A gradient item has all the data that a host needs. The builder resolves the keywords, the lengths, and the color
   hints of CSS:
 
@@ -4084,6 +4293,9 @@ place and one thickness across its children. `paint/decoration.rs` makes the ite
 - `text-decoration-skip-ink`: the underline has gaps where a glyph crosses it. The page reads the glyphs from
   `TextHost::outline`, so a host without outlines gets a line without gaps. `auto` has no gaps below text with
   ideographs, kana, or hangul. `Core::ink` keeps the gaps of 1024 texts. Upright text and an overline have no gaps.
+- `text-decoration-inset` moves the ends of the lines of a box (`layout/inline/insets.rs` writes `TextFrag::insets` after the
+  layout of the lines): the start is at the first piece of the box, and the end is at its last piece. `auto` is one half of
+  the thickness, from 1px to 2px. Limit: an inline box that a block cuts has the insets at each part.
 - The shape of a wave is not in the clip of `background-clip: text`.
 
 The sizes are the ones of Chrome. The tests are in `crates/gloria/tests/text_props.rs`.
@@ -4121,12 +4333,22 @@ A transform has no effect on an inline box (CSS Transforms 1, "transformable ele
 
 ### The motion path
 
-`offset-path: path()`, `offset-distance`, `offset-rotate`, `offset-anchor`, and the shorthand `offset` are done (CSS Motion Path 1;
-`style/motion.rs`; tests: `motion-path.html` of `crates/gloria-ref/tests/chrome`). The path starts at the top left corner of the
-border box. A corner has the direction of the line that ends there, as in Chrome. Its matrix comes after `scale` and before the list of `transform` (`paint::build::offset_matrix`), and
+`offset-path`, `offset-distance`, `offset-rotate`, `offset-anchor`, `offset-position`, and the shorthand `offset` are done (CSS Motion
+Path 1; `style/motion.rs`; tests: `motion-path.html`, `offset-paths.html`, and `offset-values.html` of
+`crates/gloria-ref/tests/chrome`). A `path()` starts at the top left corner of the border box. `ray()`, the basic shapes, and
+the boxes are in the coordinates of the containing block, and `offset-position` is there too. A corner has the direction of the line that ends there, as in Chrome. `url()` does not parse.
+
+The matrix comes after `scale` and before the list of `transform` (`paint::build::offset_matrix`), and
 `svg::style::MotionSpec` has it for an element of SVG. The elements of one rule share the path and its lines. A path gives a
 box a transform, so it makes a stacking context and a containing block (`ComputedStyle::has_transform`).
-`offset-position` and the other forms (`ray()`, `url()`, the basic shapes, a box) read the containing block: they do not parse.
+
+A route that is not a `path()` reads the boxes of the containing block (`ComputedStyle::moves_around`). The layout knows them
+only after the place of the box: the pass for the overflow gives them to the fragment (`BoxFrag::around`), and `Core::around`
+has them for a script that asks for a rectangle. New code that calculates the transform of a box gives them to
+`transform_matrix`.
+
+The known differences to Chrome: an inline box as the containing block has another place, and a place on an ellipse differs by
+at most 0.2 pixels.
 
 ### 3D transforms
 
@@ -7059,7 +7281,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - For vertical writing modes, the parts that are not done are in section 6, "Vertical writing". For bidirectional
   text, the parts of `direction: rtl` that are not done are in section 6, "Inline layout". The line breaker has no dictionary: no hyphenation of words, and no breaks in Thai, Lao, Khmer,
   and Myanmar text without spaces.
-- For fonts: `font-variant-emoji`, `font-palette`, `font-language-override`, the functions of `font-variant-alternates`, and the
+- For fonts: `font-variant-emoji`, `font-palette`, `font-language-override`, and the
   metrics of `font-size-adjust` other than `ex-height`. Font collections in WOFF 2, `local()`, the parts of the CSS Font Loading API in section 6,
   "Web fonts", the descriptors `font-feature-settings`, `ascent-override`, and `size-adjust`, and a font for the value of
   a text control (section 6, "Web fonts").
@@ -7076,13 +7298,13 @@ Not implemented. The style system ignores the declaration, or the stage does the
   gradient with a size of zero shows a very small shape, not the special pictures of CSS for a zero width or height.
   The `-webkit-` forms: only `-webkit-linear-gradient()` parses.
 - `border-collapse: collapse` is an approximation: the cells overlap by the width of their border, and no conflict resolution is done.
-- The other `::-webkit-scrollbar` pseudo-elements, `caret-shape`, and `resize` of an `iframe`.
+- `resize` of an `iframe`.
   `caret-color` and `scrollbar-color` have no transition.
 - `::target-text`, `::spelling-error`, `::grammar-error`, and `::search-text` parse and have no effect (`CSS.supports` is false
   for them). `::marker` uses only the color, the font properties, and `content`.
   `::first-letter` does not apply across two text boxes, and `position` does not apply to it.
 - `content` on an element (not a pseudo-element).
-  `attr()` gives a string only. The marker of `list-style-image` has the natural size of the image.
+  The marker of `list-style-image` has the natural size of the image.
 - `aspect-ratio` does not change the automatic minimum size of a flex item or a grid item, and it does not give a width to a
   block in normal flow.
 - Canvas, not supported: the list of section 6, "Canvas" (WebGL, for example).
@@ -7486,7 +7708,7 @@ members: the results, the errors, and the order of the events.
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TextEvent`, `document.createEvent` with the `init` functions of the events, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `FormDataEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `XPathEvaluator`, `XPathExpression`, `XPathResult`, `MutationObserver` (also `WebKitMutationObserver`), `MutationRecord`, `HTMLDocument`, `RadioNodeList`, `HTMLFormControlsCollection`, `HTMLOptionsCollection`, `ValidityState`, `CaretPosition`, `document.caretPositionFromPoint`, `document.caretRangeFromPoint`, `MathMLElement`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Highlight`, `HighlightRegistry` (`CSS.highlights`), `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` and the interface of each SVG element, the filter primitives too (section 6, "The SVG DOM"), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `MediaList`, `CSSRuleList`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPositionTryRule` with `name` and `style`, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSRuleList`, `CSSMarginRule`, `CSSFontFeatureValuesRule`, `styleSheet` of a `CSSImportRule` |
+| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `MediaList`, `CSSRuleList`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSFunctionRule`, `CSSFunctionDeclarations`, `CSSFontFeatureValuesRule`, `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPositionTryRule` with `name` and `style`, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSRuleList`, `CSSMarginRule`, `CSSFontFeatureValuesRule`, `styleSheet` of a `CSSImportRule` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
@@ -7593,8 +7815,15 @@ without a `type` does nothing, as in Chrome.
 **The implicit anchor.** The element that opened a popover (the button, or `source` of `showPopover`) is the implicit
 anchor of the popover (section 6, "Anchor positioning").
 
-Not implemented: the property `overlay` (a popover leaves the top layer at once, also with a transition of `display`),
-the attribute `anchor`, and the interest invokers (`interestfor`). `:autofill` parses and matches nothing. `:lang()` does not read `<meta http-equiv=content-language>`.
+**The end of a dialog or of a popover** (CSS Positioned Layout 4, section 3.3). An element that closes keeps its place in the top
+layer while a transition of `overlay` with `allow-discrete` runs. It has the state `LEAVING` in this time (`toplayer::leave`): `:modal` and
+`:popover-open` do not match, the element is inert, and the pointer does not hit it or its backdrop. The rules of the engine for the layer use
+the pseudo-classes `:-internal-modal-layer` and `:-internal-popover-layer`, which a page cannot write. After each cascade
+pass, `toplayer::settle` takes out the elements whose style has `overlay: none`. A page cannot set `overlay`: the value is
+`auto` only in the top layer. An element leaves at once if no style of the thread has `allow-discrete`
+(`properties::has_discrete_transitions`), and an element leaves the full screen at once.
+
+Not implemented: the attribute `anchor`, and the interest invokers (`interestfor`). `:autofill` parses and matches nothing. `:lang()` does not read `<meta http-equiv=content-language>`.
 
 ### The Fullscreen API
 
@@ -7971,11 +8200,14 @@ Implemented:
   type after the call, so the page examines the type again.
 - `details`: the element is open if it has the `open` attribute (`HTMLDetailsElement.open`).
   - Boxes: the box tree (`Builder::details_children`) gives the first `summary` child its box first. The other
-    children (elements and text) get boxes only if the element is open. Content without a box takes no space, gets
-    no pointer event, and cannot have the focus, because the hit test and `is_focusable` read the layout. The cascade
-    still gives that content its styles, so `getComputedStyle` shows the values of the rules. The standard uses a
-    shadow tree of the user agent with two slots and `content-visibility: hidden` for this. The engine does not
-    make this tree, and the result is the same for a page.
+    children (elements and text) are in a box with the style of `::details-content` (`Pseudo::DetailsContent`). The style sheet of
+    the engine gives that box `content-visibility: hidden` if the element is not open: then the children get no box. Content
+    without a box takes no space, gets no pointer event, and cannot have the focus, because the hit test and
+    `is_focusable` read the layout. The cascade still gives that content its styles, so `getComputedStyle` shows the values
+    of the rules. The children inherit from `::details-content` (`DomTree::details_content`). The box can have transitions and
+    animations (`animate::Part::DetailsContent`). The standard uses a shadow tree of the user agent for this, and the engine
+    does not make this tree. Not done: `::details-content:hover` and `::details-content::before`.
+    The tests are `crates/gloria/tests/scrollbar_parts.rs` and `crates/gloria-ref/tests/chrome/details-content.html`.
   - The marker: the first `summary` is a list item with `list-style: disclosure-closed inside`, or
     `disclosure-open` (the rules of the user agent). `list-style: none` and `display: block` of a page remove it.
   - An element without a `summary` child shows a summary of the user agent with the text "Details". That summary

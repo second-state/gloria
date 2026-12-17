@@ -1,0 +1,41 @@
+background-image -webkit-gradient(linear, left top, left bottom, from(red), to(blue)) true -webkit-gradient(linear, 0% 0%, 0% 100%, from(red), to(blue)) -webkit-gradient(linear, 0% 0%, 0% 100%, from(rgb(255, 0, 0)), to(rgb(0, 0, 255)))
+background-image -webkit-gradient(linear, 0 0, 100% 50%, from(red), to(#00f), color-stop(.5, lime)) true -webkit-gradient(linear, 0 0, 100% 50%, from(red), to(rgb(0, 0, 255)), color-stop(0.5, lime)) -webkit-gradient(linear, 0 0, 100% 50%, from(rgb(255, 0, 0)), to(rgb(0, 0, 255)), color-stop(0.5, rgb(0, 255, 0)))
+background-image -webkit-gradient(linear, left top, right top, color-stop(50%, red), color-stop(0.2, blue)) true -webkit-gradient(linear, 0% 0%, 100% 0%, color-stop(0.5, red), color-stop(0.2, blue)) -webkit-gradient(linear, 0% 0%, 100% 0%, color-stop(0.5, rgb(255, 0, 0)), color-stop(0.2, rgb(0, 0, 255)))
+background-image -webkit-gradient(linear, center center, 10 20, from(red)) true -webkit-gradient(linear, 50% 50%, 10 20, from(red)) -webkit-gradient(linear, 50% 50%, 10 20, from(rgb(255, 0, 0)))
+background-image -webkit-gradient(linear, left top, left bottom) true -webkit-gradient(linear, 0% 0%, 0% 100%) -webkit-gradient(linear, 0% 0%, 0% 100%)
+background-image -webkit-gradient(linear, 1.5 0, 20% bottom, to(red)) true -webkit-gradient(linear, 1.5 0, 20% 100%, to(red)) -webkit-gradient(linear, 1.5 0, 20% 100%, to(rgb(255, 0, 0)))
+background-image -webkit-gradient(LINEAR, LEFT TOP, RIGHT TOP, FROM(red), TO(currentcolor)) false  none
+background-image -webkit-gradient(radial, center center, 0, center center, 50, from(red), to(blue)) true -webkit-gradient(radial, 50% 50%, 0, 50% 50%, 50, from(red), to(blue)) -webkit-gradient(radial, 50% 50%, 0, 50% 50%, 50, from(rgb(255, 0, 0)), to(rgb(0, 0, 255)))
+background-image -webkit-gradient(radial, 10 20, 5, 30% 40%, 70.5, from(red), color-stop(0.25, rgba(0,0,0,.5)), to(blue)) true -webkit-gradient(radial, 10 20, 5, 30% 40%, 70.5, from(red), color-stop(0.25, rgba(0, 0, 0, 0.5)), to(blue)) -webkit-gradient(radial, 10 20, 5, 30% 40%, 70.5, from(rgb(255, 0, 0)), color-stop(0.25, rgba(0, 0, 0, 0.5)), to(rgb(0, 0, 255)))
+background-image -webkit-gradient(radial, center, 0, center, 50, from(red)) false  none
+background-image -webkit-gradient(linear, left top, 10px 20px, from(red), to(blue)) false  none
+background-image -webkit-gradient(linear, top left, left bottom, from(red), to(blue)) false  none
+background-image -webkit-gradient(linear, left, right, from(red), to(blue)) false  none
+background-image -webkit-gradient(radial, 0 0, 10px, 0 0, 20, from(red)) false  none
+background-image -webkit-gradient(radial, 0 0, -1, 0 0, 20, from(red)) false  none
+background-image -webkit-gradient(radial, 0 0, 0 0, from(red)) false  none
+background-image -webkit-gradient(conic, 0 0, 10 10, from(red)) false  none
+background-image -webkit-gradient(linear, 0 0, 10 10, color-stop(red, 0.5)) false  none
+background-image -webkit-gradient(linear, 0 0, 10 10, color-stop(0.5)) false  none
+background-image -webkit-gradient(linear, 0 0, 10 10, red, blue) false  none
+background-image -webkit-gradient(linear, 0 0, 10 10, from(red) to(blue)) false  none
+background-image -webkit-gradient(linear 0 0, 10 10, from(red)) false  none
+background-image -webkit-gradient(linear, 0 0 10 10, from(red)) false  none
+background-image -webkit-gradient(linear, 0 0, 10 10, from(red), ) false  none
+background-image -webkit-gradient(linear, 0 0, 10 10, color-stop(-20%, red), color-stop(1.5, blue)) true -webkit-gradient(linear, 0 0, 10 10, color-stop(-0.2, red), color-stop(1.5, blue)) -webkit-gradient(linear, 0 0, 10 10, color-stop(-0.2, rgb(255, 0, 0)), color-stop(1.5, rgb(0, 0, 255)))
+background-image -webkit-gradient(linear, right bottom, left center, from(oklab(0.5 0 0))) true -webkit-gradient(linear, 100% 100%, 0% 50%, from(oklab(0.5 0 0))) -webkit-gradient(linear, 100% 100%, 0% 50%, from(oklab(0.5 0 0)))
+background -webkit-gradient(linear, 0 0, 0 100%, from(red), to(blue)) no-repeat true -webkit-gradient(linear, 0 0, 0 100%, from(red), to(blue)) no-repeat rgba(0, 0, 0, 0) -webkit-gradient(linear, 0 0, 0 100%, from(rgb(255, 0, 0)), to(rgb(0, 0, 255))) no-repeat scroll 0% 0% / auto padding-box border-box
+-webkit-mask-image -webkit-gradient(linear, 0 0, 0 100%, from(red), to(blue)) true -webkit-gradient(linear, 0 0, 0 100%, from(red), to(blue)) -webkit-gradient(linear, 0 0, 0 100%, from(rgb(255, 0, 0)), to(rgb(0, 0, 255)))
+border-image-source -webkit-gradient(linear, 0 0, 0 100%, from(red), to(blue)) true -webkit-gradient(linear, 0 0, 0 100%, from(red), to(blue)) -webkit-gradient(linear, 0 0, 0 100%, from(rgb(255, 0, 0)), to(rgb(0, 0, 255)))
+mix-blend-mode plus-lighter true plus-lighter plus-lighter
+mix-blend-mode plus-darker false  normal
+background-blend-mode plus-lighter false  normal
+text-overflow "…" true "…" "…"
+text-overflow "" true "" ""
+text-overflow "ab" true "ab" "ab"
+text-overflow clip "a" false  clip
+text-overflow "a" "b" false  clip
+text-overflow ellipsis true ellipsis ellipsis
+text-overflow fade false  clip
+text-overflow ellipsis ellipsis false  clip
+text-overflow 'a"b' true "a\"b" "a\"b"

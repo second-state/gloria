@@ -1276,7 +1276,7 @@ pub(crate) fn focusable(vm: &Vm, n: NodeId) -> bool {
         return false;
     }
     vm.has_attr(n, "tabindex")
-        || vm.has_attr(n, "contenteditable")
+        || crate::editing::editing_host(vm, n) == Some(n)
         || ["button", "select", "textarea"].iter().any(|t| vm.is_html(n, t))
         || (vm.is_html(n, "input") && vm.attr(n, "type") != Some("hidden"))
         || (crate::navigate::link_href(vm, n).is_some() && !crate::editing::is_editable(vm, n))

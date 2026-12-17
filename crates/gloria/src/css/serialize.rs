@@ -59,7 +59,7 @@ fn zero_of(function: &str) -> Zero {
         "scale" | "scalex" | "scaley" | "scalez" | "scale3d" => Zero::Factor,
         "rotate" | "rotatex" | "rotatey" | "rotatez" | "skew" | "skewx" | "skewy" | "hue-rotate" => Zero::Deg,
         "translate" | "translatex" | "translatey" | "translatez" | "translate3d" | "perspective" | "blur" | "drop-shadow" | "inset" | "circle"
-        | "ellipse" | "polygon" | "rect" | "xywh" | "minmax" | "fit-content" | "linear-gradient" | "repeating-linear-gradient"
+        | "ellipse" | "polygon" | "rect" | "xywh" | "shape" | "minmax" | "fit-content" | "linear-gradient" | "repeating-linear-gradient"
         | "-webkit-linear-gradient" | "radial-gradient" | "repeating-radial-gradient" => Zero::Px,
         _ => Zero::Number,
     }
@@ -72,6 +72,8 @@ fn syntax_rules(syn: Syn) -> Rules {
         | Syn::LpNN
         | Syn::Size
         | Syn::BoxSize
+        | Syn::SizeMax
+        | Syn::Basis
         | Syn::SizeLimit
         | Syn::Margin
         | Syn::Inset
@@ -82,9 +84,11 @@ fn syntax_rules(syn: Syn) -> Rules {
         | Syn::Layers(LayerSyn::Position | LayerSyn::Axis(_) | LayerSyn::Size)
         | Syn::Position2
         | Syn::OffsetAnchor
+        | Syn::OffsetPosition
         | Syn::BgSize
         | Syn::Radius
-        | Syn::BorderSpacing
+        | Syn::Spacing1
+        | Syn::OriginAxis(_)
         | Syn::ScrollPadding
         | Syn::IntrinsicSize
         | Syn::ClipMargin
@@ -96,9 +100,12 @@ fn syntax_rules(syn: Syn) -> Rules {
         | Syn::VAlign
         | Syn::Gap
         | Syn::ColumnWidth
+        | Syn::RuleInset
+        | Syn::Reflect
         | Syn::Indent
         | Syn::AutoLp
         | Syn::DecorThickness
+        | Syn::DecorInset
         | Syn::Tracks
         | Syn::AutoTracks => Zero::Px,
         _ => Zero::Number,
@@ -124,7 +131,14 @@ fn write_tokens(input: &mut Parser, rules: Rules, out: &mut String) {
         };
         input.reset(&before);
         if color_start {
-            if let Ok(text) = input.try_parse(|i| super::color::color_words(i, 0)) {
+            // The functions that read the element stay in the text.
+            let words = |i: &mut Parser| {
+                let start = i.position();
+                let text = super::color::color_words(i, 0)?;
+                let source = i.slice_from(start);
+                Ok::<_, ()>(if super::math::reads_element(source) { source.to_string() } else { text })
+            };
+            if let Ok(text) = input.try_parse(words) {
                 if space {
                     out.push(' ');
                 }
@@ -264,8 +278,21 @@ fn function_text(name: &str, inner: String) -> String {
             _ => inner,
         },
         "linear-gradient" | "radial-gradient" | "conic-gradient" => gradient_words(plain, &inner),
+        "-webkit-gradient" => point_gradient_words(&inner),
         "image-set" | "-webkit-image-set" => return format!("image-set({})", items(&inner).into_iter().map(image_option_words).collect::<Vec<_>>().join(", ")),
         "circle" | "ellipse" | "polygon" => shape_words(&inner),
+        "ray" => ray_words(&inner),
+        "inset" => {
+            let (edges, round) = inner.split_once(" round ").map_or((&*inner, String::new()), |(e, r)| (e, format!(" round {r}")));
+            let four = match components(edges)[..] {
+                [a] => [a, a, a, a],
+                [a, b] => [a, b, a, b],
+                [a, b, c] => [a, b, c, b],
+                [a, b, c, d] => [a, b, c, d],
+                _ => return format!("inset({inner})"),
+            };
+            format!("{}{round}", sides(&four))
+        }
         _ => inner,
     };
     let name = CAPITALS.iter().find(|n| n.eq_ignore_ascii_case(name)).copied().unwrap_or(name);
@@ -302,6 +329,25 @@ fn shape_words(inner: &str) -> String {
     let radii = if matches!(radii, "closest-side" | "closest-side closest-side") { "" } else { radii };
     let at = at.map(|at| format!("at {}", position_words(at)));
     [radii, at.as_deref().unwrap_or("")].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// The arguments of `-webkit-gradient()`: the keywords of the points are percentages, and the position of a stop is a number.
+fn point_gradient_words(inner: &str) -> String {
+    let word = |w: &str| match w {
+        "left" | "top" => "0%".to_string(),
+        "center" => "50%".to_string(),
+        "right" | "bottom" => "100%".to_string(),
+        w => w.to_string(),
+    };
+    let args = items(inner).into_iter().map(|arg| {
+        let position = arg.strip_prefix("color-stop(").and_then(|a| a.split_once('%'));
+        match position.and_then(|(v, rest)| Some((v.parse::<f32>().ok()?, rest))) {
+            Some((v, rest)) => format!("color-stop({}{rest}", number(v / 100.0)),
+            None if arg.contains('(') && !super::math::reads_element(arg) && ["from(", "to(", "color-stop("].iter().any(|f| arg.starts_with(f)) => arg.to_string(),
+            None => components(arg).into_iter().map(word).collect::<Vec<_>>().join(" "),
+        }
+    });
+    args.collect::<Vec<_>>().join(", ")
 }
 
 /// The arguments of a gradient of CSS Images 4 in the shortest form. `name` has no `repeating-`.
@@ -433,6 +479,10 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
     if matches!(syn, Syn::TouchAction) && source.trim_ascii().eq_ignore_ascii_case("manipulation") {
         return "manipulation".to_string();
     }
+    // The value of a color with one of these functions is different for each element.
+    if matches!(syn, Syn::Color) && super::math::reads_element(source) {
+        return source.trim_ascii().to_string();
+    }
     // A value with one form only: its text does not depend on the source.
     if let Some(text) = plain_text(value) {
         return text;
@@ -447,6 +497,12 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
             Sv::Easing(e) => e.text(),
             _ => text,
         },
+        Syn::OriginAxis(_) => match text.as_str() {
+            "left" | "top" => "0%".to_string(),
+            "center" => "50%".to_string(),
+            "right" | "bottom" => "100%".to_string(),
+            _ => text,
+        },
         Syn::SizeAdjust => text.trim_start_matches("ex-height ").to_string(),
         Syn::Shadows | Syn::TextShadows => items(&text).into_iter().map(shadow_words).collect::<Vec<_>>().join(", "),
         Syn::Alpha => match (value, text.strip_suffix('%')) {
@@ -457,6 +513,11 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
         Syn::Int | Syn::ZIndex | Syn::ColumnCount | Syn::Lines | Syn::LineClamp => match source.trim_ascii().parse::<i128>() {
             Ok(v) => v.clamp(i32::MIN.into(), i32::MAX.into()).to_string(),
             Err(_) => text,
+        },
+        Syn::Reflect => match components(&text)[..] {
+            [side] => format!("{side} 0px"),
+            [side, image] if image.ends_with(')') && !image.starts_with("calc(") => format!("{side} 0px {image}"),
+            _ => text,
         },
         Syn::Ratio => {
             let sides = components(&text).into_iter().filter(|w| *w != "auto").collect::<Vec<_>>().join(" ");
@@ -504,22 +565,26 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
             let parts = components(&text);
             let (boxes, shape): (Vec<&str>, Vec<&str>) = parts.into_iter().partition(|p| p.ends_with("-box"));
             let shape = match value {
-                Sv::Shape(Some(s)) => match &s.form {
-                    Form::Path(path) if !path.shape => path_text(path, true, &|l: &Len| if let Len::Px(v) = l { number(*v) } else { "0".to_string() }),
-                    _ => shape.join(" "),
-                },
+                Sv::Shape(Some(s)) => specified_path(&s.form).unwrap_or_else(|| shape.join(" ")),
                 _ => shape.join(" "),
             };
-            match boxes[..] {
-                [area] if shape.is_empty() => area.to_string(),
-                [area] if area != default => format!("{shape} {area}"),
-                _ => shape,
-            }
+            with_box(shape, &boxes, default)
         }
+        Syn::BorderShape => match value {
+            Sv::Shapes(shapes) => {
+                let mut shapes = shapes.iter().flatten();
+                let words = components(&text).into_iter().map(|word| match if word.ends_with("-box") { None } else { shapes.next() } {
+                    Some(s) => specified_path(&s.form).unwrap_or_else(|| word.to_string()),
+                    None => word.to_string(),
+                });
+                words.collect::<Vec<_>>().join(" ")
+            }
+            _ => text,
+        },
         Syn::BgSize | Syn::Layers(LayerSyn::Size) => items(&text).into_iter().map(size_words).collect::<Vec<_>>().join(", "),
-        Syn::OffsetAnchor if text == "auto" => text,
-        Syn::Position2 | Syn::OffsetAnchor | Syn::Layers(LayerSyn::Position) => items(&text).into_iter().map(position_words).collect::<Vec<_>>().join(", "),
-        Syn::Radius | Syn::BorderSpacing | Syn::SnapAlign => match components(&text)[..] {
+        Syn::OffsetAnchor | Syn::OffsetPosition if text == "auto" || text == "normal" => text,
+        Syn::Position2 | Syn::OffsetAnchor | Syn::OffsetPosition | Syn::Layers(LayerSyn::Position) => items(&text).into_iter().map(position_words).collect::<Vec<_>>().join(", "),
+        Syn::Radius | Syn::SnapAlign => match components(&text)[..] {
             [a, b] if a == b => a.to_string(),
             _ => text,
         },
@@ -542,7 +607,11 @@ fn specified(syn: Syn, value: &Sv, source: &str) -> String {
             _ => text,
         },
         Syn::OffsetPath => match value {
-            Sv::Motion(Some(path)) => path.text.to_string(),
+            Sv::Motion(Some(path)) => route_text(&path.route, path.area, &|_| String::new()),
+            Sv::Route(_) => {
+                let (boxes, shape): (Vec<&str>, Vec<&str>) = components(&text).into_iter().partition(|p| p.ends_with("-box"));
+                with_box(shape.join(" "), &boxes, "border-box")
+            }
             _ => "none".to_string(),
         },
         Syn::OffsetRotate => {
@@ -614,6 +683,51 @@ fn position_words(text: &str) -> String {
     }
 }
 
+/// The text of a specified `path()`, or `None` for another shape.
+fn specified_path(form: &Form<Len>) -> Option<String> {
+    let Form::Path(path) = form else { return None };
+    (!path.shape).then(|| path_text(path, true, &|l: &Len| if let Len::Px(v) = l { number(*v) } else { "0".to_string() }))
+}
+
+/// The text of a shape with its reference box. The default box is not in the text.
+fn with_box(shape: String, boxes: &[&str], default: &str) -> String {
+    match boxes[..] {
+        [area] if shape.is_empty() => area.to_string(),
+        [area] if area != default => format!("{shape} {area}"),
+        _ => shape,
+    }
+}
+
+/// The arguments of `ray()` in the order of the syntax, without the size `closest-side`.
+fn ray_words(inner: &str) -> String {
+    let parts = components(inner);
+    let at = parts.iter().position(|p| *p == "at").unwrap_or(parts.len());
+    let is_size = |p: &str| RaySize::from_kw(p).is_some();
+    let (mut words, place) = (parts[..at].to_vec(), parts.get(at + 1..).unwrap_or_default());
+    // The words of a ray can come after its position.
+    let after = place.iter().position(|p| is_size(p) || *p == "contain" || super::values::angle_of_text(p).is_some()).unwrap_or(place.len());
+    words.extend(&place[after..]);
+    words.sort_by_key(|w| if is_size(w) { 1 } else if *w == "contain" { 2 } else { 0 });
+    words.retain(|w| *w != "closest-side");
+    let text = words.join(" ");
+    if after == 0 { text } else { format!("{text} at {}", position_words(&place[..after].join(" "))) }
+}
+
+/// The text of an `offset-path`. `one` gives the text of a length.
+fn route_text(route: &Route<LP>, area: ShapeBox, form: &dyn Fn(&Form<LP>) -> String) -> String {
+    let text = match route {
+        Route::Path(text) => text.to_string(),
+        Route::Ray(ray) => {
+            let size = RaySize::NAMES.iter().find(|n| n.1 == ray.size && ray.size != RaySize::ClosestSide).map_or(String::new(), |n| format!(" {}", n.0));
+            let at = ray.at.as_ref().map_or(String::new(), |[x, y]| format!(" at {} {}", lp(x), lp(y)));
+            format!("ray({}deg{size}{}{at})", number(ray.angle), if ray.contain { " contain" } else { "" })
+        }
+        Route::Shape(f) => form(f),
+    };
+    let boxes = if area == ShapeBox::Border && !text.is_empty() { Vec::new() } else { vec![area.name()] };
+    with_box(text, &boxes, "")
+}
+
 /// The specified text of a position on each axis.
 pub(super) fn position_axes(source: &str) -> (String, String) {
     let words = position_words(&normal(source, syntax_rules(Syn::Position2)));
@@ -662,6 +776,8 @@ fn plain_text(value: &Sv) -> Option<String> {
         Sv::Names(list) => names_text(list),
         Sv::Content(list) => content_list_text(list, &|url| url.to_string()),
         Sv::Families(list) => families_text(list),
+        Sv::Alternates(list) => Alternates::text_of(list),
+        Sv::InitialLetter(v) => v.text(),
         Sv::TouchAction(bits) => TouchAction(*bits).words(),
         Sv::Oblique(angle) if *angle == 0.0 => "normal".to_string(),
         Sv::Quotes(pairs) => quotes_text(pairs),
@@ -769,19 +885,44 @@ impl Texts {
     }
 }
 
+/// The computed values of a border image for the four sides, in the shortest form.
+pub(crate) fn edges_text(edges: &[BorderImageEdge; 4]) -> String {
+    let text = edges.each_ref().map(|e| match e {
+        BorderImageEdge::Auto => "auto".to_string(),
+        BorderImageEdge::Number(n) => number(*n),
+        BorderImageEdge::Lp(l) => lp(l),
+    });
+    sides(&text.each_ref().map(String::as_str))
+}
+
+pub(crate) fn slice_text(slice: &BorderSlice) -> String {
+    edges_text(&slice.edges) + if slice.fill { " fill" } else { "" }
+}
+
+pub(crate) fn border_repeat_text((x, y): (BorderRepeat, BorderRepeat)) -> String {
+    pair(&kw(&x), &kw(&y))
+}
+
 /// The texts of the longhands of a declaration without `var()`: each longhand with its specified value.
 /// `None` if the value is not valid for the property.
 pub fn declared(name: &str, text: &str) -> Option<Vec<(Prop, String)>> {
+    if super::math::reads_element(text) { super::math::with_element(name, None, || declared_in(name, text)).0 } else { declared_in(name, text) }
+}
+
+fn declared_in(name: &str, text: &str) -> Option<Vec<(Prop, String)>> {
     use super::properties::PValue;
     let (values, sources) = super::properties::parse_with_sources(name, text)?;
+    super::math::restart();
     let sources = Texts::new(sources);
     let source = |value: &Sv| sources.find(value, 0);
+    // One value of a list for the gaps has the syntax of the property of one line.
+    let syntax = |prop: Prop| if let Syn::Rule(rule) = prop.syntax() { rule.value() } else { prop.syntax() };
     let one = |prop: Prop, value: &Sv| match match prop.syntax() {
         Syn::Layers(LayerSyn::Axis(false)) => sources.find(value, 1),
         Syn::Layers(LayerSyn::Axis(true)) => sources.find(value, 2),
         _ => source(value),
     } {
-        Some(text) => specified(prop.syntax(), value, text),
+        Some(text) => specified(syntax(prop), value, text),
         None => initial_text(prop, value),
     };
     let len = |l: &Len| match source(&Sv::Len(l.clone())) {
@@ -800,9 +941,14 @@ pub fn declared(name: &str, text: &str) -> Option<Vec<(Prop, String)>> {
                     PValue::RevertLayer => "revert-layer".to_string(),
                     PValue::Value(v @ Sv::List(_)) if matches!(prop.syntax(), Syn::BorderSlice | Syn::BorderEdges(_) | Syn::BorderRepeat) => match source(v) {
                         Some(text) => border_image_text(&normal(text, syntax_rules(prop.syntax()))),
+                        None if prop.name().starts_with("-webkit-") => "initial".to_string(),
                         None => BORDER_IMAGE_INITIAL.iter().find(|(name, _)| *name == prop.name()).map_or(String::new(), |(_, text)| text.to_string()),
                     },
                     PValue::Value(v @ Sv::List(_)) if matches!(prop.syntax(), Syn::Cursor) => normal(source(v).unwrap_or("auto"), syntax_rules(Syn::Cursor)),
+                    PValue::Value(Sv::GapList(parts)) => {
+                        let part = |(times, list): &(Times, Vec<Sv>)| times.text(&list.iter().map(|v| one(prop, v)).collect::<Vec<_>>().join(", "));
+                        parts.iter().map(part).collect::<Vec<_>>().join(", ")
+                    }
                     PValue::Value(Sv::List(list)) if matches!(prop.syntax(), Syn::Indent) => list.iter().map(|v| one(prop, v)).collect::<Vec<_>>().join(" "),
                     PValue::Value(Sv::List(list)) if matches!(prop.syntax(), Syn::TwoColors) => {
                         let color = |v: &Sv| source(v).map_or_else(|| initial_text(prop, v), |text| specified(Syn::Color, v, text));
@@ -848,6 +994,9 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
     };
     Some(match name {
         "margin" | "padding" | "inset" | "scroll-margin" | "scroll-padding" | "border-width" | "border-style" | "border-color" => sides(v),
+        "corner-shape" => sides(v),
+        "corner-top-shape" | "corner-right-shape" | "corner-bottom-shape" | "corner-left-shape" | "corner-block-start-shape" | "corner-block-end-shape"
+        | "corner-inline-start-shape" | "corner-inline-end-shape" => pair(v[0], v[1]),
         "border-radius" => {
             let corners: Vec<Vec<&str>> = v.iter().map(|c| components(c)).collect();
             let h: Vec<&str> = corners.iter().filter_map(|c| c.first().copied()).collect();
@@ -860,9 +1009,9 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
         }
         "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "inset-inline" | "inset-block" | "border-inline-width"
         | "border-inline-style" | "border-inline-color" | "border-block-width" | "border-block-style" | "border-block-color" | "gap"
-        | "overflow" | "overscroll-behavior" | "contain-intrinsic-size" | "scroll-margin-inline" | "scroll-margin-block" | "scroll-padding-inline" | "scroll-padding-block" | "place-items" | "place-self" | "place-content" => pair(v[0], v[1]),
+        | "border-spacing" | "overflow" | "overscroll-behavior" | "contain-intrinsic-size" | "scroll-margin-inline" | "scroll-margin-block" | "scroll-padding-inline" | "scroll-padding-block" | "place-items" | "place-self" | "place-content" => pair(v[0], v[1]),
         "border" | "border-top" | "border-right" | "border-bottom" | "border-left" | "border-inline" | "border-block" | "border-inline-start"
-        | "border-inline-end" | "border-block-start" | "border-block-end" | "outline" | "column-rule" => {
+        | "border-inline-end" | "border-block-start" | "border-block-end" | "outline" => {
             // `border` sets the border image to its initial value, so it cannot represent another one.
             let image = |n: &str| BORDER_IMAGE_INITIAL.iter().find(|(name, _)| *name == n).map(|(_, initial)| *initial);
             if names.iter().zip(v).any(|(n, v)| image(n).is_some_and(|initial| initial != *v)) {
@@ -878,12 +1027,10 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
             // The text of a line in which each part has its initial value.
             let initial = match name {
                 "outline" => "none",
-                "column-rule" => "medium",
                 _ if name.contains("-inline-") || name.contains("-block-") => "none",
                 _ => "",
             };
             match current {
-                Some(_) if name == "column-rule" && style == "none" => format!("{width} {color}"),
                 Some(_) => format!("{width} {style} {color}"),
                 // `border: none` has no text: the longhands have it.
                 None => Some(join(&[(width, "medium"), (style, "none"), (color, "currentcolor")], initial)).filter(|t| !t.is_empty())?,
@@ -994,16 +1141,51 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
             _ => return None,
         },
         "offset" => {
-            let rest = match (v[1], v[2], current.is_some()) {
-                (distance, rotate, true) => format!(" {distance} {rotate}"),
-                _ if v[0] == "none" => String::new(),
-                (distance, rotate, _) => [(distance, "0px"), (rotate, "auto")].iter().filter(|(v, initial)| v != initial).map(|(v, _)| format!(" {v}")).collect(),
-            };
-            let anchor = if v[3] == "auto" { String::new() } else { format!(" / {}", v[3]) };
-            let path = if v[0] == "none" && current.is_none() { "normal" } else { v[0] };
-            format!("{path}{rest}{anchor}")
+            let mut parts: Vec<&str> = v[..1].iter().copied().filter(|p| *p != "normal").collect();
+            if current.is_some() {
+                parts.extend(&v[1..4]);
+            } else if v[1] != "none" {
+                parts.push(v[1]);
+                parts.extend([(v[2], "0px"), (v[3], "auto")].iter().filter(|(v, initial)| v != initial).map(|(v, _)| *v));
+            } else if parts.is_empty() {
+                parts.push("normal");
+            }
+            let anchor = if v[4] == "auto" { String::new() } else { format!(" / {}", v[4]) };
+            format!("{}{anchor}", parts.join(" "))
         }
-        "columns" => join(&[(v[0], "auto"), (v[1], "auto")], "auto"),
+        "columns" => {
+            let widths = join(&[(v[0], "auto"), (v[1], "auto")], "auto");
+            // Chrome does not write `column-wrap`.
+            match v[2] {
+                "auto" => widths,
+                height => format!("{widths} / {height}"),
+            }
+        }
+        "-webkit-mask-box-image" if current.is_none() => return None,
+        "-webkit-mask-box-image" if v[0] == "none" => "none".to_string(),
+        "-webkit-mask-box-image" => format!("{} {} / {} / {} {}", v[0], v[1], v[2], v[3], v[4]),
+        "column-rule" | "row-rule" => return rules(v[0], v[1], v[2], current.is_some()),
+        "rule" => return (v[..3] == v[3..]).then(|| rules(v[0], v[1], v[2], current.is_some()))?,
+        "rule-width" | "rule-style" | "rule-color" | "rule-break" | "rule-visibility-items" => return (v[0] == v[1]).then(|| v[0].to_string()),
+        name if name.contains("rule-inset") => {
+            // The two axes need the same values.
+            let one = if name.starts_with("rule") {
+                let (a, b) = v.split_at(v.len() / 2);
+                if a != b {
+                    return None;
+                }
+                a
+            } else {
+                v
+            };
+            match *one {
+                [a, b] if name.ends_with("-start") || name.ends_with("-end") => return (a == b).then(|| a.to_string()),
+                [a, b] => pair(a, b),
+                [a, b, c, d] if a == b && b == c && c == d => a.to_string(),
+                [a, b, c, d] => format!("{a} {b} / {c} {d}"),
+                _ => return None,
+            }
+        }
         "text-decoration" => join(&[(v[0], "none"), (v[1], "auto"), (v[2], "solid"), (v[3], current.unwrap_or("currentcolor"))], "none"),
         "text-box" => match (v[0], v[1]) {
             ("none", "auto") => "normal".to_string(),
@@ -1019,6 +1201,41 @@ pub fn shorthand_text(name: &str, values: &[&str], current: Option<&str>) -> Opt
         "animation" => animation(v, current.is_some()),
         _ => return None,
     })
+}
+
+/// The text of `column-rule` or `row-rule` from the lists of the widths, of the styles, and of the colors. The three lists need
+/// the same structure.
+fn rules(width: &str, style: &str, color: &str, computed: bool) -> Option<String> {
+    let lists = [items(width), items(style), items(color)];
+    let count = lists[0].len();
+    if lists.iter().any(|l| l.len() != count) {
+        return None;
+    }
+    let line = |[width, style, color]: [&str; 3]| {
+        let parts = [(width, "medium"), (style, "none"), (color, "currentcolor")];
+        let shown = |(v, initial): &(&str, &str)| v != initial && !(computed && *v == "none") || (computed && *initial != "none");
+        let parts: Vec<&str> = parts.iter().filter(|p| shown(p)).map(|p| p.0).collect();
+        if parts.is_empty() { "medium".to_string() } else { parts.join(" ") }
+    };
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let one = [lists[0][i], lists[1][i], lists[2][i]];
+        let inner = one.map(|t| t.strip_prefix("repeat(").and_then(|t| t.strip_suffix(')')));
+        let [Some(a), Some(b), Some(c)] = inner else {
+            if inner.iter().any(Option::is_some) {
+                return None;
+            }
+            out.push(line(one));
+            continue;
+        };
+        let parts = [items(a), items(b), items(c)];
+        if parts.iter().any(|p| p.len() != parts[0].len() || p[0] != parts[0][0]) {
+            return None;
+        }
+        let lines: Vec<String> = (1..parts[0].len()).map(|k| line([parts[0][k], parts[1][k], parts[2][k]])).collect();
+        out.push(format!("repeat({}, {})", parts[0][0], lines.join(", ")));
+    }
+    Some(out.join(", "))
 }
 
 /// The shortest text of two values.
@@ -1394,8 +1611,6 @@ pub(crate) fn content_list_text(list: &[ContentItem], url: &dyn Fn(&str) -> Stri
             ContentItem::Alt(s) if std::mem::replace(&mut alt, true) => quoted(s),
             ContentItem::Alt(s) => format!("/ {}", quoted(s)),
             ContentItem::Text(s) => quoted(s),
-            ContentItem::Attr(name, fallback) if fallback.is_empty() => format!("attr({})", ident(name)),
-            ContentItem::Attr(name, fallback) => format!("attr({}, {})", ident(name), quoted(fallback)),
             ContentItem::Counter(name, s) => format!("counter({}{})", ident(name), style(s)),
             ContentItem::Counters(name, separator, s) => format!("counters({}, {}{})", ident(name), quoted(separator), style(s)),
             ContentItem::OpenQuote => "open-quote".to_string(),
@@ -1539,6 +1754,26 @@ impl Computed<'_> {
         }
     }
 
+    /// `-webkit-gradient()`.
+    fn point_gradient(&self, g: &Gradient, [from, to]: [&[Len; 2]; 2], radii: Option<[f32; 2]>) -> String {
+        let one = |l: &Len| match l {
+            Len::Px(v) => number(*v),
+            l => self.len(l),
+        };
+        let point = |p: &[Len; 2]| format!("{} {}", one(&p[0]), one(&p[1]));
+        let mut parts = match radii {
+            None => vec!["linear".to_string(), point(from), point(to)],
+            Some([a, b]) => vec!["radial".to_string(), point(from), number(a), point(to), number(b)],
+        };
+        parts.extend(g.stops.iter().filter_map(|stop| match stop {
+            GradientStop::Color(c, None) => Some(format!("from({})", (self.color)(c))),
+            GradientStop::Color(c, Some(Len::Pct(v))) => Some(format!("color-stop({}, {})", number(*v), (self.color)(c))),
+            GradientStop::Color(c, Some(_)) => Some(format!("to({})", (self.color)(c))),
+            GradientStop::Hint(_) => None,
+        }));
+        format!("-webkit-gradient({})", parts.join(", "))
+    }
+
     /// The old syntax of a gradient. It names the start side, and its angle grows counter-clockwise from the right.
     fn webkit_gradient(&self, g: &Gradient) -> String {
         let mut parts = Vec::new();
@@ -1572,6 +1807,7 @@ impl Computed<'_> {
                 "radial-gradient"
             }
             GradientKind::Conic { .. } => "conic-gradient",
+            GradientKind::Points { from, to, radii } => return self.point_gradient(g, [from, to], *radii),
         };
         parts.extend(self.stops(g));
         format!("-webkit-{}{name}({})", if g.repeating { "repeating-" } else { "" }, parts.join(", "))
@@ -1641,6 +1877,7 @@ impl Computed<'_> {
                 }
                 "conic-gradient"
             }
+            GradientKind::Points { .. } => return self.webkit_gradient(g),
         };
         if let Some(method) = g.method.filter(|m| *m != super::color::Interpolation::SRGB) {
             let has_config = match &g.kind {
@@ -1667,23 +1904,28 @@ impl Computed<'_> {
 
     fn shape(&self, shape: &ShapeValue<LP>, default: ShapeBox) -> String {
         let Some(shape) = shape else { return "none".to_string() };
+        with_box(self.form(&shape.form), &[shape.area.name()], default.name())
+    }
+
+    /// The text of a basic shape without its box. `Form::Box` has none.
+    fn form(&self, form: &Form<LP>) -> String {
         let point = |p: &[LP; 2]| format!("{} {}", lp(&p[0]), lp(&p[1]));
         let radius = |r: &ShapeRadius<LP>| match r {
             ShapeRadius::ClosestSide => "closest-side".to_string(),
             ShapeRadius::FarthestSide => "farthest-side".to_string(),
             ShapeRadius::Length(l) => lp(l),
         };
-        let function = |name: &str, radii: &[&ShapeRadius<LP>], at: &[LP; 2]| {
+        let function = |name: &str, radii: &[&ShapeRadius<LP>], at: &Option<[LP; 2]>| {
             let mut parts = Vec::new();
             if radii.iter().any(|r| **r != ShapeRadius::ClosestSide) {
                 parts.extend(radii.iter().map(|r| radius(r)));
             }
-            if at.iter().any(|l| *l != LP::percent(0.5)) {
+            if let Some(at) = at {
                 parts.push(format!("at {}", point(at)));
             }
             format!("{name}({})", parts.join(" "))
         };
-        let form = match &shape.form {
+        match form {
             Form::Box => String::new(),
             Form::Url(url) => format!("url({})", quoted(url)),
             Form::Inset(edges, radii) => {
@@ -1706,18 +1948,8 @@ impl Computed<'_> {
                 format!("polygon({}{})", if *even_odd { "evenodd, " } else { "" }, points.join(", "))
             }
             Form::Path(path) if path.shape => shape_function(path),
+            Form::Image(image) => self.image(image),
             Form::Path(path) => path_text(path, false, &|l: &LP| number(l.px)),
-        };
-        let area = match shape.area {
-            ShapeBox::Margin => "margin-box",
-            ShapeBox::Border => "border-box",
-            ShapeBox::Padding => "padding-box",
-            ShapeBox::Content => "content-box",
-        };
-        match () {
-            _ if form.is_empty() => area.to_string(),
-            _ if shape.area == default => form,
-            _ => format!("{form} {area}"),
         }
     }
 
@@ -1732,6 +1964,7 @@ impl Computed<'_> {
                 Prop::MaskType => "luminance",
                 Prop::TransformBox => "view-box",
                 Prop::ColorInterpolationFilters => "linearrgb",
+                Prop::ColorInterpolation => "srgb",
                 Prop::StrokeWidth => "1px",
                 Prop::StrokeLinecap => "butt",
                 Prop::StrokeLinejoin => "miter",
@@ -1781,6 +2014,8 @@ impl Computed<'_> {
         use Prop as P;
         let s = self.style;
         let seconds = |ms: &f32| format!("{}s", number(ms / 1000.0));
+        let px = |v: f32| format!("{}px", number(v));
+        let inset = |i: &RuleInset| i.0.as_ref().map_or("overlap-join".to_string(), lp);
         let tracks = |t: &[TrackSize<LP>]| t.iter().map(|t| track_text(t, &|l| lp(l))).collect::<Vec<_>>().join(" ");
         Some(match prop {
             P::BackgroundImage => list(&s.background_image, |i| self.image(i)),
@@ -1807,7 +2042,10 @@ impl Computed<'_> {
                 VerticalAlign::Length(l) => lp(l),
                 other => kw(other),
             },
-            P::TextOverflow => kw(&s.text_overflow),
+            P::TextOverflow => match &s.text_overflow {
+                TextOverflow::Text(t) => quoted(t),
+                other => kw(other),
+            },
             P::ScrollbarWidth => kw(&s.scrollbar_width),
             P::ScrollbarGutter => match s.scrollbar_gutter {
                 ScrollbarGutter::StableBothEdges => "stable both-edges".to_string(),
@@ -1849,9 +2087,58 @@ impl Computed<'_> {
             P::ClipPath => self.shape(&s.clip_path, ShapeBox::Border),
             P::ShapeOutside => self.shape(&s.shape_outside, ShapeBox::Margin),
             P::ShapeMargin => lp(&s.shape_margin),
-            P::OffsetPath => s.motion.path.0.as_ref().map_or("none".to_string(), |p| p.text.to_string()),
+            P::ShapeImageThreshold => number(s.shape_image_threshold.clamp(0.0, 1.0)),
+            P::ObjectViewBox => self.shape(&s.object_view_box, ShapeBox::Content),
+            P::ColumnRuleWidth => s.rules.column.width.text(|w| px(*w)),
+            P::ColumnRuleStyle => s.rules.column.style.text(|v| kw(v)),
+            P::ColumnRuleColor => s.rules.column.color.text(|c| (self.color)(c)),
+            P::ColumnRuleBreak => kw(&s.rules.column.breaks),
+            P::ColumnRuleVisibilityItems => kw(&s.rules.column.items),
+            P::ColumnRuleInsetCapStart => inset(&s.rules.column.cap_start),
+            P::ColumnRuleInsetCapEnd => inset(&s.rules.column.cap_end),
+            P::ColumnRuleInsetJunctionStart => inset(&s.rules.column.junction_start),
+            P::ColumnRuleInsetJunctionEnd => inset(&s.rules.column.junction_end),
+            P::RowRuleWidth => s.rules.row.width.text(|w| px(*w)),
+            P::RowRuleStyle => s.rules.row.style.text(|v| kw(v)),
+            P::RowRuleColor => s.rules.row.color.text(|c| (self.color)(c)),
+            P::RowRuleBreak => kw(&s.rules.row.breaks),
+            P::RowRuleVisibilityItems => kw(&s.rules.row.items),
+            P::RowRuleInsetCapStart => inset(&s.rules.row.cap_start),
+            P::RowRuleInsetCapEnd => inset(&s.rules.row.cap_end),
+            P::RowRuleInsetJunctionStart => inset(&s.rules.row.junction_start),
+            P::RowRuleInsetJunctionEnd => inset(&s.rules.row.junction_end),
+            P::RuleOverlap => kw(&s.rules.overlap),
+            P::ColumnHeight => if let Size::Lp(l) = &s.column_height { lp(l) } else { "auto".to_string() },
+            P::ColumnWrap => if s.column_wrap == ColumnWrap::NoWrap { "nowrap".to_string() } else { kw(&s.column_wrap) },
+            P::MarginTrim => kw(&s.margin_trim),
+            P::WebkitMaskBoxImageSource => self.image(&s.mask_box.source),
+            P::WebkitMaskBoxImageSlice => slice_text(&s.mask_box.slice),
+            P::WebkitMaskBoxImageWidth => edges_text(&s.mask_box.width),
+            P::WebkitMaskBoxImageOutset => edges_text(&s.mask_box.outset),
+            P::WebkitMaskBoxImageRepeat => border_repeat_text(s.mask_box.repeat),
+            P::WebkitBoxReflect => s.box_reflect.as_ref().map_or("none".to_string(), |r| {
+                let image = match &r.mask {
+                    BoxImage { source: BgImage::None, .. } => "none".to_string(),
+                    m => format!("{} {} / {} / {} {}", self.image(&m.source), slice_text(&m.slice), edges_text(&m.width), edges_text(&m.outset), border_repeat_text(m.repeat)),
+                };
+                format!("{} {} {image}", kw(&r.side), lp(&r.offset))
+            }),
+            P::CornerTopLeftShape => s.edge.top_left.text(),
+            P::CornerTopRightShape => s.edge.top_right.text(),
+            P::CornerBottomRightShape => s.edge.bottom_right.text(),
+            P::CornerBottomLeftShape => s.edge.bottom_left.text(),
+            P::BorderShape => match &s.edge.border {
+                [outer, None] => self.shape(outer, ShapeBox::HalfBorder),
+                [outer, inner] => format!("{} {}", self.shape(outer, ShapeBox::Border), self.shape(inner, ShapeBox::Padding)),
+            },
+            P::OffsetPath => s.motion.path.0.as_ref().map_or("none".to_string(), |p| route_text(&p.route, p.area, &|f| self.form(f))),
             P::OffsetDistance => lp(&s.motion.distance),
             P::OffsetRotate => format!("{}{}deg", if s.motion.rotate.auto { "auto " } else { "" }, number(s.motion.rotate.angle)),
+            P::OffsetPosition => match &s.motion.position {
+                OffsetPosition::Normal => "normal".to_string(),
+                OffsetPosition::Auto => "auto".to_string(),
+                OffsetPosition::At([x, y]) => format!("{} {}", lp(x), lp(y)),
+            },
             P::OffsetAnchor => s.motion.anchor.as_ref().map_or("auto".to_string(), |[x, y]| format!("{} {}", lp(x), lp(y))),
             P::Content => match &s.content {
                 Content::Normal => "normal".to_string(),
@@ -1902,6 +2189,23 @@ impl Computed<'_> {
             },
             P::CaptionSide => kw(&s.caption_side),
             P::TextDecorationStyle => kw(&s.text_decoration_style),
+            P::InitialLetter => s.initial_letter.text(),
+            P::BaselineSource => kw(&s.baseline_source),
+            P::CaretAnimation => kw(&s.inherited.text.caret_animation),
+            P::CaretShape => kw(&s.inherited.text.caret_shape),
+            P::UserModify => s.inherited.text.user_modify.text().to_string(),
+            P::Overlay => kw(&s.overlay),
+            P::ReadingFlow => kw(&s.reading_flow),
+            P::ReadingOrder => s.reading_order.to_string(),
+            P::BorderSpacingX => px(s.border_spacing[0]),
+            P::BorderSpacingY => px(s.border_spacing[1]),
+            P::RubyOverhang => kw(&s.inherited.text.ruby_overhang),
+            P::TextAutospace => kw(&s.inherited.text.autospace),
+            P::TextDecorationInset => match &s.text_decoration_inset {
+                DecorInset::Auto => "auto".to_string(),
+                DecorInset::Sides(start, end) if start == end => lp(start),
+                DecorInset::Sides(start, end) => format!("{} {}", lp(start), lp(end)),
+            },
             P::TextDecorationThickness => match &s.text_decoration_thickness {
                 DecorThickness::Auto => "auto".to_string(),
                 DecorThickness::FromFont => "from-font".to_string(),
@@ -1979,6 +2283,7 @@ impl Computed<'_> {
             P::MarkerEnd => self.svg(prop, &s.inherited.svg.marker_end),
             P::PaintOrder => self.svg(prop, &s.inherited.svg.paint_order),
             P::ColorInterpolationFilters => self.svg(prop, &s.inherited.svg.color_interpolation_filters),
+            P::ColorInterpolation => self.svg(prop, &s.inherited.svg.color_interpolation),
             P::ShapeRendering => self.svg(prop, &s.inherited.svg.shape_rendering),
             P::VectorEffect => self.svg(prop, &s.rarer.svg.vector_effect),
             P::MaskType => self.svg(prop, &s.rarer.svg.mask_type),
