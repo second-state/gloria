@@ -410,14 +410,16 @@ attributes, and the selected options with a walk of the tree (`dom::check_tree_t
   `parsererror` element (the namespace that Firefox uses) and the line and the column of the error.
   `xml::serialize` writes a node as XML and adds the namespace declarations that the text needs.
 - The page finds the `<title>` element, the `<style>` elements, the `<link rel=stylesheet>` elements, and `<base href>` after the parse.
-- The input is a `&str`. The decoding of bytes (the `charset`) is not implemented: the page reads bytes as UTF-8.
+- The input is a `&str`. The page decodes the bytes of a document before the parse (`navigate::decode_bytes`, section 9):
+  UTF-8, UTF-16, and the legacy encodings with `encoding_rs`.
 
 ## 5. The style system
 
 ### Parsing
 
 - A media query reads the width, the height, the aspect ratio, the resolution, the orientation,
-  `prefers-reduced-motion`, `prefers-color-scheme`, and `prefers-contrast`; other features have a fixed answer. A
+  `prefers-reduced-motion`, `prefers-color-scheme`, `prefers-contrast`, and `hover`, `any-hover`, `pointer`, and
+  `any-pointer` (they follow `Page::set_touch_points`); other features have a fixed answer. A
   length and a number can be a math function ("The math functions"). The range form has one limit or two. Conditions with `and`, `or`, `not`, and
   nested parentheses are read (Media Queries 4, section 3). The answer of a feature that the engine does not know is
   unknown (`Feature::Unknown`): `not (foo)` is false too, and `(foo) or (width)` is true. A query that is not valid is
@@ -429,10 +431,11 @@ attributes, and the selected options with a walk of the tree (`dom::check_tree_t
   which the script made the lists. A list with a listener stays alive, as in Chrome; a list without one goes away.
   The tests are `crates/gloria/tests/media_query_list.rs`.
 - cssparser makes the tokens. `css::sheet` parses rules: style rules, `@media`, `@import`, `@font-face`
-  (recorded, not used), `@supports` (the condition is evaluated with the property parser), `@keyframes` and
+  (section 6, "Web fonts"), `@supports` (the condition is evaluated with the property parser), `@keyframes` and
   `@-webkit-keyframes`, `@layer` (the section "Cascade layers"), `@scope` (the section "Scoped rules"), `@property` (the section
-  "Registered custom properties"), `@container` (the section "Container queries"), and `@starting-style` (the section
-  "Transitions and animations"). Other at-rules are skipped.
+  "Registered custom properties"), `@container` (the section "Container queries"), `@starting-style` (the section
+  "Transitions and animations"), `@counter-style` (the section "Counter styles"), `@font-feature-values`, `@function`
+  (the section "Functions in values"), and `@position-try` (section 6, "Anchor positioning"). Other at-rules are skipped.
 - The `selectors` crate parses and matches selectors. `css::select` implements `selectors::Element` for `(&Dom, NodeId)`.
 - A declaration that does not parse is dropped. This is the rule of CSS for unknown properties and values.
 - A shorthand is expanded to longhands at parse time.
@@ -674,7 +677,7 @@ parse and index their rules one time.
 A script reads and changes the rules of a sheet with a `CSSStyleSheet` (`js/globals.js`; tests:
 `crates/gloria/tests/link_sheets.rs`). `sheet` of a `style` element and of a `link` element gives the object, and
 `styleSheets` of a document and of a shadow root has the sheets of both in the order of the tree. The value of
-`styleSheets` is an array, not a `StyleSheetList`.
+`styleSheets` is a `StyleSheetList`.
 
 - A `style` element has a number (`dom::sheet_number`). Each change of its children or of its text, and each insertion
   into a document, makes a new number. Thus the element gets a new sheet, and the changes of a script in the old sheet go
@@ -882,12 +885,13 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
 | The system colors of CSS Color 4 and the old names of CSS 2 | done, with one value for a light and one for a dark color scheme |
 | `rgb()`, `rgba()`, `hsl()`, `hsla()` with commas and without commas, `hwb()` | done |
 | `lab()`, `lch()`, `oklab()`, `oklch()` | done |
-| `color()` with `srgb`, `srgb-linear`, `display-p3`, `a98-rgb`, `prophoto-rgb`, `rec2020`, `xyz`, `xyz-d50`, `xyz-d65` | done |
+| `color()` with `srgb`, `srgb-linear`, `display-p3`, `display-p3-linear`, `a98-rgb`, `prophoto-rgb`, `rec2020`, `xyz`, `xyz-d50`, `xyz-d65` | done |
 | `none` as a component; the math functions in a component | done |
 | `color-mix()` with two colors, in each space of the table and in `hsl` and `hwb`, with the four hue methods | done |
 | The relative color syntax: `rgb(from <color> ...)` and the same for each other function | done |
 | `light-dark()` | done; only with two colors, not with two images |
-| `color-mix()` with more than two colors, `display-p3-linear`, `color-contrast()`, `contrast-color()`, `device-cmyk()`, `@color-profile` | do not parse |
+| `contrast-color()` | done; white or black |
+| `color-mix()` with more than two colors, `color-contrast()`, `device-cmyk()`, `@color-profile` | do not parse |
 
 - The conversions follow the sample code of CSS Color 4 (`conversions.js`). The matrices in `css/color.rs` are copies
   of the matrices of that file. The unit tests compare the two matrices of each pair, and they compare known
@@ -1544,8 +1548,8 @@ keeps its box until the end, and an element that changes from `none` gets its bo
 **The starting style** (`@starting-style`; CSS Transitions 2, section 3.3). An element that has no style before a
 change (its first style, or the style after a time without a box) starts no transition, because it has no value
 to start from. `@starting-style` gives that value. The parser reads the rule in two forms: with style rules in
-its block, and in the block of a style rule with declarations (the form of CSS Nesting; the other parts of CSS
-Nesting are not implemented). A style rule of the two forms is a `StyleRule` with `starting: true`. Such a rule
+its block, and in the block of a style rule with declarations (the form of CSS Nesting; section 5, "Nested
+rules"). A style rule of the two forms is a `StyleRule` with `starting: true`. Such a rule
 has its place in the cascade as each other rule (the specificity, the order, the layer, `@media`, `@supports`),
 but the cascade skips it. For an element that has transitions with a time, no box before the pass, and no base
 style in the `Animator`, the cascade runs a second time with these rules (`Cx::starting`), and it gives the result
@@ -1725,8 +1729,8 @@ defined); effects on the pseudo-elements other than `::before`, `::after`, and `
 specification adds at 0% and at 100%. The API is not in the global scope of a worker.
 
 Not implemented: the special steps of `content-visibility` (it changes as the other discrete properties);
-`display` in a keyframe; `animation-composition` and `animation-timeline`;
-interpolation of gradients, `background-position`, `background-size`, `z-index`, and `font-weight`
+`display` in a keyframe; `animation-timeline`;
+interpolation of gradients
 (they change at the middle of an animation, and they have a transition only with `allow-discrete`). A length in `em` in a keyframe uses the font
 size of the style of the cascade, also when the keyframe sets the font size. A change of an inherited property by
 an effect starts a transition of that property on a descendant that has a transition for it, as the specification
@@ -2066,8 +2070,7 @@ A line in a float, a flex container, a table, or another formatting context does
 - A box with `position: relative` and with `left` and `right`: `right` wins if the containing block is from
   right to left (CSS 2.2, section 9.4.3). A float and a spanner of a multi-column container use `left`.
 - Not done for `rtl`: the caret of a text control moves in logical order, not in visual order (the caret of the
-  selection of a document and `Selection.modify` with `left` and `right` are visual, section 7); a float has
-  no logical values (`inline-start`, `inline-end`).
+  selection of a document and `Selection.modify` with `left` and `right` are visual, section 7).
   The tests are `crates/gloria/tests/bidi_layout.rs`, `tests/rtl_scroll.rs`, `tests/pages/rtl-*.html`, and
   `crates/gloria-ref/pages/bidi.html`.
 
@@ -2118,7 +2121,7 @@ The differences from Chrome that the comparison found, and the reason for each o
 - `align-items: baseline` in a column is `flex-start`, as in the standard. Chrome aligns the left margins of the items.
 - The intrinsic width of a column container with `flex-wrap: wrap` and a definite height is the width of one line
   of items, not the sum of its lines: the standard gives this size as an algorithm that needs a layout for each width.
-- `flex-basis: content` is `auto`. An `input` with `type=checkbox` does not stretch.
+- `flex-basis: content` is `max-content`. An `input` with `type=checkbox` does not stretch.
 - A box with `aspect-ratio` and a percentage height without a base grows with its content, as with `height: auto`.
   Chrome does not let it grow.
 - `justify-self` and `justify-items` have no effect on a block box in normal flow (CSS Box Alignment 3, section 6.1).
@@ -2463,7 +2466,7 @@ The limits:
 - `Selection.modify` with `left` and `right` moves along the line in a vertical line, and with `line` it moves
   to the next line of the block.
 - A wheel event keeps its axes: a vertical wheel does not scroll a `vertical-rl` document on the horizontal axis.
-- The flow-relative values of `float`, `clear`, and `caption-side` are not done. `text-align` has
+- The flow-relative values of `caption-side` are not done. `text-align` has
   `start` and `end`; `left` is the top end of a vertical line, and the bottom end for `sideways-lr`.
 - `glyph-orientation-vertical` is not done.
 
@@ -3443,7 +3446,7 @@ a new feature of CSS needs no code for files.
   natural size and the light scheme. A file in a file and a file in a canvas always show this look.
 - The natural size comes from the attributes only. `display` has no effect on the root element. `background-color` of the root fills the
   image, and `transform` of the root moves the content, as in Chrome. Not done: `background-image`, the border, and `clip-path` of the root.
-- Not done: a `foreignObject`, and the geometry properties (see below).
+- Not done: a `foreignObject`.
 
 *Animations in a file.* A file with `@keyframes` or `@starting-style` keeps the document of its styles (`sheet::Styler`) in its look
 while an animation runs. The document has an `Animator` of its own (section 5, "Transitions and animations").
@@ -3576,7 +3579,8 @@ The tests are `crates/gloria/tests/svg_animation.rs`.
 CSS animations and transitions apply to an `svg` element of a document and to an SVG file ("Animations in a file"). `fill`, `stroke`, `stop-color`,
 the opacities, `stroke-width`, `stroke-miterlimit`, `stroke-dasharray`, and `stroke-dashoffset` have values between two
 values (`animate::svg_value`). Two lists of dashes need the same number of values and the same units. The geometry
-properties of CSS (`cx`, `r`, `d`, and the others) are not done.
+properties of CSS (`cx`, `cy`, `x`, `y`, `r`, `rx`, `ry`, `d`) have values between two values too. A transition
+starts at the value of the attribute (`svg::inline::fill_geometry`).
 
 **The SVG DOM.** Each element has its interface (`js/mod.rs`, `SVG_ELEMENTS`), and `js/svg.js` has the members. A member
 that reads one attribute (`SVGAnimatedLength`, `SVGAnimatedEnumeration`, and the others; also the members of the filter
@@ -4490,7 +4494,6 @@ does not animate.
 - A gauge is flat: the value part fills the height of the content box. If the box has a background, that background is
   the track.
 
-Editing (the caret, selection, the input method), the list of a `select`, and form submission are not in this round.
 
 ## 7. The display list
 
@@ -4858,8 +4861,10 @@ a navigation cannot leave a handle of an old heap.
   and the handlers `ontouchstart`, `ontouchmove`, `ontouchend`, and `ontouchcancel` only if the number was not 0 when the
   page made it: pages use `'ontouchstart' in window` to find a phone. Without the setting, a finger gives the
   pointer events and the mouse events and no touch events.
-- Not implemented: `getCoalescedEvents`, `getPredictedEvents`, the size and the pressure of a finger, the zoom with one
-  finger after a tap, and the animation of a zoom.
+- `getCoalescedEvents` (only in a secure context) gives a list with the event itself for a trusted `pointermove`.
+  `getPredictedEvents` gives an empty list.
+- Not implemented: the size and the pressure of a finger, the zoom with one finger after a tap, and the animation
+  of a zoom.
 
 ### The visual viewport
 
@@ -6607,7 +6612,7 @@ frame (`Page::navigate_target`). A name that no frame has, and `_blank`, navigat
 - A sandboxed new view. `PageEvent::OpenUrlRequest` has no sandbox flags, so the host cannot give them to the
   new view. `window.open` in a document with `allow-popups` and without `allow-popups-to-escape-sandbox` opens
   nothing: the host gets `FrameBlocked`, and `open()` returns `null`.
-- `<base target>`, the attributes `loading`, `allow`, `referrerpolicy`, and `csp` of `iframe`, and the elements
+- `<base target>`, the attributes `loading` and `csp` of `iframe`, the features of `allow` other than `fullscreen`, and the elements
   `frame`, `frameset`, `object`, and `embed`.
 - `Page::cursor_at` does not look into a frame.
 - A page with a `file:` URL shows only `srcdoc` and `about:blank` frames. They take the opaque origin of the page.
@@ -6996,7 +7001,7 @@ bindings of the worker the new state in a task of the worker (`Page::worker_font
 fonts of a worker when the worker goes away.
 
 **Not implemented.** `SharedWorker`, `ServiceWorker`, `Worklet`, `requestAnimationFrame` in a worker, `FileReaderSync`, `SharedArrayBuffer` between a worker and its owner
-(the message has a copy of the bytes), `worker-src`, the `Service-Worker-Allowed` and `Referrer-Policy` headers
+(the message has a copy of the bytes), the `Service-Worker-Allowed` and `Referrer-Policy` headers
 of the script, and the events `online`, `offline`, and `languagechange` in a worker (the handler attributes exist,
 and the page does not dispatch the events there).
 
@@ -7873,8 +7878,8 @@ The order of expected change, from low to high:
 | `DisplayItem` | New variants will come (glyph runs). A host must ignore the variants that it does not know. The enum is `#[non_exhaustive]`. |
 | `Page` | Functions will be added. `DomEvent`, `LogEntry`, and `set_engine_setup` are new and can change. |
 | `PageEvent`, `TextInputState` | New variants and fields will come. `PageEvent` is `#[non_exhaustive]`. |
-| The default action functions of `Page` | Their names stay. The DOM event dispatch will call them; a host calls `handle_event`. |
-| The DOM tree API | The signatures stay. The storage moves into the heap. |
+| The default action functions of `Page` | Their names stay. `handle_event` dispatches the DOM events and then calls them. A host calls `handle_event`. |
+| The DOM tree API | The signatures stay. The nodes are host objects in the heap of the engine (`dom.rs`). |
 | The modules `css`, `style`, `layout` | Internal. They are public only for tests and tools. |
 | The layout tree dump | It changes when layout changes. Only the tests of this repository read it. |
 
@@ -7886,7 +7891,7 @@ tree dumps in `crates/gloria/tests/pages/`, and `crates/gloria-ref/tests/` (the 
 Implemented:
 
 - HTML: the html5ever tree builder with scripting off, quirks mode, `template`, `<style>`, `<link rel=stylesheet>` with `media`,
-  `<base href>`, `<title>`. A document is decoded as UTF-8.
+  `<base href>`, `<title>`. A document is decoded as UTF-8, UTF-16, or a legacy encoding (section 9).
 - CSS: all of section 5. `@import` loads through the Network interface, to a depth of 8. `data:` URLs do not use the Network interface.
 - Layout: block layout with margin collapsing; floats and `clear`; inline layout with the `white-space` modes, `text-align`
   (with `justify`), `text-indent`, `vertical-align`, `letter-spacing`, `word-spacing`, `overflow-wrap`, `word-break`, inline-block;
@@ -7910,7 +7915,6 @@ Implemented:
 
 Not implemented. The style system ignores the declaration, or the stage does the simpler thing that is given here:
 
-- The selection of text outside of a text control.
 - For vertical writing modes, the parts that are not done are in section 6, "Vertical writing". For bidirectional
   text, the parts of `direction: rtl` that are not done are in section 6, "Inline layout". The line breaker has no dictionary: no hyphenation of words, and no breaks in Thai, Lao, Khmer,
   and Myanmar text without spaces.
@@ -7922,17 +7926,14 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - Multi-column layout: the parts in the list at the end of section 6, "Multi-column layout" (a flex container, a
   grid, and a table do not break between columns).
 - The parts of transitions and animations in the list at the end of section 5, "Transitions and animations".
-- The parts of filters in the list of section 6, "Filters and blend modes" (`url()`, for example), and the parts of masks and
+- The parts of filters in the list of section 6, "Filters and blend modes" (`url()` with a name in another file, for example), and the parts of masks and
   shapes in the list of section 6, "Masks and shapes".
-- `clip-path` with `url()`. It does not parse.
-- `transform-box`. It does not parse: the reference box of a transform is the border box.
-- `background-blend-mode`. It does not parse.
-- A gradient: the color space is always sRGB (`in oklch` and the other interpolation methods do not parse). A radial
-  gradient with a size of zero shows a very small shape, not the special pictures of CSS for a zero width or height.
-  The `-webkit-` forms: only `-webkit-linear-gradient()` parses.
-- `border-collapse: collapse` is an approximation: the cells overlap by the width of their border, and no conflict resolution is done.
+- `transform-box` has an effect only for an element of SVG. The reference box of the transform of an HTML box is the
+  border box.
+- A radial gradient with a size of zero shows a very small shape, not the special pictures of CSS for a zero width or
+  height.
 - `resize` of an `iframe`.
-  `caret-color` and `scrollbar-color` have no transition.
+  `scrollbar-color` has no transition.
 - `::target-text`, `::spelling-error`, `::grammar-error`, and `::search-text` parse and have no effect (`CSS.supports` is false
   for them). `::marker` uses only the color, the font properties, and `content`.
   `::first-letter` does not apply across two text boxes, and `position` does not apply to it.
@@ -7947,8 +7948,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
   `source` with such a `type` is skipped.
 - Images, limits: color profiles are not applied. `loading="lazy"` loads at once. The `width` and `height`
   attributes of a `source` do not give a ratio. The Exif orientation always applies. The decoder has a limit of 64 million pixels for one image, and it decodes each image at the load.
-- A URL in a declaration that has `var()` is resolved against the URL of the document, not of its style sheet.
-- The URL resolver is not the URL standard: it does no host parsing and no percent-encoding.
+- The URL parser does IDNA (UTS 46) only in part (`net/url.rs`, "Known gaps").
 - Style is incremental, and layout is skipped for a change of paint properties (section 5, "The incremental update").
   Layout is not incremental: when it runs, it runs for the full document. The display list is built for the full
   document, and the dirty region is the full viewport. There is no style sharing.
@@ -8266,7 +8266,6 @@ Not implemented:
   "BroadcastChannel").
 - The `storage` event does not fire: a page is one document, and the event is for the other documents of an origin.
 - A `beforeunload` handler that returns a text does not ask the user: only `preventDefault()` and `returnValue` do.
-- A `<meta http-equiv="refresh">` that a script adds after the parse is not read.
 - The back-forward cache: a document that comes back is loaded again (`pageshow` has `persisted` false).
 - `HTMLScriptElement.supports` is true for `classic`, `module`, and `importmap`. There are no speculation rules.
 - An import map (`<script type="importmap">` with its text in the document) gives the URL of a module specifier
@@ -8285,11 +8284,10 @@ Not implemented:
   The page does not check the MIME type of the file of a module.
   A module script that fails to load gets no `error` event at its element: the error goes to `window.onerror`.
   A module script runs in a task, so the GC does not collect while the body of the module runs.
-- An image loads when its `src` attribute changes (`img.src`, `setAttribute`, `new Image()`), also when the
-  element is not in the document. `srcset` is not read.
+- An image loads when its `src` or `srcset` attribute changes (`img.src`, `setAttribute`, `new Image()`), also when
+  the element is not in the document.
 - A `meta` element with `http-equiv="refresh"` that a script puts into the document, or whose attributes a script
   sets while it is in the document, starts the refresh after the task.
-- A `link` element with a style sheet in a `data:` URL gets no `load` event.
 - An `iframe` shows a document of each origin. For a frame of another origin, `contentDocument` is `null` and
   `contentWindow` is the cross-origin window. The `sandbox` attribute is implemented. Section 9, "Frames", has
   the rule and the list of what is not implemented.
@@ -8361,7 +8359,7 @@ Not implemented:
 - Shadow DOM: `attachShadow`, `ShadowRoot`, `HTMLSlotElement`, `assignedSlot`, `getHTML`, `setHTMLUnsafe`,
   `Document.parseHTMLUnsafe`, declarative shadow roots, and the style and event rules of shadow trees (section 3,
   "Shadow trees"; section 5, "The style sheets of shadow trees").
-- Not implemented, and not defined: `element.animate`. `window.open` with the name of a frame navigates the frame and returns its
+- `window.open` with the name of a frame navigates the frame and returns its
   window. With another name it gives the URL to the host (`PageEvent::OpenUrlRequest`) and returns `null`.
 
 ### The global object: implemented, or absent on purpose
@@ -8383,24 +8381,25 @@ members: the results, the errors, and the order of the events.
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TextEvent`, `document.createEvent` with the `init` functions of the events, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `FormDataEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `XPathEvaluator`, `XPathExpression`, `XPathResult`, `MutationObserver` (also `WebKitMutationObserver`), `MutationRecord`, `HTMLDocument`, `RadioNodeList`, `HTMLFormControlsCollection`, `HTMLOptionsCollection`, `ValidityState`, `CaretPosition`, `document.caretPositionFromPoint`, `document.caretRangeFromPoint`, `MathMLElement`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Highlight`, `HighlightRegistry` (`CSS.highlights`), `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` and the interface of each SVG element, the filter primitives too (section 6, "The SVG DOM"), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`) |
-| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `MediaList`, `CSSRuleList`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSFunctionRule`, `CSSFunctionDeclarations`, `CSSFontFeatureValuesRule`, `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPositionTryRule` with `name` and `style`, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSMarginRule`, `styleSheet` of a `CSSImportRule` |
+| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `MediaList`, `CSSRuleList`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSFunctionRule`, `CSSFunctionDeclarations`, `CSSFontFeatureValuesRule`, `CSSImportRule` with `href`, `media`, `layerName`, `supportsText`, and `styleSheet`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSMarginRule` with `name` and `style`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPositionTryRule` with `name` and `style`, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect` |
 | Network | `fetch`, `XMLHttpRequest`, `URL`, `URLPattern`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | WebAssembly | `WebAssembly` with `validate`, `compile`, `instantiate`, `compileStreaming`, `instantiateStreaming`, `Module`, `Instance`, `Memory`, `Table`, `Global`, `Tag`, `JSTag`, `Exception`, `CompileError`, `LinkError`, `RuntimeError` (section 9, "WebAssembly") | `WebAssembly.promising`, `WebAssembly.Suspending`, `WebAssembly.SuspendError` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie`, `indexedDB` with the `IDB` interfaces and `DOMStringList` (section 9, "IndexedDB"), `navigator.storage` and `navigator.locks` with `StorageManager`, `LockManager`, and `Lock` (only in a secure context), `cookieStore` with `CookieStore` and `CookieChangeEvent` (only in a secure context; section 9, "The Cookie Store"), `navigator.permissions` with `Permissions` and `PermissionStatus` (section 9, "Web Locks, the storage manager, and the permissions") | `caches`, `openDatabase`, `CookieStoreManager` |
-| Window | `Window`, `Location` with `ancestorOrigins`, `History`, `navigation` with `Navigation`, `NavigateEvent`, and the other six interfaces (section 9, "The Navigation API"), `Screen`, `ScreenOrientation`, `BarProp`, `External`, `UserActivation`, `PluginArray` and `MimeTypeArray` (empty lists), `PerformanceTiming`, `PerformanceNavigation`, the timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `print` ("Printing" below), `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance` and its interface `Performance` (`now`, `mark`, `measure`, `getEntries`, `timing`, `setResourceTimingBufferSize`, `clearResourceTimings`), `PerformanceObserver`, `PerformanceNavigationTiming`, `PerformanceResourceTiming` (section 9, "Resource timing"), `PerformancePaintTiming`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `PerformanceEventTiming`, `EventCounts` (section 9, "The metrics of a page"), `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `navigator.geolocation`, `navigator.connection`, `navigator.userAgentData`, `navigator.vibrate`, `navigator.wakeLock`, `navigator.getBattery`, `mediaDevices`, `credentials`, `share`, `PerformanceLongTaskTiming` |
+| Window | `Window`, `Location` with `ancestorOrigins`, `History`, `navigation` with `Navigation`, `NavigateEvent`, and the other six interfaces (section 9, "The Navigation API"), `Screen`, `ScreenOrientation`, `BarProp`, `External`, `UserActivation`, `PluginArray` and `MimeTypeArray` (empty lists), `PerformanceTiming`, `PerformanceNavigation`, the timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `print` ("Printing" below), `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance` and its interface `Performance` (`now`, `mark`, `measure`, `getEntries`, `timing`, `setResourceTimingBufferSize`, `clearResourceTimings`), `PerformanceObserver`, `PerformanceNavigationTiming`, `PerformanceResourceTiming` (section 9, "Resource timing"), `PerformancePaintTiming`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `PerformanceEventTiming`, `EventCounts` (section 9, "The metrics of a page"), `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `SharedWorker`, `Notification`, `navigator.geolocation`, `navigator.connection`, `navigator.userAgentData`, `navigator.vibrate`, `navigator.wakeLock`, `navigator.getBattery`, `mediaDevices`, `credentials`, `share`, `PerformanceLongTaskTiming` |
 | Sanitizer | `Sanitizer`, `Element.setHTML`, `ShadowRoot.setHTML`, `Document.parseHTML` ("The sanitizer" above) |
 | Reports | `ReportingObserver`, `ReportBody`, `CSPViolationReportBody` (section 9, "The reports of violations") |
 | Trusted Types | `trustedTypes`, `TrustedHTML`, `TrustedScript`, `TrustedScriptURL`, `TrustedTypePolicy`, `TrustedTypePolicyFactory` (section 9, "Trusted Types") |
 | Media | `Image`, `Option`, `HTMLMediaElement`, `HTMLVideoElement`, `HTMLAudioElement`, `Audio`, `TimeRanges`, `MediaError`, `VideoPlaybackQuality`, `TextTrack`, `TextTrackList`, `TextTrackCue`, `TextTrackCueList`, `VTTCue`, `TrackEvent` (section 6, "Media elements") | `AudioContext`, `MediaSource`, `MediaKeys`, `MediaStream`, `VideoFrame`, `RemotePlayback`, `PictureInPictureWindow` |
 | Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix` (in a document also `WebKitCSSMatrix`), `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `DOMRect`, `DOMRectReadOnly`, `DOMQuad`, `OffscreenCanvas` (`getContext`, `convertToBlob`, `transferToImageBitmap`), `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `canvas.transferControlToOffscreen`; in a document and in a worker (section 6, "Canvas") | `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `drawFocusIfNeeded`, the events `contextlost` and `contextrestored` |
-| Old browsers | `document.all`, `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false) | `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |
+| Old browsers | `document.all`, `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false), `window.event` | `attachEvent`, `ActiveXObject`, `XDomainRequest` |
 
 Notes on the table:
 
-- `canvas.getContext('2d')` gives the 2D context (section 6, "Canvas"). For each other type it gives `null`, which is
-  the answer of the standard for a context that is not supported.
+- `canvas.getContext('2d')` gives the 2D context, and `getContext('bitmaprenderer')` gives an
+  `ImageBitmapRenderingContext` (section 6, "Canvas"). For each other type it gives `null`, which is the answer of the
+  standard for a context that is not supported.
 - A `script` element that a script made has the "force async" flag of the standard (`dom::force_async`): `async` is true, and
   the script runs when its file is there. After `script.async = false`, the scripts run in the order in which they came
   into the document (`ScriptMode::InOrder` in `page.rs`; tests: `tests/dom_scripts.rs`).
@@ -8962,14 +8961,13 @@ Implemented:
 Not implemented:
 
 - The suggestions of a `datalist`. The labels of `optgroup` in a list box (`size` or `multiple`).
-- A drag does not scroll the drop-down list, and a focus in a scroll container scrolls only the viewport.
+- A drag does not scroll the drop-down list.
 - A file control has a button and the names of its files, or the text "No file chosen" (`Builder::file_control`; tests:
   `crates/gloria/tests/file_button.rs`). `::file-selector-button` (also `::-webkit-file-upload-button`) gives the style of
   the button, and `getComputedStyle` reads it. The width is 34 characters, as in Chrome. Limits: a state after the
   pseudo-element (`::file-selector-button:hover`) does not parse, and the button has no transitions and no animations.
 - The grapheme clusters are an approximation: combining marks, variation selectors, zero-width joiners, regional indicator
   pairs, and Hangul are handled; the full table of UAX 29 is not there.
-- `target`: each link and each form opens in this page. A `javascript:` URL runs its script in the document.
 - Reload and history traversal of an entry that came from a POST send a GET. The values of a form are not restored.
 - The public suffix list: a cookie for a public suffix is not rejected.
 - The messages of the validation are English text in the engine. A host can read `PageEvent::ValidationFailed` and show its own.

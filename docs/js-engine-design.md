@@ -608,9 +608,9 @@ of a page held 1221 KB, now 343 KB. A shape with one transition has it without a
 
 Inline cache:
 
-- The bytecode instructions that read and write a property by name (`GetNamed`, `SetNamed`) each have one cache cell: `(shape, slot)`.
+- The bytecode instructions that read and write a property by name (`GetNamed`, `SetNamed`) and a global variable (`GetGlobal`, `SetGlobal`) each have one cache cell. A cell has 4 entries (`IC_WAYS`): one for each shape.
 - Hit: the shape of the object is equal to the recorded shape. The instruction reads `slots[slot]` directly. Miss: the instruction uses the slow path and then updates the cache.
-- First step: monomorphic caches for own data properties. Then hits on the prototype chain (method calls). Then polymorphic caches (2 to 4 shapes).
+- An entry is for an own data property, for a data property on the prototype chain (method calls), or for a write that adds a property.
 - The baseline JIT compiles the cache check to machine code: "compare the shape, read the slot". The address of the cache cell is a constant in the code.
 
 ### Later functions
@@ -770,7 +770,7 @@ active calls.
   - `builtins/regexp.rs` connects the matcher to `RegExp`, `lastIndex`, and the well-known symbols.
     The `String` methods `match`, `matchAll`, `replace`, `replaceAll`, `search`, and `split` call the method with the symbol.
   - The matcher gets the steps that remain before the step limit. The steps that it uses count as engine steps.
-- Generators: on a yield, the engine copies the registers of the frame into the heap. On a resume, it copies them back. `async` will use the same method. **`async` is not implemented.**
+- Generators and async functions: on a `yield` or an `await`, the engine copies the registers of the frame into the heap. On a resume, it copies them back. An async function uses `GenStart` and `Yield` (section 5b, "Async functions").
 - `with` and direct `eval`: the compiler cannot find the location of each variable. Only the code that they touch pays for them.
   - A function that contains a direct `eval`, and each function around it, puts all variables in boxes.
     The call site has a static description of the scope chain: the names, their kinds, and where each box is.
@@ -1349,9 +1349,7 @@ Not now. This section says what the design keeps ready for it.
   property names without end comes to the limit, and its memory stays until the heap goes away. Each eighth shape
   of a chain has a lookup table of all its properties, so an object that gets its properties one at a time
   leaves tables whose total size grows with the square of the number of properties (up to 64 properties).
-- String concatenation copies the full string. There are no ropes.
 - Temporal: the Chinese and Dangi calendars outside of the years of their tables.
-- ArrayBuffer, typed arrays, DataView, and Atomics are implemented.
 - An agent is a second engine on its own thread. Each engine has its own heap. Two engines share only the bytes of a
   SharedArrayBuffer. The bytes and the waiter list of the buffer are behind a mutex (`builtins/shared.rs`).
   `Atomics.wait` puts the thread to sleep. `Engine::run_jobs` settles the promises of `Atomics.waitAsync`, and
@@ -1366,7 +1364,7 @@ Not now. This section says what the design keeps ready for it.
   (see "Collections while a native function runs" in section 2). `sort`, the typed array methods, `Map.prototype.forEach`,
   and `String.prototype.replace` with a function are examples.
 - Generators: on a yield, the engine copies the registers and the handlers of the frame into the generator object. On a resume, it copies them back to the stack. There is no second stack.
-- The host object interface is in section 2a. No host uses it yet: `tests/host.rs` is the example.
+- The host object interface is in section 2a. The browser uses it (`crates/gloria/src/dom.rs`, `js/named.rs`, `js/collections.rs`). `tests/host.rs` is a small example.
 
 ## 8. Choices with two good answers (confirmed)
 
