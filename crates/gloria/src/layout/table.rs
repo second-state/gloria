@@ -391,6 +391,8 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
         cell: usize,
         frag: Fragment,
         abs: Vec<AbsPending<'a>>,
+        /// The content-box width, and the height that the cell needs.
+        size: GSize,
     }
     let cell_cb = Cb { width: content_w, height: None };
     let mut done: Vec<Done<'a>> = Vec::new();
@@ -404,17 +406,23 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
             let outer: f32 = widths[cell.col..span_end].iter().sum::<f32>() + sh * (span_end - cell.col - 1) as f32;
             let cdims = cx.dims(&cell.b.style, content_w);
             let mark = cx.abs.len();
-            let frag = cx.layout_box(cell.b, (outer - cdims.bp_h()).max(0.0), cell_cb, None);
+            let inner = (outer - cdims.bp_h()).max(0.0);
+            let spec = cell.b.style.height.resolve(None);
+            // In quirks mode, the height of a cell has its padding and its border, and it is a minimum.
+            let forced = spec.filter(|_| cx.in_quirks()).map(|h| (h - cdims.bp_v()).max(0.0));
+            let frag = cx.layout_box(cell.b, inner, cell_cb, forced);
             let abs = cx.abs.drain(mark..).collect();
             let mut h = frag.rect.height;
-            if let Some(spec) = cell.b.style.height.resolve(None) {
+            if cx.in_quirks() {
+                h = h.max(cx.cells.get(&(cell.b as *const LayoutBox, inner.to_bits())).copied().unwrap_or(0.0));
+            } else if let Some(spec) = spec {
                 let spec = if cell.b.style.box_sizing == BoxSizing::ContentBox { spec + cdims.bp_v() } else { spec };
                 h = h.max(spec);
             }
             if cell.rowspan == 1 {
                 row_h[ri] = row_h[ri].max(h);
             }
-            done.push(Done { row: ri, cell: ci, frag, abs });
+            done.push(Done { row: ri, cell: ci, frag, abs, size: GSize::new(inner, h) });
         }
     }
     // A cell that spans rows makes its last row higher if it needs more.
@@ -423,8 +431,9 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
         if cell.rowspan > 1 {
             let last = d.row + cell.rowspan - 1;
             let have: f32 = row_h[d.row..=last].iter().sum::<f32>() + sv * (cell.rowspan - 1) as f32;
-            if d.frag.rect.height > have {
-                row_h[last] += d.frag.rect.height - have;
+            let need = if cx.in_quirks() { d.size.height } else { d.frag.rect.height };
+            if need > have {
+                row_h[last] += need - have;
             }
         }
     }
@@ -464,12 +473,23 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
         let cell = &grid.rows[d.row].cells[d.cell];
         let last = d.row + cell.rowspan - 1;
         let height = row_y[last] + row_h[last] - row_y[d.row];
-        let mut f = d.frag;
+        let (mut f, mut abs) = (d.frag, d.abs);
+        // In quirks mode, the percentages in a cell read its used height if the table, the row, or the cell has a height.
+        let sized = || [&style.height, &grid.rows[d.row].b.style.height, &cell.b.style.height].iter().any(|h| !h.is_auto());
+        if cx.in_quirks() && sized() && (height - f.rect.height).abs() > 0.01 && cx.reads_height(cell.b) {
+            let mark = cx.abs.len();
+            f = cx.layout_box(cell.b, d.size.width, cell_cb, Some((height - cx.dims(&cell.b.style, content_w).bp_v()).max(0.0)));
+            abs = cx.abs.drain(mark..).collect();
+        }
         // The height of the content of the cell: a cell with a `height` is higher than its content.
         let content_bottom = f.children.iter().map(|c| c.rect.bottom()).fold(0.0, f32::max);
         let natural = match f.as_box() {
             Some(bf) if !f.children.is_empty() => content_bottom + bf.border.bottom + bf.padding.bottom,
             _ => f.rect.height,
+        };
+        let natural = match cx.cells.get(&(cell.b as *const LayoutBox, d.size.width.to_bits())) {
+            Some(h) if cx.in_quirks() => *h,
+            _ => natural,
         };
         // The content of the cell moves down for `vertical-align: middle` and `bottom`.
         let shift = match cell.b.style.vertical_align {
@@ -500,7 +520,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox, content_w: f32, c
         if d.row + 1 == grid.rows.len() && end_baseline.is_none() {
             end_baseline = f.as_box().and_then(|bf| bf.first_baseline).map(|v| v + row_rect.y);
         }
-        for mut e in d.abs {
+        for mut e in abs {
             e.pos.x += f.rect.x + row_rect.x;
             e.pos.y += f.rect.y + row_rect.y + shift;
             cx.abs.push(e);

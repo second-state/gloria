@@ -20,6 +20,7 @@ mod emphasis;
 mod first;
 mod hanging;
 mod insets;
+mod quirk;
 mod ruby;
 
 use emphasis::Mark;
@@ -1579,8 +1580,13 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
 
     // Pass 1: the height of the line. Positions are distances above the baseline of the line.
     let (strut_a, strut_d) = leaded(strut, strut_lh);
-    let mut max_a = strut_a;
-    let mut max_d = strut_d;
+    // In quirks mode and in limited quirks mode, only some boxes count. The line of a list item always has its strut.
+    let counted = cx.has_line_quirk().then(|| {
+        let content = first_content.zip(last_content).map(|(a, z)| (a - start, z - start));
+        quirk::counted(&units[start..end], boxes, open, content)
+    });
+    let has_strut = counted.as_ref().is_none_or(|c| c.strut || style.display == Display::ListItem);
+    let (mut max_a, mut max_d) = if has_strut { (strut_a, strut_d) } else { (f32::NEG_INFINITY, f32::NEG_INFINITY) };
     // The stack of open inline boxes: the box, and the shift of its baseline.
     let mut stack: Vec<(usize, f32)> = Vec::new();
     let parent_of = |stack: &Vec<(usize, f32)>| -> (FontMetrics, f32, f32) {
@@ -1594,8 +1600,10 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         let ib = &boxes[k];
         let shift = pshift + baseline_shift(ib.style, &ib.metrics, ib.line_height, &pm, psize);
         let (a, d) = leaded(&ib.metrics, ib.line_height);
-        *max_a = max_a.max(shift + a);
-        *max_d = max_d.max(d - shift);
+        if counted.as_ref().is_none_or(|c| c.boxes.contains(&k)) {
+            *max_a = max_a.max(shift + a);
+            *max_d = max_d.max(d - shift);
+        }
         stack.push((k, shift));
     };
     for k in open.iter() {
@@ -1713,6 +1721,9 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             }
             _ => {}
         }
+    }
+    if max_a + max_d == f32::NEG_INFINITY {
+        (max_a, max_d) = (0.0, 0.0);
     }
     for a in &atoms {
         if a.above.is_none() && a.height > max_a + max_d {

@@ -227,8 +227,8 @@ fn item(part: &Part, input: &mut Parser, ctx: &Ctx) -> Option<Item> {
     input.skip_whitespace();
     let start = input.position();
     Some(match ty {
-        Type::Length => Item::Length(parse_len(input, false, false).ok()?.to_lp(ctx)),
-        Type::LengthPercentage => Item::Length(parse_len(input, true, false).ok()?.to_lp(ctx)),
+        Type::Length => Item::Length(parse_len(input, false).ok()?.to_lp(ctx)),
+        Type::LengthPercentage => Item::Length(parse_len(input, true).ok()?.to_lp(ctx)),
         Type::Number => Item::Num(parse_number(input).ok()?, Unit::None),
         Type::Percentage => Item::Num(parse_percentage(input).ok()?, Unit::Percent),
         Type::Integer => Item::Integer(parse_integer(input, i32::MIN).ok()?),
@@ -303,7 +303,7 @@ fn transform_argument(name: &str, place: usize, input: &mut Parser, ctx: &Ctx) -
     if name.starts_with("translate") || name == "perspective" {
         return match input.try_parse(|i| i.expect_ident().map(|s| identifier(s))) {
             Ok(word) => Some(Item::Text(word)),
-            Err(_) => Some(Item::Length(parse_len(input, true, false).ok()?.to_lp(ctx))),
+            Err(_) => Some(Item::Length(parse_len(input, true).ok()?.to_lp(ctx))),
         };
     }
     if name.starts_with("skew") || (name.starts_with("rotate") && (name != "rotate3d" || place == 3)) {

@@ -763,12 +763,12 @@ fn block(vm: &mut Vm, o: ObjId) -> JsResult<Option<Block>> {
             let text = super::hook(vm, "ruleBlock", &[rule])?;
             let text = string(vm, text)?;
             super::count_css(vm, text.len())?;
-            return Ok(Some(Block::parse_as(&text, kind)));
+            return Ok(Some(Block::parse_as(&text, kind, super::has_quirks(vm))));
         }
         _ => return Ok(None),
     };
     super::count_css(vm, text.len())?;
-    Ok(Some(Block::parse(&text)))
+    Ok(Some(Block::parse(&text, super::has_quirks(vm))))
 }
 
 /// The `style` attribute of an element, or the empty text if the policies of the document do not permit it.
@@ -803,7 +803,7 @@ fn store_block(vm: &mut Vm, o: ObjId, block: &Block) -> JsResult<()> {
 pub(crate) fn set_decl(vm: &mut Vm, el: NodeId, name: &str, value: &str, important: bool) -> JsResult<()> {
     let text = style_of(vm, el);
     super::count_css(vm, text.len() + value.len())?;
-    let mut block = Block::parse(&text);
+    let mut block = Block::parse(&text, super::has_quirks(vm));
     if !block.set(name, value, important) {
         return Ok(());
     }
@@ -1942,7 +1942,7 @@ fn set_css_text(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 fn css_argument(vm: &mut Vm, v: Value) -> JsResult<Block> {
     let text = if v.is_null() { String::new() } else { string(vm, v)? };
     super::count_css(vm, text.len())?;
-    Ok(Block::parse(&text))
+    Ok(Block::parse(&text, super::has_quirks(vm)))
 }
 
 /// `element.style = text` sets the `cssText` of the style of the element.

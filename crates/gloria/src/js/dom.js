@@ -645,14 +645,14 @@
     y = y === undefined ? top : by ? top + y : y;
     if (viewport) $.scrollTo(x, y, behavior, by); else $.setScroll(el, x, y, behavior, by);
   };
-  // The size and the sides of an inline box are zero.
-  const clientSize = (el, i) => {
-    if ($.viewportElement(el) & 1) return $.viewport()[i];
+  // The size of the padding box. The size and the sides of an inline box are zero.
+  const paddingSize = (el, i) => {
     const r = $.rect(el);
     if (r[6] !== 1) return 0;
     const sides = i === 0 ? ['border-left-width', 'border-right-width'] : ['border-top-width', 'border-bottom-width'];
     return Math.max(0, Math.round(r[2 + i] - px(el, sides[0]) - px(el, sides[1]) - r[12 + i]));
   };
+  const clientSize = (el, i) => $.viewportElement(el) & 1 ? $.viewport()[i] : paddingSize(el, i);
   mix(EP, {
     getBoundingClientRect() { const r = $.rect(this); return new DOMRect(r[7], r[8], r[9], r[10]); },
     getClientRects() { return S.domRectList($.rects(this)); },
@@ -661,8 +661,8 @@
     get clientLeft() { const r = $.rect(this); return r[6] !== 1 ? 0 : Math.round(px(this, 'border-left-width') + r[14]); },
     get clientTop() { return $.rect(this)[6] !== 1 ? 0 : Math.round(px(this, 'border-top-width')); },
     // The size of the scrollable overflow: the client size and the part of the content that is not in it.
-    get scrollWidth() { return $.viewportElement(this) === 3 ? $.viewport()[5] : clientSize(this, 0) + Math.round($.scrollArea(this)[0]); },
-    get scrollHeight() { return $.viewportElement(this) === 3 ? $.viewport()[6] : clientSize(this, 1) + Math.round($.scrollArea(this)[1]); },
+    get scrollWidth() { return $.viewportElement(this) === 3 ? $.viewport()[5] : paddingSize(this, 0) + Math.round($.scrollArea(this)[0]); },
+    get scrollHeight() { return $.viewportElement(this) === 3 ? $.viewport()[6] : paddingSize(this, 1) + Math.round($.scrollArea(this)[1]); },
     get scrollLeft() { return $.viewportElement(this) === 3 ? $.viewport()[3] : $.scroll(this)[0]; },
     set scrollLeft(v) { v = num(v); if ($.viewportElement(this) === 3) $.scrollTo(v, $.viewport()[4]); else $.setScroll(this, v, $.scroll(this)[1]); },
     get scrollTop() { return $.viewportElement(this) === 3 ? $.viewport()[4] : $.scroll(this)[1]; },

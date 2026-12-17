@@ -817,7 +817,7 @@ pub(super) fn len_text(l: &Len) -> String {
     let unit = |v: f32, unit: &str| format!("{}{unit}", number(v));
     match l {
         Len::Px(v) => unit(*v, "px"),
-        Len::Em(v) => unit(*v, "em"),
+        Len::Em(v) | Len::Qem(v) => unit(*v, "em"),
         Len::Rem(v) => unit(*v, "rem"),
         Len::Lh(v) => unit(*v, "lh"),
         Len::Rlh(v) => unit(*v, "rlh"),

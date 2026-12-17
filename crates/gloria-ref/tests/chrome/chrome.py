@@ -16,9 +16,10 @@ CHROME = os.environ.get('CHROME', '/Applications/Google Chrome.app/Contents/MacO
 
 
 def lines_of(page):
+    # The frame of the window takes 87 px: the viewport is 800 by 600, as in `chrome_pages.rs`.
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
         dom = subprocess.run([CHROME, '--headless', '--disable-gpu', '--no-first-run', '--allow-file-access-from-files',
-                              '--user-data-dir=' + profile, '--window-size=800,600', '--virtual-time-budget=5000',
+                              '--user-data-dir=' + profile, '--window-size=800,687', '--virtual-time-budget=5000',
                               '--dump-dom', 'file://' + page], capture_output=True, text=True, timeout=120).stdout
     found = re.search(r'<pre id="out">(.*?)</pre>', dom, re.S)
     return html.unescape(found[1]) if found else 'no output: ' + dom[:500]

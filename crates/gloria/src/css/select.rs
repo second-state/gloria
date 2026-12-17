@@ -325,6 +325,11 @@ thread_local! {
     static ENGINE_SHEET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// True while the parser reads the style sheet of the engine.
+pub(crate) fn in_engine_sheet() -> bool {
+    ENGINE_SHEET.get()
+}
+
 /// Runs the parser for the style sheet of the engine. Its selectors can have the internal pseudo-classes.
 pub(crate) fn for_engine<T>(f: impl FnOnce() -> T) -> T {
     ENGINE_SHEET.set(true);

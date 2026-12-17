@@ -381,7 +381,7 @@ fn limit(input: &mut Parser, ratio: bool) -> Option<(Limit, String)> {
     }
     input.skip_whitespace();
     let start = input.position();
-    let len = parse_len(input, false, false).ok()?;
+    let len = parse_len(input, false).ok()?;
     let text = match &len {
         Len::Calc(_) => {
             let source = input.slice_from(start);

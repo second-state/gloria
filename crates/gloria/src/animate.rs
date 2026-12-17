@@ -700,6 +700,7 @@ fn non_negative(p: Prop) -> bool {
 }
 
 fn set(p: Prop, s: &mut ComputedStyle, v: &Value) {
+    s.quirk.declare(p, false);
     if let Value::Discrete(w) = v {
         if w.prop == p {
             p.copy(s, &w.style);

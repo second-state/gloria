@@ -1,0 +1,66 @@
+text html:0,0,800,56 body:8,8,784,40 div:8,8,784,40
+image html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 canvas:8,8,20,10
+imageBottom html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 canvas:8,8,20,10
+imageTop html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 canvas:8,8,20,10
+imageMiddle html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 canvas:8,8,20,10
+imageText html:0,0,800,56 body:8,8,784,40 div:8,8,784,40 canvas:8,21,20,10
+imageSpace html:0,0,800,56 body:8,8,784,40 div:8,8,784,40 canvas:8,21,20,10 canvas:33,21,20,10
+imageNbsp html:0,0,800,56 body:8,8,784,40 div:8,8,784,40 canvas:8,21,20,10
+imageBr html:0,0,800,36 body:8,8,784,20 div:8,8,784,20 canvas:8,8,20,10 canvas:8,18,20,10
+brOnly html:0,0,800,56 body:8,8,784,40 div:8,8,784,40
+brTwo html:0,0,800,136 body:8,8,784,120 div:8,8,784,120
+brSpan html:0,0,800,76 body:8,8,784,60 div:8,8,784,60 span:8,33,0,10
+spanBr html:0,0,800,116 body:8,8,784,100 div:8,8,784,100 span:8,33,10,10
+small html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 span:8,8,10,10
+smallText html:0,0,800,56 body:8,8,784,40 div:8,8,784,40 span:8,23,10,10
+smallFont html:0,0,800,21 body:8,8,784,5 div:8,8,784,5 span:8,8,5,5
+smallSpace html:0,0,800,56 body:8,8,784,40 div:8,8,784,40 span:8,23,10,10 span:23,23,10,10
+nested html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 span:8,8,10,10 span:8,8,10,10
+emptySpan html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 span:8,8,0,10
+emptySpanHigh html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 span:8,8,0,10
+emptyPadding html:0,0,800,76 body:8,8,784,60 div:8,8,784,60 span:8,33,5,10
+emptyPaddingEnd html:0,0,800,76 body:8,8,784,60 div:8,8,784,60 span:8,33,5,10
+emptyMargin html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 span:13,8,0,10
+emptyMarginEnd html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 span:8,8,0,10
+emptyMarginNegative html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 span:3,8,0,10
+emptyBorder html:0,0,800,76 body:8,8,784,60 div:8,8,784,60 span:8,33,1,10
+emptyBorderTop html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 span:8,7,0,11
+emptyPaddingTop html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 span:8,7,0,11
+paddingImage html:0,0,800,76 body:8,8,784,60 div:8,8,784,60 span:8,33,25,10 canvas:13,31,20,10
+onlyPadding html:0,0,800,56 body:8,8,784,40 div:8,8,784,40 span:8,23,5,10
+spanImage html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 span:8,10,20,10 canvas:8,8,20,10
+spanSpace html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 span:8,8,0,10
+spanBetween html:0,0,800,76 body:8,8,784,60 div:8,8,784,60 span:18,33,5,10
+spanEnd html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 span:18,8,0,10
+spanWrap html:0,0,800,136 body:8,8,784,120 div:8,8,12,120 span:8,33,15,70
+inlineBlock html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 span:8,8,10,10
+inlineBlockEmpty html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 span:8,8,10,10
+textTop html:0,0,800,36 body:8,8,784,20 div:8,8,784,20 span:8,13,10,10
+textMiddle html:0,0,800,36 body:8,8,784,20 div:8,8,784,20 span:8,13,10,10
+li html:0,0,800,60 body:8,10,784,40 ul:8,10,784,40 div:48,10,744,40 canvas:48,23,20,10
+liSmall html:0,0,800,60 body:8,10,784,40 ul:8,10,784,40 div:48,10,744,40 span:48,25,10,10
+liNone html:0,0,800,60 body:8,10,784,40 ul:8,10,784,40 div:48,10,744,40 span:48,25,10,10
+liEmpty html:0,0,800,60 body:8,10,784,40 ul:8,10,784,40 div:48,10,744,40
+liTwo html:0,0,800,100 body:8,10,784,80 ul:8,10,784,80 div:48,10,744,80 span:48,25,10,50
+liImages html:0,0,800,100 body:8,10,784,80 ul:8,10,784,80 div:48,10,744,80 canvas:48,23,20,10 canvas:48,63,20,10
+pre html:0,0,800,50 body:8,10,784,30 pre:8,10,784,30 span:8,10,10,30
+preLines html:0,0,800,100 body:8,10,784,80 pre:8,10,784,80
+preImage html:0,0,800,40 body:8,10,784,20 pre:8,10,784,20 canvas:8,10,20,10 canvas:8,20,20,10
+cellImage html:0,0,800,32 body:8,8,784,16 table:8,8,26,16 tbody:10,10,22,12 tr:10,10,22,12 td:10,10,22,12 canvas:11,11,20,10
+cellText html:0,0,800,62 body:8,8,784,46 table:8,8,16,46 tbody:10,10,12,42 tr:10,10,12,42 td:10,10,12,42
+float html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 div:8,8,10,10 canvas:18,8,20,10
+abs html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 div:8,8,10,10 canvas:8,8,20,10
+flex html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 canvas:8,8,20,10
+ruby html:0,0,800,56 body:8,8,784,40 div:8,8,784,40 ruby:8,23,10,10 rt:8,18,10,5
+firstLine html:0,0,800,36 body:8,8,784,20 div:8,8,784,20 canvas:8,8,20,10 canvas:8,18,20,10
+before html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 canvas:8,8,20,10
+beforeBlock html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 canvas:8,8,20,10
+label html:0,0,800,56 body:8,8,784,40 div:8,8,784,40 label:8,23,10,10 a:23,23,10,10
+tab html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 span:8,8,50,10
+percent html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 span:8,8,10,10
+sub html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 sub:8,8,10,10
+vertical html:0,0,800,26 body:8,8,784,10 div:8,8,10,10 span:8,8,10,10
+wbr html:0,0,800,56 body:8,8,784,40 div:8,8,784,40 wbr:0,0,0,0
+wbrImage html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 canvas:8,8,20,10 wbr:0,0,0,0 canvas:28,8,20,10
+breakSpaces html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 span:8,8,15,10
+imageEditable html:0,0,800,26 body:8,8,784,10 div:8,8,784,10 canvas:8,8,20,10

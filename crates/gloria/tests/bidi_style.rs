@@ -3,7 +3,7 @@
 
 use gloria::css::cascade::{Origin, Stylist};
 use gloria::css::sheet::{parse_stylesheet, Device};
-use gloria::css::ua::UA_CSS;
+use gloria::css::ua;
 use gloria::dom::{Dom, DomTree, NodeId};
 use gloria::host::{FixedText, NoNetwork, StdClock, TestEntropy};
 use gloria::page::{Hosts, Page, Viewport};
@@ -13,7 +13,7 @@ use std::rc::Rc;
 fn styled(html: &str) -> Dom {
     let mut dom = gloria::html::parse(html);
     let mut stylist = Stylist::new(Device { width: 400.0, height: 300.0, device_pixel_ratio: 1.0, ..Device::default() });
-    stylist.add(Origin::UserAgent, Rc::new(parse_stylesheet(UA_CSS, false)));
+    stylist.add(Origin::UserAgent, ua::sheet());
     for n in dom.descendants(dom.document()) {
         if dom.is_html(n, "style") {
             stylist.add(Origin::Author, Rc::new(parse_stylesheet(&dom.text_content(n), false)));

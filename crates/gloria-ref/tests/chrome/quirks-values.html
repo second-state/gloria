@@ -1,0 +1,56 @@
+<link rel=stylesheet href=quirks.css>
+<style>
+#linked { width: 20; color: ff0000; margin: 1 2 }
+</style>
+<body>
+<img src=none.png width=20><img src=none.png height=30><img src=none.png width=20 height=10 alt="A A A"><img src=none.png width=20 height=10 alt=""><img src=none.png style="width:20px;height:10px" alt=""><img src=none.png width=50 alt=A>
+<script src=lib.js></script><script>
+// The values that only quirks mode accepts: a length without a unit, and a color without `#`.
+const names = ['margin', 'padding', 'border', 'border-width', 'border-top', 'border-color', 'border-spacing', 'outline', 'outline-width', 'outline-color', 'background',
+    'background-color', 'background-position', 'background-size', 'font', 'font-size', 'inset', 'top', 'right', 'bottom', 'left', 'gap', 'flex', 'flex-basis', 'border-radius',
+    'columns', 'column-rule', 'text-decoration', 'text-decoration-color', 'margin-left', 'margin-inline', 'margin-inline-start', 'padding-top', 'padding-block', 'border-top-width',
+    'border-left-color', 'border-inline-width', 'scroll-margin', 'text-shadow', 'box-shadow', 'mask-position', 'transform', 'clip', 'letter-spacing', 'word-spacing', 'text-indent',
+    'line-height', 'vertical-align', 'width', 'height', 'min-width', 'max-height', 'inline-size', 'color', 'caret-color', 'fill', 'perspective', 'column-width'];
+const accepts = (name, value) => {
+    const e = document.createElement('div');
+    e.setAttribute('style', `${name}:${value}`);
+    return e.style.length > 0 && !CSS.supports(name, value);
+};
+const run = () => test(() => {
+    for (const value of ['7', '7 7', '-7', '7 solid', 'rect(1 2 3 4)', 'calc(7)', 'ff0000', '123', '12', 'ff0', '1e3', 'ff00000', '0000ff', 'ff0 00f', '1px solid ff0000', '+12', '5e5e5e', '-123', '1.5', 'ff0000ff']) {
+        out(value + ':', names.filter((name) => accepts(name, value)).join(' '));
+    }
+    const e = document.createElement('b');
+    e.style.color = 'ff0000';
+    e.style.width = '20';
+    e.style.setProperty('margin', '3');
+    out(e.style.cssText);
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('b { width: 20; color: 123 }');
+    sheet.cssRules[0].style.height = '30';
+    out(sheet.cssRules[0].cssText);
+    document.body.querySelectorAll('img').forEach((e) => out('img', e.offsetWidth, e.offsetHeight));
+    const div = document.createElement('div');
+    div.id = 'linked';
+    document.body.replaceChildren(div);
+    out(rect(div), style(div, 'color'));
+
+    for (const type of ['text', 'password', 'checkbox', 'submit', 'image', 'hidden']) {
+        document.body.innerHTML = `<input type=${type}>`;
+        out(type, style('input', 'boxSizing'));
+    }
+    document.body.innerHTML = '<textarea></textarea><img align=left><img align=RIGHT><img align=middle><form></form>';
+    for (const e of document.body.children) out(e.localName, e.align, style(e, 'boxSizing'), style(e, 'margin'));
+
+    const { body, documentElement: html } = document;
+    body.innerHTML = '<div style="height:2000px;width:3000px"></div>';
+    for (const [own, root] of [['', ''], ['overflow:hidden', ''], ['overflow:scroll', ''], ['overflow:auto', 'overflow:auto'], ['overflow:scroll', 'overflow:hidden'], ['', 'overflow:hidden']]) {
+        body.style.cssText = own;
+        html.style.cssText = root;
+        out('scroll', own, root, document.scrollingElement?.localName, body.scrollHeight, body.scrollWidth, html.scrollHeight, body.clientHeight, html.clientHeight);
+    }
+    body.innerHTML = body.style.cssText = html.style.cssText = '';
+});
+if (document.readyState === 'complete') run();
+else addEventListener('load', run);
+</script>

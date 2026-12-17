@@ -3,7 +3,7 @@
 use super::sheet::{parse_stylesheet, Stylesheet};
 use std::rc::Rc;
 
-pub const UA_CSS: &str = r#"
+const UA_CSS: &str = r#"
 html, body, address, blockquote, center, dialog, div, figure, figcaption, footer, form, header, hr, legend, listing,
 main, p, plaintext, pre, search, xmp, article, aside, h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd, dl, dt,
 menu, ol, ul, fieldset, details, summary, optgroup, option { display: block; }
@@ -29,12 +29,14 @@ iframe:fullscreen { border: none !important; padding: 0 !important; }
 :fullscreen:not(:root)::backdrop { background: black; }
 
 body { margin: 8px; }
-p, dl { margin-block: 1em; }
-blockquote, figure { margin-block: 1em; margin-inline: 40px; }
+p { margin-block: 1__qem; }
+dl { margin-block: 1__qem 1em; }
+blockquote { margin-block: 1__qem 1em; margin-inline: 40px; }
+figure { margin-block: 1em; margin-inline: 40px; }
 address, cite, dfn, em, i, var { font-style: italic; }
 b, strong, th { font-weight: bolder; }
 center { text-align: -webkit-center; }
-pre, listing, plaintext, xmp { white-space: pre; margin-block: 1em; }
+pre, listing, plaintext, xmp { white-space: pre; margin-block: 1__qem; }
 code, kbd, samp, tt, pre, listing, plaintext, xmp { font-family: monospace; }
 big { font-size: larger; }
 small { font-size: smaller; }
@@ -73,17 +75,17 @@ a:link:active { color: #ff0000; }
 svg a:link, svg a:link:active { color: inherit; text-decoration: none; }
 foreignObject a:link { color: light-dark(#0000ee, #9e9eff); text-decoration: underline; }
 
-h1 { font-size: 2em; margin-block: 0.67em; font-weight: bold; }
-h2 { font-size: 1.5em; margin-block: 0.83em; font-weight: bold; }
-h3 { font-size: 1.17em; margin-block: 1em; font-weight: bold; }
-h4 { font-size: 1em; margin-block: 1.33em; font-weight: bold; }
-h5 { font-size: 0.83em; margin-block: 1.67em; font-weight: bold; }
-h6 { font-size: 0.67em; margin-block: 2.33em; font-weight: bold; }
-:is(article, aside, nav, section) h1 { font-size: 1.5em; margin-block: 0.83em; }
-:is(article, aside, nav, section) :is(article, aside, nav, section) h1 { font-size: 1.17em; margin-block: 1em; }
+h1 { font-size: 2em; margin-block: 0.67__qem 0.67em; font-weight: bold; }
+h2 { font-size: 1.5em; margin-block: 0.83__qem 0.83em; font-weight: bold; }
+h3 { font-size: 1.17em; margin-block: 1__qem 1em; font-weight: bold; }
+h4 { font-size: 1em; margin-block: 1.33__qem 1.33em; font-weight: bold; }
+h5 { font-size: 0.83em; margin-block: 1.67__qem 1.67em; font-weight: bold; }
+h6 { font-size: 0.67em; margin-block: 2.33__qem 2.33em; font-weight: bold; }
+:is(article, aside, nav, section) h1 { font-size: 1.5em; margin-block: 0.83__qem 0.83em; }
+:is(article, aside, nav, section) :is(article, aside, nav, section) h1 { font-size: 1.17em; margin-block: 1__qem 1em; }
 
-dir, menu, ul { list-style-type: disc; margin-block: 1em; padding-inline-start: 40px; }
-ol { list-style-type: decimal; margin-block: 1em; padding-inline-start: 40px; }
+dir, menu, ul { list-style-type: disc; margin-block: 1__qem 1em; padding-inline-start: 40px; }
+ol { list-style-type: decimal; margin-block: 1__qem 1em; padding-inline-start: 40px; }
 :is(dir, menu, ol, ul) :is(dir, menu, ol, ul) { margin-block: 0; }
 :is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: circle; }
 :is(dir, menu, ol, ul) :is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: square; }
@@ -190,20 +192,30 @@ foreignObject svg { transform-origin: 50% 50%; }
 ";
 
 /// The rules of the user agent that apply only to a document in quirks mode.
-pub const QUIRKS_CSS: &str = "
+const QUIRKS_CSS: &str = "
 table { white-space: normal; line-height: normal; font-weight: normal; font-size: medium; font-style: normal;
-  text-align: start; }
+  font-variant: normal; color: -internal-body-color; text-align: start; }
+input:not([type=image i]), textarea { box-sizing: border-box; }
+img[align=left i] { margin-right: 3px; }
+img[align=right i] { margin-left: 3px; }
+form { margin-block-start: 0__qem; margin-block-end: 1em; }
 ";
 
 thread_local! {
     static SHEET: Rc<Stylesheet> = Rc::new(super::select::for_engine(|| parse_stylesheet(&[UA_CSS, SVG_CSS].concat(), false)));
+    static QUIRKS_SHEET: Rc<Stylesheet> = Rc::new(super::select::for_engine(|| parse_stylesheet(QUIRKS_CSS, true)));
     static SVG_SHEET: Rc<Stylesheet> = Rc::new(parse_stylesheet(SVG_CSS, false));
 }
 
 /// The style sheet of the user agent. Nothing changes it, so the documents of a thread share one: a frame and a
 /// navigation do not parse it again.
-pub(crate) fn sheet() -> Rc<Stylesheet> {
+pub fn sheet() -> Rc<Stylesheet> {
     SHEET.with(Rc::clone)
+}
+
+/// The rules that a document in quirks mode has after the rules of `sheet`.
+pub(crate) fn quirks_sheet() -> Rc<Stylesheet> {
+    QUIRKS_SHEET.with(Rc::clone)
 }
 
 /// The style sheet of the user agent for an SVG file that is an image. It is small: most files have few elements, and the

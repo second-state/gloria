@@ -1581,7 +1581,7 @@ impl Calc {
     pub fn from_end(lengths: &[Len]) -> Calc {
         let node = |length: &Len| match length.clone() {
             Len::Px(v) => Node::Leaf(f64::from(v), &PX),
-            Len::Em(v) => Node::Leaf(f64::from(v), &UNITS[1]),
+            Len::Em(v) | Len::Qem(v) => Node::Leaf(f64::from(v), &UNITS[1]),
             Len::Rem(v) => Node::Leaf(f64::from(v), &UNITS[2]),
             Len::Lh(v) => Node::Leaf(f64::from(v), &UNITS[11]),
             Len::Rlh(v) => Node::Leaf(f64::from(v), &UNITS[12]),

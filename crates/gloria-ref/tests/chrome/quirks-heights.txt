@@ -1,0 +1,124 @@
+auto html:0,0,800,600 body:8,8,784,584 div:8,8,784,292
+html html:0,0,800,300 body:8,8,784,284 div:8,8,784,142
+body html:0,0,800,600 body:8,8,784,200 div:8,8,784,100
+bodyMin html:0,0,800,600 body:8,8,784,584 div:8,8,784,292
+bodyPercent html:0,0,800,616 body:8,8,784,600 div:8,8,784,300
+bodyHalf html:0,0,800,300 body:8,8,784,150 div:8,8,784,75
+bodyMargin html:0,0,800,600 body:0,0,800,600 div:0,0,800,300
+bodyPadding html:0,0,800,600 body:8,8,784,584 div:23,23,754,277
+htmlPadding html:0,0,800,600 body:18,18,764,564 div:18,18,764,282
+htmlMargin html:10,10,780,580 body:18,18,764,564 div:18,18,764,282
+htmlBorder html:0,0,800,600 body:18,18,764,564 div:18,18,764,282
+htmlMin html:0,0,800,700 body:8,8,784,684 div:8,8,784,342
+htmlMax html:0,0,800,300 body:8,8,784,284 div:8,8,784,142
+htmlFlex html:0,0,800,600 body:8,8,0,584 div:8,8,0,292
+bodyFloat html:0,0,800,600 body:8,8,50,300 div:8,8,50,300
+bodyAbs html:0,0,800,600 body:8,8,50,0 div:8,8,50,0
+bodyAbsFull html:0,0,800,600 body:8,8,50,584 div:8,8,50,292
+bodyFixed html:0,0,800,600 body:8,8,50,0 div:8,8,50,0
+bodyFlex html:0,0,800,600 body:8,8,784,584 div:8,8,10,292
+bodyGrid html:0,0,800,600 body:8,8,784,584 div:8,8,784,292
+bodyInline html:0,0,800,600 body:8,8,50,300 div:8,8,50,300
+bodyTable html:0,0,800,600 body:8,8,50,0 div:8,8,50,0
+bodyRelative html:0,0,800,600 body:8,8,784,584 div:8,8,784,292
+bodyBorderBox html:0,0,800,600 body:8,8,784,584 div:18,18,764,282
+long html:0,0,800,1208 body:8,8,784,1192 div:8,8,784,900 div:8,908,784,292
+nested html:0,0,800,600 body:8,8,784,584 div:8,8,784,292 div:8,8,784,292
+nestedTwo html:0,0,800,600 body:8,8,784,584 div:8,8,784,292 div:8,8,784,292 div:8,8,784,292
+nestedPadding html:0,0,800,600 body:8,8,784,584 div:8,8,784,312 div:18,18,764,292
+nestedMargin html:0,0,800,600 body:8,10,784,580 div:18,10,764,292 div:18,10,764,292
+nestedFixed html:0,0,800,600 body:8,8,784,584 div:8,8,784,100 div:8,8,784,50
+nestedPercent html:0,0,800,600 body:8,8,784,584 div:8,8,784,292 div:8,8,784,146
+nestedMin html:0,0,800,600 body:8,8,784,584 div:8,8,784,292 div:8,8,784,292
+nestedMax html:0,0,800,600 body:8,8,784,584 div:8,8,784,100 div:8,8,784,292
+fitContent html:0,0,800,600 body:8,8,784,584 div:8,8,784,0 div:8,8,784,0
+maxContent html:0,0,800,600 body:8,8,784,584 div:8,8,784,0 div:8,8,784,0
+stretch html:0,0,800,600 body:8,8,784,584 div:8,8,784,584
+ratio html:0,0,800,600 body:8,8,784,584 div:8,8,100,50 div:8,8,100,25
+float html:0,0,800,600 body:8,8,784,584 div:8,8,50,292 div:8,8,50,292
+floatSelf html:0,0,800,600 body:8,8,784,584 div:8,8,50,292
+inlineBlock html:0,0,800,600 body:8,8,784,584 div:8,8,50,292 div:8,8,50,292
+inlineBlockSelf html:0,0,800,600 body:8,8,784,584 div:8,8,50,292
+flowRoot html:0,0,800,600 body:8,8,784,584 div:8,8,784,292 div:8,8,784,292
+hidden html:0,0,800,600 body:8,8,784,584 div:8,8,784,292 div:8,8,784,292
+abs html:0,0,800,600 body:8,8,784,584 div:8,8,50,0 div:8,8,50,0
+absSelf html:0,0,800,600 body:8,8,784,584 div:8,8,50,300
+absFull html:0,0,800,600 body:8,8,784,584 div:8,10,50,580 div:8,10,50,290
+relative html:0,0,800,600 body:8,8,784,584 div:8,8,784,292 div:8,8,784,292
+absInRelative html:0,0,800,600 body:8,8,784,584 div:8,8,784,10 div:8,18,50,5
+relativeTop html:0,0,800,600 body:8,8,784,584 div:8,8,784,10 div:8,8,784,10
+flex html:0,0,800,600 body:8,8,784,584 div:8,8,784,0 div:8,8,10,0
+flexIn html:0,0,800,600 body:8,8,784,584 div:8,8,784,0 div:8,8,10,0 div:8,8,10,0
+column html:0,0,800,600 body:8,8,784,584 div:8,8,784,0 div:8,8,784,0
+columnBasis html:0,0,800,600 body:8,8,784,584 div:8,8,784,0 div:8,8,784,0
+grid html:0,0,800,600 body:8,8,784,584 div:8,8,784,0 div:8,8,784,0
+gridIn html:0,0,800,600 body:8,8,784,584 div:8,8,784,0 div:8,8,784,0 div:8,8,784,0
+flexPercent html:0,0,800,600 body:8,8,784,584 div:8,8,784,292 div:8,8,10,146
+inFlexDiv html:0,0,800,600 body:8,8,784,584 div:8,8,784,292 div:8,8,784,292
+columns html:0,0,800,600 body:8,8,784,584 div:8,8,784,0 div:8,8,387,0
+listItem html:0,0,800,600 body:8,8,784,582 ul:8,8,784,292 li:48,8,744,292 div:48,8,744,292
+fieldset html:0,0,800,600 body:8,8,784,584 fieldset:10,8,780,305.8 div:19.5,13.5,761,292
+center html:0,0,800,600 body:8,8,784,584 center:8,8,784,292 div:8,8,784,292
+form html:0,0,800,600 body:8,8,784,582 form:8,8,784,292 div:8,8,784,292
+span html:0,0,800,600 body:8,8,784,584 span:8,8,784,292 div:8,8,784,292
+minSelf html:0,0,800,600 body:8,8,784,584 div:8,8,784,292 div:8,8,784,292
+maxSelf html:0,0,800,600 body:8,8,784,584 div:8,8,784,29.2 div:8,8,784,29.2
+calc html:0,0,800,600 body:8,8,784,584 div:8,8,784,282 div:8,8,784,282
+calcOuter html:0,0,800,600 body:8,8,784,584 div:8,8,784,484 div:8,8,784,242
+zero html:0,0,800,600 body:8,8,784,584 div:8,8,784,0
+hundred html:0,0,800,600 body:8,8,784,584 div:8,8,784,584 div:8,8,784,584 div:8,8,784,584
+hundredPadding html:0,0,800,620 body:8,8,784,604 div:8,8,784,604
+anonymous html:0,0,800,600 body:8,8,784,584 div:8,18,784,292
+anonymousIn html:0,0,800,600 body:8,8,784,584 div:8,8,784,302 div:8,18,784,292
+orthogonal html:0,0,800,600 body:8,8,784,584 div:8,8,0,0 div:8,8,0,0
+orthogonalIn html:0,0,800,600 body:8,8,784,584 div:8,8,392,10 div:8,8,392,10
+contain html:0,0,800,600 body:8,8,784,584 div:8,8,784,0 div:8,8,784,292
+container html:0,0,800,600 body:8,8,784,584 div:8,8,784,292 div:8,8,784,292
+summary html:0,0,800,600 body:8,8,784,584 details:8,8,784,302 summary:8,8,784,10 div:8,18,784,292
+table html:0,0,800,600 body:8,8,784,584 table:8,8,16,292 tbody:10,10,12,288 tr:10,10,12,288 td:10,10,12,288
+tableAttr html:0,0,800,600 body:8,8,784,584 table:8,8,100,584 tbody:10,10,96,580 tr:10,10,96,580 td:10,10,96,580
+tableIn html:0,0,800,600 body:8,8,784,584 div:8,8,784,292 table:8,8,16,292 tbody:10,10,12,288 tr:10,10,12,288 td:10,10,12,288
+tableCenter html:0,0,800,600 body:8,8,784,584 center:8,8,784,584 table:392,8,16,584 tbody:394,10,12,580 tr:394,10,12,580 td:394,10,12,580
+tableIn2 html:0,0,800,600 body:8,8,784,584 table:8,8,22,32 tbody:10,10,18,28 tr:10,10,18,28 td:10,10,18,28 table:11,21,16,16 tbody:13,23,12,12 tr:13,23,12,12 td:13,23,12,12
+tableInHigh html:0,0,800,600 body:8,8,784,584 table:8,8,22,292 tbody:10,10,18,288 tr:10,10,18,288 td:10,10,18,288 table:11,87.5,16,143 tbody:13,89.5,12,139 tr:13,89.5,12,139 td:13,89.5,12,139
+tableCellHigh html:0,0,800,600 body:8,8,784,584 table:8,8,22,104 tbody:10,10,18,100 tr:10,10,18,100 td:10,10,18,100 table:11,40.5,16,49 tbody:13,42.5,12,45 tr:13,42.5,12,45 td:13,42.5,12,45
+cell html:0,0,800,600 body:8,8,784,584 table:8,8,26,6 tbody:10,10,22,2 tr:10,10,22,2 td:10,10,22,2 div:11,11,20,0
+cellHeight html:0,0,800,600 body:8,8,784,584 table:8,8,26,104 tbody:10,10,22,100 tr:10,10,22,100 td:10,10,22,100 div:11,35.5,20,49
+cellDiv html:0,0,800,600 body:8,8,784,584 table:8,8,26,6 tbody:10,10,22,2 tr:10,10,22,2 td:10,10,22,2 div:11,11,20,0 div:11,11,20,0
+cellDivHeight html:0,0,800,600 body:8,8,784,584 table:8,8,26,104 tbody:10,10,22,100 tr:10,10,22,100 td:10,10,22,100 div:11,60,20,0 div:11,60,20,0
+tableHeightDiv html:0,0,800,600 body:8,8,784,584 table:8,8,26,100 tbody:10,10,22,96 tr:10,10,22,96 td:10,10,22,96 div:11,58,20,0 div:11,58,20,0
+tableHeightDirect html:0,0,800,600 body:8,8,784,584 table:8,8,26,100 tbody:10,10,22,96 tr:10,10,22,96 td:10,10,22,96 div:11,34.5,20,47
+caption html:0,0,800,600 body:8,8,784,584 table:8,8,16,16 caption:8,8,16,0 div:8,8,16,0 tbody:10,10,12,12 tr:10,10,12,12 td:10,10,12,12
+divCell html:0,0,800,600 body:8,8,784,584 div:8,8,20,0 div:8,8,20,0
+divCellDiv html:0,0,800,600 body:8,8,784,584 div:8,8,20,0 div:8,8,20,0 div:8,8,20,0
+cellDivText html:0,0,800,600 body:8,8,784,584 table:8,8,26,104 tbody:10,10,22,100 tr:10,10,22,100 td:10,10,22,100 div:11,55,20,10 div:11,55,20,10
+cellFloat html:0,0,800,600 body:8,8,784,584 table:8,8,26,104 tbody:10,10,22,100 tr:10,10,22,100 td:10,10,22,100 div:11,35.5,10,49 div:11,35.5,10,49
+cellInline html:0,0,800,600 body:8,8,784,584 table:8,8,26,104 tbody:10,10,22,100 tr:10,10,22,100 td:10,10,22,100 div:11,35.5,10,49 div:11,35.5,10,49
+cellDivFixed html:0,0,800,600 body:8,8,784,584 table:8,8,26,104 tbody:10,10,22,100 tr:10,10,22,100 td:10,10,22,100 div:11,35,20,50 div:11,35,20,25
+cellDivPercent html:0,0,800,600 body:8,8,784,584 table:8,8,26,104 tbody:10,10,22,100 tr:10,10,22,100 td:10,10,22,100 div:11,11,20,98 div:11,11,20,49
+cellTable html:0,0,800,600 body:8,8,784,584 table:8,8,22,104 tbody:10,10,18,100 tr:10,10,18,100 td:10,10,18,100 div:11,52,16,16 table:11,52,16,16 tbody:13,54,12,12 tr:13,54,12,12 td:13,54,12,12
+cellForm html:0,0,800,600 body:8,8,784,584 table:8,8,22,584 tbody:10,10,18,580 tr:10,10,18,580 td:10,10,18,580 form:11,287,16,16 table:11,287,16,16 tbody:13,289,12,12 tr:13,289,12,12 td:13,289,12,12
+cellCenter html:0,0,800,600 body:8,8,784,584 table:8,8,22,584 tbody:10,10,18,580 tr:10,10,18,580 td:10,10,18,580 center:11,292,16,16 table:11,292,16,16 tbody:13,294,12,12 tr:13,294,12,12 td:13,294,12,12
+divCellDivHeight html:0,0,800,600 body:8,8,784,584 div:8,8,20,100 div:8,8,20,0 div:8,8,20,0
+img html:0,0,800,600 body:8,8,784,584 canvas:8,8,584,292
+imgDiv html:0,0,800,600 body:8,8,784,584 div:8,8,784,292 canvas:8,8,584,292
+imgSpan html:0,0,800,600 body:8,8,784,584 div:8,8,784,292 span:8,292,584,10 canvas:8,8,584,292
+imgBlock html:0,0,800,600 body:8,8,784,584 div:8,8,784,292 canvas:8,8,584,292
+imgBoth html:0,0,800,600 body:8,8,784,584 div:8,8,784,292 canvas:8,8,392,292
+imgWidth html:0,0,800,600 body:8,8,784,584 div:8,8,784,196 canvas:8,8,392,196
+imgMax html:0,0,800,600 body:8,8,784,584 div:8,8,784,10 canvas:8,8,20,10
+imgAttr html:0,0,800,600 body:8,8,784,582 p:8,8,784,292 canvas:8,8,20,292
+imgFloat html:0,0,800,600 body:8,8,784,584 div:8,8,584,292 canvas:8,8,584,292
+imgFloatWidth html:0,0,800,600 body:8,8,784,584 div:8,8,20,5 canvas:8,8,10,5
+imgInline html:0,0,800,600 body:8,8,784,584 div:8,8,584,292 canvas:8,8,584,292
+imgAbs html:0,0,800,600 body:8,8,784,584 div:8,8,20,10 canvas:8,8,20,10
+imgCell html:0,0,800,600 body:8,8,784,584 table:8,8,26,16 tbody:10,10,22,12 tr:10,10,22,12 td:10,10,22,12 canvas:11,11,20,10
+imgCellWidth html:0,0,800,600 body:8,8,784,584 table:8,8,26,11 tbody:10,10,22,7 tr:10,10,22,7 td:10,10,22,7 canvas:11,11,10,5
+imgCellDiv html:0,0,800,600 body:8,8,784,584 table:8,8,26,16 tbody:10,10,22,12 tr:10,10,22,12 td:10,10,22,12 div:11,11,20,10 canvas:11,11,20,10
+imgFlex html:0,0,800,600 body:8,8,784,584 div:8,8,784,10 canvas:8,8,20,10
+iframe html:0,0,800,600 body:8,8,784,584 div:8,8,784,292 iframe:8,8,50,292
+textarea html:0,0,800,600 body:8,8,784,584 div:8,8,784,58.4 textarea:8,8,100,58.4
+button html:0,0,800,600 body:8,8,784,584 div:8,8,784,58.4 button:8,8,100,58.4
+select html:0,0,800,600 body:8,8,784,584 div:8,8,784,58.4 select:8,8,100,58.4
+svg html:0,0,800,600 body:8,8,784,584 div:8,8,784,292 svg:8,8,584,292
+object html:0,0,800,600 body:8,8,784,584 div:8,8,784,292 object:8,8,20,292

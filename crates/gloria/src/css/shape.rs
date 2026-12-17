@@ -178,13 +178,13 @@ fn function(name: &str, i: &mut Parser) -> PR<Form<Len>> {
                 if ident_in(i, |s| s == "auto").is_ok() {
                     return Ok(Len::Pct(0.0));
                 }
-                parse_len(i, true, false).map(|l| if far { from_end(&[l]) } else { l })
+                parse_len(i, true).map(|l| if far { from_end(&[l]) } else { l })
             };
             let edges = [edge(false)?, edge(true)?, edge(true)?, edge(false)?];
             Form::Inset(edges, round(i)?)
         }
         "xywh" => {
-            let (x, y) = (parse_len(i, true, false)?, parse_len(i, true, false)?);
+            let (x, y) = (parse_len(i, true)?, parse_len(i, true)?);
             let (w, h) = (parse_len_nonneg(i, true)?, parse_len_nonneg(i, true)?);
             let edges = [y.clone(), from_end(&[x.clone(), w]), from_end(&[y, h]), x];
             Form::Inset(edges, round(i)?)
@@ -202,7 +202,7 @@ fn function(name: &str, i: &mut Parser) -> PR<Form<Len>> {
             let even_odd = i.try_parse(|i| rule(i).and_then(|k| i.expect_comma().map(|_| k).map_err(|_| ())));
             let mut points = Vec::new();
             loop {
-                points.push([parse_len(i, true, false)?, parse_len(i, true, false)?]);
+                points.push([parse_len(i, true)?, parse_len(i, true)?]);
                 if i.try_parse(|i| i.expect_comma()).is_err() {
                     break;
                 }
@@ -236,7 +236,7 @@ fn from_end(lengths: &[Len]) -> Len {
 fn four(i: &mut Parser, nonneg: bool) -> PR<[Len; 4]> {
     let mut v: Vec<Len> = Vec::new();
     while v.len() < 4 {
-        let one = i.try_parse(|i| if nonneg { parse_len_nonneg(i, true) } else { parse_len(i, true, false) });
+        let one = i.try_parse(|i| if nonneg { parse_len_nonneg(i, true) } else { parse_len(i, true) });
         match one {
             Ok(l) => v.push(l),
             Err(()) => break,
@@ -263,7 +263,7 @@ fn pair(i: &mut Parser, absolute: bool) -> PR<[Len; 2]> {
     if absolute {
         return parse_position(i, 2).map(|(x, y)| [x, y]);
     }
-    Ok([parse_len(i, true, false)?, parse_len(i, true, false)?])
+    Ok([parse_len(i, true)?, parse_len(i, true)?])
 }
 
 /// One command of `shape()` (CSS Shapes 2, section 3.1). A control point has the reference point of the end point:
@@ -282,7 +282,7 @@ fn command(i: &mut Parser) -> PR<PathCommand<Len>> {
                 return Ok(Len::Pct(if word == start { 0.0 } else if word == end { 1.0 } else { 0.5 }));
             }
         }
-        parse_len(i, true, false)
+        parse_len(i, true)
     };
     if name == "hline" {
         return Ok(C::Horizontal(relative, one(i, "left", "right")?));

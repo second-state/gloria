@@ -1471,6 +1471,52 @@ pub fn paint_filters(list: &[FilterFn<f32>], current: Color, svg: &mut dyn FnMut
         .collect()
 }
 
+/// What the layout of a document in quirks mode reads of a style (`crate::layout::quirks`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QuirkBits(u8);
+
+impl QuirkBits {
+    /// The element is the body of the document.
+    const BODY: u8 = 1 << 4;
+
+    /// The bit of a margin: the top, the right, the bottom, and the left margin have the numbers 0 to 3.
+    fn margin_bit(p: Prop) -> Option<u8> {
+        match p {
+            Prop::MarginTop => Some(1),
+            Prop::MarginRight => Some(1 << 1),
+            Prop::MarginBottom => Some(1 << 2),
+            Prop::MarginLeft => Some(1 << 3),
+            _ => None,
+        }
+    }
+
+    /// A declaration gives the property `p` a value. `quirk`: the value is a margin of the engine sheet with the unit `__qem`.
+    pub(crate) fn declare(&mut self, p: Prop, quirk: bool) {
+        if let Some(bit) = Self::margin_bit(p) {
+            self.0 = if quirk { self.0 | bit } else { self.0 & !bit };
+        }
+    }
+
+    /// True if the margin `p` is a margin of the engine sheet that can go away.
+    pub(crate) fn has(self, p: Prop) -> bool {
+        Self::margin_bit(p).is_some_and(|bit| self.0 & bit != 0)
+    }
+
+    pub(crate) fn set_body(&mut self) {
+        self.0 |= Self::BODY;
+    }
+
+    pub(crate) fn is_body(self) -> bool {
+        self.0 & Self::BODY != 0
+    }
+
+    /// The bits with the margins of the logical sides of `mode` (`crate::writing::logical_style`).
+    pub(crate) fn logical(self, mode: crate::writing::Mode) -> QuirkBits {
+        let sides = mode.sides_in([0, 1, 2, 3].map(|i| self.0 >> i & 1));
+        QuirkBits(sides.iter().enumerate().fold(self.0 & Self::BODY, |bits, (i, bit)| bits | bit << i))
+    }
+}
+
 keywords!(Isolation { Auto = "auto", Isolate = "isolate" });
 keywords!(TransformStyle { Flat = "flat", Preserve3d = "preserve-3d" });
 /// `contain`: the kinds of containment (CSS Containment 2, section 2; CSS Conditional 5 for `inline-size`).
@@ -2016,6 +2062,7 @@ pub struct ComputedStyle {
     pub(crate) overflow_of_viewport: bool,
     /// The style of the root element.
     pub(crate) is_root: bool,
+    pub(crate) quirk: QuirkBits,
     pub z_index: Option<i32>,
     pub opacity: f32,
     pub background_color: CssColor,
@@ -2881,6 +2928,7 @@ impl ComputedStyle {
             overflow_y: Overflow::Visible,
             overflow_of_viewport: false,
             is_root: false,
+            quirk: QuirkBits::default(),
             z_index: None,
             opacity: 1.0,
             background_color: CssColor::Rgba(Color::TRANSPARENT),
