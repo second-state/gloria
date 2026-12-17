@@ -27,6 +27,7 @@ pub(crate) mod gauge;
 mod gesture;
 mod handles;
 mod history;
+pub(crate) mod media;
 mod menu;
 mod parts;
 pub(crate) mod picker;
@@ -159,6 +160,8 @@ pub(crate) struct InputState {
     pub histories: HashMap<NodeId, history::History>,
     /// The slider that the pointer drags.
     pub slider: Option<slider::SliderDrag>,
+    /// The part of the control bar of a media element that the pointer pressed.
+    pub media: Option<media::Press>,
     /// The thumb of a scroll bar or the resize handle that the pointer drags.
     pub part: Option<parts::PartDrag>,
     /// The time, the place, and the count of the last press of the primary button.
@@ -195,6 +198,7 @@ impl InputState {
             modifiers: Modifiers::default(),
             selection_seen: 0,
             slider: None,
+            media: None,
             part: None,
             histories: HashMap::new(),
             last_down: None,
@@ -221,6 +225,7 @@ impl InputState {
             out.extend(d.root);
         }
         out.extend(self.slider.as_ref().map(|d| d.node));
+        out.extend(self.media.as_ref().map(|p| p.node));
         out.extend(self.part.as_ref().and_then(|d| d.node()));
         out.extend(self.histories.keys().copied());
         out.extend(self.popup.as_ref().map(|p| p.select));
@@ -252,6 +257,9 @@ impl InputState {
         }
         if self.slider.as_ref().is_some_and(|d| gone(&d.node)) {
             self.slider = None;
+        }
+        if self.media.as_ref().is_some_and(|p| gone(&p.node)) {
+            self.media = None;
         }
         if self.part.as_ref().and_then(|d| d.node()).is_some_and(|n| gone(&n)) {
             self.part = None;
@@ -462,6 +470,7 @@ impl Page {
         }
         let to = self.element_at(x, y);
         self.set_hover(to);
+        self.media_hover(to);
         self.hover_bar(x, y);
         if self.input.drag.is_some() {
             self.drag_selection(x, y);
@@ -494,6 +503,7 @@ impl Page {
             return;
         }
         self.clear_validation();
+        self.input.media = None;
         let to = self.element_at(x, y);
         self.set_hover(to);
         if button != PointerButton::Primary {
@@ -544,7 +554,7 @@ impl Page {
             }
         }
         if let Some(n) = to {
-            if !self.slider_pointer_down(n, x) {
+            if !self.slider_pointer_down(n, x) && !self.media_pointer_down(n, x, y) {
                 self.control_pointer_down(n);
             }
         }
@@ -701,7 +711,7 @@ impl Page {
     /// Makes the display items of the text controls. `update` calls this before it builds the display list.
     pub(crate) fn paint_controls(&mut self) -> HashMap<NodeId, Vec<DisplayItem>> {
         // Most documents have no control: the table of the boxes is not necessary then.
-        let names = ["input", "textarea", "progress", "meter"];
+        let names = ["input", "textarea", "progress", "meter", "video", "audio"];
         let controls = self.dom.composed_elements(self.dom.document(), |e| names.iter().any(|n| e.is_html(n)));
         if controls.is_empty() {
             self.input.reveal_caret &= self.editing_focus().is_some();

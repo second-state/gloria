@@ -112,6 +112,9 @@ impl Page {
         if dom.is_html(n, "select") || dom.is_html(n, "textarea") || dom.is_html(n, "option") {
             return true;
         }
+        if crate::media::is_media(dom, n) {
+            return self.media_click(n);
+        }
         if crate::navigate::link_href(dom, n).is_some() {
             // A click in an editing host puts the caret into the text of the link.
             if !crate::editing::is_editable(dom, n) {
@@ -407,7 +410,7 @@ impl Page {
 
     /// The default action of a key for a control that is not a text control. Returns true if the control used the key.
     pub(crate) fn control_key(&mut self, n: NodeId, key: &Key, m: Modifiers) -> bool {
-        if self.slider_key(n, key) {
+        if self.slider_key(n, key) || (!m.ctrl && !m.alt && !m.meta && self.media_key(n, key)) {
             return true;
         }
         let dom = &self.dom;

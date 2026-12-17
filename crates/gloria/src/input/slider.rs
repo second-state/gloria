@@ -96,12 +96,16 @@ impl Page {
         ]
     }
 
-    /// Adds the display items of the sliders, the color wells, and the gauges in `controls`.
+    /// Adds the display items of the sliders, the color wells, the gauges, and the media elements in `controls`.
     pub(crate) fn paint_other_controls(&self, controls: &[NodeId], boxes: &std::collections::HashMap<NodeId, BoxGeom>, out: &mut std::collections::HashMap<NodeId, Vec<DisplayItem>>) {
         for n in controls {
             let Some(geom) = boxes.get(n) else { continue };
             if self.dom.is_html(*n, "progress") || self.dom.is_html(*n, "meter") {
                 out.insert(*n, self.paint_gauge(*n, geom));
+                continue;
+            }
+            if crate::media::is_media(&self.dom, *n) {
+                out.extend(self.paint_media(*n, geom).map(|items| (*n, items)));
                 continue;
             }
             if !self.dom.is_html(*n, "input") {
@@ -153,8 +157,9 @@ impl Page {
         true
     }
 
-    /// The default action of a pointer move while the pointer drags a slider.
+    /// The default action of a pointer move while the pointer drags a slider, or the time line of a media element.
     pub(crate) fn slider_pointer_move(&mut self, x: f32) {
+        self.media_pointer_move(x);
         let Some(n) = self.input.slider.as_ref().map(|s| s.node) else { return };
         if !self.dom.is_connected(n) || !self.is_slider(n) || forms::is_disabled(&self.dom, n) {
             self.input.slider = None;
@@ -165,6 +170,7 @@ impl Page {
 
     /// The end of a drag of a slider: a `change` event fires if the value is not the value at the press.
     pub(crate) fn slider_release(&mut self) {
+        self.media_release();
         let Some(drag) = self.input.slider.take() else { return };
         if self.dom.is_connected(drag.node) && self.is_slider(drag.node) && forms::value(&self.dom, drag.node) != drag.start {
             self.dom.set_state(drag.node, crate::dom::ElementState::USER_VALIDITY, true);

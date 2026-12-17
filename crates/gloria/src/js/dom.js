@@ -1309,14 +1309,6 @@
     getSVGDocument() { html(this, 'object'); return null; },
   });
   mix(P('HTMLEmbedElement'), { getSVGDocument() { html(this, 'embed'); return null; } });
-  // A `track` element. The page has no media elements: a track does not load (`NONE`). `track` (a `TextTrack`)
-  // is not defined.
-  const trackStates = { NONE: 0, LOADING: 1, LOADED: 2, ERROR: 3 };
-  for (const name of Object.keys(trackStates)) {
-    Object.defineProperty(win.HTMLTrackElement, name, { value: trackStates[name], enumerable: true });
-    Object.defineProperty(P('HTMLTrackElement'), name, { value: trackStates[name], enumerable: true });
-  }
-  mix(P('HTMLTrackElement'), { get readyState() { html(this, 'track'); return 0; } });
   handlers(P('HTMLFrameSetElement'), bodyHandlers, win);
 
   const dateTime = Date.prototype.getTime;

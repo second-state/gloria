@@ -716,6 +716,8 @@ pub(crate) fn translate(item: &DisplayItem, dx: f32, dy: f32) -> DisplayItem {
             *rect = rect.translate(dx, dy);
         }
         DisplayItem::Text { origin, .. } => *origin = Point::new(origin.x + dx, origin.y + dy),
+        // The icons of a control bar (`super::media`).
+        DisplayItem::PushClipPolygon { points, .. } => points.iter_mut().for_each(|p| *p = Point::new(p.x + dx, p.y + dy)),
         DisplayItem::Line { from, to, .. } => {
             *from = Point::new(from.x + dx, from.y + dy);
             *to = Point::new(to.x + dx, to.y + dy);

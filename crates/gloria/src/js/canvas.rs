@@ -1394,14 +1394,19 @@ pub(crate) fn picture(vm: &mut Vm, v: Value, density: &dyn Fn(f64, f64) -> f64) 
         };
         return canvas_picture(vm, context, w, h);
     }
-    let Some(node) = NodeId::from_value(vm, v) else { return vm.type_err("The image is not an img element, a canvas, or an ImageBitmap") };
+    let Some(node) = NodeId::from_value(vm, v) else { return vm.type_err("The image is not an img element, a video, a canvas, or an ImageBitmap") };
     if vm.is_html(node, "canvas") {
         let (w, h) = crate::canvas::element_size(vm, node);
         let context = slot(vm, v, SLOT_CANVAS);
         return canvas_picture(vm, context, w, h);
     }
+    if vm.is_html(node, "video") {
+        let found = with_core(vm, |vm, core| crate::frames::with_document_of(vm, core, node, |vm, core| crate::media::picture(vm, core, node)).flatten()).flatten();
+        // The natural size of the picture is the size of the frame.
+        return Ok(found.map(|(id, width, height, clean)| Picture { pixels: Pixels::Page(id), width, height, natural: (width as f64, height as f64), clean }));
+    }
     if !vm.is_html(node, "img") && !crate::svg::inline::is_svg(vm, node, "image") {
-        return vm.type_err("The image is not an img element, a canvas, or an ImageBitmap");
+        return vm.type_err("The image is not an img element, a video, a canvas, or an ImageBitmap");
     }
     // The work of the drawing of an SVG image.
     let mut work = 0;

@@ -659,6 +659,9 @@ fn destination(kind: ResourceKind) -> &'static str {
         ResourceKind::Image => "image",
         ResourceKind::Script => "script",
         ResourceKind::Font => "font",
+        ResourceKind::Audio => "audio",
+        ResourceKind::Video => "video",
+        ResourceKind::Track => "track",
         ResourceKind::Other => "empty",
     }
 }
@@ -1683,7 +1686,7 @@ impl Page {
             }
         }
         if let Ok(target) = Url::parse(url, None) {
-            let mode = if kind == ResourceKind::Font || cors.is_some() || module { "cors" } else { "no-cors" };
+            let mode = if kind == ResourceKind::Font || cors.is_some() || module { "cors" } else if kind == ResourceKind::Track { "same-origin" } else { "no-cors" };
             let site = chain.max(self.c.site_of(&target));
             add_fetch_metadata(&mut headers, &target, site, mode, destination(kind), false);
         }
@@ -1770,7 +1773,8 @@ impl Page {
                             let to = changed.unwrap_or(to);
                             load.fetch_url = to.clone();
                             let module = self.c.is_module(&load);
-                            let request = self.subresource_request(&to, kind, load.cors, load.policy, module, load.site);
+                            let mut request = self.subresource_request(&to, kind, load.cors, load.policy, module, load.site);
+                            crate::media::range_headers(&load.what, &mut request);
                             let how = self.resource_cache_use();
                             self.c.hosts.network.start(new_id, request, how);
                         }

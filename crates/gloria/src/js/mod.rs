@@ -46,6 +46,7 @@ pub(crate) mod toplayer;
 pub(crate) mod trusted;
 mod sanitizer;
 pub(crate) mod sheets;
+mod media;
 mod sockets;
 pub(crate) mod window;
 pub(crate) mod worker;
@@ -71,7 +72,7 @@ pub(crate) fn count_css(vm: &mut Vm, bytes: usize) -> JsResult<()> {
 static PRELUDE: &str = include_str!("prelude.js");
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
-static PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("trusted.js", include_str!("trusted.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("navigation.js", include_str!("navigation.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("highlight.js", include_str!("highlight.js")), ("xpath.js", include_str!("xpath.js")), ("transfer.js", include_str!("transfer.js")), ("editing.js", include_str!("editing.js")), ("touch.js", include_str!("touch.js")), ("custom.js", include_str!("custom.js")), ("popover.js", include_str!("popover.js")), ("sanitizer.js", include_str!("sanitizer.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("svg.js", include_str!("svg.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
+static PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("trusted.js", include_str!("trusted.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("navigation.js", include_str!("navigation.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("highlight.js", include_str!("highlight.js")), ("xpath.js", include_str!("xpath.js")), ("transfer.js", include_str!("transfer.js")), ("editing.js", include_str!("editing.js")), ("touch.js", include_str!("touch.js")), ("custom.js", include_str!("custom.js")), ("popover.js", include_str!("popover.js")), ("sanitizer.js", include_str!("sanitizer.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("media.js", include_str!("media.js")), ("svg.js", include_str!("svg.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
 /// The parts of the bindings of the global scope of a worker, after the prelude.
 static WORKER_PARTS: &[(&str, &str)] = &[("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("trusted.js", include_str!("trusted.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("canvas.js", include_str!("canvas.js")), ("fonts.js", include_str!("fonts.js")), ("worker.js", include_str!("worker.js")), ("scope.js", include_str!("scope.js"))];
 
@@ -254,6 +255,9 @@ const INTERFACES: &[(&str, &str)] = &[
     ("HTMLLegendElement", "HTMLElement"),
     ("HTMLMapElement", "HTMLElement"),
     ("HTMLMenuElement", "HTMLElement"),
+    ("HTMLMediaElement", "HTMLElement"),
+    ("HTMLAudioElement", "HTMLMediaElement"),
+    ("HTMLVideoElement", "HTMLMediaElement"),
     ("HTMLMeterElement", "HTMLElement"),
     ("HTMLModElement", "HTMLElement"),
     ("HTMLObjectElement", "HTMLElement"),
@@ -360,6 +364,8 @@ const ELEMENTS: &[(&str, &str)] = &[
     ("listing", "HTMLPreElement"),
     ("map", "HTMLMapElement"),
     ("menu", "HTMLMenuElement"),
+    ("audio", "HTMLAudioElement"),
+    ("video", "HTMLVideoElement"),
     ("meter", "HTMLMeterElement"),
     ("object", "HTMLObjectElement"),
     ("output", "HTMLOutputElement"),
@@ -447,8 +453,6 @@ const PLAIN: &[&str] = &[
     "strong", "sub", "summary", "sup", "u", "var", "wbr", "search",
     // The obsolete elements that have no interface of their own (HTML, 16.3).
     "acronym", "basefont", "big", "center", "nobr", "noembed", "noframes", "plaintext", "rb", "rtc", "strike", "tt",
-    // `HTMLAudioElement` and `HTMLVideoElement` are not defined on purpose (docs/browser-design.md, section 12).
-    "audio", "video",
 ];
 
 /// The state of the bindings of one document.
@@ -859,6 +863,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
     idb::install_internal(vm, internal);
     platform::install_internal(vm, internal);
     cookies::install_internal(vm, internal);
+    media::install_internal(vm, internal);
     sockets::install_internal(vm, internal);
     compression::install_internal(vm, internal);
     crypto::install_internal(vm, internal);

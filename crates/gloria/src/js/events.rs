@@ -1307,6 +1307,7 @@ pub(crate) fn focusable(vm: &Vm, n: NodeId) -> bool {
         || ["button", "select", "textarea"].iter().any(|t| vm.is_html(n, t))
         || (vm.is_html(n, "input") && vm.attr(n, "type") != Some("hidden"))
         || (crate::navigate::link_href(vm, n).is_some() && !crate::editing::is_editable(vm, n))
+        || crate::input::media::has_bar(vm, n)
 }
 
 /// `$.focus(el, preventScroll)`.

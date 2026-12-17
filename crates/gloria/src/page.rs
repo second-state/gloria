@@ -402,6 +402,10 @@ pub(crate) enum Pending {
     Font(crate::font::FaceId),
     /// An icon of the page that the host asked for (`Page::request_icon`), with the size that it wants.
     Icon(u32),
+    /// A part of the file of a media element, from the byte `from` (`crate::media`).
+    Media { player: crate::host::PlayerId, from: u64, video: bool },
+    /// The file of a `track` element, with its number in `js/media.js`.
+    Track(u32),
 }
 
 /// The files of the modules of all documents of a page. The module loader of the engine and the page share it.
@@ -529,7 +533,16 @@ impl Pending {
             Pending::Image | Pending::Icon(_) => ResourceKind::Image,
             Pending::Script(_) | Pending::Module(_) => ResourceKind::Script,
             Pending::Font(_) => ResourceKind::Font,
+            Pending::Media { video: true, .. } => ResourceKind::Video,
+            Pending::Media { .. } => ResourceKind::Audio,
+            Pending::Track(_) => ResourceKind::Track,
         }
+    }
+
+    /// True for a file that the `load` event does not wait for as a request. A media element has its own flag
+    /// (`Core::media_delays`).
+    pub(crate) fn is_media(&self) -> bool {
+        matches!(self, Pending::Media { .. } | Pending::Track(_))
     }
 }
 
@@ -1072,6 +1085,7 @@ frame_core! {
     scroll_ends: ScrollTargets = Default::default(),
     motion: crate::scroll::Motion = Default::default(),
     media_device: Option<Device> = None,
+    media_delays: usize = 0,
     prefs: Prefs = Prefs::default(),
     schemes: crate::style::ColorSchemes = Default::default(),
     sheet_done: Vec<(usize, bool)> = Vec::new(),
@@ -1421,7 +1435,7 @@ pub(crate) struct Core {
     pub(crate) doc_sheets: Vec<DocSheet>,
     pub(crate) loads: HashMap<RequestId, Load>,
     /// The requests that the page did not give to the network yet. The page adds the headers (`Page::flush_requests`).
-    outbox: Vec<(RequestId, String, ResourceKind)>,
+    pub(crate) outbox: Vec<(RequestId, String, ResourceKind)>,
     next_request: Rc<Cell<u32>>,
     /// The decoded images of the page and the files that give them.
     pub(crate) pictures: Pictures,
@@ -1577,6 +1591,8 @@ pub(crate) struct Core {
     pub(crate) blobs: HashMap<String, js::net::BlobUrl>,
     /// The number of bytes that the Blob objects and the `blob:` URLs of the page hold (`crate::budget`).
     pub(crate) blob_held: Rc<crate::budget::Budget>,
+    /// The players of the media elements of all documents (`crate::media`).
+    pub(crate) media: crate::media::Media,
     /// The budget of the states of the session histories of all frames (`navigate::HistoryState`).
     pub(crate) history_held: Rc<crate::budget::Budget>,
     /// The number of bytes that the results of the layout of the documents hold (`Page::set_layout_limit`): the
@@ -1664,6 +1680,8 @@ pub(crate) struct Core {
     pub(crate) motion: crate::scroll::Motion,
     /// The device of the last evaluation of the media query lists of scripts (`Page::media_events`).
     pub(crate) media_device: Option<Device>,
+    /// The number of media elements that the `load` event of the document waits for (`crate::media`).
+    pub(crate) media_delays: usize,
     /// The style sheets of `link` elements and the images whose load ended: the slot or the URL, and the result.
     sheet_done: Vec<(usize, bool)>,
     image_done: Vec<(String, bool)>,
@@ -1776,9 +1794,14 @@ fn media_list(media: &str) -> Vec<Rc<MediaList>> {
 }
 
 /// The bytes of a `data:` URL.
+/// True if a request of a document is open that the `load` event waits for.
+pub(crate) fn loads_wait(loads: &HashMap<RequestId, Load>) -> bool {
+    loads.values().any(|load| !load.what.is_media())
+}
+
 /// The CORS mode of the `crossorigin` attribute of an element: `None` without the attribute (the request is in
 /// the mode `no-cors`), `Some(true)` for `use-credentials`, and `Some(false)` for each other value (`anonymous`).
-fn cors_mode(dom: &Dom, node: NodeId) -> Option<bool> {
+pub(crate) fn cors_mode(dom: &Dom, node: NodeId) -> Option<bool> {
     dom.attr(node, "crossorigin").map(|v| v.eq_ignore_ascii_case("use-credentials"))
 }
 
@@ -1926,7 +1949,7 @@ impl Core {
 
     /// A request with what its element says about it. If the policies of the document do not permit the request,
     /// it fails as a request without a response does: the load is there, and the network gives its error.
-    pub(crate) fn request_with(&mut self, url: &str, what: Pending, options: LoadOptions) {
+    pub(crate) fn request_with(&mut self, url: &str, what: Pending, options: LoadOptions) -> RequestId {
         let LoadOptions { cors, integrity, policy, nonce, parser_inserted, image_set, initiator, blocking, hidden } = options;
         let foreign = self.other_origin(url);
         let initiator = match &what {
@@ -1936,6 +1959,7 @@ impl Core {
             Pending::Sheet { .. } | Pending::Font(_) => "css",
             Pending::Image => "img",
             Pending::Document | Pending::Icon(_) => "other",
+            Pending::Media { .. } | Pending::Track(_) => "track",
         };
         // A font file and the file of a module have CORS mode without an attribute. `flush_requests` knows if a script
         // is a module.
@@ -1964,6 +1988,7 @@ impl Core {
             Err(reason) => self.hosts.network.refuse(id, reason),
         }
         self.loads.insert(id, load);
+        id
     }
 
     /// A request ended: its entry goes into the performance timeline of this document.
@@ -1983,9 +2008,15 @@ impl Core {
             Pending::Image | Pending::Icon(_) => Kind::Image,
             Pending::Font(_) => Kind::Font,
             Pending::Script(_) | Pending::Module(_) => Kind::Script,
+            // The request of a `track` element without `crossorigin` has the mode `same-origin`.
+            Pending::Track(_) if load.foreign && load.cors.is_none() => {
+                self.log(LogLevel::Error, format!("The page did not load {}: a text track of another origin needs the `crossorigin` attribute of the media element.", load.fetch_url));
+                return Err("the text track is of another origin".to_string());
+            }
+            Pending::Media { .. } | Pending::Track(_) => Kind::Media,
             Pending::Document => return Ok(None),
         };
-        self.admit(&crate::policy::Ask { kind, url: &load.fetch_url, first: &load.url, redirects: load.redirects, nonce: &load.nonce, integrity: &load.integrity, parser_inserted: load.parser_inserted, image_set: load.image_set }, None)
+        self.admit(&crate::policy::Ask { kind, url: &load.fetch_url, first: &load.url, redirects: load.redirects, nonce: &load.nonce, integrity: &load.integrity, parser_inserted: load.parser_inserted, image_set: load.image_set || matches!(load.what, Pending::Track(_)) }, None)
     }
 
     /// True if the document can use a resource with a `data:` URL.
@@ -2021,7 +2052,7 @@ impl Core {
 
     /// True if the document has all its resources. The icons that the host asked for are not resources of the document.
     pub(crate) fn loads_done(&self) -> bool {
-        self.dynamic_scripts.is_empty() && self.loads.values().all(|load| matches!(load.what, Pending::Icon(_)))
+        self.dynamic_scripts.is_empty() && self.media_delays == 0 && self.loads.values().all(|load| matches!(load.what, Pending::Icon(_)) || load.what.is_media())
     }
 
     /// True while the parser waits for the file of a script.
@@ -2279,7 +2310,7 @@ impl Core {
                 let ok = ok && !(400..600).contains(&load.status);
                 self.install_font(id, ok.then_some(&load.data[..]), &load.url);
             }
-            Pending::Document | Pending::Script(_) | Pending::Module(_) | Pending::Icon(_) => {}
+            Pending::Document | Pending::Script(_) | Pending::Module(_) | Pending::Icon(_) | Pending::Media { .. } | Pending::Track(_) => {}
         }
     }
 
@@ -2328,7 +2359,9 @@ impl Core {
                 let ok = self.admit_data(crate::csp::Kind::Font, &source.url, &LoadOptions::default());
                 self.install_font(id, ok.then_some(&bytes[..]), "data:");
             }
-            None => self.request_with(&source.url, Pending::Font(id), LoadOptions { hidden: self.hidden_files.has(&source.url), ..Default::default() }),
+            None => {
+                self.request_with(&source.url, Pending::Font(id), LoadOptions { hidden: self.hidden_files.has(&source.url), ..Default::default() });
+            }
         }
     }
 
@@ -2779,7 +2812,7 @@ impl Core {
     }
 
     /// The document of this frame as the owner of its images.
-    fn image_owner(&mut self) -> Rc<Owner> {
+    pub(crate) fn image_owner(&mut self) -> Rc<Owner> {
         let foreign = self.frame_id != 0 && self.other_origin(&self.top_url);
         self.image_owner.get_or_insert_with(|| Owner::new(self.url.clone(), foreign)).clone()
     }
@@ -4195,6 +4228,8 @@ impl Page {
             scroll_ends: Default::default(),
             motion: Default::default(),
             media_device: None,
+            media_delays: 0,
+            media: Default::default(),
             sheet_done: Vec::new(),
             image_done: Vec::new(),
             fonts_changed: false,
@@ -4273,6 +4308,26 @@ impl Page {
             self.c.layout_dirty = true;
             self.c.mark_paint();
         }
+    }
+
+    /// Sets the decoders of audio and video (`crate::host::MediaHost`). Call it before the first navigation. Without a
+    /// media host, the page works as in a browser that supports no media format, and it makes no request for media.
+    pub fn set_media_host(&mut self, host: Box<dyn crate::host::MediaHost>) {
+        self.c.close_media(None);
+        self.c.media.host = Some(host);
+    }
+
+    /// The number of bytes of media files that the page holds now. The frames of the videos are images
+    /// (`Page::image_memory`).
+    pub fn media_memory(&self) -> usize {
+        self.c.media.held.get()
+    }
+
+    /// Sets the largest number of bytes of media files that the page holds. The default is
+    /// `crate::media::DEFAULT_MEDIA_BYTES`. The documents whose origin is not the origin of the document of the page hold
+    /// at most one half. A file that is larger plays if its server gives a part of a file (`Range`).
+    pub fn set_media_limit(&mut self, bytes: usize) {
+        self.c.media.held.set_limit(bytes);
     }
 
     /// Sets the dialogs of `alert`, `confirm`, and `prompt`.
@@ -4761,7 +4816,10 @@ impl Page {
                 if let Some(t) = self.c.loads.get_mut(&id).filter(|_| module).and_then(|load| load.timing.as_mut()) {
                     t.module();
                 }
-                let request = self.subresource_request(&url, kind, cors, policy, module, Default::default());
+                let mut request = self.subresource_request(&url, kind, cors, policy, module, Default::default());
+                if let Some(load) = self.c.loads.get(&id) {
+                    crate::media::range_headers(&load.what, &mut request);
+                }
                 let how = self.resource_cache_use();
                 self.c.hosts.network.start(id, request, how);
             }
@@ -5045,6 +5103,7 @@ impl Page {
         core.clear_databases();
         core.locks.clear();
         core.close_sockets(None);
+        core.close_media(None);
         let old = core.home();
         core.cookie_watchers.retain(|w| !w.is_for(old));
         core.doc_id = core.new_doc_id();
@@ -5128,6 +5187,7 @@ impl Page {
         core.scroll_ends = Default::default();
         core.motion = Default::default();
         core.media_device = None;
+        core.media_delays = 0;
         core.sheet_done.clear();
         core.image_done.clear();
         core.visual = None;
@@ -5518,6 +5578,7 @@ impl Page {
                     // The style can name more resources (a background image): compute it before the test.
                     self.c.update_layout(&mut self.dom);
                     self.flush_requests();
+                    self.media_select();
                     // The elements get their `load` events before the window gets its event.
                     // The `iframe` elements of the document get their frames: the `load` event waits for them.
                     self.sync_frames();
@@ -5593,6 +5654,8 @@ impl Page {
                 let ok = ok && !(400..600).contains(&load.status);
                 self.icon_done(&load.url, size, ok.then_some(&load.data[..]));
             }
+            Pending::Media { player, .. } => self.media_load_ended(player, ok),
+            Pending::Track(number) => self.track_loaded(number, ok.then_some(load.data)),
             Pending::Sheet { .. } | Pending::Image | Pending::Font(_) => self.c.finish(load, ok),
         }
     }
@@ -5745,7 +5808,8 @@ impl Page {
             // A script changed the selection after the work of this call for it.
             let selected = page.dom.document_data().selection_epoch != page.input.selection_seen;
             let actions = (selected || !page.c.actions.is_empty() || !page.c.dynamic_scripts.is_empty()).then(|| page.c.clock_now());
-            [page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer, scroll_timer, actions].into_iter().flatten().reduce(f64::min)
+            let media = page.media_next_timer();
+            [media, page.input_next_timer(), page.nav_next_timer(), script_timer, effect_timer, scroll_timer, actions].into_iter().flatten().reduce(f64::min)
         });
         // A message to a window of another origin or to a `BroadcastChannel`, the event of a violation of a policy, the event of a cookie, the
         // rest of a text search, and a navigation to a `javascript:` URL that such a URL started wait for the next call.
@@ -5803,6 +5867,7 @@ impl Page {
                             t.refuse();
                         }
                         load.status = status;
+                        let media = matches!(load.what, Pending::Media { .. });
                         // The URL after redirects is the base of the resource. Images keep the URL that the page asked for.
                         if !matches!(load.what, Pending::Image | Pending::Icon(_)) && !url.is_empty() {
                             load.url = url;
@@ -5813,8 +5878,16 @@ impl Page {
                                 self.c.end_timing(load.timing.take(), false);
                                 self.finish(load, false);
                             }
+                        } else if media {
+                            self.media_response(id, status, &headers, &from);
                         }
                     }
+                }
+                NetworkEvent::Data(bytes) if self.c.loads.get(&id).is_some_and(|load| matches!(load.what, Pending::Media { .. })) => {
+                    if let Some(t) = self.c.loads.get_mut(&id).and_then(|load| load.timing.as_mut()) {
+                        t.data(bytes.len());
+                    }
+                    self.media_data(id, &bytes);
                 }
                 NetworkEvent::Data(bytes) => {
                     if let Some(load) = self.c.loads.get_mut(&id) {
@@ -5832,6 +5905,11 @@ impl Page {
                             self.c.hosts.network.cancel(id);
                             if let Some(load) = self.c.loads.remove(&id) {
                                 self.c.finish(load, true);
+                            }
+                        } else if matches!(load.what, Pending::Track(_)) && load.data.len() > crate::media::webvtt::MAX_FILE_BYTES {
+                            self.c.hosts.network.cancel(id);
+                            if let Some(load) = self.c.loads.remove(&id) {
+                                self.finish(load, false);
                             }
                         }
                     }
@@ -5868,6 +5946,7 @@ impl Page {
         self.c.tick_scrolls(&mut self.dom, finger);
         self.scroll_events();
         self.media_events();
+        self.media_stage();
         // The transitions and the animations get the time of the Clock, and their events are dispatched.
         crate::animate::sample(&mut self.c, &mut self.dom);
         self.dispatch_effect_events();
@@ -5885,6 +5964,7 @@ impl Page {
     fn stage_after_update(&mut self) {
         // These steps need the layout. They can move the focus and scroll the page: then the stages run again.
         self.input_after_update();
+        self.media_select();
         // A load can end in the update (an image of a `data:` URL): the `load` event can be due now.
         self.resource_events();
         self.advance();
@@ -6074,7 +6154,7 @@ impl Page {
     /// True if a request is not complete: a request of the document, or a request of a script. The connections of
     /// `EventSource` and `WebSocket` objects do not count: they stay open while the page shows.
     pub fn is_loading(&self) -> bool {
-        !self.c.loads.is_empty() || js::net::fetching(&self.c.fetches) || self.frames_loading() || self.workers_loading()
+        self.c.media_delays > 0 || loads_wait(&self.c.loads) || js::net::fetching(&self.c.fetches) || self.frames_loading() || self.workers_loading()
     }
 
     /// Tells the page if the host shows it. A change dispatches `visibilitychange` at the document.
@@ -6268,6 +6348,12 @@ impl Page {
                 let around = crate::svg::inline::Surroundings { picture: &background, rules: core.rules.as_ref(), scopes: &core.scope_rules, held: &core.layout_held, foreign, device };
                 let svg = |source, width: f32, height: f32| svgs.borrow_mut().request(&self.dom, source, width, height, ratio, &around, &mut pictures.borrow_mut());
                 let canvas = |node: NodeId| {
+                    if self.dom.is_html(node, "video") {
+                        // The frame, or the poster before the first play.
+                        let e = dom::media(&self.dom, node)?;
+                        let poster = self.dom.attr(node, "poster").filter(|p| !p.is_empty() && e.shows_poster()).and_then(|p| background(p));
+                        return poster.map(|p| (p.id, p.width, p.height)).or_else(|| e.frame.as_ref().map(|f| (f.id, f.width, f.height)));
+                    }
                     let (_, width, height, version) = crate::canvas::shown(&self.dom, node)?;
                     Some(svgs.borrow_mut().request_canvas(node, version, width, height, &mut pictures.borrow_mut()))
                 };
