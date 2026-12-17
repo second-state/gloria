@@ -5,7 +5,7 @@
 mod media_host;
 
 use gloria::host::*;
-use gloria::page::{Hosts, Page, Viewport};
+use gloria::page::{Hosts, Key, Page, Viewport};
 use media_host::{gmed, File, Harness, TestMedia, A, B};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -246,5 +246,220 @@ fn an_element_that_goes_to_a_document_that_no_page_shows_stops() {
         h.wait(100.0);
         let commands = h.commands();
         assert!(commands.ends_with("Pause") || h.open_players() == 0, "{to}: {commands}");
+    }
+}
+
+#[test]
+fn the_pixels_of_a_video_of_another_origin_stay_closed() {
+    let files = [(&*format!("{B}/v.gm"), File::new("video/gmed", gmed("1", 8, 8, 1000)))];
+    let mut h = Harness::with(&format!("<video id=o muted src='{B}/v.gm'></video><video id=s muted src=v.gm></video>"), &files);
+    assert_eq!(h.eval("return [o.readyState, s.readyState]"), "[4,4]");
+    h.eval(
+        "globalThis.out = []; const read = (c) => attempt(() => c.getContext('2d').getImageData(0, 0, 1, 1).data[0]);
+        const off = new OffscreenCanvas(8, 8); off.getContext('2d').drawImage(o, 0, 0); out.push('offscreen ' + read(off));
+        off.convertToBlob().then(() => out.push('blob ok'), (e) => out.push('blob ' + e.name));
+        const moved = off.transferToImageBitmap(); const c = document.createElement('canvas'); c.getContext('2d').drawImage(moved, 0, 0); out.push('moved ' + read(c));
+        const r = document.createElement('canvas'); r.getContext('bitmaprenderer').transferFromImageBitmap(off.transferToImageBitmap()); out.push('renderer ' + attempt(() => r.toDataURL().slice(0, 5)));
+        createImageBitmap(o).then((b) => {
+          out.push('clone ' + attempt(() => structuredClone(b)));
+          const w = new OffscreenCanvas(8, 8); w.getContext('2d').drawImage(b, 0, 0); out.push('bitmap ' + read(w));
+          return createImageBitmap(b);
+        }).then((b) => { const w = document.createElement('canvas'); w.getContext('2d').drawImage(b, 0, 0); out.push('again ' + read(w)); });
+        createImageBitmap(s).then((b) => { const w = document.createElement('canvas'); w.getContext('2d').drawImage(b, 0, 0); out.push('own ' + read(w)); });",
+    );
+    h.wait(50.0);
+    let out = h.eval("return out.sort().join('; ')");
+    assert_eq!(out, "\"again throws SecurityError; bitmap throws SecurityError; blob SecurityError; clone throws DataCloneError; moved throws SecurityError; offscreen throws SecurityError; own 0; renderer throws SecurityError\"");
+}
+
+#[test]
+fn a_script_that_changes_the_built_in_objects_does_not_change_the_bindings() {
+    let mut h = Harness::new("<video id=v muted src=v.gm></video>");
+    // `seen` has the events in their order, and each function of the bindings that calls a changed function adds `BAD`.
+    h.eval(
+        "const seen = globalThis.seen = [], push = (x) => { seen[seen.length] = x; }, def = Object.defineProperty;
+        t = v.addTextTrack('captions'); t.mode = 'showing'; c = new VTTCue(0.1, 0.3, 'x'); t.addCue(c);
+        c.onenter = () => push('enter'); c.onexit = () => push('exit'); t.oncuechange = () => push('change'); v.onplaying = () => push('playing');
+        const bad = () => { push('BAD'); return () => {}; };
+        const each = (list, f) => { for (let i = 0; i < list.length; i++) f(list[i]); };
+        each(['startTime', 'endTime', 'id', 'track', 'pauseOnExit'], (name) => def(TextTrackCue.prototype, name, { get: bad, set: bad }));
+        each(['text', 'line', 'position', 'size', 'align'], (name) => def(VTTCue.prototype, name, { get: bad, set: bad }));
+        def(Object.prototype, 'resolve', { get: bad, set: bad }); def(Object.prototype, 'track', { get: bad, set: bad });
+        v.play();
+        each(['forEach', 'push', 'sort', 'splice', 'filter', 'includes', 'indexOf', 'map', 'find', 'some', 'every', 'slice', 'unshift', 'at'], (name) => { Array.prototype[name] = bad; });
+        Promise.prototype.then = bad; Promise.resolve = bad; Map.prototype.get = bad; Map.prototype.set = bad; Map.prototype.delete = bad;
+        WeakMap.prototype.get = bad; Object.assign = bad; Object.defineProperty = bad; Math.max = bad;
+        EventTarget.prototype.dispatchEvent = bad; EventTarget.prototype.addEventListener = bad;
+        Array.prototype[Symbol.iterator] = function* () { push('BAD iterator'); };
+        return 0",
+    );
+    h.wait(600.0);
+    assert_eq!(h.eval("let s = ''; for (let i = 0; i < seen.length; i++) s += seen[i] + ' '; return s"), "\"playing enter change exit change \"");
+}
+
+/// Numbers from a seed (xorshift).
+#[derive(Clone)]
+struct Dice(Rc<RefCell<u64>>);
+
+impl Dice {
+    fn next(&self) -> u64 {
+        let mut x = *self.0.borrow();
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *self.0.borrow_mut() = x;
+        x
+    }
+    fn below(&self, n: u64) -> u64 {
+        self.next() % n
+    }
+    fn pick<T: Clone>(&self, list: &[T]) -> T {
+        list[self.below(list.len() as u64) as usize].clone()
+    }
+    /// Each kind of number that a host can give.
+    fn number(&self) -> f64 {
+        self.pick(&[f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, -0.0, 0.0, 1e-300, 0.25, 0.5, 1.0, 3.0, 1e300, f64::MAX, (self.below(4000) as f64) / 1000.0])
+    }
+}
+
+/// A media host that gives random events, positions, and frames, and reads random places. It counts the calls of
+/// `open`, `poll`, `command`, and `frame`.
+struct Chaos(Dice, Rc<RefCell<[usize; 4]>>);
+
+impl MediaHost for Chaos {
+    fn can_play(&self, _: &str) -> CanPlay {
+        self.0.pick(&[CanPlay::No, CanPlay::Maybe, CanPlay::Probably])
+    }
+    fn open(&mut self, _: PlayerId, _: &MediaSource) -> bool {
+        self.1.borrow_mut()[0] += 1;
+        self.0.below(8) != 0
+    }
+    fn poll(&mut self, _: PlayerId, file: &mut MediaFile) -> Option<MediaEvent> {
+        self.1.borrow_mut()[1] += 1;
+        let d = &self.0;
+        for _ in 0..d.below(3) {
+            let at = d.pick(&[0, 1, 63, 1000, 70_000, 300_000, 5 << 20, 1 << 53, u64::MAX, d.next()]);
+            let mut buffer = vec![0; d.pick(&[0, 1, 64, 4096])];
+            let _ = file.read(at, &mut buffer);
+        }
+        let size = || d.pick(&[0, 1, 2, 64, 16384, 16385, u32::MAX]);
+        match d.below(10) {
+            0 => Some(MediaEvent::Metadata { duration: d.number(), width: size(), height: size() }),
+            1 => Some(MediaEvent::Ready(d.pick(&[MediaReady::Current, MediaReady::Future, MediaReady::Enough]))),
+            2 => Some(MediaEvent::Seeked),
+            3 => Some(MediaEvent::Ended),
+            4 if d.below(16) == 0 => Some(MediaEvent::Error("x".repeat(d.below(3000) as usize))),
+            _ => None,
+        }
+    }
+    fn command(&mut self, _: PlayerId, command: MediaCommand) {
+        self.1.borrow_mut()[2] += 1;
+        // The page gives only numbers that it checked.
+        match command {
+            MediaCommand::Seek(t) => assert!(t >= 0.0 && !t.is_nan(), "{command:?}"),
+            MediaCommand::Rate { rate, .. } => assert!(rate.is_finite() && rate >= 0.0, "{command:?}"),
+            MediaCommand::Volume(v) => assert!((0.0..=1.0).contains(&v), "{command:?}"),
+            MediaCommand::Play | MediaCommand::Pause => {}
+        }
+    }
+    fn position(&mut self, _: PlayerId) -> f64 {
+        self.0.number()
+    }
+    fn frame(&mut self, _: PlayerId) -> Option<MediaFrame> {
+        self.1.borrow_mut()[3] += 1;
+        let d = &self.0;
+        if d.below(3) == 0 {
+            return None;
+        }
+        let (width, height) = d.pick(&[(0, 0), (1, 1), (8, 8), (64, 48), (16385, 1), (u32::MAX, 2)]);
+        let right = (width as usize).saturating_mul(height as usize).saturating_mul(4).min(1 << 16);
+        let len = d.pick(&[right, right + 1, 0]);
+        Some(MediaFrame { width, height, rgba: vec![d.below(256) as u8; len], time: d.number(), until: d.number() })
+    }
+    fn close(&mut self, _: PlayerId) {}
+}
+
+/// The scripts of the random test: each one does something to the media elements of the page.
+const STEPS: &[&str] = &[
+    "v.play().catch(() => {})",
+    "v.muted = true; v.play().catch(() => {})",
+    "v.muted = true; v.play().catch(() => {})",
+    "v.pause()",
+    "v.load()",
+    "v.currentTime = [0, 0.3, 1e9, 5e-324][n % 4]",
+    "v.playbackRate = [0, 0.0625, 16, 1][n % 4]",
+    "v.defaultPlaybackRate = [0, 2][n % 2]",
+    "v.volume = [0, 0.5, 1][n % 3]",
+    "v.muted = !v.muted",
+    "v.loop = !v.loop",
+    "v.controls = !v.controls",
+    "v.preload = ['none', 'metadata', 'auto'][n % 3]",
+    "v.autoplay = !v.autoplay",
+    "v.src = ['v.gm', 'a.gm', '404.gm', 'http://b.test/v.gm', 'data:video/gmed,GMED%201%208%208%0A', '', 'javascript:1'][n % 7]",
+    "v.src = URL.createObjectURL(new Blob(['GMED 1 8 8\\n'])); if (n % 2) URL.revokeObjectURL(v.src)",
+    "v.removeAttribute('src')",
+    "v.crossOrigin = ['anonymous', 'use-credentials', null][n % 3]",
+    "const s = document.createElement('source'); s.src = ['v.gm', 'x', 'http://b.test/v.gm'][n % 3]; s.type = ['', 'video/gmed', 'video/x'][n % 3]; v.append(s)",
+    "v.firstElementChild?.remove()",
+    "const k = document.createElement('track'); k.default = n % 2 === 0; k.kind = ['subtitles', 'captions', 'metadata', 'chapters'][n % 4]; k.src = ['data:text/vtt,WEBVTT%0A%0A00:00.000 --> 00:00.500 line:-1%0Aa%0A%0A00:00.200 --> 00:09.000%0Ab', 'none.vtt', 'http://b.test/t.vtt'][n % 3]; v.append(k)",
+    "const t = v.textTracks[n % Math.max(1, v.textTracks.length)]; if (t) t.mode = ['disabled', 'hidden', 'showing'][n % 3]",
+    "const t = v.addTextTrack('captions'); t.mode = 'showing'; for (let i = 0; i < 5; i++) t.addCue(new VTTCue(i / 10, i / 10 + [0, 0.05, 1e9][i % 3], 'cue ' + i + '\\n'.repeat(i)))",
+    "for (const t of v.textTracks) for (const c of [...(t.cues || [])]) { c.onenter = () => { c.endTime = c.startTime + 0.01; t.removeCue(c); t.addCue(c); }; c.onexit = () => { c.startTime = Math.max(0, c.startTime - 0.1); }; }",
+    "for (const t of v.textTracks) { t.oncuechange = () => { const c = t.activeCues && t.activeCues[0]; if (c) c.text = c.text + 'x'; }; }",
+    "for (const t of v.textTracks) for (const c of [...(t.cues || [])]) if (n % 2) t.removeCue(c)",
+    "v.requestVideoFrameCallback(() => { v.currentTime = 0.1; })",
+    "const c = document.createElement('canvas').getContext('2d'); try { c.drawImage(v, 0, 0); c.getImageData(0, 0, 1, 1); } catch (e) {}",
+    "createImageBitmap(v).catch(() => {})",
+    "v.remove()",
+    "document.body.append(v)",
+    "f.contentDocument.body.append(v)",
+    "new DOMParser().parseFromString('<p>', 'text/html').body.append(v)",
+    "document.adoptNode(v); document.body.append(v)",
+    "v = document.createElement(n % 2 ? 'video' : 'audio'); v.muted = n % 3 === 0; v.src = 'v.gm'; document.body.append(v)",
+    "v = all[n % all.length]",
+    "v.onplaying = v.onseeked = v.onended = v.ontimeupdate = () => { if (n % 5 === 0) v.load(); else if (n % 5 === 1) v.remove(); else if (n % 5 === 2) v.currentTime = 0; }",
+    "v.style.width = ['300px', '0', '2px', '20000px'][n % 4]",
+    "v.poster = n % 2 ? 'p.png' : ''",
+    "document.body.textContent = ''",
+    "v.getVideoPlaybackQuality && v.getVideoPlaybackQuality(); v.buffered; v.seekable; v.played; v.error",
+];
+
+#[test]
+fn a_random_host_and_random_scripts() {
+    for seed in [1_u64, 77, 2024, 99991] {
+        in_time(300, move || {
+            let dice = Dice(Rc::new(RefCell::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)));
+            let calls = Rc::new(RefCell::new([0; 4]));
+            let files = [(&*format!("{B}/v.gm"), File::new("video/gmed", gmed("1", 8, 8, 1000)))];
+            let (mut h, _) = page("<iframe id=f></iframe><video id=v controls src=v.gm style='width: 300px; height: 150px'></video>", &files, Some(Box::new(Chaos(dice.clone(), calls.clone()))), &[], Box::new(FixedText::new()));
+            h.file(&format!("{A}/a.gm"), File::new("audio/gmed", gmed("1", 0, 0, 1000)));
+            h.eval("window.v = document.getElementById('v'); window.all = [v]; window.n = 0");
+            for step in 0..800 {
+                let code = STEPS[dice.below(STEPS.len() as u64) as usize];
+                let _ = h.page.eval(&format!("n = {}; try {{ all.push(v); {code} }} catch (e) {{}}", dice.below(1000)));
+                match dice.below(8) {
+                    0 => h.click(dice.below(400) as f32, dice.below(300) as f32),
+                    1 => h.key(dice.pick(&[Key::Space, Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::Home, Key::End, Key::Character('m'), Key::Tab])),
+                    2 => {
+                        h.page.gc();
+                    }
+                    3 => {
+                        let _ = h.page.display_list();
+                    }
+                    _ => {}
+                }
+                h.clock.advance(dice.pick(&[0.0, 1.0, 16.0, 100.0, 400.0]));
+                h.page.pump();
+                if step % 50 == 49 {
+                    h.page.check_incremental().unwrap_or_else(|e| panic!("seed {seed}, step {step}: {e}"));
+                }
+            }
+            h.eval("document.body.textContent = ''; all = []; v = null");
+            h.page.gc();
+            h.wait(100.0);
+            // The test reaches each function of the host.
+            let calls = *calls.borrow();
+            assert!(calls.iter().all(|c| *c > 10), "seed {seed}: {calls:?}");
+        });
     }
 }
