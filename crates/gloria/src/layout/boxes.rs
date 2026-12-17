@@ -116,10 +116,11 @@ impl Boxes {
     }
 
     /// The rectangles of an element for a script (CSSOM View, `getClientRects`), in the order of the content: its
-    /// fragments, and for an inline element also the blocks that split it. The number is the count of the nodes
+    /// fragments, and for an inline element also the blocks that split it. Blocks that follow each other are one rectangle,
+    /// because one anonymous box has them. The number is the count of the nodes
     /// that the function visited.
     pub fn rects(&self, dom: &Dom, node: NodeId) -> (Vec<Rect>, u64) {
-        let mut found: Vec<(u32, Rect)> = self.of(node).iter().map(|b| (b.place, b.rect)).collect();
+        let mut found: Vec<(u32, Rect, bool)> = self.of(node).iter().map(|b| (b.place, b.rect, false)).collect();
         let mut steps = 0;
         if self.split && dom.style(node).is_some_and(|s| s.display.is_inline_box()) {
             let mut work = vec![node];
@@ -128,12 +129,19 @@ impl Boxes {
                     steps += 1;
                     match dom.style(c) {
                         Some(s) if is_inline(s) => work.push(c),
-                        Some(s) if is_block(s) => found.extend(self.of(c).iter().map(|b| (b.place, b.rect))),
+                        Some(s) if is_block(s) => found.extend(self.of(c).iter().map(|b| (b.place, b.rect, true))),
                         _ => {}
                     }
                 }
             }
             found.sort_by_key(|f| f.0);
+            found.dedup_by(|next, block| {
+                let joined = block.2 && next.2;
+                if joined {
+                    block.1 = block.1.union(&next.1);
+                }
+                joined
+            });
         }
         (found.into_iter().map(|f| f.1).collect(), steps)
     }

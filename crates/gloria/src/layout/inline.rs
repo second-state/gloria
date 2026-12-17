@@ -269,7 +269,14 @@ impl<'a> Collector<'a, '_> {
                 }
                 BoxKind::Inline => {
                     let k = self.boxes.len();
-                    let dims = self.cx.dims(style, self.cb.width);
+                    let mut dims = self.cx.dims(style, self.cb.width);
+                    if c.cut != (false, false) && style.box_decoration_break != BoxDecorationBreak::Clone {
+                        let (left, right) = if style.direction == Direction::Rtl { (c.cut.1, c.cut.0) } else { c.cut };
+                        for e in [&mut dims.margin, &mut dims.border, &mut dims.padding] {
+                            e.left = if left { 0.0 } else { e.left };
+                            e.right = if right { 0.0 } else { e.right };
+                        }
+                    }
                     let metrics = self.cx.metrics(style);
                     let line_height = self.cx.line_height(style);
                     self.boxes.push(IBox { b: c, style, dims, metrics, line_height, pair: None });
@@ -1019,6 +1026,11 @@ pub fn layout_inline<'a>(
                 Unit::Newline(clear, _) => {
                     line_clear = *clear;
                     end = j + 1;
+                    // The inline boxes that end at the break end on its line.
+                    while let Some(Unit::Close(k)) = units.get(end) {
+                        w += boxes[*k].close_room();
+                        end += 1;
+                    }
                     forced = true;
                     break;
                 }
@@ -2168,6 +2180,8 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         let top = baseline - frame.shift - above - d.padding.top - d.border.top;
         let height = above + below + d.bp_v();
         let rect = Rect::new(frame.x, top, *x - frame.x, height);
+        // A script reads the margins of the box from its first fragment.
+        let margin = if ib.b.cut == (false, false) { d.margin } else { ib.style.margin(cb.width) };
         let mut border = d.border;
         let mut padding = d.padding;
         if !frame.left_edge {
@@ -2178,7 +2192,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             border.right = 0.0;
             padding.right = 0.0;
         }
-        let mut frag = Fragment::new_box(rect, BoxFrag { margin: d.margin, style: ib.style.clone(), ..inline_box(ib.b, border, padding) });
+        let mut frag = Fragment::new_box(rect, BoxFrag { margin, style: ib.style.clone(), ..inline_box(ib.b, border, padding) });
         let (rx, ry) = cx.relative(&mut frag, &ib.b.style, cb, style.direction == Direction::Rtl);
         frag.rect = rect.translate(rx, ry);
         for mut c in frame.children {

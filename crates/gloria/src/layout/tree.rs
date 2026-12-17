@@ -215,6 +215,9 @@ pub struct LayoutBox {
     /// For a text box: the content language is Chinese or Japanese. The layout reads it only for a text with a
     /// character whose line breaking depends on the language, so it is false for each other text.
     pub cjk: bool,
+    /// For a part of an inline box with a block in it: the box goes on before the part, and after the part. The part has no
+    /// margin, border, and padding at that side.
+    pub cut: (bool, bool),
     /// The place of the box in the order-modified document order (see `number`).
     pub order: u32,
     /// What the box has on the first line of its block container, if that line can have a `::first-line` style. For a
@@ -306,7 +309,7 @@ impl Drop for LayoutBox {
 
 impl LayoutBox {
     pub fn new(style: Rc<ComputedStyle>, node: Option<NodeId>, kind: BoxKind) -> LayoutBox {
-        let b = LayoutBox { style, node, kind, children: Vec::new().into(), control: None, fieldset: Fieldset::No, span: (1, 1), text_start: 0, hidden: None, cjk: false, order: 0, line: None, empty: None };
+        let b = LayoutBox { style, node, kind, children: Vec::new().into(), control: None, fieldset: Fieldset::No, span: (1, 1), text_start: 0, hidden: None, cjk: false, cut: (false, false), order: 0, line: None, empty: None };
         // The layout pass that runs counts the bytes of its boxes (`super::meter`).
         super::meter::add(b.own_bytes());
         b
@@ -330,7 +333,7 @@ impl LayoutBox {
     fn copy(&self, style: Rc<ComputedStyle>, children: Kids) -> LayoutBox {
         let empty = self.empty.as_ref().map(|e| Box::new(e.copy(style.clone(), Vec::new().into())));
         let (line, control) = (self.line.clone(), self.control.clone());
-        let b = LayoutBox { style, node: self.node, kind: self.kind.clone(), children, control, fieldset: self.fieldset, span: self.span, text_start: self.text_start, hidden: self.hidden.clone(), cjk: self.cjk, order: self.order, line, empty };
+        let b = LayoutBox { style, node: self.node, kind: self.kind.clone(), children, control, fieldset: self.fieldset, span: self.span, text_start: self.text_start, hidden: self.hidden.clone(), cjk: self.cjk, cut: self.cut, order: self.order, line, empty };
         super::meter::add(b.own_bytes());
         b
     }
@@ -1526,25 +1529,32 @@ impl Builder<'_> {
             b.children = children.into();
             return vec![b];
         }
+        // A part without content stays if its side has an edge: it makes a line.
+        let dims = (b.style.margin(0.0), b.style.border_widths(), b.style.padding(0.0));
+        let edge = |of: fn(&Edges) -> f32| of(&dims.0) != 0.0 || of(&dims.1) != 0.0 || of(&dims.2) != 0.0;
+        let (left, right) = (edge(|e| e.left), edge(|e| e.right));
+        let (start, end) = if b.style.direction == Direction::Rtl { (right, left) } else { (left, right) };
         let mut out = Vec::new();
         let mut run: Vec<LayoutBox> = Vec::new();
-        let flush = |run: &mut Vec<LayoutBox>, out: &mut Vec<LayoutBox>| {
-            if !run.is_empty() {
+        let flush = |run: &mut Vec<LayoutBox>, out: &mut Vec<LayoutBox>, cut: (bool, bool)| {
+            if !run.is_empty() || (!cut.0 && start) || (!cut.1 && end) {
                 let mut part = LayoutBox::new(b.style.clone(), b.node, BoxKind::Inline);
                 part.set_line(b.line.as_deref().cloned());
                 part.children = std::mem::take(run).into();
+                part.cut = cut;
                 out.push(part);
             }
         };
+        let mut first = true;
         for c in children {
             if is_block(&c) {
-                flush(&mut run, &mut out);
+                flush(&mut run, &mut out, (!std::mem::take(&mut first), true));
                 out.push(c);
             } else {
                 run.push(c);
             }
         }
-        flush(&mut run, &mut out);
+        flush(&mut run, &mut out, (true, false));
         out
     }
 
