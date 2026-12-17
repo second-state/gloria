@@ -394,6 +394,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   needs its rule and its code in the one pass of `compile.rs`, an index check in `interp.rs`, and fuel if its work has no limit. A new place that can run a
   script or allocate leaves the loop with a `Step`. A module that uses a missing proposal is a `CompileError` that names it, not `Unsupported`. The web parts are in `js/wasm.rs`
   and `js/net.js` (`docs/browser-design.md`, section 9, "WebAssembly"; tests: `crates/gloria/tests/wasm_page.rs`).
+  `crates/gloria-js/tests/wasm_review.rs` and `crates/gloria/tests/wasm_review.rs` have the attack tests of an independent review.
+  Its model test compares the compiled code of random functions with a model (`tests/wasm_review/programs.rs`), and
+  `tests/wasm_review/cases.js` has scripts with the results of V8 (`cases.txt`).
 - The security policies are done: `Content-Security-Policy` (headers and `meta`), mixed content, the blocked ports,
   `X-Content-Type-Options: nosniff`, and `Cross-Origin-Resource-Policy` (`crates/gloria/src/csp.rs`, `policy.rs`;
   `docs/browser-design.md`, section 9, "The security policies"; tests: `tests/csp.rs`, `tests/csp_security.rs`,

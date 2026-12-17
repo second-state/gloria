@@ -245,11 +245,15 @@ impl Module {
         };
         let mut room = Room { used: bytes.len() + std::mem::size_of::<Module>(), most };
         m.decode(&bytes, &mut room)?;
-        // A global whose changes more than one instance or a script can see is in an object.
-        let exported = m.exports.iter().filter(|e| e.kind == ExportKind::Global).map(|e| e.index);
-        for i in (0..m.imported_globals).chain(exported) {
-            let g = &mut m.globals[i as usize];
-            if g.ty.mutable && g.cell.is_none() {
+        // A global whose changes more than one instance or a script can see is in an object. The objects have the
+        // order of the globals: an instance makes them in that order.
+        let mut seen = vec![false; m.globals.len()];
+        seen[..m.imported_globals as usize].fill(true);
+        for e in m.exports.iter().filter(|e| e.kind == ExportKind::Global) {
+            seen[e.index as usize] = true;
+        }
+        for (g, seen) in m.globals.iter_mut().zip(seen) {
+            if seen && g.ty.mutable {
                 g.cell = Some(m.global_cells);
                 m.global_cells += 1;
             }

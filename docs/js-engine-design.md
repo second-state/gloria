@@ -1217,6 +1217,8 @@ The limits of the JavaScript Interface specification are in `types.rs`. These ar
 
 - The code, the tables, the memories, and the stack count for the heap limit and for the guest part (section 2b). A module
   counts for each object that has it, also if the objects share the code.
+- The code of a function can have 16 bytes for each byte of its body. Before a function compiles, the heap must have room
+  for 17 bytes for each byte of the body (`CODE_PER_BYTE` in `interp.rs`), or the run ends with `OutOfMemory`.
 - The steps of the interpreter, the bytes of a module, and the bytes of `memory.copy` and `memory.fill` count as steps.
 - A run does not suspend in a call of WebAssembly (section 5b), because an exported function is a native function. The step
   limit of the task ends an endless loop.
