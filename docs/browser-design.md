@@ -4158,7 +4158,8 @@ frame, and before the first play with a `poster`, the box shows the poster.
 **The canvas.** A `video` is a source of `drawImage`, `createPattern`, and `createImageBitmap` through
 `js::canvas::picture`. An element without a frame draws nothing, and `createImageBitmap` rejects with
 `InvalidStateError`. The frames of a file of another origin make the canvas not origin-clean, unless the element has
-`crossorigin` and the server permits it.
+`crossorigin` and the server permits it. The text of a `MediaEvent::Error` can have bytes of the file, so `error.message` has it
+only under the same condition; else the message is `Format error` or `Decode error`.
 
 **The control bar.** An `audio` element with `controls` is a box of 300 by 54 pixels, and without it the element has
 `display: none !important`. A `video` element with `controls` has a bar of 40 pixels at its lower edge. It shows while the video is

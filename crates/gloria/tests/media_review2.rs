@@ -494,3 +494,48 @@ fn the_bar_of_an_element_that_the_user_cannot_reach() {
     h.wait(10.0);
     assert_eq!(h.log(), "false false");
 }
+
+/// A host that puts the first bytes of the file into the text of its error, as many decoders do. With `after`, it gives the
+/// metadata first.
+struct Echo {
+    after: bool,
+    met: bool,
+}
+
+impl MediaHost for Echo {
+    fn can_play(&self, _: &str) -> CanPlay {
+        CanPlay::Maybe
+    }
+    fn open(&mut self, _: PlayerId, _: &MediaSource) -> bool {
+        true
+    }
+    fn poll(&mut self, _: PlayerId, file: &mut MediaFile) -> Option<MediaEvent> {
+        let mut head = [0; 12];
+        let MediaRead::Bytes(n) = file.read(0, &mut head) else { return None };
+        if self.after && !self.met {
+            self.met = true;
+            return Some(MediaEvent::Metadata { duration: 1.0, width: 8, height: 8 });
+        }
+        Some(MediaEvent::Error(format!("unknown codec '{}'", String::from_utf8_lossy(&head[..n]))))
+    }
+    fn command(&mut self, _: PlayerId, _: MediaCommand) {}
+    fn position(&mut self, _: PlayerId) -> f64 {
+        0.0
+    }
+    fn close(&mut self, _: PlayerId) {}
+}
+
+#[test]
+fn the_text_of_an_error_of_the_host_does_not_tell_a_file_of_another_origin() {
+    let secret = || File::new("video/gmed", b"secret bytes of b".to_vec());
+    let files = [(&*format!("{A}/v.gm"), secret()), (&*format!("{B}/v.gm"), secret()), (&*format!("{B}/c.gm"), secret().header("Access-Control-Allow-Origin", "*"))];
+    for after in [false, true] {
+        for (src, cors, open) in [("v.gm", "", true), ("http://b.test/v.gm", "", false), ("http://b.test/c.gm", "crossorigin", true)] {
+            let (mut h, _) = page(&format!("<video id=v muted preload=auto {cors}></video>"), &files, Some(Box::new(Echo { after, met: false })), &[], Box::new(FixedText::new()));
+            h.eval(&format!("v.src = '{src}'"));
+            h.wait(50.0);
+            let message = h.eval("return v.error && v.error.code + ' ' + v.error.message");
+            assert!(message.contains("secret") == open && message != "null", "{src} {after}: {message}");
+        }
+    }
+}

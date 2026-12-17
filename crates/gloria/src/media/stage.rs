@@ -567,8 +567,13 @@ impl Page {
             MediaEvent::Error(message) => {
                 let id = e.player.as_ref().map(|h| h.id);
                 if let Some(p) = id.and_then(|id| core.media.players.get_mut(&id)) {
-                    let message: String = message.chars().take(1000).collect();
                     let code = if e.ready == 0 { ERR_NOT_SUPPORTED } else { ERR_DECODE };
+                    // The text of a decoder can have bytes of the file: a script reads it only if it can read the bytes.
+                    let message: String = match (p.clean, code) {
+                        (true, _) => message.chars().take(1000).collect(),
+                        (false, ERR_NOT_SUPPORTED) => "Format error".to_string(),
+                        (false, _) => "Decode error".to_string(),
+                    };
                     p.load.failure = Some((code, message));
                 }
             }
