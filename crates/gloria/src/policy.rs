@@ -561,6 +561,7 @@ impl Page {
                         for name in ["bubbles", "composed"] {
                             vm.data(init, name, Value::TRUE, WEC);
                         }
+                        js::hook(vm, "violationReport", &[Value::obj(init)])?;
                         // The element can be out of the document now: the event goes to the document then.
                         let node = node.and_then(|v| NodeId::from_value(vm, v)).filter(|n| vm.is_connected(*n) && vm.owner_document(*n) == Some(vm.document()));
                         let to = match node {

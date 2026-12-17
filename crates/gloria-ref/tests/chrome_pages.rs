@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 /// The pages that need an HTTP URL: they change the URL of the document, or they use a feature of a secure context.
 /// `HTTP` of `chrome.py` has the same names.
-const HTTP: &[&str] = &["cookie-store", "navigation", "trusted-types"];
+const HTTP: &[&str] = &["cookie-store", "navigation", "reporting", "trusted-types"];
 
 /// The files of this crate under `http://localhost/`.
 struct Files {

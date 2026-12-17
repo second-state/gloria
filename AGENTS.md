@@ -388,6 +388,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   without a response gets the policies of the document that asked (`page::Creator`): a new path that installs a document
   must give it its list. Never give the value of a nonce to a selector or to a serializer. A new place needs a case in
   `tests/csp.rs` and an attack test in `tests/csp_security.rs`. The page sends no report over the network.
+  `ReportingObserver` gets the facts of the `securitypolicyviolation` event (`hooks.violationReport` in `js/common.js`; tests: `tests/reporting.rs`):
+  a new type of report must be a thing that Gloria does, and its facts come from Rust.
 - Trusted Types are done (`js/trusted.rs`, `js/trusted.js`; `docs/browser-design.md`, section 9, "Trusted Types"; tests:
   `tests/trusted_types.rs`, `trusted-types.html` of `crates/gloria-ref/tests/chrome`). A new place that makes HTML, a script, or the URL of a
   script from a value of a script is a sink: it gets its text from `trusted::accept` (Rust) or `$.trusted` (bindings) with the node, never from

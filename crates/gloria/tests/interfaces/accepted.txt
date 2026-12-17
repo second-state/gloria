@@ -73,8 +73,8 @@ missing PerformanceElementTiming PerformanceServerTiming PerformanceSoftNavigati
 - html.b elementTiming
 - svg.desc elementTiming
 
-# Reports and the permissions policy are not implemented.
-missing ReportingObserver ReportBody CSPViolationReportBody IntegrityViolationReportBody CrashReportContext PermissionsPolicy FeaturePolicy
+# The permissions policy and the integrity policy are not implemented.
+missing IntegrityViolationReportBody CrashReportContext PermissionsPolicy FeaturePolicy
 - (global) crashReport
 - Document featurePolicy
 - HTMLIFrameElement featurePolicy

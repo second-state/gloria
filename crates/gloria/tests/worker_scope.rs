@@ -44,7 +44,7 @@ const FUNCTIONS: &str = "
     postMessage close importScripts addEventListener removeEventListener dispatchEvent
     setTimeout clearTimeout setInterval clearInterval queueMicrotask structuredClone reportError atob btoa
     fetch XMLHttpRequest Headers Request Response FormData Blob File FileList FileReader URL URLSearchParams URLPattern URL.createObjectURL
-    TextEncoder TextDecoder AbortController AbortSignal EventTarget Event CustomEvent ErrorEvent MessageEvent PromiseRejectionEvent ProgressEvent SecurityPolicyViolationEvent
+    TextEncoder TextDecoder AbortController AbortSignal EventTarget Event CustomEvent ErrorEvent MessageEvent PromiseRejectionEvent ProgressEvent SecurityPolicyViolationEvent ReportingObserver ReportBody
     DOMException MessageChannel MessagePort BroadcastChannel Worker WebSocket EventSource CloseEvent
     IDBFactory IDBDatabase IDBTransaction IDBObjectStore IDBIndex IDBKeyRange IDBCursor IDBCursorWithValue IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBRecord DOMStringList Permissions PermissionStatus navigator.permissions.query Scheduler scheduler.postTask scheduler.yield TaskController TaskSignal TaskPriorityChangeEvent
     WorkerGlobalScope DedicatedWorkerGlobalScope WorkerLocation WorkerNavigator

@@ -83,6 +83,125 @@
   }
   exposeEvents({ SecurityPolicyViolationEvent });
 
+  // ---- ReportingObserver ----
+
+  // The Reporting API (https://w3c.github.io/reporting/). Gloria makes one type of report: `csp-violation`. Rust calls
+  // `hooks.violationReport` in the task of the `securitypolicyviolation` event, with the dictionary of the event.
+  const MAX_REPORTS = 100;
+  let bodyParts;
+  class ReportBody {
+    #parts;
+    constructor(key, parts) {
+      if (key !== secret) throw new TypeError('Illegal constructor');
+      this.#parts = parts;
+    }
+    static { bodyParts = (body) => body.#parts; }
+    toJSON() { return { ...this.#parts }; }
+  }
+  class CSPViolationReportBody extends ReportBody {
+    get documentURL() { return bodyParts(this).documentURL; }
+    get referrer() { return bodyParts(this).referrer; }
+    get blockedURL() { return bodyParts(this).blockedURL; }
+    get effectiveDirective() { return bodyParts(this).effectiveDirective; }
+    get originalPolicy() { return bodyParts(this).originalPolicy; }
+    get sourceFile() { return bodyParts(this).sourceFile; }
+    get sample() { return bodyParts(this).sample; }
+    get disposition() { return bodyParts(this).disposition; }
+    get statusCode() { return bodyParts(this).statusCode; }
+    get lineNumber() { return bodyParts(this).lineNumber; }
+    get columnNumber() { return bodyParts(this).columnNumber; }
+    toJSON() { return { ...bodyParts(this) }; }
+  }
+  const enumerable = (C) => {
+    for (const name of Object.getOwnPropertyNames(C.prototype)) if (name !== 'constructor') Object.defineProperty(C.prototype, name, { enumerable: true });
+    tag(C, C.name);
+  };
+  // The interface of a report has no name in the global object, as in Chrome. The first report makes it.
+  let makeReport = (...args) => {
+    class Report {
+      #type;
+      #url;
+      #body;
+      constructor(type, url, body) {
+        this.#type = type;
+        this.#url = url;
+        this.#body = body;
+      }
+      get type() { return this.#type; }
+      get url() { return this.#url; }
+      get body() { return this.#body; }
+      toJSON() { return { type: this.#type, url: this.#url, body: { ...bodyParts(this.#body) } }; }
+    }
+    enumerable(Report);
+    delete Report.prototype.constructor;
+    makeReport = (type, url, body) => new Report(type, url, body);
+    return makeReport(...args);
+  };
+  // The last reports for the observers with `buffered`, and the observers in the order of `observe`.
+  let buffer = [], observers = [], addReport;
+  class ReportingObserver {
+    #callback;
+    #types;
+    #buffered;
+    #queue = [];
+    #waits = false;
+    constructor(callback, options = undefined) {
+      needs(arguments, 1);
+      if (typeof callback !== 'function') throw new TypeError('The observer needs a function');
+      this.#callback = callback;
+      this.#buffered = Boolean(member(options, 'buffered'));
+      const types = member(options, 'types');
+      this.#types = types === undefined ? [] : seq(types, 'string');
+    }
+    static {
+      addReport = (observer, r, type) => {
+        if (observer.#types.length !== 0 && !observer.#types.includes(type)) return;
+        observer.#queue.push(r);
+        if (observer.#waits) return;
+        observer.#waits = true;
+        soon(() => observer.#run());
+      };
+    }
+    #take() {
+      const list = this.#queue;
+      this.#queue = [];
+      return list;
+    }
+    #run() {
+      this.#waits = false;
+      const list = this.#take();
+      if (list.length !== 0) Reflect.apply(this.#callback, this, [list, this]);
+    }
+    observe() {
+      this.#waits;
+      if (observers.includes(this)) return;
+      observers.push(this);
+      if (!this.#buffered) return;
+      this.#buffered = false;
+      for (const [r, type] of buffer) addReport(this, r, type);
+    }
+    disconnect() {
+      this.#waits;
+      observers = observers.filter((o) => o !== this);
+    }
+    takeRecords() { return this.#take(); }
+  }
+  for (const C of [ReportBody, CSPViolationReportBody, ReportingObserver]) enumerable(C);
+  expose('ReportingObserver', ReportingObserver);
+  expose('ReportBody', ReportBody);
+  if (S.dom) expose('CSPViolationReportBody', CSPViolationReportBody);
+  hooks.violationReport = (v) => {
+    const { documentURI, referrer, blockedURI, effectiveDirective, originalPolicy, sample, disposition, statusCode } = v;
+    const body = new CSPViolationReportBody(secret, {
+      sourceFile: v.sourceFile || null, lineNumber: v.lineNumber || null, columnNumber: v.columnNumber || null, documentURL: documentURI, referrer, blockedURL: blockedURI,
+      effectiveDirective, originalPolicy, sample, disposition, statusCode,
+    });
+    const type = 'csp-violation', r = makeReport(type, documentURI, body);
+    buffer.push([r, type]);
+    if (buffer.length > MAX_REPORTS) buffer.shift();
+    for (const o of observers) addReport(o, r, type);
+  };
+
   // ---- MessageEvent ----
 
   // `messageEvent(type, fields)` makes a `MessageEvent` for the bindings: `fields` is a dictionary of the bindings

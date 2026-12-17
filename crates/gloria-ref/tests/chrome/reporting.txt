@@ -1,0 +1,37 @@
+before  0
+calls all 1 true true 0 typed script-src none true
+report [object Report] csp-violation O/tests/chrome/reporting.html [object CSPViolationReportBody]
+json {"type":"csp-violation","url":"O/tests/chrome/reporting.html","body":{"sourceFile":"O/tests/chrome/reporting.html","lineNumber":13,"columnNumber":36,"documentURL":"O/tests/chrome/reporting.html","referrer":"","blockedURL":"eval","effectiveDirective":"script-src","originalPolicy":"style-src 'self'; img-src 'none'; script-src 'self' 'unsafe-inline' 'report-sample'","sample":"color:red","disposition":"enforce","statusCode":N}}
+keys [[],[],["type","url","body"],["sourceFile","lineNumber","columnNumber","documentURL","referrer","blockedURL","effectiveDirective","originalPolicy","sample","disposition","statusCode"]]
+body json {"sourceFile":"O/tests/chrome/reporting.html","lineNumber":13,"columnNumber":36,"documentURL":"O/tests/chrome/reporting.html","referrer":"","blockedURL":"eval","effectiveDirective":"script-src","originalPolicy":"style-src 'self'; img-src 'none'; script-src 'self' 'unsafe-inline' 'report-sample'","sample":"color:red","disposition":"enforce","statusCode":N}
+same [true,false,true,true,true,false,"undefined"]
+names body,toJSON,type,url blockedURL,columnNumber,constructor,disposition,documentURL,effectiveDirective,lineNumber,originalPolicy,referrer,sample,sourceFile,statusCode,toJSON constructor,toJSON constructor,disconnect,observe,takeRecords
+enumerable body,toJSON,type,url blockedURL,columnNumber,disposition,documentURL,effectiveDirective,lineNumber,originalPolicy,referrer,sample,sourceFile,statusCode,toJSON toJSON disconnect,observe,takeRecords
+read only ["csp-violation","color:red"]
+get report throws TypeError
+json report throws TypeError
+get body throws TypeError
+json body throws TypeError
+observe throws TypeError
+take throws TypeError
+no callback throws TypeError
+bad callback throws TypeError
+bad types throws TypeError
+null options [object ReportingObserver]
+bad options throws TypeError
+make body throws TypeError
+make base throws TypeError
+call throws TypeError
+clone throws DataCloneError
+order ["buffered","types"]
+eval EvalError
+calls after disconnect
+buffered 4 0
+record script-src {"type":"csp-violation","url":"O/tests/chrome/reporting.html","body":{"sourceFile":"O/tests/chrome/reporting.html","lineNumber":13,"columnNumber":36,"documentURL":"O/tests/chrome/reporting.html","referrer":"","blockedURL":"eval","effectiveDirective":"script-src","originalPolicy":"style-src 'self'; img-src 'none'; script-src 'self' 'unsafe-inline' 'report-sample'","sample":"color:red","disposition":"enforce","statusCode":N}}
+record script-src {"type":"csp-violation","url":"O/tests/chrome/reporting.html","body":{"sourceFile":"O/tests/chrome/reporting.html","lineNumber":13,"columnNumber":36,"documentURL":"O/tests/chrome/reporting.html","referrer":"","blockedURL":"eval","effectiveDirective":"script-src","originalPolicy":"style-src 'self'; img-src 'none'; script-src 'self' 'unsafe-inline' 'report-sample'","sample":"color:green","disposition":"enforce","statusCode":N}}
+record script-src {"type":"csp-violation","url":"O/tests/chrome/reporting.html","body":{"sourceFile":"O/tests/chrome/reporting.html","lineNumber":41,"columnNumber":13,"documentURL":"O/tests/chrome/reporting.html","referrer":"","blockedURL":"eval","effectiveDirective":"script-src","originalPolicy":"style-src 'self'; img-src 'none'; script-src 'self' 'unsafe-inline' 'report-sample'","sample":"1 + 1","disposition":"enforce","statusCode":N}}
+record img-src {"type":"csp-violation","url":"O/tests/chrome/reporting.html","body":{"sourceFile":null,"lineNumber":null,"columnNumber":null,"documentURL":"O/tests/chrome/reporting.html","referrer":"","blockedURL":"O/tests/chrome/blocked.png","effectiveDirective":"img-src","originalPolicy":"style-src 'self'; img-src 'none'; script-src 'self' 'unsafe-inline' 'report-sample'","sample":"","disposition":"enforce","statusCode":N}}
+buffered again 0
+buffered type 0
+two buffered 2 b 2 a 2 buffered 1 a 1
+error Uncaught Error: in the callback buffered 1 a 1
