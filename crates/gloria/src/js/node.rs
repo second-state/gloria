@@ -1,7 +1,7 @@
 //! The bindings of `Node`, `Element`, `Document`, and `CharacterData`: the tree, the attributes, and the lookups.
 
 use super::collections::{self, Kind};
-use super::{arg, define, dom_err, hook, js, node_arg, nv, opt_node_arg, opt_str, string, string_or_empty, this_el, this_node, R};
+use super::{arg, define, dom_err, hook, js, node_arg, nv, opt_node_arg, opt_str, string, string_or_empty, this_el, this_node, trusted, R};
 use crate::css::select::{parse_selectors, use_steps, with_steps, Impl, Matcher};
 use crate::dom::{self, Attr, DomTree, NodeId, NodeKind, QuirksMode, ReadyState};
 use gloria_js::{JsResult, ObjId, Value, Vm};
@@ -1251,11 +1251,12 @@ fn get_attribute(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 fn set_attribute_native(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let el = this_el(vm, this)?;
     let name = string(vm, arg(args, 0))?;
-    let value = string(vm, arg(args, 1))?;
+    let value = trusted::Input::read(vm, arg(args, 1), false)?;
     if !valid_attribute_name(&name) {
         return dom_err(vm, "InvalidCharacterError", "The attribute name is not valid");
     }
     let name = html_name(vm, el, &name);
+    let value = trusted::attribute(vm, el, "", &name, value)?;
     // The first attribute with the qualified name changes. Else the element gets an attribute without a
     // namespace (DOM, section 4.9, `setAttribute`).
     match vm.element(el).expect("an element").find_qualified(&name).map(|a| a.name.clone()) {
@@ -1294,9 +1295,10 @@ fn set_attribute_ns_native(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let el = this_el(vm, this)?;
     let ns = if arg(args, 0).is_nullish() { None } else { Some(string(vm, arg(args, 0))?) };
     let name = string(vm, arg(args, 1))?;
-    let value = string(vm, arg(args, 2))?;
+    let value = trusted::Input::read(vm, arg(args, 2), false)?;
     let (ns, prefix, local) = validate_and_extract(vm, ns, &name, false)?;
     let ns = ns.unwrap_or_default();
+    let value = trusted::attribute(vm, el, &ns, &local, value)?;
     // "Set an attribute value": an attribute that exists keeps its prefix.
     let prefix = match vm.element(el).expect("an element").find_ns(&ns, &local) {
         Some(a) => a.name.prefix.clone(),
@@ -1436,7 +1438,8 @@ pub(crate) fn load_images(vm: &mut Vm, root: NodeId) {
 
 fn set_inner_html(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let n = this_node(vm, this)?;
-    let text = string_or_empty(vm, arg(args, 0))?;
+    let sink = if vm.shadow_host(n).is_some() { "ShadowRoot innerHTML" } else { "Element innerHTML" };
+    let text = trusted::accept(vm, trusted::Kind::Html, arg(args, 0), true, sink, Some(n))?;
     // The context of the parser for a shadow root is its host.
     let context = vm.shadow_host(n).unwrap_or(n);
     let fragment = script_fragment(vm, context, &text)?;
@@ -1452,7 +1455,7 @@ fn outer_html(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 
 fn set_outer_html(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let n = this_el(vm, this)?;
-    let text = string_or_empty(vm, arg(args, 0))?;
+    let text = trusted::accept(vm, trusted::Kind::Html, arg(args, 0), true, "Element outerHTML", Some(n))?;
     let Some(parent) = vm.parent(n) else { return Ok(Value::UNDEFINED) };
     if vm.kind(parent) == NodeKind::Document {
         return dom_err(vm, "NoModificationAllowedError", "The parent is a document");
@@ -1470,11 +1473,23 @@ fn set_outer_html(vm: &mut Vm, this: Value, args: &[Value]) -> R {
 fn parse_fragment(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let mut context = node_arg(vm, arg(args, 0))?;
     let text = string(vm, arg(args, 1))?;
+    // `createContextualFragment`: the scripts run when a script puts them into the document (HTML Standard, 8.5.7), and
+    // Trusted Types permitted the text.
+    let runs = vm.to_boolean(arg(args, 2));
     let doc = vm.document_of(context);
     if !vm.is_element(context) || (vm.doc_data(doc).html && vm.is_html(context, "html")) {
         context = vm.create_element_in(doc, QualName::new(None, html5ever::ns!(html), LocalName::from("body")), Vec::new());
     }
-    Ok(script_fragment(vm, context, &text)?.value())
+    let fragment = script_fragment(vm, context, &text)?;
+    if runs {
+        for n in vm.descendants(fragment) {
+            if vm.is_html(n, "script") {
+                set_slot(vm, n.value(), SLOT_STARTED, Value::FALSE);
+                trusted::trust_script(vm, n);
+            }
+        }
+    }
+    Ok(fragment.value())
 }
 
 fn class_list(vm: &mut Vm, this: Value, _: &[Value]) -> R {

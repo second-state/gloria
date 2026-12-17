@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="style-src 'self'; img-src 'none'; script-src 'self' 'unsafe-inline' 'report-sample'">
+<body><div id="root"></div>
+<script src="lib.js"></script>
+<script>
+// `ReportingObserver` with the violations of the Content Security Policy. Chrome gives one report for equal violations, so
+// each violation here has its own text. The host of the test gives no status code.
+test(async()=>{
+const tick=()=>new Promise((r)=>setTimeout(r,60));
+const clean=(s)=>typeof s==='string'?s.replaceAll(location.origin,'O').replace(/"statusCode":\d+/g,'"statusCode":N'):s;
+const line=(label,run)=>{let r;try{r=run();}catch(e){r='throws '+e.name;}out(label,typeof r==='string'?clean(r):JSON.stringify(r));};
+const violate=(text)=>{try{(0,eval)(text);}catch{}};
+const tag=(o)=>Object.prototype.toString.call(o);
+const got=[];let last=null;
+const observer=new ReportingObserver((list,self,...rest)=>{last=list[0];got.push(`all ${list.length} ${Array.isArray(list)} ${self===observer} ${rest.length}`);});
+out('before',observer.observe(),observer.takeRecords().length);
+const typed=new ReportingObserver((list)=>{for(const r of list)got.push('typed '+r.body.effectiveDirective);},{types:['x','csp-violation']});typed.observe();typed.observe();
+const other=new ReportingObserver(()=>got.push('other'),{types:['deprecation']});other.observe();
+const none=new ReportingObserver(function(l,o){got.push('none '+(this===o));},{types:[]});none.observe();
+violate('color:red');await tick();
+out('calls',...got.splice(0));
+const report=last,body=report.body,P=Object.getPrototypeOf(report);
+line('report',()=>`${tag(report)} ${report.type} ${report.url} ${tag(body)}`);
+line('json',()=>JSON.stringify(report));
+line('keys',()=>[Object.keys(report),Object.keys(body),Object.keys(report.toJSON()),Object.keys(body.toJSON())]);
+line('body json',()=>JSON.stringify(ReportBody.prototype.toJSON.call(body)));
+line('same',()=>[report.body===body,report.toJSON().body===body,body instanceof CSPViolationReportBody,body instanceof ReportBody,Object.getPrototypeOf(P)===Object.prototype,Object.hasOwn(P,'constructor'),typeof globalThis.Report]);
+line('names',()=>[P,CSPViolationReportBody.prototype,ReportBody.prototype,ReportingObserver.prototype].map((p)=>Object.getOwnPropertyNames(p).sort().join()).join(' '));
+line('enumerable',()=>{const r=[];for(const p of [P,CSPViolationReportBody.prototype,ReportBody.prototype,ReportingObserver.prototype])r.push(Object.keys(p).sort().join());return r.join(' ');});
+line('read only',()=>{report.type='q';body.sample='q';return [report.type,body.sample];});
+for(const [label,run] of Object.entries({
+'get report':()=>Object.getOwnPropertyDescriptor(P,'type').get.call({}),'json report':()=>P.toJSON.call(body),'get body':()=>Object.getOwnPropertyDescriptor(CSPViolationReportBody.prototype,'sample').get.call(report),
+'json body':()=>ReportBody.prototype.toJSON.call({}),'observe':()=>ReportingObserver.prototype.observe.call({}),'take':()=>ReportingObserver.prototype.takeRecords.call(report),
+'no callback':()=>new ReportingObserver(),'bad callback':()=>new ReportingObserver({}),'bad types':()=>new ReportingObserver(()=>{},{types:1}),'null options':()=>tag(new ReportingObserver(()=>{},null)),'bad options':()=>new ReportingObserver(()=>{},1),
+'make body':()=>new CSPViolationReportBody(),'make base':()=>new ReportBody(),'call':()=>ReportingObserver(()=>{}),'clone':()=>structuredClone(body),
+'order':()=>{const s=[];new ReportingObserver(()=>{},{get types(){s.push('types');},get buffered(){s.push('buffered');}});return s;},
+}))line(label,run);
+observer.disconnect();typed.disconnect();none.disconnect();none.disconnect();
+violate('color:green');
+try{(0,eval)('1 + 1')}catch(e){out('eval',e.name);}
+const image=new Image();image.src='blocked.png';await tick();
+out('calls after disconnect',...got.splice(0));
+const buffered=new ReportingObserver((l)=>got.push('buffered '+l.length),{buffered:true});buffered.observe();
+const first=buffered.takeRecords();
+out('buffered',first.length,buffered.takeRecords().length);
+for(const r of first)line('record '+r.body.effectiveDirective,()=>JSON.stringify(r));
+buffered.disconnect();buffered.observe();out('buffered again',buffered.takeRecords().length);
+const only=new ReportingObserver(()=>{},{buffered:true,types:['intervention']});only.observe();out('buffered type',only.takeRecords().length);
+await tick();got.length=0;
+// Two observers: the order of `observe`, and a callback that stops the other one.
+const a=new ReportingObserver((l)=>{got.push('a '+l.length);}),b=new ReportingObserver((l)=>{got.push('b '+l.length);b.disconnect();});b.observe();a.observe();
+violate('top:1px');violate('top:2px');await tick();violate('top:3px');await tick();
+out('two',...got.splice(0));a.disconnect();
+const errors=[];onerror=(m)=>{errors.push(m);return true;};
+const bad=new ReportingObserver(()=>{throw new Error('in the callback');});bad.observe();a.observe();violate('left:1px');await tick();
+out('error',...errors,...got.splice(0));bad.disconnect();a.disconnect();
+});
+</script>

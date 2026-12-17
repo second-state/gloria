@@ -324,9 +324,25 @@ pub(crate) struct ElementPolicy {
     pub(crate) style: Cell<Option<bool>>,
     /// True if the event handler attributes were there before the document got its first policy.
     pub(crate) handlers: Cell<bool>,
+    /// What Trusted Types know about a script element. A copy of the element has nothing.
+    script: Option<Box<TrustedText>>,
+}
+
+/// The texts that Trusted Types accepted for a script element.
+#[derive(Clone, Debug, Default)]
+struct TrustedText {
+    /// The digest of the text of the element (`js::trusted::trust_script`).
+    digest: Option<Box<[u8]>>,
+    /// The text of a module script that waits for the page.
+    run: Option<Box<str>>,
 }
 
 impl ElementPolicy {
+    /// The digest of `DomTree::set_trusted_script`.
+    pub(crate) fn script_digest(&self) -> Option<&[u8]> {
+        self.script.as_ref()?.digest.as_deref()
+    }
+
     /// An attribute without a namespace got a new value.
     fn attr_changed(&mut self, name: &str, value: Option<&str>) {
         match name {
@@ -944,6 +960,8 @@ pub struct Node {
     in_doc: bool,
     /// True if the shadow-including root of the node is a document, and for a document.
     connected: bool,
+    /// What the metrics of the page know about the node (`crate::metrics`).
+    metrics: u8,
     data: NodeData,
     style: Option<Rc<ComputedStyle>>,
     /// The styles of the pseudo-elements. Most nodes have none.
@@ -985,6 +1003,7 @@ impl Node {
                     + e.custom.as_ref().map_or(0, |c| BLOCK + c.bytes())
                     + e.is_value.as_ref().map_or(0, |v| BLOCK + v.len())
                     + e.policy.nonce.as_ref().map_or(0, |v| BLOCK + v.len())
+                    + e.policy.script.as_ref().map_or(0, |v| 2 * BLOCK + std::mem::size_of::<TrustedText>() + v.digest.as_ref().map_or(0, |d| d.len()) + v.run.as_ref().map_or(0, |r| r.len()))
                     + e.sheet_edit.as_ref().map_or(0, |edit| std::mem::size_of::<SheetEdit>() + text(&edit.source))
                     + (e.assigned.capacity() + e.manual.capacity()) * std::mem::size_of::<NodeId>()
                     + e.references.iter().map(|r| std::mem::size_of_val(r) + r.1.capacity() * std::mem::size_of::<NodeId>()).sum::<usize>()
@@ -1362,6 +1381,7 @@ fn alloc(vm: &mut Vm, document: Option<NodeId>, data: NodeData) -> NodeId {
         document,
         in_doc: matches!(data, NodeData::Document(_)),
         connected: matches!(data, NodeData::Document(_)),
+        metrics: 0,
         data,
         style: None,
         pseudo_styles: Default::default(),
@@ -1858,6 +1878,15 @@ pub(crate) fn indexed<'a>(vm: &'a Vm, document: NodeId, t: Table, value: &str) -
         _ => None,
     };
     set.into_iter().flatten().copied()
+}
+
+/// The flags of a node for `crate::metrics`.
+pub(crate) fn metrics(vm: &Vm, n: NodeId) -> u8 {
+    node(vm, n).metrics
+}
+
+pub(crate) fn set_metrics(vm: &mut Vm, n: NodeId, flag: u8) {
+    node_mut(vm, n).metrics |= flag;
 }
 
 /// True if `n` is in the tree of a document. A node of a shadow tree is not.
@@ -2959,6 +2988,29 @@ pub trait DomTree {
         }
     }
 
+    /// Trusted Types accepted the text of a script element with this digest (`TrustedText::digest`).
+    fn set_trusted_script(&mut self, n: NodeId, digest: Vec<u8>) {
+        if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
+            e.policy.script.get_or_insert_default().digest = Some(digest.into());
+        }
+    }
+
+    /// Keeps the text that a script element runs later (`TrustedText::run`).
+    fn set_script_run(&mut self, n: NodeId, text: String) {
+        self.vm_mut().note_host_bytes(text.len());
+        if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
+            e.policy.script.get_or_insert_default().run = Some(text.into());
+        }
+    }
+
+    /// Takes the text of `set_script_run`.
+    fn take_script_run(&mut self, n: NodeId) -> Option<String> {
+        match &mut node_mut(self.vm_mut(), n).data {
+            NodeData::Element(e) => e.policy.script.as_mut()?.run.take().map(String::from),
+            _ => None,
+        }
+    }
+
     /// The tag of an element has an attribute two times (`ElementPolicy`).
     fn set_duplicate_attributes(&mut self, n: NodeId) {
         if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
@@ -3331,7 +3383,7 @@ pub trait DomTree {
                     // The copy has the "is value" of the node, not the value of the `is` attribute now.
                     c.is_value = is_value;
                     // The copy has the nonce, and a style that a script set stays permitted.
-                    c.policy = policy;
+                    c.policy = ElementPolicy { script: None, ..policy };
                     c.state.0 = (c.state.0 & !ElementState::CHECKED.0) | (state.0 & ElementState::CHECKED.0);
                 }
                 // A script that ran, or that must not run, does not run in its copy (HTML Standard, "already started").

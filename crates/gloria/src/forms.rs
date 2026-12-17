@@ -966,7 +966,8 @@ pub(crate) fn submit(vm: &mut Vm, form: NodeId, submitter: Option<NodeId>, point
         }
     }
     let submitter = submitter.filter(|s| !request || vm.is_connected(*s));
-    let out = send_form(vm, form, submitter, point);
+    // Without a script on the stack, the action is an action of the user.
+    let out = send_form(vm, form, submitter, point, checkpoint);
     vm.document_data_mut().form_files.clear();
     out
 }
@@ -1002,7 +1003,7 @@ fn submission_events(vm: &mut Vm, form: NodeId, submitter: Option<NodeId>, check
 }
 
 /// Constructs the entry list of a form and its request.
-fn send_form(vm: &mut Vm, form: NodeId, submitter: Option<NodeId>, point: (i32, i32)) -> JsResult<()> {
+fn send_form(vm: &mut Vm, form: NodeId, submitter: Option<NodeId>, point: (i32, i32), user: bool) -> JsResult<()> {
     // The entry list, after the listeners of `formdata` changed it. A form that constructs its list already sends
     // nothing, and the same is true for a form that a listener removed.
     let Some(entries) = js::net::construct_entries(vm, form, submitter, point)? else { return Ok(()) };
@@ -1024,7 +1025,8 @@ fn send_form(vm: &mut Vm, form: NodeId, submitter: Option<NodeId>, point: (i32, 
         return js::hook(vm, "closeDialog", &[dialog.value(), result, js::nv(submitter)]).map(|_| ());
     }
     js::with_core(vm, |dom, c| {
-        if let Some(request) = form_request(dom, c, form, submitter, &entries) {
+        if let Some(mut request) = form_request(dom, c, form, submitter, &entries) {
+            request.start = crate::navigate::NavStart { source: submitter.or(Some(form)), user, post: request.method.eq_ignore_ascii_case("POST"), ..Default::default() };
             let target = submitter.and_then(|s| dom.attr(s, "formtarget")).or_else(|| dom.attr(form, "target")).unwrap_or("").to_string();
             let target = crate::frames::target_frame(dom, c, &target);
             // A new submission takes the place of an older one of the form that waits (HTML Standard, "plan to navigate").

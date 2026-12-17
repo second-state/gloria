@@ -240,6 +240,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `tests/net_fetch_metadata.rs`). Rust writes them. A new place that builds a `host::Request` must call it.
   `TextDecoder` and `TextDecoderStream` decode each encoding of the Encoding Standard with `encoding_rs`; the state
   of a decoder is host data (`js/net.rs`; tests: `tests/net_text_decoder.rs`).
+  `URLPattern` is in `net/url_pattern.rs`: a new use of its match gives the steps of the task (`js/url_pattern.rs`, `run`).
+  The sanitizer (`Sanitizer`, `setHTML`, `Document.parseHTML`) is in `crates/gloria/src/sanitizer.rs` (`docs/browser-design.md`, section 12;
+  tests: `tests/sanitizer.rs`). A safe method must never keep code. A new element that runs code or loads a document goes into
+  `unsafe_element`, a new attribute with the URL of a navigation goes into `navigates`, and a new event handler attribute goes into
+  `js::trusted::HANDLERS`: only the names of that list are event handler attributes.
   A script error that no code handles is a `PageEvent::ScriptError` with the URL, the line, the column, and the stack;
   the line of an inline script is a line of the document (`tests/dom_errors.rs`). `gloria-ref/tests/portal.rs` runs two network
   logins with scripts from the first request to the last page.
@@ -350,6 +355,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `tests/platform.rs`, `tests/platform_review.rs`). `locks` and `storage` are there only in a secure context. Rust takes the origin and the global
   scope of a lock from `page::Core`. A new permission of `navigator.permissions` must be one that Gloria has, with
   the answer that the feature gives.
+- `cookieStore` is done for the documents of a secure context (`js/cookies.rs`, `js/platform.js`; `docs/browser-design.md`,
+  section 9, "The Cookie Store"; tests: `tests/cookie_store.rs`). A new function that changes the cookie jar calls
+  `Core::cookies_changed`, and a script sees only the cookies of `CookieJar::script_cookies` (no `HttpOnly`).
 - `scheduler` (`postTask`, `yield`) and `PerformanceNavigationTiming` are done (`js/platform.js`, `js/common.js`;
   `docs/browser-design.md`, section 9, "The scheduler and the navigation entry"; tests: `tests/platform.rs`). A part of the
   bindings that needs a task of its own calls `S.soon`, not `S.setTimer`: it has no limit of 4 ms.
@@ -357,6 +365,17 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `docs/browser-design.md`, section 9, "Resource timing"; tests: `tests/resource_timing.rs`). Rust decides which facts a script
   gets (`Record::entry`). A new kind of request gives its record each response, each redirect, and each refusal of a check;
   a new kind of URL in a style sheet goes into `Stylesheet::each_url`.
+- The metrics of a page are done: the entries `paint`, `largest-contentful-paint`, `layout-shift`, `event`, and `first-input`
+  (`crates/gloria/src/metrics.rs`, `js/timing.rs`, `js/common.js`; `docs/browser-design.md`, section 9, "The metrics of a page"; tests:
+  `tests/page_metrics.rs`). The time of a paint is the call of `Page::display_list`: a test that waits for an entry must call it. A new kind of
+  `BoxContent` that shows something goes into `Search::replaced`. An event of the user goes through `events::fire_with`, `events::fire_made`, or
+  `Page::tell`, which record it. A new field of `Metrics` that holds a node must be in `Metrics::nodes` and `Metrics::forget`.
+- The Navigation API is done (`js/navigation.js`, `js/navigation.rs`, `navigate.rs`; `docs/browser-design.md`, section 9, "The Navigation
+  API"; tests: `tests/navigation_api.rs`, `navigation.html` of `crates/gloria-ref/tests/chrome`). There is one session history: the page has it
+  (`NavState`), and scripts read the copy `Core::history`. A script sees only the entries of `navigation::visible`. A new kind of
+  navigation fills `NavRequest::start` (`NavStart`: the element, the user, `outside` for another origin) and goes through
+  `Page::navigate_with` or `Page::traverse`, which dispatch the event `navigate`. A navigation that ends without a document calls
+  `Page::aborted`. A change of the current entry calls `S.navigated` or `S.classicEntry` in the bindings.
 - `WebSocket` and `EventSource` are done for documents and workers (`crates/gloria/src/sockets.rs`, `js/sockets.js`,
   `js/sockets.rs`, `net/websocket.rs`, `net/event_stream.rs`; `docs/browser-design.md`, section 9, "WebSocket and
   EventSource"; tests: `tests/websocket.rs`, `tests/event_source.rs`, `tests/sockets_security.rs`, `tests/sockets_review.rs`). The host gives a network
@@ -374,6 +393,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   without a response gets the policies of the document that asked (`page::Creator`): a new path that installs a document
   must give it its list. Never give the value of a nonce to a selector or to a serializer. A new place needs a case in
   `tests/csp.rs` and an attack test in `tests/csp_security.rs`. The page sends no report over the network.
+  `ReportingObserver` gets the facts of the `securitypolicyviolation` event (`hooks.violationReport` in `js/common.js`; tests: `tests/reporting.rs`):
+  a new type of report must be a thing that Gloria does, and its facts come from Rust.
+- Trusted Types are done (`js/trusted.rs`, `js/trusted.js`; `docs/browser-design.md`, section 9, "Trusted Types"; tests:
+  `tests/trusted_types.rs`, `trusted-types.html` of `crates/gloria-ref/tests/chrome`). A new place that makes HTML, a script, or the URL of a
+  script from a value of a script is a sink: it gets its text from `trusted::accept` (Rust) or `$.trusted` (bindings) with the node, never from
+  `str`. The default policy runs in that call, so the sink checks its nodes after it. A new event handler attribute goes into `HANDLERS`.
 - A page has five budgets for memory that its scripts control (`crates/gloria/src/budget.rs`; `docs/browser-design.md`,
   section 9, "The memory of messages and of Blob objects"; tests: `tests/memory_limits.rs`, `tests/memory_review.rs`):
   the images (above), the canvases, the messages that wait (`Page::set_message_limit`, default 128 MiB; it has also the request bodies

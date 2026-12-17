@@ -165,6 +165,55 @@
   expose('URL', URL);
   expose('webkitURL', URL);
 
+  // The URL Pattern Standard: `url_pattern.rs` has the parser and the match.
+  const PATTERN_PARTS = ['protocol', 'username', 'password', 'hostname', 'port', 'pathname', 'search', 'hash'];
+  // A `URLPatternInput` as an array for Rust: a string, or the nine members of a `URLPatternInit`. The second item is
+  // the value for `inputs` of the result.
+  const patternInput = (v) => {
+    if (v !== null && v !== undefined && typeof v !== 'object' && typeof v !== 'function') { v = usv(v); return [v, v]; }
+    const parts = [], shown = {};
+    for (const key of ['baseURL', 'hash', 'hostname', 'password', 'pathname', 'port', 'protocol', 'search', 'username']) {
+      let text = member(v, key);
+      if (text !== undefined) text = shown[key] = usv(text);
+      parts[key === 'baseURL' ? 8 : PATTERN_PARTS.indexOf(key)] = text;
+    }
+    return [parts, shown];
+  };
+  class URLPattern {
+    #p;
+    constructor(input = undefined, base = undefined, options = undefined) {
+      const [given] = patternInput(input), count = arguments.length;
+      // With two arguments, the second one is the base URL or the options.
+      if (count === 2 && (base === undefined || base === null || typeof base === 'object' || typeof base === 'function')) { options = base; base = undefined; } else if (count > 1) base = usv(base);
+      this.#p = $.urlPattern(given, base, !!member(options, 'ignoreCase'));
+    }
+    #match(input, base) {
+      const [given, shown] = patternInput(input);
+      if (base !== undefined) base = usv(base);
+      return [$.urlPatternExec(this.#p[0], given, base), base === undefined ? [shown] : [shown, base]];
+    }
+    test(input = undefined, baseURL = undefined) { return this.#match(input, baseURL)[0] !== null; }
+    exec(input = undefined, baseURL = undefined) {
+      const [found, inputs] = this.#match(input, baseURL);
+      if (found === null) return null;
+      const result = {};
+      // The order of the members of a dictionary.
+      for (const part of ['hash', 'hostname', 'inputs', 'password', 'pathname', 'port', 'protocol', 'search', 'username']) {
+        if (part === 'inputs') { result.inputs = inputs; continue; }
+        const list = found[PATTERN_PARTS.indexOf(part)], groups = {};
+        for (let j = 1; j < list.length; j += 2) Object.defineProperty(groups, list[j], { __proto__: null, value: list[j + 1], writable: true, enumerable: true, configurable: true });
+        result[part] = { groups, input: list[0] };
+      }
+      return result;
+    }
+    get hasRegExpGroups() { return this.#p[9]; }
+    static {
+      PATTERN_PARTS.forEach((part, i) => Object.defineProperty(URLPattern.prototype, part, { get() { return this.#p[i + 1]; }, enumerable: true, configurable: true }));
+    }
+  }
+  tag(URLPattern, 'URLPattern');
+  expose('URLPattern', URLPattern);
+
   // The URL of the document and the base URL of the document.
   // The URL that gives the origin of the document: a document with the URL `about:srcdoc` has the origin of the page.
   const documentParts = () => $.urlParse($.originURL());
@@ -569,6 +618,8 @@
     // For the submission (`Page::submit_now`). Rust reads the bytes of a File from the heap.
     hooks.formEntries = (form, submitter, x, y) => {
       const data = constructList(form, submitter, x, y);
+      // For `NavigateEvent.formData` (`navigation.js`).
+      S.sentForm = data;
       return data === null ? null : nativeEntries(data).map((e, i) => (e.length === 2 ? e : [...e, formList(data)[i][1]]));
     };
   }

@@ -44,7 +44,7 @@
   expose('importScripts', (...urls) => {
     // Web IDL converts each URL of the script before the steps.
     const strings = [];
-    for (let i = 0; i < urls.length; i++) strings[i] = usv(urls[i]);
+    for (let i = 0; i < urls.length; i++) strings[i] = usv($.trusted(2, urls[i], 'WorkerGlobalScope importScripts', null));
     if ($.workerInfo()[1]) throw new TypeError('A module worker has no importScripts: it uses import');
     const targets = strings.map((url) => {
       const u = resolveUrl(url);

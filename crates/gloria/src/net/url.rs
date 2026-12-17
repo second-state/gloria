@@ -1600,6 +1600,21 @@ impl Url {
     }
 }
 
+/// The host of a special URL that has this text as its host, for a URL pattern. The text ends at the first `/`, `?`, or `#`.
+pub(crate) fn canonical_hostname(text: &str) -> Result<String, ParseError> {
+    let mut url = Url::parse("https://dummy.invalid/", None)?;
+    url.run(&strip_tab_and_newline(text), None, Some(State::Hostname))?;
+    Ok(url.hostname())
+}
+
+/// The port of a URL with this scheme (an empty text: no scheme), for a URL pattern.
+pub(crate) fn canonical_port(text: &str, scheme: &str) -> Result<String, ParseError> {
+    let mut url = Url::parse("dummy://dummy.invalid/", None)?;
+    url.scheme = scheme.to_string();
+    url.run(&strip_tab_and_newline(text), None, Some(State::Port))?;
+    Ok(url.port())
+}
+
 impl std::fmt::Display for Url {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.href())

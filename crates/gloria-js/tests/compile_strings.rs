@@ -1,18 +1,21 @@
 //! The hook of the host for strings that become code (`Vm::set_compile_strings_hook`).
 
 use gloria_js::interp::ErrorType;
-use gloria_js::{Engine, JsResult, Vm};
+use gloria_js::heap::{HostObject, Tracer};
+use gloria_js::{CodeMaker, CodeString, Engine, JsResult, Value, Vm};
 
 /// The state of the host: the texts that the hook got, and true if the host forbids them.
 #[derive(Default)]
 struct Policy {
     texts: Vec<String>,
+    makers: Vec<(CodeMaker, bool)>,
     closed: bool,
 }
 
-fn hook(vm: &mut Vm, text: &str) -> JsResult<()> {
+fn hook(vm: &mut Vm, code: &CodeString) -> JsResult<()> {
     let policy = vm.host_state_mut::<Policy>().unwrap();
-    policy.texts.push(text.to_string());
+    policy.texts.push(code.text.to_string());
+    policy.makers.push((code.maker, code.trusted));
     if policy.closed {
         return vm.throw(ErrorType::Eval, "The host does not permit code from a string");
     }
@@ -21,7 +24,7 @@ fn hook(vm: &mut Vm, text: &str) -> JsResult<()> {
 
 fn engine(closed: bool) -> Engine {
     let mut engine = Engine::new();
-    engine.vm().set_host_state(Box::new(Policy { texts: Vec::new(), closed }));
+    engine.vm().set_host_state(Box::new(Policy { closed, ..Policy::default() }));
     engine.vm().set_compile_strings_hook(hook);
     engine
 }
@@ -77,4 +80,43 @@ fn the_text_of_the_host_does_not_go_through_the_hook() {
     let v = engine.vm().eval_script_at("2 + 1", "a.js", 0, 0).unwrap();
     assert_eq!(engine.vm().to_rust_string(v).unwrap(), "3");
     assert!(engine.vm().host_state::<Policy>().unwrap().texts.is_empty());
+}
+
+/// An object of the host that is code.
+struct Code(Value);
+
+impl HostObject for Code {
+    fn trace(&self, tracer: &mut Tracer) {
+        tracer.mark(self.0);
+    }
+}
+
+#[test]
+fn an_object_of_the_host_can_be_code() {
+    let mut engine = engine(false);
+    let vm = engine.vm();
+    vm.set_code_object_hook(|vm, v| vm.host_data::<Code>(v).map(|c| c.0));
+    for (name, code) in [("sum", "1 + 2"), ("param", "a"), ("body", "return a * 3")] {
+        let code = vm.str(code);
+        let proto = vm.realm.object_proto;
+        let object = Value::obj(vm.new_host_object(proto, Box::new(Code(code))));
+        let (global, key) = (vm.realm.global, vm.key(name));
+        vm.set(global, key, object, Value::obj(global)).unwrap();
+    }
+    // A `toString` of a script does not change the code.
+    text(&mut engine, "sum.toString = param.toString = () => { throw 1 }; ''");
+    let cases = [
+        ("eval(sum)", "3", CodeMaker::Eval, true),
+        ("(0, eval)(sum)", "3", CodeMaker::Eval, true),
+        ("new Function(param, body)(2)", "6", CodeMaker::Function, true),
+        ("new Function('a', body)(2)", "6", CodeMaker::Function, false),
+        ("new Function()()", "undefined", CodeMaker::Function, false),
+        ("eval('4')", "4", CodeMaker::Eval, false),
+    ];
+    for (source, result, maker, trusted) in cases {
+        engine.vm().host_state_mut::<Policy>().unwrap().makers.clear();
+        assert_eq!(text(&mut engine, &format!("String({source})")), result, "{source}");
+        assert_eq!(engine.vm().host_state::<Policy>().unwrap().makers, [(maker, trusted)], "{source}");
+    }
+    assert_eq!(text(&mut engine, "const o = {}; String(eval(o) === o)"), "true");
 }

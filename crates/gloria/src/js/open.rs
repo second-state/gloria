@@ -201,6 +201,10 @@ fn write(vm: &mut Vm, document: NodeId, caller: &Caller, text: &str) -> JsResult
         let script = parser.step_written(vm);
         let changes = parser.take_changes();
         let waits = script.map(|s| kind_of(vm, s));
+        // The text of a script that the parser made is in a text that Trusted Types permitted.
+        if let Some(s) = script {
+            super::trusted::trust_script(vm, s);
+        }
         match (script, waits) {
             (Some(s), Some(Wait::Blocks)) => parser.block_on(s),
             (Some(_), Some(Wait::Now)) => parser.enter_script(),

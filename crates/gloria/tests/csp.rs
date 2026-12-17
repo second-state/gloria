@@ -453,7 +453,7 @@ fn a_document_that_the_page_makes_around_a_response() {
 
 #[test]
 fn what_a_policy_does_not_say_stays_as_it_was() {
-    let mut h = page("no-such-directive x; img-src 'no-such-source' 'self'; require-trusted-types-for 'script'", "<script>globalThis.ran = 1</script><img src=/i.svg>", &[(&format!("{A}/i.svg"), svg())]);
+    let mut h = page("no-such-directive x; img-src 'no-such-source' 'self'; require-trusted-types-for 'no-such-group'", "<script>globalThis.ran = 1</script><img src=/i.svg>", &[(&format!("{A}/i.svg"), svg())]);
     assert_eq!(eval(&mut h, "return ran"), "1");
     assert_eq!(requests(&h), [format!("{A}/i.svg")]);
     let log = console(&mut h);

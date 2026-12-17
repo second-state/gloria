@@ -1,0 +1,525 @@
+"https://example.com/a/:id" https | * | * | example.com |  | /a/:id | * | * false
+"https://*.example.com:8080/x?q=*#h" https | * | * | *.example.com | 8080 | /x | q=* | h false
+"/a/b" TypeError
+  base https | * | * | b.test | 81 | /a/b | * | * false
+"https://example.com" https | * | * | example.com |  | * | * | * false
+"https://example.com?a" https | * | * | example.com |  | / | a | * false
+"https://example.com#a" https | * | * | example.com |  | / |  | a false
+"https://example.com/?a#b" https | * | * | example.com |  | / | a | b false
+"https://u:p@example.com/" https | u:p | * | example.com |  | / | * | * false
+"https://u@example.com" https | u | * | example.com |  | * | * | * false
+"http{s}?://example.com/*" http{s}? | * | * | example.com |  | /* | * | * false
+"http(s?)://a.test/" http(s?) | * | * | a.test |  | / | * | * true
+"data\\:foobar" data | * | * |  |  | foobar | * | * false
+"data:foobar" TypeError
+"data:text/*" TypeError
+"about:blank" TypeError
+"javascript:x" TypeError
+"mailto:a@b" TypeError
+"file:///a/:b" file | * | * |  |  | /a/:b | * | * false
+"https://[\\:\\:1]/" https | * | * | [\:\:1] |  | / | * | * false
+"https://[::1]:80/" TypeError
+"https://[:address]/" https | * | * | [:address] |  | / | * | * false
+"https://{sub.}?example.com/{a}/b" https | * | * | {sub.}?example.com |  | /a/b | * | * false
+":protocol://a.test" :protocol | * | * | a.test |  | * | * | * false
+"https://a.test:80/" https | * | * | a.test | 80 | / | * | * false
+"https://a.test:443/" https | * | * | a.test |  | / | * | * false
+"http://a.test:80" http | * | * | a.test |  | * | * | * false
+"http{s}?://a.test:80" http{s}? | * | * | a.test | 80 | * | * | * false
+"https://a.test:*/" https | * | * | a.test | * | / | * | * false
+"https://a.test/(a|b)\\?x" https | * | * | a.test |  | /(a|b) | x | * true
+"https://a.test/a?b?c" TypeError
+"https://a.test/:a?x" https | * | * | a.test |  | /:a?x | * | * false
+"https://a.test/:a\\?x" https | * | * | a.test |  | /:a | x | * false
+"https://a.test/*?x" https | * | * | a.test |  | /*?x | * | * false
+"https://a.test/{a}?x" https | * | * | a.test |  | /{a}?x | * | * false
+"https://a.test/(a)?x" https | * | * | a.test |  | /(a)?x | * | * true
+"https://A.TEST/A" https | * | * | a.test |  | /A | * | * false
+"https://ü.test/ü?ü#ü" https | * | * | xn--tda.test |  | /%C3%BC | %C3%BC | %C3%BC false
+"https://a b.test/" TypeError
+"https://a.test/ /" https | * | * | a.test |  | /%20/ | * | * false
+"https://a.test/../b/./c" https | * | * | a.test |  | /b/c | * | * false
+"" TypeError
+  base https | * | * | b.test | 81 | /x/ | * | * false
+":"  | * | * |  |  |  | * | * false
+"*" TypeError
+"*://*" * | * | * | * |  | * | * | * false
+"*://*/" * | * | * | * |  | / | * | * false
+"https" TypeError
+"https:" https | * | * |  |  | * | * | * false
+"https:/" https | * | * |  |  | / | * | * false
+"https://" https | * | * |  |  | * | * | * false
+"https://:80" https | * | * |  | 80 | * | * | * false
+"https://a.test/(" TypeError
+"https://a.test/(x" TypeError
+"https://a.test/{" TypeError
+"https://a.test/}" TypeError
+"https://a.test/{{a}}" TypeError
+"https://a.test/\\" TypeError
+"https://a.test/+" TypeError
+"https://a.test/?+" TypeError
+"https://a.test/:a:a" TypeError
+"https://a.test/:" TypeError
+"https://a.test/:1" TypeError
+"https://a.test/()" TypeError
+"https://a.test/(?:a)" TypeError
+"https://a.test/((a))" TypeError
+"https://a.test/(?<n>a)" TypeError
+"https://a.test/(a(?:b))" https | * | * | a.test |  | /(a(?:b)) | * | * true
+"https://a.test/(é)" TypeError
+"https://a.test/([)" TypeError
+"ws://a.test" ws | * | * | a.test |  | * | * | * false
+"foo://a.test/b" foo | * | * | a.test |  | /b | * | * false
+"foo:bar/:c" TypeError
+"(https|foo)://a.test" (https|foo) | * | * | a.test |  | * | * | * true
+"{https}://a.test" https | * | * | a.test |  | * | * | * false
+"ht:t" TypeError
+" https://a.test" https | * | * | a.test |  | * | * | * false
+  base https | * | * | a.test |  | * | * | * false
+"https://a.test " TypeError
+"https://a.test/😀" https | * | * | a.test |  | /%F0%9F%98%80 | * | * false
+"https://a.test/:éé" https | * | * | a.test |  | /:éé | * | * false
+"https://a.test/:a‍b" https | * | * | a.test |  | /:a‍b | * | * false
+"https://a.test#a#b" https | * | * | a.test |  | / |  | a#b false
+"https://a.test?#" https | * | * | a.test |  | / |  |  false
+"?q" TypeError
+  base https | * | * | b.test | 81 | /x/y | q | * false
+"#h" TypeError
+  base https | * | * | b.test | 81 | /x/y | z | h false
+"q" TypeError
+  base https | * | * | b.test | 81 | /x/q | * | * false
+base https://b.test https | * | * | b.test |  | /n | * | * false
+base/ https://b.test https | * | * | b.test |  | /n | * | * false
+base? https://b.test https | * | * | b.test |  | / | n | * false
+init https://b.test https | * | * | b.test |  | / |  |  false
+init2 https://b.test https | * | * | b.test |  | /:x | s | * false
+init3 https://b.test https | * | * | c.test | * | * | * | * false
+init4 https://b.test http | * | * | * | * | * | * | * false
+base http://u:p@b.test:80/a*b/:c?d{e}#(f) http | * | * | b.test |  | /a\*b/n | * | * false
+base/ http://u:p@b.test:80/a*b/:c?d{e}#(f) http | * | * | b.test |  | /n | * | * false
+base? http://u:p@b.test:80/a*b/:c?d{e}#(f) http | * | * | b.test |  | /a\*b/\:c | n | * false
+init http://u:p@b.test:80/a*b/:c?d{e}#(f) http | * | * | b.test |  | /a\*b/\:c | d\{e\} | \(f\) false
+init2 http://u:p@b.test:80/a*b/:c?d{e}#(f) http | * | * | b.test |  | /a\*b/:x | s | * false
+init3 http://u:p@b.test:80/a*b/:c?d{e}#(f) http | * | * | c.test | * | * | * | * false
+init4 http://u:p@b.test:80/a*b/:c?d{e}#(f) http | * | * | * | * | * | * | * false
+base data:x/y data | * | * |  |  | n | * | * false
+base/ data:x/y data | * | * |  |  | /n | * | * false
+base? data:x/y data | * | * |  |  | x/y | n | * false
+init data:x/y data | * | * |  |  | x/y |  |  false
+init2 data:x/y data | * | * |  |  | :x | s | * false
+init3 data:x/y data | * | * | c.test | * | * | * | * false
+init4 data:x/y http | * | * | * | * | * | * | * false
+base nothing TypeError
+base/ nothing TypeError
+base? nothing TypeError
+init nothing TypeError
+init2 nothing TypeError
+init3 nothing TypeError
+init4 nothing TypeError
+base  TypeError
+base/  TypeError
+base?  TypeError
+init  TypeError
+init2  TypeError
+init3  TypeError
+init4  TypeError
+base https://[::1]/ https | * | * | [\:\:1] |  | /n | * | * false
+base/ https://[::1]/ https | * | * | [\:\:1] |  | /n | * | * false
+base? https://[::1]/ https | * | * | [\:\:1] |  | / | n | * false
+init https://[::1]/ https | * | * | [\:\:1] |  | / |  |  false
+init2 https://[::1]/ https | * | * | [\:\:1] |  | /:x | s | * false
+init3 https://[::1]/ https | * | * | c.test | * | * | * | * false
+init4 https://[::1]/ http | * | * | * | * | * | * | * false
+protocol "https" https | * | * | * | * | * | * | * false
+protocol "https:" https | * | * | * | * | * | * | * false
+protocol "http{s}?" http{s}? | * | * | * | * | * | * | * false
+protocol "HTTPS" https | * | * | * | * | * | * | * false
+protocol "a b" TypeError
+protocol "1" TypeError
+protocol "*" * | * | * | * | * | * | * | * false
+protocol "(.*)" * | * | * | * | * | * | * | * false
+protocol ":a" :a | * | * | * | * | * | * | * false
+protocol "a:b" a:b | * | * | * | * | * | * | * false
+protocol ""  | * | * | * | * | * | * | * false
+protocol "h+" TypeError
+protocol "a+*" TypeError
+protocol "a\\+b" a\+b | * | * | * | * | * | * | * false
+protocol "é" TypeError
+username "a b" * | a%20b | * | * | * | * | * | * false
+username data "a b" data | a%20b | * | * | * | * | * | * false
+username "%61" * | %61 | * | * | * | * | * | * false
+username data "%61" data | %61 | * | * | * | * | * | * false
+username ":u" * | :u | * | * | * | * | * | * false
+username data ":u" data | :u | * | * | * | * | * | * false
+username "é" * | %C3%A9 | * | * | * | * | * | * false
+username data "é" data | %C3%A9 | * | * | * | * | * | * false
+username "@" * | %40 | * | * | * | * | * | * false
+username data "@" data | %40 | * | * | * | * | * | * false
+username "/" * | %2F | * | * | * | * | * | * false
+username data "/" data | %2F | * | * | * | * | * | * false
+password "a b" * | * | a%20b | * | * | * | * | * false
+password data "a b" data | * | a%20b | * | * | * | * | * false
+password ":p" * | * | :p | * | * | * | * | * false
+password data ":p" data | * | :p | * | * | * | * | * false
+password "é:" TypeError
+password data "é:" TypeError
+hostname "A.test" * | * | * | a.test | * | * | * | * false
+hostname data "A.test" data | * | * | a.test | * | * | * | * false
+hostname "*.a.test" * | * | * | *.a.test | * | * | * | * false
+hostname data "*.a.test" data | * | * | *.a.test | * | * | * | * false
+hostname ":s.a.test" * | * | * | :s.a.test | * | * | * | * false
+hostname data ":s.a.test" data | * | * | :s.a.test | * | * | * | * false
+hostname "{:s.}*a.test" * | * | * | {:s.}*a.test | * | * | * | * false
+hostname data "{:s.}*a.test" data | * | * | {:s.}*a.test | * | * | * | * false
+hostname "a/b" * | * | * | a | * | * | * | * false
+hostname data "a/b" data | * | * | a | * | * | * | * false
+hostname "a?b" TypeError
+hostname data "a?b" TypeError
+hostname "a\\?b" * | * | * | a | * | * | * | * false
+hostname data "a\\?b" data | * | * | a | * | * | * | * false
+hostname "a#b" * | * | * | a | * | * | * | * false
+hostname data "a#b" data | * | * | a | * | * | * | * false
+hostname "a:b" * | * | * | a:b | * | * | * | * false
+hostname data "a:b" data | * | * | a:b | * | * | * | * false
+hostname "a\\:b" TypeError
+hostname data "a\\:b" TypeError
+hostname "a@b" TypeError
+hostname data "a@b" TypeError
+hostname "a%41" * | * | * | aa | * | * | * | * false
+hostname data "a%41" data | * | * | aa | * | * | * | * false
+hostname "[::1]" TypeError
+hostname data "[::1]" TypeError
+hostname "[\\:\\:1]" * | * | * | [\:\:1] | * | * | * | * false
+hostname data "[\\:\\:1]" data | * | * | [\:\:1] | * | * | * | * false
+hostname "{[\\:\\:1]}" * | * | * | [\:\:1] | * | * | * | * false
+hostname data "{[\\:\\:1]}" data | * | * | [\:\:1] | * | * | * | * false
+hostname "[\\:\\:AB::num]" TypeError
+hostname data "[\\:\\:AB::num]" TypeError
+hostname "[*\\:1]" * | * | * | [*\:1] | * | * | * | * false
+hostname data "[*\\:1]" data | * | * | [*\:1] | * | * | * | * false
+hostname "[\\:\\:g]" TypeError
+hostname data "[\\:\\:g]" TypeError
+hostname "1.2.3" * | * | * | 1.2.0.3 | * | * | * | * false
+hostname data "1.2.3" data | * | * | 1.2.0.3 | * | * | * | * false
+hostname "0x7f.1" * | * | * | 127.0.0.1 | * | * | * | * false
+hostname data "0x7f.1" data | * | * | 127.0.0.1 | * | * | * | * false
+hostname "a b" TypeError
+hostname data "a b" TypeError
+hostname "é.test" * | * | * | xn--9ca.test | * | * | * | * false
+hostname data "é.test" data | * | * | xn--9ca.test | * | * | * | * false
+hostname "\\\\a" TypeError
+hostname data "\\\\a" TypeError
+hostname "a..b" * | * | * | a..b | * | * | * | * false
+hostname data "a..b" data | * | * | a..b | * | * | * | * false
+hostname "a_b" * | * | * | a_b | * | * | * | * false
+hostname data "a_b" data | * | * | a_b | * | * | * | * false
+hostname "(a|b).test" * | * | * | (a|b).test | * | * | * | * true
+hostname data "(a|b).test" data | * | * | (a|b).test | * | * | * | * true
+hostname "a\tb" * | * | * | ab | * | * | * | * false
+hostname data "a\tb" data | * | * | ab | * | * | * | * false
+hostname "­" TypeError
+hostname data "­" TypeError
+hostname "<" TypeError
+hostname data "<" TypeError
+hostname "a|b" TypeError
+hostname data "a|b" TypeError
+port "80" * | * | * | * | 80 | * | * | * false
+port "080" * | * | * | * | 80 | * | * | * false
+port "8{0}" * | * | * | * | 80 | * | * | * false
+port ":p" * | * | * | * | :p | * | * | * false
+port "(8\\d)" * | * | * | * | (8\d) | * | * | * true
+port "65536" TypeError
+port "8a" * | * | * | * | 8 | * | * | * false
+port "80/" * | * | * | * | 80 | * | * | * false
+port "a" TypeError
+port "" * | * | * | * |  | * | * | * false
+port "\t80" * | * | * | * | 80 | * | * | * false
+port "8 0" * | * | * | * | 8 | * | * | * false
+port "-1" TypeError
+port "443" * | * | * | * | 443 | * | * | * false
+port "*" * | * | * | * | * | * | * | * false
+pathname "/a/:b" * | * | * | * | * | /a/:b | * | * false
+pathname data "/a/:b" data | * | * | * | * | /a/:b | * | * false
+pathname "a/b" * | * | * | * | * | a/b | * | * false
+pathname data "a/b" data | * | * | * | * | a/b | * | * false
+pathname ":a" * | * | * | * | * | :a | * | * false
+pathname data ":a" data | * | * | * | * | :a | * | * false
+pathname "/:a/:b?" * | * | * | * | * | /:a/:b? | * | * false
+pathname data "/:a/:b?" data | * | * | * | * | /:a/:b? | * | * false
+pathname "/:a+" * | * | * | * | * | /:a+ | * | * false
+pathname data "/:a+" data | * | * | * | * | /:a+ | * | * false
+pathname "/:a*" * | * | * | * | * | /:a* | * | * false
+pathname data "/:a*" data | * | * | * | * | /:a* | * | * false
+pathname "/a{/b}*" * | * | * | * | * | /a{/b}* | * | * false
+pathname data "/a{/b}*" data | * | * | * | * | /a{/b}* | * | * false
+pathname "/a{/:b}?" * | * | * | * | * | /a/:b? | * | * false
+pathname data "/a{/:b}?" data | * | * | * | * | /a{/:b}? | * | * false
+pathname "/:a(\\d+)" * | * | * | * | * | /:a(\d+) | * | * true
+pathname data "/:a(\\d+)" data | * | * | * | * | /:a(\d+) | * | * true
+pathname "/:a.:b" * | * | * | * | * | /:a.:b | * | * false
+pathname data "/:a.:b" data | * | * | * | * | /:a.:b | * | * false
+pathname "/:a:b" * | * | * | * | * | /:a:b | * | * false
+pathname data "/:a:b" data | * | * | * | * | /:a:b | * | * false
+pathname "/:a{b}" * | * | * | * | * | {/:a}b | * | * false
+pathname data "/:a{b}" data | * | * | * | * | /{:a}b | * | * false
+pathname "/:a{:b}" * | * | * | * | * | /:a:b | * | * false
+pathname data "/:a{:b}" data | * | * | * | * | /:a:b | * | * false
+pathname "/(a)(b)" * | * | * | * | * | /(a)(b) | * | * true
+pathname data "/(a)(b)" data | * | * | * | * | /(a)(b) | * | * true
+pathname "/*/*" * | * | * | * | * | /*/* | * | * false
+pathname data "/*/*" data | * | * | * | * | /*/* | * | * false
+pathname "/**" * | * | * | * | * | /** | * | * false
+pathname data "/**" data | * | * | * | * | /** | * | * false
+pathname "/*{a}" * | * | * | * | * | /*a | * | * false
+pathname data "/*{a}" data | * | * | * | * | /*a | * | * false
+pathname "/{*}b" * | * | * | * | * | /{*}b | * | * false
+pathname data "/{*}b" data | * | * | * | * | /*b | * | * false
+pathname "/(.*)" * | * | * | * | * | /* | * | * false
+pathname data "/(.*)" data | * | * | * | * | /* | * | * false
+pathname "/(.*)a" * | * | * | * | * | /*a | * | * false
+pathname data "/(.*)a" data | * | * | * | * | /*a | * | * false
+pathname "/a(.*)" * | * | * | * | * | /a* | * | * false
+pathname data "/a(.*)" data | * | * | * | * | /a* | * | * false
+pathname "/{a(.*)}" * | * | * | * | * | /{a*} | * | * false
+pathname data "/{a(.*)}" data | * | * | * | * | /{a*} | * | * false
+pathname "/([^\\/]+?)" * | * | * | * | * | /([^\/]+?) | * | * false
+pathname data "/([^\\/]+?)" data | * | * | * | * | /([^\/]+?) | * | * true
+pathname "/:a([^\\/]+?)" * | * | * | * | * | /:a | * | * false
+pathname data "/:a([^\\/]+?)" data | * | * | * | * | /:a([^\/]+?) | * | * true
+pathname "/([^/]+?)" TypeError
+pathname data "/([^/]+?)" TypeError
+pathname "/:a(.*)" * | * | * | * | * | /:a(.*) | * | * false
+pathname data "/:a(.*)" data | * | * | * | * | /:a(.*) | * | * false
+pathname "/{:a}b" * | * | * | * | * | /{:a}b | * | * false
+pathname data "/{:a}b" data | * | * | * | * | /{:a}b | * | * false
+pathname "/{x:a}" * | * | * | * | * | /{x:a} | * | * false
+pathname data "/{x:a}" data | * | * | * | * | /{x:a} | * | * false
+pathname "/{x:a}y" * | * | * | * | * | /{x:a}y | * | * false
+pathname data "/{x:a}y" data | * | * | * | * | /{x:a}y | * | * false
+pathname "/{:ax}" * | * | * | * | * | /{:ax} | * | * false
+pathname data "/{:ax}" data | * | * | * | * | /:ax | * | * false
+pathname "/{:a}{x}" * | * | * | * | * | /{:a}x | * | * false
+pathname data "/{:a}{x}" data | * | * | * | * | /{:a}x | * | * false
+pathname "/:a\\x" * | * | * | * | * | {/:a}x | * | * false
+pathname data "/:a\\x" data | * | * | * | * | /{:a}x | * | * false
+pathname "/.." * | * | * | * | * | / | * | * false
+pathname data "/.." data | * | * | * | * | /.. | * | * false
+pathname "/a/../b" * | * | * | * | * | /b | * | * false
+pathname data "/a/../b" data | * | * | * | * | /a/../b | * | * false
+pathname "/./" * | * | * | * | * | / | * | * false
+pathname data "/./" data | * | * | * | * | /./ | * | * false
+pathname "{/..}" * | * | * | * | * | / | * | * false
+pathname data "{/..}" data | * | * | * | * | /.. | * | * false
+pathname "/é" * | * | * | * | * | /%C3%A9 | * | * false
+pathname data "/é" data | * | * | * | * | /%C3%A9 | * | * false
+pathname "/%zz" * | * | * | * | * | /%zz | * | * false
+pathname data "/%zz" data | * | * | * | * | /%zz | * | * false
+pathname "/a b" * | * | * | * | * | /a%20b | * | * false
+pathname data "/a b" data | * | * | * | * | /a b | * | * false
+pathname "/a?b" TypeError
+pathname data "/a?b" TypeError
+pathname "/a\\?b" * | * | * | * | * | /a%3Fb | * | * false
+pathname data "/a\\?b" data | * | * | * | * | /a\?b | * | * false
+pathname "/a#b" * | * | * | * | * | /a%23b | * | * false
+pathname data "/a#b" data | * | * | * | * | /a#b | * | * false
+pathname "/a%2fb" * | * | * | * | * | /a%2fb | * | * false
+pathname data "/a%2fb" data | * | * | * | * | /a%2fb | * | * false
+pathname "\\/" * | * | * | * | * | / | * | * false
+pathname data "\\/" data | * | * | * | * | / | * | * false
+pathname "/{a}" * | * | * | * | * | /a | * | * false
+pathname data "/{a}" data | * | * | * | * | /a | * | * false
+pathname "/{a}?" * | * | * | * | * | /{a}? | * | * false
+pathname data "/{a}?" data | * | * | * | * | /{a}? | * | * false
+pathname "/{a}+b" * | * | * | * | * | /{a}+b | * | * false
+pathname data "/{a}+b" data | * | * | * | * | /{a}+b | * | * false
+pathname "/{}" * | * | * | * | * | / | * | * false
+pathname data "/{}" data | * | * | * | * | / | * | * false
+pathname "/{}?" * | * | * | * | * | / | * | * false
+pathname data "/{}?" data | * | * | * | * | / | * | * false
+pathname "/\\:a" * | * | * | * | * | /\:a | * | * false
+pathname data "/\\:a" data | * | * | * | * | /\:a | * | * false
+pathname "/a{b}{c}" * | * | * | * | * | /abc | * | * false
+pathname data "/a{b}{c}" data | * | * | * | * | /abc | * | * false
+pathname "//a" * | * | * | * | * | //a | * | * false
+pathname data "//a" data | * | * | * | * | //a | * | * false
+pathname "/:a{/:b}*x" * | * | * | * | * | /:a/:b*x | * | * false
+pathname data "/:a{/:b}*x" data | * | * | * | * | /:a{/:b}*x | * | * false
+pathname "/{:a}?" * | * | * | * | * | /{:a}? | * | * false
+pathname data "/{:a}?" data | * | * | * | * | /:a? | * | * false
+pathname "/{a:b}+" * | * | * | * | * | /{a:b}+ | * | * false
+pathname data "/{a:b}+" data | * | * | * | * | /{a:b}+ | * | * false
+pathname "/{a:b.}*" * | * | * | * | * | /{a:b.}* | * | * false
+pathname data "/{a:b.}*" data | * | * | * | * | /{a:b.}* | * | * false
+pathname "/{a*b}+" * | * | * | * | * | /{a*b}+ | * | * false
+pathname data "/{a*b}+" data | * | * | * | * | /{a*b}+ | * | * false
+pathname "/:a0" * | * | * | * | * | /:a0 | * | * false
+pathname data "/:a0" data | * | * | * | * | /:a0 | * | * false
+pathname "/{:a}0" * | * | * | * | * | /{:a}0 | * | * false
+pathname data "/{:a}0" data | * | * | * | * | /{:a}0 | * | * false
+pathname "/{:a}1(x)" * | * | * | * | * | /{:a}1(x) | * | * true
+pathname data "/{:a}1(x)" data | * | * | * | * | /{:a}1(x) | * | * true
+pathname "/:a(x)(y)" * | * | * | * | * | /:a(x)(y) | * | * true
+pathname data "/:a(x)(y)" data | * | * | * | * | /:a(x)(y) | * | * true
+pathname "/*(x)" * | * | * | * | * | /*(x) | * | * true
+pathname data "/*(x)" data | * | * | * | * | /*(x) | * | * true
+search "a=:b" * | * | * | * | * | * | a=:b | * false
+search data "a=:b" data | * | * | * | * | * | a=:b | * false
+search "?a" * | * | * | * | * | * | a | * false
+search data "?a" data | * | * | * | * | * | a | * false
+search "??a" TypeError
+search data "??a" TypeError
+search "a b" * | * | * | * | * | * | a%20b | * false
+search data "a b" data | * | * | * | * | * | a%20b | * false
+search "é" * | * | * | * | * | * | %C3%A9 | * false
+search data "é" data | * | * | * | * | * | %C3%A9 | * false
+search "'" * | * | * | * | * | * | %27 | * false
+search data "'" data | * | * | * | * | * | %27 | * false
+search "*" * | * | * | * | * | * | * | * false
+search data "*" data | * | * | * | * | * | * | * false
+search "a*" * | * | * | * | * | * | a* | * false
+search data "a*" data | * | * | * | * | * | a* | * false
+search "a{b}?" * | * | * | * | * | * | a{b}? | * false
+search data "a{b}?" data | * | * | * | * | * | a{b}? | * false
+search "#" * | * | * | * | * | * | %23 | * false
+search data "#" data | * | * | * | * | * | %23 | * false
+search "\"" * | * | * | * | * | * | %22 | * false
+search data "\"" data | * | * | * | * | * | %22 | * false
+search "" * | * | * | * | * | * |  | * false
+search data "" data | * | * | * | * | * |  | * false
+hash "#a" * | * | * | * | * | * | * | a false
+hash data "#a" data | * | * | * | * | * | * | a false
+hash "##a" * | * | * | * | * | * | * | #a false
+hash data "##a" data | * | * | * | * | * | * | #a false
+hash "a b" * | * | * | * | * | * | * | a%20b false
+hash data "a b" data | * | * | * | * | * | * | a%20b false
+hash "`" * | * | * | * | * | * | * | %60 false
+hash data "`" data | * | * | * | * | * | * | %60 false
+hash "é" * | * | * | * | * | * | * | %C3%A9 false
+hash data "é" data | * | * | * | * | * | * | %C3%A9 false
+hash ":h" * | * | * | * | * | * | * | :h false
+hash data ":h" data | * | * | * | * | * | * | :h false
+hash "<" * | * | * | * | * | * | * | %3C false
+hash data "<" data | * | * | * | * | * | * | %3C false
+port http http | * | * | * |  | * | * | * false
+port https https | * | * | * | 80 | * | * | * false
+port http{s}? http{s}? | * | * | * | 80 | * | * | * false
+port 443 https | * | * | * |  | * | * | * false
+port 4{43} https | * | * | * | 443 | * | * | * false
+order baseURL,hash,hostname,password,pathname,port,protocol,search,username,ignoreCase
+none * | * | * | * | * | * | * | * false
+undefined * | * | * | * | * | * | * | * false
+null * | * | * | * | * | * | * | * false
+object * | * | * | * | * | * | * | * false
+number TypeError
+number2 https | * | * | a.test |  | /1 | * | * false
+array * | * | * | * | * | * | * | * false
+function * | * | * | * | * | * | * | * false
+object string TypeError
+object undefined * | * | * | * | * | * | * | * false
+object null * | * | * | * | * | * | * | * false
+object number TypeError
+string undefined https | * | * | a.test |  | * | * | * false
+string null https | * | * | a.test |  | * | * | * false
+string object https | * | * | a.test |  | * | * | * false
+string undefined object TypeError
+three https | * | * | a.test |  | /x | * | * false
+three null https | * | * | a.test |  | /x | * | * false
+three 1 TypeError
+object string object TypeError
+values * | * | * | * | 80 | null | * | 1 false
+pattern * | * | * | * | * | /a | * | * false
+url https |  |  | a.test |  | /b |  |  false
+call TypeError TypeError
+match "https://example.com/a/:id" 0 protocol=https=[] hostname=example.com=[] port==[] pathname=/a/b=[["id","b"]]
+match "https://example.com/a/:id" 1 null
+match "https://example.com/a/:id" 2 null
+match "https://example.com/a/:id" 3 null
+match "https://example.com/a/:id" 4 protocol=https=[] hostname=example.com=[] port==[] pathname=/a/b=[["id","b"]] search=q=[["0","q"]] hash=h=[["0","h"]]
+match "https://example.com/a/:id" 5 protocol=https=[] hostname=example.com=[] port==[] pathname=/a/b=[["id","b"]]
+match "https://example.com/a/:id" 6 null
+match "https://example.com/a/:id" 7 protocol=https=[] username=u=[["0","u"]] password=p=[["0","p"]] hostname=example.com=[] port==[] pathname=/a/b=[["id","b"]]
+match "https://example.com/a/:id" 8 null
+match "https://example.com/a/:id" 9 null
+match "https://example.com/a/:id" 10 null
+match "https://example.com/a/:id" 11 null
+match "https://example.com/a/:id" 12 null
+match "https://example.com/a/:id" 13 protocol=https=[] hostname=example.com=[] port==[] pathname=/a/b=[["id","b"]]
+match "https://example.com/a/:id" 14 protocol=https=[] hostname=example.com=[] port==[] pathname=/a/b=[["id","b"]]
+match "https://example.com/a/:id" 15 null
+match "https://example.com/a/:id" 16 null
+match "https://example.com/a/:id" 17 null
+match {"pathname":"/:a/:b?"} 0 protocol=https=[["0","https"]] hostname=a.test=[["0","a.test"]] pathname=/x=[["a","x"],["b","-"]]
+match {"pathname":"/:a/:b?"} 1 null
+match {"pathname":"/:a/:b?"} 2 protocol=https=[["0","https"]] hostname=a.test=[["0","a.test"]] pathname=/x/y=[["a","x"],["b","y"]]
+match {"pathname":"/:a/:b?"} 3 pathname=/x=[["a","x"],["b","-"]]
+match {"pathname":"/:a/:b?"} 4 null
+match {"pathname":"/:a/:b?"} 5 pathname=/x=[["a","x"],["b","-"]]
+match {"pathname":"/:a/:b?"} 6 protocol=data=[["0","data"]] pathname=/x=[["a","x"],["b","-"]]
+match {"pathname":"/:a/:b?"} 7 protocol=data=[["0","data"]] pathname=/x=[["a","x"],["b","-"]]
+match {"pathname":"/:a/:b?"} 8 hostname=a=[["0","a"]] pathname=/x=[["a","x"],["b","-"]]
+match {"pathname":"/:a/:b?"} 9 port=8=[["0","8"]] pathname=/x=[["a","x"],["b","-"]]
+match {"pathname":"/:a/:b?"} 10 null
+match {"pathname":"/:a/:b?"} 11 null
+match {"pathname":"/:a/:b?"} 12 null
+match {"pathname":"/:a+"} 0 protocol=https=[["0","https"]] hostname=a.test=[["0","a.test"]] pathname=/x/y=[["a","x/y"]]
+match {"pathname":"/:a+"} 1 null
+match {"pathname":"/:a+"} 2 pathname=/a/b/c=[["a","a/b/c"]]
+match {"pathname":"/:a*"} 0 protocol=https=[["0","https"]] hostname=a.test=[["0","a.test"]] pathname=/x/y=[["a","x/y"]]
+match {"pathname":"/:a*"} 1 null
+match {"pathname":"/:a*"} 2 pathname==[["a","-"]]
+match {"pathname":"/{a:b.}*z"} 0 null
+match {"pathname":"/{a:b.}*z"} 1 pathname=/z=[["b","-"]]
+match {"pathname":"/{a:b.}*z"} 2 pathname=/ab.ac.z=[["b","b.ac"]]
+match {"pathname":"/(\\d+)/*"} 0 protocol=https=[["0","https"]] hostname=a.test=[["0","a.test"]] pathname=/12/x/y=[["0","12"],["1","x/y"]]
+match {"pathname":"/(\\d+)/*"} 1 null
+match {"pathname":"/(a)?(b)?"} 0 null
+match {"pathname":"/(a)?(b)?"} 1 protocol=https=[["0","https"]] hostname=a.test=[["0","a.test"]] pathname=/a=[["0","a"],["1","-"]]
+match {"pathname":"/a{/b}?"} 0 protocol=https=[["0","https"]] hostname=a.test=[["0","a.test"]] pathname=/a=[]
+match {"pathname":"/a{/b}?"} 1 protocol=https=[["0","https"]] hostname=a.test=[["0","a.test"]] pathname=/a/b=[]
+match {"pathname":"/é"} 0 protocol=https=[["0","https"]] hostname=a.test=[["0","a.test"]] pathname=/%C3%A9=[]
+match {"pathname":"/é"} 1 protocol=https=[["0","https"]] hostname=a.test=[["0","a.test"]] pathname=/%C3%A9=[]
+match {"pathname":"/é"} 2 null
+match {"protocol":"http{s}?","hostname":"{*.}?a.test"} 0 protocol=https=[] hostname=a.test=[["0","-"]] pathname=/=[["0","/"]]
+match {"protocol":"http{s}?","hostname":"{*.}?a.test"} 1 protocol=http=[] hostname=b.c.a.test=[["0","b.c"]] pathname=/=[["0","/"]]
+match {"protocol":"http{s}?","hostname":"{*.}?a.test"} 2 null
+match {"protocol":"http{s}?","hostname":"{*.}?a.test"} 3 null
+match {"search":"a=:v"} 0 protocol=https=[["0","https"]] hostname=a.test=[["0","a.test"]] pathname=/=[["0","/"]] search=a=1=[["v","1"]]
+match {"search":"a=:v"} 1 null
+match {"search":"a=:v"} 2 search=a=1=[["v","1"]]
+match {"search":"a=:v"} 3 null
+match {"hash":":h"} 0 protocol=https=[["0","https"]] hostname=a.test=[["0","a.test"]] pathname=/=[["0","/"]] hash=x=[["h","x"]]
+match {"hash":":h"} 1 hash=x=[["h","x"]]
+match {"hash":":h"} 2 null
+match {"port":""} 0 protocol=https=[["0","https"]] hostname=a.test=[["0","a.test"]] port==[] pathname=/=[["0","/"]]
+match {"port":""} 1 null
+match {"port":""} 2 protocol=https=[["0","https"]] port==[]
+match {"port":""} 3 null
+match {"port":"80"} 0 protocol=https=[["0","https"]] port=80=[]
+match {"port":"80"} 1 null
+match {"port":"80"} 2 null
+match {"port":"80"} 3 port=80=[]
+match {"username":":u","password":":p"} 0 protocol=https=[["0","https"]] username=a=[["u","a"]] password=b=[["p","b"]] hostname=c=[["0","c"]] pathname=/=[["0","/"]]
+match {"username":":u","password":":p"} 1 null
+match {"username":":u","password":":p"} 2 username=a%20b=[["u","a%20b"]] password=%3A=[["p","%3A"]]
+match {"protocol":"data","pathname":"a:x"} 0 protocol=data=[] pathname=ab=[["x","b"]]
+match {"protocol":"data","pathname":"a:x"} 1 protocol=data=[] pathname=a b=[["x"," b"]]
+match {"protocol":"data","pathname":"a:x"} 2 protocol=data=[] pathname=ab=[["x","b"]]
+match {"protocol":"data","pathname":"a:x"} 3 protocol=data=[] pathname=a%C3%A9=[["x","%C3%A9"]]
+match {"hostname":"[\\:\\:1]"} 0 protocol=https=[["0","https"]] hostname=[::1]=[] pathname=/=[["0","/"]]
+match {"hostname":"[\\:\\:1]"} 1 protocol=https=[["0","https"]] hostname=[::1]=[] pathname=/=[["0","/"]]
+match {"hostname":":a.:b"} 0 protocol=https=[["0","https"]] hostname=x.y=[["a","x"],["b","y"]] pathname=/=[["0","/"]]
+match {"hostname":":a.:b"} 1 null
+match {} 0 protocol=https=[["0","https"]] hostname=a.test=[["0","a.test"]] pathname=/x=[["0","/x"]] search=y=[["0","y"]] hash=z=[["0","z"]]
+match {} 1 
+match {} 2 protocol=data=[["0","data"]] pathname=x=[["0","x"]]
+match {} 3 null
+match base protocol=https=[] hostname=a.test=[] port==[] pathname=/a/x=[["b","x"]] protocol=https=[] hostname=a.test=[] port==[] pathname=/a/x=[["b","x"]] null null TypeError null null
+case * | * | * | * | * | /Ab | * | * false true true
+case https | U | * | a.test | * | /Ab | Q | H false false true
+case * | * | * | * | * | /Ab | * | * false false false
+case * | * | * | * | * | /%C3%89:x | * | * false false false
+inner group pathname=/ab/d=[["0","ab"],["c","b"]] null * | * | * | * | * | /(a(?=b)b) | * | * true
+result ["hash","hostname","inputs","password","pathname","port","protocol","search","username"] ["groups","input"] ["https://a.test/x"] true [object Object] true {"hash":{"groups":{"0":""},"input":""},"hostname":{"groups":{"0":"a.test"},"input":"a.test"},"inputs":["https://a.test/x"],"password":{"groups":{"0":""},"input":""},"pathname":{"groups":{"a":"x"},"input":"/x"},"port":{"groups":{"0":""},"input":""},"protocol":{"groups":{"0":"https"},"input":"https"},"search":{"groups":{"0":""},"input":""},"username":{"groups":{"0":""},"input":""}}
+inputs false [{"hash":"5","pathname":"/x/y"}] ["/a","https://a.test"] [{}]
+proto {"__proto__":"a","constructor":"b"} [object Object][object URLPattern]
+length 0 00 exec,hasRegExpGroups,hash,hostname,password,pathname,port,protocol,search,test,username

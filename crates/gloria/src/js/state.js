@@ -104,10 +104,30 @@
   let current = null;
   let loaded = false;
   const parse = (text) => (text === null || text === '' ? null : S.deserialize(JSON.parse(text)));
+  // The URL that this document gets for `url`, a URL text (relative to the base URL). The second value is false if the
+  // document cannot have the URL: it can differ from the URL of the document only in the path, the query, and the
+  // fragment (HTML Standard, "can have its URL rewritten").
+  const rewrite = S.rewrite = (url) => {
+    const here = $.urlParse($.documentURL()), base = $.url('');
+    const u = $.urlParse(url, base ? base[0] : undefined);
+    const same = u !== null && here !== null && [1, 2, 3, 4].every((i) => u[i] === here[i]) && (here[10] !== 'null' || (u[7] === here[7] && u[8] === here[8]));
+    return [u === null ? url : u[0], same];
+  };
+  // The text of the structured clone of a value. The page keeps it, so that a later document of the same entry can
+  // read the state. The text is the record list of the algorithm, thus a Map, a Date, and a cycle are correct states.
+  S.stateText = (value) => JSON.stringify(S.serialize(value, true));
+  S.stateValue = (text) => S.deserialize(JSON.parse(text));
+  // Puts an entry into the session history (`$.state('push')`).
+  const push = S.pushEntry = (text, url, replace, same, navText, fragment) => {
+    // Rust checks the size of the state and the room for it before the URL (`js/state.rs`).
+    switch ($.state('push', text, url, replace, same, navText, fragment)) {
+      case 'size': fail('DataCloneError', 'The state is larger than 16 MiB');
+      case 'memory': fail('DataCloneError', 'The page has no memory for the state');
+      case 'url': fail('SecurityError', `A history entry of this document cannot have the URL '${url}'`);
+    }
+  };
   // `url` is converted: a string, `undefined`, or `null`.
   const change = (data, url, replace) => {
-    // The page keeps the state as text, so that a later document of the same entry can read it. The text is the
-    // record list of the structured clone algorithm, thus a Map, a Date, and a cycle are correct states.
     let text = null;
     let copy = null;
     if (data !== undefined && data !== null) {
@@ -116,23 +136,15 @@
       copy = S.deserialize(records);
     }
     const here = $.urlParse($.documentURL());
-    let target = here ? here[0] : $.documentURL();
-    let same = true;
-    if (url !== undefined && url !== null) {
-      const base = $.url('');
-      const u = $.urlParse(url, base ? base[0] : undefined);
-      // The new URL can differ from the URL of the document only in the path, the query, and the fragment.
-      same = u !== null && here !== null && [1, 2, 3, 4].every((i) => u[i] === here[i]) && (here[10] !== 'null' || (u[7] === here[7] && u[8] === here[8]));
-      if (same) target = u[0];
-    }
-    // Rust checks the size of the state and the room for it before the URL (`js/state.rs`).
-    switch ($.state('push', text, target, replace, same)) {
-      case 'size': fail('DataCloneError', 'The state is larger than 16 MiB');
-      case 'memory': fail('DataCloneError', 'The page has no memory for the state');
-      case 'url': fail('SecurityError', `A history entry of this document cannot have the URL '${url}'`);
-    }
-    current = copy;
-    loaded = true;
+    const [target, same] = url === undefined || url === null ? [here ? here[0] : $.documentURL(), true] : rewrite(url);
+    const commit = () => {
+      push(text, target, replace, same, null, false);
+      current = copy;
+      loaded = true;
+    };
+    // The listeners of `navigate` can cancel the change (`navigation.js`).
+    if (same) S.classicEntry(target, replace, commit);
+    else commit();
   };
   const mine = (v) => { if (v !== S.history) throw new TypeError('Illegal invocation'); };
   mix(win.History.prototype, {
@@ -145,26 +157,48 @@
     replaceState(data, unused, url = undefined) { mine(this); str(unused); change(data, url === undefined || url === null ? url : usv(url), true); },
   });
 
+  // Sets the state of the current entry without an event, for a new entry of the Navigation API.
+  S.clearState = () => { current = null; loaded = true; };
+  const popstate = S.popstate = (state) => {
+    current = state;
+    loaded = true;
+    dispatch.call(win, new PopStateEvent('popstate', { __proto__: null, state }));
+  };
+  const hashchange = S.hashchange = (oldURL, newURL) => { dispatch.call(win, new HashChangeEvent('hashchange', { __proto__: null, oldURL, newURL })); };
+  // True while the document gets the events of its end: a script cannot start a navigation then.
+  S.unloading = false;
+  const unloadEvent = (event) => {
+    S.unloading = true;
+    try { return dispatch.call(win, event); } finally { S.unloading = false; }
+  };
+
   // Rust calls this function for an event of the session history or of the life of the document.
   hooks.stateEvent = (kind, a, b) => {
     switch (kind) {
       case 'popstate':
-        current = parse(a);
-        loaded = true;
-        dispatch.call(win, new PopStateEvent('popstate', { __proto__: null, state: current }));
+        // `b`: the navigation made an entry.
+        if (b) S.navigated(b);
+        popstate(parse(a));
         return false;
       case 'hashchange':
-        dispatch.call(win, new HashChangeEvent('hashchange', { __proto__: null, oldURL: a, newURL: b }));
+        hashchange(a, b);
+        return false;
+      case 'traversed':
+        S.navigated('traverse');
+        return false;
+      // A traversal has no entry (`a` is its key), or the navigation ended without a document.
+      case 'lost': case 'abort':
+        S.navigationEnded(a);
         return false;
       case 'pagehide':
-        dispatch.call(win, new PageTransitionEvent('pagehide', { __proto__: null, persisted: false }));
+        unloadEvent(new PageTransitionEvent('pagehide', { __proto__: null, persisted: false }));
         return false;
       case 'unload':
-        dispatch.call(win, new Event('unload'));
+        unloadEvent(new Event('unload'));
         return false;
       case 'beforeunload': {
         const event = new BeforeUnloadEvent(secret);
-        dispatch.call(win, event);
+        unloadEvent(event);
         return event.defaultPrevented || event.returnValue !== '';
       }
       default:

@@ -521,8 +521,9 @@ fn handler_source(vm: &Vm, target: Value, kind: &str) -> Option<(NodeId, String)
         }
         None => return None,
     };
-    let source = vm.attr(el, &format!("on{}", kind.to_ascii_lowercase()))?.to_string();
-    Some((el, source))
+    let name = format!("on{}", kind.to_ascii_lowercase());
+    let source = vm.attr(el, &name)?;
+    super::trusted::is_handler(&name).then(|| (el, source.to_string()))
 }
 
 /// The event handler of a target (`onclick`). The function compiles the handler attribute at the first use.
@@ -1118,10 +1119,11 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
                     vm.document_data_mut().pinned.push(a);
                     // A script often revokes a `blob:` URL after `click()`: the page reads the file now.
                     // A longer URL is not a `blob:` URL of the page, or it has a long fragment.
+                    let user = with_event(vm, event, |e| e.trusted);
                     let file = crate::navigate::link_download(vm, a).filter(|l| l.0.len() <= 4096).map(|(href, name)| (href.to_string(), crate::download::short_name(name)));
                     if let Some(c) = core(vm) {
                         let file = file.filter(|_| c.actions.len() < crate::download::MAX_WAITING).and_then(|(href, name)| c.blob_file(&href, &name));
-                        c.actions.push_back(file.map_or(crate::page::Action::Activate(a), |f| crate::page::Action::SaveBlob(Box::new(f))));
+                        c.actions.push_back(file.map_or(crate::page::Action::Activate(a, user), |f| crate::page::Action::SaveBlob(Box::new(f))));
                     }
                 }
             }
@@ -1193,7 +1195,20 @@ pub(crate) fn fire_with(vm: &mut Vm, target: Value, interface: &str, kind: &str,
         e.trusted = true;
         e.composed |= composed;
     });
-    dispatch(vm, target, event, checkpoint)
+    dispatch_timed(vm, target, event, checkpoint)
+}
+
+/// Dispatches an event of the user agent, and records its times for the performance timeline (`crate::metrics`).
+fn dispatch_timed(vm: &mut Vm, target: Value, event: Value, checkpoint: bool) -> JsResult<bool> {
+    let (kind, start, cancelable) = with_event(vm, event, |e| (e.kind.clone(), e.time, e.cancelable));
+    let Some(index) = crate::metrics::event_index(&kind) else {
+        return dispatch(vm, target, event, checkpoint);
+    };
+    let begin = now(vm);
+    let out = dispatch(vm, target, event, checkpoint);
+    let node = NodeId::from_value(vm, target);
+    crate::metrics::note_event(vm, index, start, begin, cancelable, node);
+    out
 }
 
 /// Dispatches an event that a hook of the bindings made, as an event of the user agent.
@@ -1202,7 +1217,7 @@ pub(crate) fn fire_made(vm: &mut Vm, target: Value, event: Value, checkpoint: bo
         e.trusted = true;
         e.composed = true;
     });
-    dispatch(vm, target, event, checkpoint)
+    dispatch_timed(vm, target, event, checkpoint)
 }
 
 /// Dispatches an event that the bindings made, with the microtasks after each listener. The event is trusted. The

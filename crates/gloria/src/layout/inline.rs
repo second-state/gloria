@@ -1048,8 +1048,7 @@ pub fn layout_inline<'a>(
                     line_clear = *clear;
                     end = j + 1;
                     // The inline boxes that end at the break end on its line.
-                    while let Some(Unit::Close(k)) = units.get(end) {
-                        w += boxes[*k].close_room();
+                    while let Some(Unit::Close(_)) = units.get(end) {
                         end += 1;
                     }
                     forced = true;

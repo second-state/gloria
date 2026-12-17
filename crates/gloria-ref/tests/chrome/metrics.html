@@ -1,0 +1,66 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<style>
+.b{width:100px;height:100px;background:red}
+p{margin:0}
+</style>
+<body><p id=first>AAAA <span>BB</span></p></body>
+<script src=lib.js></script><script>
+// The performance entries of the paint: the types, the members, the largest content, and the layout shifts.
+const wait=async(n=3)=>{for(let i=0;i<n;i++)await new Promise((r)=>requestAnimationFrame(()=>setTimeout(r,20)));};
+const name=(n)=>n===null?'null':n.nodeType===3?'text':n.id||n.localName;
+const quad=(r)=>[r.x,r.y,r.width,r.height].join(' ');
+let shifts=[],largest=[];
+new PerformanceObserver((l)=>shifts.push(...l.getEntries())).observe({type:'layout-shift'});
+new PerformanceObserver((l)=>largest.push(...l.getEntries())).observe({type:'largest-contentful-paint',buffered:true});
+test(async()=>{
+await wait(6);
+const keys=(o)=>Object.keys(o.toJSON()).filter((k)=>!['navigationId','confidence'].includes(k)).sort().join(' ');
+out('paint '+performance.getEntriesByType('paint').map((e)=>e.name+' '+e.duration+' '+(e.startTime===e.presentationTime)+' '+(e.paintTime<=e.presentationTime)+' '+keys(e)).join(' ; '));
+out('largest '+largest.map((e)=>name(e.element)+' '+e.size+' '+e.id+' '+e.loadTime+' '+(e.startTime===e.renderTime)+' '+keys(e)).join(' ; '));
+out('types '+['event','first-input','largest-contentful-paint','layout-shift','paint'].every((t)=>PerformanceObserver.supportedEntryTypes.includes(t))+Object.isFrozen(PerformanceObserver.supportedEntryTypes));
+out('lists '+performance.getEntriesByType('largest-contentful-paint').length+performance.getEntriesByType('layout-shift').length+performance.getEntriesByName('').length);
+out('counts '+performance.eventCounts.size+' '+[...performance.eventCounts.keys()].join(' ')+' '+performance.eventCounts.get('none')+performance.eventCounts.has('click')+(performance.eventCounts===performance.eventCounts));
+document.body.innerHTML='<div id=root></div>';
+const root=document.getElementById('root');
+const grown=async(html,change)=>{largest=[];root.innerHTML=html;await wait();out('size '+largest.map((e)=>name(e.element)+' '+e.size).join(' ; '));};
+await grown('<p id=a>AAAA AAAA AAAA AAAA</p>');
+await grown('<p id=b style="width:100px">AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA AAAA</p>');
+await grown('<p>AAAA</p>');
+const cases={
+box:['<div id=g></div><div id=x class=b></div>',()=>{g.style.height='40px';}],
+small:['<div id=g></div><div id=x class=b></div>',()=>{g.style.height='2px';}],
+plain:['<div id=g></div><div id=x style="height:100px"></div>',()=>{g.style.height='40px';}],
+nested:['<div id=g></div><div id=x><div id=y class=b></div><div id=z class=b></div></div>',()=>{g.style.height='40px';}],
+margin:['<div id=x class=b></div>',()=>{x.style.marginLeft='80px';}],
+transform:['<div id=x class=b></div>',()=>{x.style.transform='translate(80px)';}],
+top:['<div id=x class=b style="position:relative"></div>',()=>{x.style.top='80px';}],
+hidden:['<div id=g></div><div id=x class=b style="visibility:hidden"></div>',()=>{g.style.height='40px';}],
+opacity:['<div id=g></div><div id=x class=b style="opacity:0"></div>',()=>{g.style.height='40px';}],
+grow:['<div id=x class=b></div>',()=>{x.style.height='200px';}],
+clip:['<div style="height:60px;overflow:hidden"><div id=g></div><div id=x class=b></div></div>',()=>{g.style.height='40px';}],
+out:['<div style="height:590px"></div><div id=g></div><div id=x class=b></div>',()=>{g.style.height='40px';}],
+scroll:['<div style="height:200px;overflow:scroll" id=s><div class=b id=x></div><div style="height:900px"></div></div>',()=>{s.scrollTop=50;}],
+kept:['<div style="height:200px;overflow:scroll" id=s><div id=g></div><div class=b id=x></div><div style="height:900px"></div></div>',()=>{s.scrollTop=50;g.style.height='50px';}],
+two:['<div id=g></div><div id=x class=b></div><div style="position:absolute;left:300px;top:0"><div id=h></div><div id=y class=b></div></div>',()=>{g.style.height='40px';h.style.height='20px';}],
+many:['<div id=g></div>'+'<div class=b style="width:30px;height:30px"></div>'.repeat(8),()=>{g.style.height='40px';}],
+insert:['<div class=b id=x></div>',()=>{x.insertAdjacentHTML('beforebegin','<p style="height:30px">A</p>');}],
+replace:['<div class=b id=x></div>',()=>{root.innerHTML='<div style="height:40px"></div><div class=b id=x></div>';}],
+fixed:['<div class=b id=x style="position:fixed;top:0"></div>',()=>{x.style.top='50px';}],
+right:['<div id=p style="width:400px"><div id=x class=b style="margin-left:auto"></div></div>',()=>{p.style.width='500px';}],
+rtl:['<div dir=rtl id=p style="width:400px"><div id=x class=b></div></div>',()=>{p.style.width='500px';}],
+wider:['<div dir=rtl id=p style="width:400px;height:50px;background:red"></div>',()=>{p.style.width='500px';}],
+end:['<div dir=rtl id=p style="position:absolute;left:100px;width:400px;height:50px;background:red"></div>',()=>{p.style.left='50px';p.style.width='450px';}],
+start:['<div dir=rtl id=p style="position:absolute;left:100px;width:400px;height:50px;background:red"></div>',()=>{p.style.left='50px';}],
+text:['<div id=g></div><p id=x>AAAA BB</p>',()=>{g.style.height='40px';}],
+line:['<p id=p><span id=g></span><span id=x>AAAA</span></p>',()=>{g.textContent='BBB ';}],
+svg:['<div id=g></div><svg id=x width=100 height=100 style="display:block"><rect width=50 height=50 /></svg>',()=>{g.style.height='40px';}],
+};
+for(const key in cases){
+root.innerHTML=cases[key][0];await wait();shifts=[];
+cases[key][1]();await wait();
+out(key+' '+shifts.map((e)=>(e.value*10000).toFixed(2)+' '+e.duration+' '+e.hadRecentInput+' '+e.sources.map((s)=>name(s.node)+' '+quad(s.previousRect)+' > '+quad(s.currentRect)).join(' ; ')).join(' | '));
+if(key==='box'){const e=shifts[0],s=e.sources[0];out('shift '+keys(e)+' '+Object.keys(s.toJSON()).sort().join(' ')+' '+s.previousRect.constructor.name+' '+Object.isFrozen(e.sources));x.remove();out('gone '+s.node);}
+}
+for(const C of [PerformancePaintTiming,LargestContentfulPaint,LayoutShift,LayoutShiftAttribution,PerformanceEventTiming,EventCounts]){let e='';try{new C();}catch(x){e=x.name;}out(C.name+' '+e+' '+Object.getPrototypeOf(C.prototype).constructor.name);}
+});
+</script>

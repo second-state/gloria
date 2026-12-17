@@ -1,0 +1,50 @@
+<!doctype html><meta charset=utf-8><body><script src=lib.js></script><script>
+test(async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const show = (c) => c === null ? 'null' : c === undefined ? 'undefined' : Array.isArray(c) ? '[' + c.map(show).join() + ']' : typeof c !== 'object' ? JSON.stringify(c) : JSON.stringify(Object.fromEntries(Object.entries(c).map(([k, v]) => [k, k === 'expires' && v !== null ? Math.round((v - Date.now()) / 864e5) + ' days' : v]).sort(([a], [b]) => a < b ? -1 : 1)));
+  const run = async (name, f) => { let r; try { r = show(await f()); } catch (e) { r = (e instanceof DOMException ? 'DOM ' : '') + e.name; } out(name, r); };
+  const clear = async () => { for (const { name, path, domain } of await cookieStore.getAll()) await cookieStore.delete({ name, path, domain }); for (const path of ['/none', '/tests', '/none/']) await cookieStore.delete({ name: 'a', path }); };
+  await clear();
+  await run('empty', () => cookieStore.getAll()); await run('get none', () => cookieStore.get('a'));
+  await run('set', () => cookieStore.set('a', '1')); await run('get', () => cookieStore.get('a')); out('document', document.cookie);
+  await run('get object', () => cookieStore.get({ name: 'a' })); await run('get nothing', () => cookieStore.get()); await run('get empty', () => cookieStore.get({})); await run('get undefined', () => cookieStore.get(undefined)); await run('get null', () => cookieStore.get(null)); await run('getAll none', () => cookieStore.getAll('b'));
+  await run('getAll empty', () => cookieStore.getAll({})); await run('getAll undefined', () => cookieStore.getAll({ name: undefined }));
+  await run('url same', () => cookieStore.get({ name: 'a', url: location.href })); await run('url hash', () => cookieStore.getAll({ url: '#x' })); await run('url other', () => cookieStore.get({ name: 'a', url: '/other' })); await run('url origin', () => cookieStore.get({ name: 'a', url: 'https://a.test/' })); await run('url bad', () => cookieStore.get({ name: 'a', url: 'http://[' }));
+  await run('url relative', () => cookieStore.get({ url: 'cookie-store.html' }));
+  // The values that are not valid.
+  for (const [n, v] of [['', ''], ['', 'x'], ['', 'a=b'], ['a=b', 'x'], ['a;b', 'x'], ['a', 'x;y'], ['a', 'x\ny'], ['a\t', 'x'], ['a', '\x7f'], [' a ', ' x '], ['a b', 'x y'], ['a', '"q"'], ['a', 'x=y'], ['a', 'x,y'], ['é', 'é'], ['n'.repeat(2000), 'v'.repeat(2096)], ['n'.repeat(2000), 'v'.repeat(2097)], ['__Secure-a', 'x'], ['__Host-a', 'x'], ['__Http-a', 'x'], ['__HostHttp-a', 'x'], ['__Host-Http-a', 'x'], ['a', '']]) {
+    const what = JSON.stringify([n.slice(0, 12), v.slice(0, 12)]);
+    await run('value ' + what, () => cookieStore.set(n, v)); out('  ', document.cookie.length > 99 ? 'long' : JSON.stringify(document.cookie)); await clear();
+  }
+  // The attributes.
+  const day = 86400000, now = Date.now();
+  for (const o of [{}, { name: 'a' }, { value: 'x' }, { name: 'a', value: 'x' }, { domain: 'localhost' }, { domain: '.localhost' }, { domain: 'a.test' }, { domain: '' }, { path: '/tests/' }, { path: '/tests/chrome' }, { path: 'tests' }, { path: '' }, { path: '/none' }, { path: '/a;b' }, { path: '/' + 'p'.repeat(1022) }, { path: '/' + 'p'.repeat(1023) }, { path: '/' + 'p'.repeat(1024) }, { path: '/tests/./' }, { path: '/t\u00e9' }, { path: ' /tests/ ' }, { path: '/tests/x/..' }, { path: null },
+    { expires: now + day }, { expires: now - day }, { expires: 0 }, { expires: null }, { expires: now + 500 * day }, { expires: NaN }, { expires: new Date(now + day) }, { expires: 1e300 }, { sameSite: 'lax' }, { sameSite: 'none' }, { sameSite: 'strict' }, { sameSite: 'Lax' }, { name: '__Host-b', path: '/tests/' }, { name: '__Host-b' }, { name: '__Host-b', domain: 'localhost' }, { name: '__Secure-b' }, { secure: false }, { httpOnly: true }, { maxAge: 1 }, { maxAge: 0 }, { maxAge: -1 }, { maxAge: 86400.9 }, { maxAge: 1e12 }, { maxAge: 86400, expires: now + day }, { maxAge: 86400, expires: null }, { domain: 'LOCALHOST' }, { domain: null }, { domain: 'a;b' }]) {
+    const given = Object.keys(o).length && !('value' in o && !('name' in o)) && JSON.stringify(o) !== '{"name":"a"}' ? { name: 'a', value: 'x', ...o } : o;
+    const label = JSON.stringify(o).replace(/\d{6,}/g, 'N').replace(/p{9,}/, 'p').replace(/"\d{4}-[^"]*"/, 'date');
+    await run('set ' + label, () => cookieStore.set(given)); await run('  ', async () => [await cookieStore.getAll(), document.cookie]); await clear();
+  }
+  // The deletion.
+  await cookieStore.set('a', '1'); await cookieStore.set({ name: 'a', value: '2', path: '/tests/' }); await run('getAll null', () => cookieStore.getAll(null)); await run('two', () => cookieStore.getAll('a')); await run('first', () => cookieStore.get('a')); out('order', document.cookie);
+  await run('delete', () => cookieStore.delete('a')); await run('left', () => cookieStore.getAll()); await run('delete none', () => cookieStore.delete('none')); await run('delete wrong', () => cookieStore.delete({ name: 'a', path: '/x' })); await run('delete path', () => cookieStore.delete({ name: 'a', path: '/tests/' })); await run('left', () => cookieStore.getAll());
+  await run('delete empty', () => cookieStore.delete()); await run('delete object', () => cookieStore.delete({})); await run('delete bad', () => cookieStore.delete('a=b')); await run('delete domain', () => cookieStore.delete({ name: 'a', domain: 'a.test' })); await run('set one', () => cookieStore.set('a')); await run('set none', () => cookieStore.set());
+  await run('delete no name', () => cookieStore.delete(''));
+  // The cookies of the document and the events.
+  await wait(50);
+  const events = [];
+  const note = (e) => events.push(e.type + ' ' + show([...e.changed]) + show([...e.deleted]) + ' ' + e.isTrusted + e.bubbles + e.cancelable + ' ' + Object.isFrozen(e.changed) + (e.changed === e.changed) + ' ' + (e.target === cookieStore));
+  cookieStore.addEventListener('change', note);
+  const step = async (name, f) => { await f(); await wait(100); out(name, events.splice(0).join(' ; ') || 'no event'); };
+  await step('event set', () => cookieStore.set('a', '1')); await step('event same', () => cookieStore.set('a', '1')); await step('event other', () => cookieStore.set('a', '2')); await step('event delete', () => cookieStore.delete('a')); await step('event delete none', () => cookieStore.delete('a'));
+  await step('event document', () => { document.cookie = 'd=1'; }); await step('event document same', () => { document.cookie = 'd=1'; }); await step('event document delete', () => { document.cookie = 'd=; max-age=0'; }); await step('event path', () => { document.cookie = 'd=1; path=/none'; }); await step('event two', () => { document.cookie = 'x=1'; document.cookie = 'y=2'; }); await step('event gone', () => { document.cookie = 'z=1'; document.cookie = 'z=; max-age=0'; });
+  await step('event attributes', () => { document.cookie = 'x=1; samesite=strict'; }); await step('event expires', () => { document.cookie = 'x=1; max-age=1000'; });
+  document.cookie = 'x=; max-age=0'; document.cookie = 'y=; max-age=0'; await wait(50); events.length = 0;
+  const order = []; cookieStore.onchange = () => order.push('event'); const p = cookieStore.set('a', '1').then(() => order.push('promise')); order.push('sync'); await p; await wait(50); out('order', order.join()); cookieStore.onchange = null;
+  await cookieStore.delete('a'); await wait(50);
+  const e = new CookieChangeEvent('x', { changed: [{ name: 'a', value: 'b' }], deleted: [{ name: 'c' }], bubbles: true }); out('event', show([...e.changed]), show([...e.deleted]), e.bubbles, Object.isFrozen(e.changed), show([...new CookieChangeEvent('x').changed]));
+  out('types', typeof CookieStore, Object.prototype.toString.call(cookieStore), cookieStore instanceof EventTarget, (() => { try { new CookieStore(); } catch (e) { return e.name; } })());
+  const f = document.createElement('iframe'); f.srcdoc = 'x'; await new Promise((r) => { f.onload = r; document.body.append(f); }); await cookieStore.set('a', '1'); await run('frame', () => f.contentWindow.cookieStore.getAll()); await run('frame url', () => f.contentWindow.cookieStore.get({ name: 'a', url: location.href }));
+  const gone = f.contentWindow.cookieStore; f.remove(); await run('gone all', () => gone.getAll()); await run('gone set', () => gone.set('a', '1')); await run('gone delete', () => gone.delete('a')); await run('gone', () => Promise.race([gone.get('a'), wait(100).then(() => 'timeout')]));
+  await cookieStore.delete('a');
+});
+</script>

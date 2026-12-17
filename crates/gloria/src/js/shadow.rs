@@ -160,22 +160,6 @@ fn get_html(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     Ok(vm.str(&out))
 }
 
-/// `$.setHTMLUnsafe(node, text)`: the same as the setter of `innerHTML`, and a `template` element with
-/// `shadowrootmode` makes a shadow root.
-fn set_html_unsafe(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
-    let n = node_arg(vm, arg(args, 0))?;
-    let text = string_or_empty(vm, arg(args, 1))?;
-    let context = vm.shadow_host(n).unwrap_or(n);
-    let fragment = crate::html::parse_fragment_with(vm, context, &text, true, true);
-    super::node::stop_scripts(vm, fragment);
-    if !vm.is_html(context, "template") {
-        super::node::load_images(vm, fragment);
-    }
-    let target = vm.template_contents(n).unwrap_or(n);
-    super::node::replace_all(vm, target, Some(fragment))?;
-    Ok(Value::UNDEFINED)
-}
-
 /// `$.shadowActive(root)`: the element with the focus as the shadow tree sees it, or `null`.
 fn shadow_active(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
     let root = node_arg(vm, arg(args, 0))?;
@@ -256,7 +240,6 @@ pub(crate) fn install_internal(vm: &mut Vm, internal: ObjId) {
         ("takeSlotSignals", 0, take_slot_signals),
         ("takeDetailsToggles", 0, take_details_toggles),
         ("getHTML", 3, get_html),
-        ("setHTMLUnsafe", 2, set_html_unsafe),
         ("shadowActive", 1, shadow_active),
         ("shadowHit", 3, shadow_hit),
         ("hitList", 3, hit_list),

@@ -43,8 +43,8 @@ fn the_name_and_the_query_of_the_url_come_from_the_constructor() {
 const FUNCTIONS: &str = "
     postMessage close importScripts addEventListener removeEventListener dispatchEvent
     setTimeout clearTimeout setInterval clearInterval queueMicrotask structuredClone reportError atob btoa
-    fetch XMLHttpRequest Headers Request Response FormData Blob File FileList FileReader URL URLSearchParams URL.createObjectURL
-    TextEncoder TextDecoder AbortController AbortSignal EventTarget Event CustomEvent ErrorEvent MessageEvent PromiseRejectionEvent ProgressEvent SecurityPolicyViolationEvent
+    fetch XMLHttpRequest Headers Request Response FormData Blob File FileList FileReader URL URLSearchParams URLPattern URL.createObjectURL
+    TextEncoder TextDecoder AbortController AbortSignal EventTarget Event CustomEvent ErrorEvent MessageEvent PromiseRejectionEvent ProgressEvent SecurityPolicyViolationEvent ReportingObserver ReportBody
     DOMException MessageChannel MessagePort BroadcastChannel Worker WebSocket EventSource CloseEvent
     IDBFactory IDBDatabase IDBTransaction IDBObjectStore IDBIndex IDBKeyRange IDBCursor IDBCursorWithValue IDBRequest IDBOpenDBRequest IDBVersionChangeEvent IDBRecord DOMStringList Permissions PermissionStatus navigator.permissions.query Scheduler scheduler.postTask scheduler.yield TaskController TaskSignal TaskPriorityChangeEvent
     WorkerGlobalScope DedicatedWorkerGlobalScope WorkerLocation WorkerNavigator
@@ -59,11 +59,12 @@ const FUNCTIONS: &str = "
     ByteLengthQueuingStrategy CountQueuingStrategy ReadableStreamBYOBReader ReadableByteStreamController ReadableStreamBYOBRequest
     OffscreenCanvas OffscreenCanvasRenderingContext2D ImageBitmap ImageBitmapRenderingContext createImageBitmap
     CanvasGradient CanvasPattern Path2D ImageData TextMetrics DOMMatrix DOMMatrixReadOnly DOMPoint DOMPointReadOnly DOMRect DOMRectReadOnly DOMQuad QuotaExceededError
+    TrustedHTML TrustedScript TrustedScriptURL TrustedTypePolicy TrustedTypePolicyFactory trustedTypes.createPolicy
     FontFace FontFaceSet FontFaceSetLoadEvent fonts.add fonts.check fonts.load
 ";
 
 /// The globals of the scope of a worker that are objects.
-const OBJECTS: &str = "self globalThis location navigator performance console crypto crypto.subtle navigator.languages fonts indexedDB scheduler navigator.permissions";
+const OBJECTS: &str = "self globalThis location navigator performance console crypto crypto.subtle navigator.languages fonts indexedDB scheduler trustedTypes navigator.permissions";
 
 /// The names that a worker does not have. The first line has the things of a document. The second line has the
 /// interfaces of workers that are not implemented: the table is in docs/browser-design.md, section 12.

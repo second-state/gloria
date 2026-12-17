@@ -55,18 +55,17 @@ missing RTC* MediaDevices MediaDeviceInfo MediaStream MediaStreamEvent MediaStre
 - Navigator mediaDevices getUserMedia webkitGetUserMedia
 - HTMLCanvasElement captureStream
 
-# The Navigation API and view transitions are not implemented. `history` and `location` are there.
-missing Navigation NavigateEvent NavigationActivation NavigationCurrentEntryChangeEvent NavigationDestination NavigationHistoryEntry NavigationPrecommitController NavigationTransition ViewTransition* PageRevealEvent PageSwapEvent CSSViewTransitionRule
-- (global) navigation onpagereveal onpageswap
+# View transitions are not implemented.
+missing ViewTransition* PageRevealEvent PageSwapEvent CSSViewTransitionRule
+- (global) onpagereveal onpageswap
 - Document activeViewTransition startViewTransition
 - Element activeViewTransition startViewTransition
 - html.b activeViewTransition
 - svg.desc activeViewTransition
 
-# The performance timeline has the marks, the measures, the navigation, and the resources only. A page that observes another type gets no entry.
-missing PerformancePaintTiming LargestContentfulPaint LayoutShift LayoutShiftAttribution PerformanceEventTiming EventCounts PerformanceLongTaskTiming TaskAttributionTiming PerformanceLongAnimationFrameTiming PerformanceScriptTiming
+# The performance timeline has the marks, the measures, the navigation, the resources, the paints, the layout shifts, and the events. A page that observes another type gets no entry.
+missing PerformanceLongTaskTiming TaskAttributionTiming PerformanceLongAnimationFrameTiming PerformanceScriptTiming
 missing PerformanceElementTiming PerformanceServerTiming PerformanceSoftNavigation PerformanceTimingConfidence InteractionContentfulPaint VisibilityStateEntry NotRestoredReason*
-- Performance eventCounts interactionCount
 - PerformanceEntry navigationId
 - PerformanceNavigationTiming activationStart confidence criticalCHRestart notRestoredReasons
 - PerformanceResourceTiming contentEncoding finalResponseHeadersStart firstInterimResponseStart serverTiming workerCacheLookupStart workerFinalRouterSource workerFinalSourceType workerMatchedRouterSource workerMatchedSourceType workerRouterEvaluationStart
@@ -74,15 +73,12 @@ missing PerformanceElementTiming PerformanceServerTiming PerformanceSoftNavigati
 - html.b elementTiming
 - svg.desc elementTiming
 
-# Trusted types, reports, and the permissions policy are not implemented.
-missing Trusted* ReportingObserver ReportBody CSPViolationReportBody IntegrityViolationReportBody CrashReportContext PermissionsPolicy FeaturePolicy
-- (global) trustedTypes crashReport
-- WorkerGlobalScope trustedTypes
+# The permissions policy and the integrity policy are not implemented.
+missing IntegrityViolationReportBody CrashReportContext PermissionsPolicy FeaturePolicy
+- (global) crashReport
 - Document featurePolicy
 - HTMLIFrameElement featurePolicy
 - html.iframe featurePolicy
-- HTMLScriptElement innerText textContent
-- html.script innerText textContent
 // Chrome has the conversion of trusted types for `null` here.
 ~ html.script referrerPolicy
 
@@ -153,11 +149,11 @@ missing StorageBucket*
 - Clipboard onclipboardchange
 
 # Interfaces that a page can use later: small, and not done.
-missing URLPattern CookieStore CookieChangeEvent Sanitizer EditContext* TextFormat* TextUpdateEvent CharacterBoundsUpdateEvent IdleDetector
+missing EditContext* TextFormat* TextUpdateEvent CharacterBoundsUpdateEvent IdleDetector
 missing ScrollTimeline ViewTimeline TimelineTrigger* AnimationTrigger SnapEvent ContentVisibilityAutoStateChangeEvent CSSPseudoElement StylePropertyMap* CSSStyleValue CSSImageValue CSSKeywordValue CSSMath* CSSMatrixComponent CSSNumeric* CSSPerspective CSSPositionValue
 missing CSSRotate CSSScale CSSSkew* CSSTransform* CSSTranslate CSSUnitValue CSSUnparsedValue CSSVariableReferenceValue CSSFontPaletteValuesRule CSSFunctionDescriptors CSSPositionTryDescriptors FileReaderSync
 missing-in-worker UserActivation
-- (global) cookieStore onscrollsnapchange onscrollsnapchanging oncontentvisibilityautostatechange onpointerrawupdate
+- (global) onscrollsnapchange onscrollsnapchanging oncontentvisibilityautostatechange onpointerrawupdate
 - * onscrollsnapchange onscrollsnapchanging oncontentvisibilityautostatechange onpointerrawupdate
 - Animation rangeEnd rangeStart
 - AnimationEvent animation pseudoTarget
@@ -184,14 +180,15 @@ missing-in-worker UserActivation
 - SubtleCrypto decapsulateBits decapsulateKey encapsulateBits encapsulateKey getPublicKey static.supports
 
 # New things of Chrome: an experiment, or a feature that the other browsers do not have.
-missing LanguageModel LanguageDetector Summarizer Translator CreateMonitor Observable Subscriber Fence FencedFrameConfig FetchLaterResult FragmentDirective Origin OpaqueRange NodeRange InterestEvent ElementGeometryUpdateEvent ElementImage CanvasPaintEvent Profiler Scheduling
+missing TrustedHTMLParserOptions LanguageModel LanguageDetector Summarizer Translator CreateMonitor Observable Subscriber Fence FencedFrameConfig FetchLaterResult FragmentDirective Origin OpaqueRange NodeRange InterestEvent ElementGeometryUpdateEvent ElementImage CanvasPaintEvent Profiler Scheduling
 missing HTMLFencedFrameElement HTMLSelectedContentElement HTMLCameraElement HTMLGeolocationElement HTMLInstallElement HTMLMicrophoneElement HTMLUserMediaElement WebSocketError WebSocketStream
 - (global) credentialless fence fetchLater requestResize
 - EventTarget when
-- Element afterHTML afterHTMLUnsafe appendHTML appendHTMLUnsafe ariaActionsElements ariaNotify beforeHTML beforeHTMLUnsafe customElementRegistry moveBefore prependHTML prependHTMLUnsafe replaceWithHTML replaceWithHTMLUnsafe setHTML streamAfterHTML streamAfterHTMLUnsafe streamAppendHTML streamAppendHTMLUnsafe streamBeforeHTML streamBeforeHTMLUnsafe streamHTML streamHTMLUnsafe streamPrependHTML streamPrependHTMLUnsafe streamReplaceWithHTML streamReplaceWithHTMLUnsafe
+- TrustedTypePolicy createParserOptions
+- Element afterHTML afterHTMLUnsafe appendHTML appendHTMLUnsafe ariaActionsElements ariaNotify beforeHTML beforeHTMLUnsafe customElementRegistry moveBefore prependHTML prependHTMLUnsafe replaceWithHTML replaceWithHTMLUnsafe streamAfterHTML streamAfterHTMLUnsafe streamAppendHTML streamAppendHTMLUnsafe streamBeforeHTML streamBeforeHTMLUnsafe streamHTML streamHTMLUnsafe streamPrependHTML streamPrependHTMLUnsafe streamReplaceWithHTML streamReplaceWithHTMLUnsafe
 - CharacterData afterHTML afterHTMLUnsafe beforeHTML beforeHTMLUnsafe replaceWithHTML replaceWithHTMLUnsafe streamAfterHTML streamAfterHTMLUnsafe streamBeforeHTML streamBeforeHTMLUnsafe streamReplaceWithHTML streamReplaceWithHTMLUnsafe
-- ShadowRoot appendHTML appendHTMLUnsafe customElementRegistry getSelection prependHTML prependHTMLUnsafe referenceTarget setHTML streamAppendHTML streamAppendHTMLUnsafe streamHTML streamHTMLUnsafe streamPrependHTML streamPrependHTMLUnsafe
-- Document ariaNotify customElementRegistry fragmentDirective hasPrivateToken hasRedemptionRecord hasUnpartitionedCookieAccess moveBefore static.parseHTML
+- ShadowRoot appendHTML appendHTMLUnsafe customElementRegistry getSelection prependHTML prependHTMLUnsafe referenceTarget streamAppendHTML streamAppendHTMLUnsafe streamHTML streamHTMLUnsafe streamPrependHTML streamPrependHTMLUnsafe
+- Document ariaNotify customElementRegistry fragmentDirective hasPrivateToken hasRedemptionRecord hasUnpartitionedCookieAccess moveBefore
 - DocumentFragment moveBefore
 - ElementInternals ariaActionsElements
 ! CustomElementRegistry
@@ -302,8 +299,8 @@ extra CryptoKey SubtleCrypto
 
 # A data property or an own property in place of an accessor: the global names that each script reads are faster. An assignment does nothing, as in Chrome.
 ~ (global) document frames self window
-+ (global) atob btoa clearInterval clearTimeout createImageBitmap crossOriginIsolated crypto fetch importScripts indexedDB isSecureContext location navigator onerror onlanguagechange onoffline ononline onrejectionhandled onunhandledrejection origin performance queueMicrotask reportError scheduler self setInterval setTimeout structuredClone webkitURL
-- WorkerGlobalScope atob btoa clearInterval clearTimeout createImageBitmap crossOriginIsolated crypto fetch importScripts indexedDB isSecureContext location navigator onerror onlanguagechange onrejectionhandled onunhandledrejection origin performance queueMicrotask reportError scheduler self setInterval setTimeout structuredClone
++ (global) atob btoa clearInterval clearTimeout createImageBitmap crossOriginIsolated crypto fetch importScripts indexedDB isSecureContext location navigator onerror onlanguagechange onoffline ononline onrejectionhandled onunhandledrejection origin performance queueMicrotask reportError scheduler self setInterval setTimeout structuredClone webkitURL trustedTypes
+- WorkerGlobalScope atob btoa clearInterval clearTimeout createImageBitmap crossOriginIsolated crypto fetch importScripts indexedDB isSecureContext location navigator onerror onlanguagechange onrejectionhandled onunhandledrejection origin performance queueMicrotask reportError scheduler self setInterval setTimeout structuredClone trustedTypes
 - (global) cancelAnimationFrame requestAnimationFrame
 
 # An accessor of the prototype in place of an own property of each object: an object is smaller.

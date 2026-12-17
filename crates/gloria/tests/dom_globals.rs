@@ -19,7 +19,7 @@ fn eval(h: &mut Harness, code: &str) -> String {
 /// Expressions that must have the type `function`.
 const FUNCTIONS: &str = "
     Event CustomEvent UIEvent MouseEvent KeyboardEvent FocusEvent InputEvent CompositionEvent PointerEvent WheelEvent
-    MessageEvent ProgressEvent PopStateEvent HashChangeEvent PageTransitionEvent StorageEvent ErrorEvent PromiseRejectionEvent SubmitEvent FormDataEvent SecurityPolicyViolationEvent
+    MessageEvent ProgressEvent PopStateEvent HashChangeEvent PageTransitionEvent StorageEvent ErrorEvent PromiseRejectionEvent SubmitEvent FormDataEvent SecurityPolicyViolationEvent ReportingObserver ReportBody CSPViolationReportBody
     HTMLInputElement.prototype.showPicker HTMLSelectElement.prototype.showPicker HTMLScriptElement.supports
     TransitionEvent AnimationEvent ClipboardEvent DragEvent DataTransfer DataTransferItem DataTransferItemList
     Animation AnimationEffect KeyframeEffect AnimationTimeline DocumentTimeline AnimationPlaybackEvent CSSAnimation CSSTransition
@@ -45,7 +45,7 @@ const FUNCTIONS: &str = "
     FontFace FontFaceSet FontFaceSetLoadEvent document.fonts.add document.fonts.check document.fonts.load
     DOMMatrix DOMMatrixReadOnly DOMPoint DOMPointReadOnly
     document.createElement('canvas').getContext document.createElement('canvas').toDataURL document.createElement('canvas').toBlob
-    URL URLSearchParams FormData Blob File FileList FileReader TextEncoder TextDecoder Headers Request Response XMLHttpRequest fetch
+    URL URLSearchParams URLPattern FormData Blob File FileList FileReader TextEncoder TextDecoder Headers Request Response XMLHttpRequest fetch
     ReadableStream ReadableStreamDefaultReader ReadableStreamDefaultController WritableStream WritableStreamDefaultWriter
     WritableStreamDefaultController TransformStream TransformStreamDefaultController ByteLengthQueuingStrategy CountQueuingStrategy
     ReadableStreamBYOBReader ReadableByteStreamController ReadableStreamBYOBRequest
@@ -65,7 +65,8 @@ const FUNCTIONS: &str = "
     CryptoKey SubtleCrypto
     performance.now performance.mark performance.measure performance.getEntriesByType performance.getEntriesByName
     performance.getEntries performance.clearMarks performance.clearMeasures
-    PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserverEntryList SVGElement
+    PerformanceObserver PerformanceEntry PerformanceMark PerformanceMeasure PerformanceObserverEntryList PerformancePaintTiming LargestContentfulPaint LayoutShift LayoutShiftAttribution
+    PerformanceEventTiming EventCounts performance.eventCounts.get SVGElement
     SVGGraphicsElement SVGGeometryElement SVGTextContentElement SVGTextPositioningElement SVGGradientElement
     SVGComponentTransferFunctionElement SVGAnimationElement SVGSVGElement SVGGElement SVGDefsElement SVGSymbolElement
     SVGUseElement SVGSwitchElement SVGAElement SVGImageElement SVGForeignObjectElement SVGPathElement SVGRectElement
@@ -112,6 +113,7 @@ const FUNCTIONS: &str = "
     document.body.getAttribute document.body.setAttribute document.body.hasAttribute document.body.removeAttribute document.body.toggleAttribute
     document.body.addEventListener document.body.compareDocumentPosition document.body.getRootNode
     ShadowRoot HTMLSlotElement document.body.attachShadow document.body.getHTML document.body.setHTMLUnsafe Document.parseHTMLUnsafe
+    Sanitizer document.body.setHTML ShadowRoot.prototype.setHTML Document.parseHTML
     ShadowRoot.prototype.getHTML ShadowRoot.prototype.elementFromPoint ShadowRoot.prototype.elementsFromPoint HTMLSlotElement.prototype.assign
     document.body.requestFullscreen document.exitFullscreen
     document.body.showPopover document.body.hidePopover document.body.togglePopover HTMLDialogElement.prototype.showModal HTMLDialogElement.prototype.requestClose
@@ -119,7 +121,10 @@ const FUNCTIONS: &str = "
    
     localStorage.getItem sessionStorage.setItem
     webkitRequestAnimationFrame webkitCancelAnimationFrame moveTo moveBy resizeTo resizeBy captureEvents releaseEvents
-    location.ancestorOrigins.contains Screen ScreenOrientation History Location Crypto Performance PerformanceTiming PerformanceNavigation
+    location.ancestorOrigins.contains Screen ScreenOrientation History Location
+    Navigation NavigateEvent NavigationActivation NavigationCurrentEntryChangeEvent NavigationDestination NavigationHistoryEntry NavigationPrecommitController NavigationTransition
+    TrustedHTML TrustedScript TrustedScriptURL TrustedTypePolicy TrustedTypePolicyFactory trustedTypes.createPolicy trustedTypes.isHTML trustedTypes.getAttributeType
+    navigation.navigate navigation.entries navigation.updateCurrentEntry Crypto Performance PerformanceTiming PerformanceNavigation
     IdleDeadline BarProp External MimeTypeArray PluginArray UserActivation HTMLDocument MathMLElement RadioNodeList
     HTMLFormControlsCollection HTMLOptionsCollection ValidityState DOMRectList StyleSheetList
     document.getElementsByTagNameNS document.clear document.captureEvents document.releaseEvents getSelection().getComposedRanges
@@ -130,12 +135,12 @@ const FUNCTIONS: &str = "
 
 /// Expressions that must have the type `object` and not be null.
 const OBJECTS: &str = "
-    window self globalThis top parent frames document navigator screen location history performance console
+    window self globalThis top parent frames document navigator screen location history navigation navigation.currentEntry navigation.activation performance console
     localStorage sessionStorage crypto crypto.subtle CSS customElements
     document.documentElement document.head document.body document.defaultView
     document.styleSheets document.adoptedStyleSheets document.forms document.images document.links document.scripts document.documentElement.style document.body.dataset
     document.body.classList document.body.attributes document.body.childNodes document.body.children performance.timing
-    navigator.languages visualViewport indexedDB scheduler navigator.permissions document.createElement('iframe').sandbox document.fonts document.fonts.ready
+    navigator.languages visualViewport indexedDB scheduler trustedTypes navigator.permissions document.createElement('iframe').sandbox document.fonts document.fonts.ready
     screen.orientation location.ancestorOrigins navigator.plugins navigator.mimeTypes navigator.userActivation menubar toolbar locationbar
     clientInformation external document.anchors document.embeds document.plugins document.applets document.body.part
 ";
@@ -160,8 +165,7 @@ const VALUES: &str = "
 const ABSENT: &str = "
     SharedWorker ServiceWorker Worklet CSS.paintWorklet WebSocketStream Notification caches
     ScrollTimeline ViewTimeline GroupEffect SequenceEffect
-    PerformancePaintTiming
-    navigator.storage navigator.locks StorageManager LockManager Lock
+    navigator.storage navigator.locks StorageManager LockManager Lock cookieStore CookieStore CookieChangeEvent CookieStoreManager
     navigator.serviceWorker navigator.geolocation navigator.clipboard Clipboard ClipboardItem navigator.mediaDevices navigator.credentials navigator.share
     WebGLRenderingContext WebGL2RenderingContext
     CanvasRenderingContext2D.prototype.drawFocusIfNeeded
@@ -243,6 +247,8 @@ fn a_secure_context_gives_its_names() {
     assert_eq!(out, r#"["object","function","function",true]"#);
     let out = eval(&mut h, "return [typeof navigator.storage.estimate, typeof navigator.locks.request, typeof StorageManager, typeof LockManager, typeof Lock];");
     assert_eq!(out, r#"["function","function","function","function","function"]"#);
+    let out = eval(&mut h, "return [typeof cookieStore.get, typeof CookieStore, typeof CookieChangeEvent];");
+    assert_eq!(out, r#"["function","function","function"]"#);
 }
 
 /// The names that a document has only on a device with a touch screen (`Page::set_touch_points`).

@@ -236,7 +236,8 @@ fn the_step_budget_ends_a_script_that_moves_a_tree_into_a_deep_tree() {
 }
 
 /// One change of a class in a page without frames and without form controls. The page walks the tree to find the
-/// frames and the controls, and each walk reads each node one time. The paint also reads the nodes of the boxes.
+/// frames, the controls, and the largest content (`metrics.rs`), and each walk reads each node one time. The paint also
+/// reads the nodes of the boxes.
 #[test]
 fn a_change_of_a_class_reads_each_node_a_few_times() {
     const N: u64 = 2000;
@@ -250,7 +251,7 @@ fn a_change_of_a_class_reads_each_node_a_few_times() {
     h.settle();
     let nodes = gloria::work::nodes() - nodes;
     // A paragraph and its text are two nodes.
-    assert!(nodes < 2 * N * 5, "the change read {nodes} nodes of {}", 2 * N);
+    assert!(nodes < 2 * N * 6, "the change read {nodes} nodes of {}", 2 * N);
 }
 
 fn eval(h: &mut Harness, code: &str) -> String {

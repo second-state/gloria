@@ -61,9 +61,33 @@ impl Handles {
 /// (`Vm::set_import_meta_hook`).
 pub type ImportMetaHook = fn(&mut Vm, ObjId, &str) -> JsResult<()>;
 
-/// The function of a host that permits or forbids the use of a string as code: the VM and the text
-/// (`Vm::set_compile_strings_hook`).
-pub type CompileStringsHook = fn(&mut Vm, &str) -> JsResult<()>;
+/// The function that makes code from a string (`CodeString`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CodeMaker {
+    /// A direct or an indirect `eval`.
+    Eval,
+    /// `Function` and the constructors of the other kinds of functions.
+    Function,
+    /// `ShadowRealm.prototype.evaluate`.
+    ShadowRealm,
+}
+
+/// A string that becomes code, for the hook of the host (`CompileStringsHook`).
+#[derive(Clone, Copy, Debug)]
+pub struct CodeString<'a> {
+    /// The text. For a constructor, the text is the source text of the new function.
+    pub text: &'a str,
+    pub maker: CodeMaker,
+    /// True if each part of the text came from an object that the host accepts as code (`CodeObjectHook`).
+    pub trusted: bool,
+}
+
+/// The function of a host that permits or forbids the use of a string as code (`Vm::set_compile_strings_hook`).
+pub type CompileStringsHook = fn(&mut Vm, &CodeString) -> JsResult<()>;
+
+/// The function of a host that gives the text of an object that the host accepts as code, as a JavaScript string
+/// (`Vm::set_code_object_hook`). `None`: the object is an ordinary value. The function must not run a script.
+pub type CodeObjectHook = fn(&Vm, Value) -> Option<Value>;
 
 impl Vm {
     // ---- Handles ----
@@ -211,11 +235,24 @@ impl Vm {
     }
 
     /// Asks the hook of the host before a string becomes code.
-    pub(crate) fn ensure_can_compile(&mut self, text: &str) -> JsResult<()> {
+    pub(crate) fn ensure_can_compile(&mut self, text: &str, maker: CodeMaker, trusted: bool) -> JsResult<()> {
         match self.compile_strings_hook {
-            Some(hook) => hook(self, text),
+            Some(hook) => hook(self, &CodeString { text, maker, trusted }),
             None => Ok(()),
         }
+    }
+
+    /// Sets the function that gives the text of an object of the host that is code (`HostGetCodeForEval` of the
+    /// proposal "Dynamic Code Brand Checks"; the `TrustedScript` of a browser). `eval` runs the text of such an
+    /// object, and the constructor `Function` reads it. Without a hook, `eval` gives each object back.
+    pub fn set_code_object_hook(&mut self, hook: CodeObjectHook) {
+        self.code_object_hook = Some(hook);
+    }
+
+    /// The text of an object that the host accepts as code.
+    pub(crate) fn code_of_object(&self, v: Value) -> Option<StrId> {
+        let hook = self.code_object_hook.filter(|_| v.is_object())?;
+        hook(self, v)?.as_str()
     }
 
     // ---- Promises ----

@@ -131,10 +131,11 @@ fn push_state_changes_the_url_without_a_load() {
     assert_eq!(events.iter().filter(|e| matches!(e, PageEvent::UrlChanged { .. })).count(), 3);
     assert!(!events.iter().any(|e| matches!(e, PageEvent::NavigationStarted { .. })));
 
-    // `back` gives the state of the entry in a `popstate` event. The page loads nothing.
+    // `back` gives the state of the entry in a `popstate` event. The page loads nothing. The paths are different, so
+    // there is no `hashchange` event, as in Chrome.
     h.page.eval("history.back(); 0").unwrap();
     h.settle();
-    assert_eq!(eval(&mut h, "return [log.splice(0), history.state, location.pathname];"), r#"[["popstate {\"step\":1} /app/one","hashchange one?x=1 > two#frag"],{"step":1},"/app/one"]"#.replace("hashchange one?x=1 > two#frag", "hashchange two#frag > one?x=1"));
+    assert_eq!(eval(&mut h, "return [log.splice(0), history.state, location.pathname];"), r#"[["popstate {\"step\":1} /app/one"],{"step":1},"/app/one"]"#);
     h.page.go_back();
     assert_eq!(eval(&mut h, "return [log.splice(0), history.state, location.pathname];"), r#"[["popstate null /app"],null,"/app"]"#);
     h.page.eval("history.go(2); 0").unwrap();

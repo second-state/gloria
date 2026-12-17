@@ -1,0 +1,204 @@
+empty []
+get none null
+set undefined
+get {"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"}
+document a=1
+get object {"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"}
+get nothing TypeError
+get empty TypeError
+get undefined TypeError
+get null TypeError
+getAll none []
+getAll empty [{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"}]
+getAll undefined [{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"}]
+url same {"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"}
+url hash [{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"}]
+url other TypeError
+url origin TypeError
+url bad TypeError
+url relative {"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"}
+value ["",""] TypeError
+   "a=1"
+value ["","x"] undefined
+   "x"
+value ["","a=b"] TypeError
+   ""
+value ["a=b","x"] TypeError
+   ""
+value ["a;b","x"] TypeError
+   ""
+value ["a","x;y"] TypeError
+   ""
+value ["a","x\ny"] TypeError
+   ""
+value ["a\t","x"] undefined
+   "a=x"
+value ["a",""] TypeError
+   ""
+value [" a "," x "] undefined
+   "a=x"
+value ["a b","x y"] undefined
+   "a b=x y"
+value ["a","\"q\""] undefined
+   "a=\"q\""
+value ["a","x=y"] undefined
+   "a=x=y"
+value ["a","x,y"] undefined
+   "a=x,y"
+value ["é","é"] undefined
+   "é=é"
+value ["nnnnnnnnnnnn","vvvvvvvvvvvv"] undefined
+   long
+value ["nnnnnnnnnnnn","vvvvvvvvvvvv"] TypeError
+   ""
+value ["__Secure-a","x"] undefined
+   "__Secure-a=x"
+value ["__Host-a","x"] undefined
+   "__Host-a=x"
+value ["__Http-a","x"] TypeError
+   ""
+value ["__HostHttp-a","x"] undefined
+   "__HostHttp-a=x"
+value ["__Host-Http-","x"] TypeError
+   ""
+value ["a",""] undefined
+   "a="
+set {} TypeError
+   [[],""]
+set {"name":"a"} TypeError
+   [[],""]
+set {"value":"x"} TypeError
+   [[],""]
+set {"name":"a","value":"x"} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"domain":"localhost"} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"domain":".localhost"} TypeError
+   [[],""]
+set {"domain":"a.test"} TypeError
+   [[],""]
+set {"domain":""} TypeError
+   [[],""]
+set {"path":"/tests/"} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"path":"/tests/chrome"} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome/","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"path":"tests"} TypeError
+   [[],""]
+set {"path":""} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"path":"/none"} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"path":"/a;b"} TypeError
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"path":"/p"} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"path":"/p"} TypeError
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"path":"/p"} TypeError
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"path":"/tests/./"} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/","sameSite":"strict","secure":true,"value":"x"}],"a=x; a=x"]
+set {"path":"/té"} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"path":" /tests/ "} TypeError
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"path":"/tests/x/.."} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/","sameSite":"strict","secure":true,"value":"x"}],"a=x; a=x"]
+set {"path":null} TypeError
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"expires":N} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":"1 days","name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"x"}],"a=x; a=x"]
+set {"expires":N} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"expires":0} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"expires":null} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"x"}],"a=x; a=x"]
+set {"expires":N} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":"400 days","name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"x"}],"a=x; a=x"]
+set {"expires":null} TypeError
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"expires":date} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":"1 days","name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"x"}],"a=x; a=x"]
+set {"expires":1e+300} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":"400 days","name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"x"}],"a=x; a=x"]
+set {"sameSite":"lax"} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"lax","secure":true,"value":"x"}],"a=x; a=x"]
+set {"sameSite":"none"} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"none","secure":true,"value":"x"}],"a=x; a=x"]
+set {"sameSite":"strict"} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"x"}],"a=x; a=x"]
+set {"sameSite":"Lax"} TypeError
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"name":"__Host-b","path":"/tests/"} TypeError
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"name":"__Host-b"} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":null,"name":"__Host-b","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"x"}],"a=x; __Host-b=x"]
+set {"name":"__Host-b","domain":"localhost"} TypeError
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"name":"__Secure-b"} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":null,"name":"__Secure-b","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"x"}],"a=x; __Secure-b=x"]
+set {"secure":false} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"x"}],"a=x; a=x"]
+set {"httpOnly":true} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"x"}],"a=x; a=x"]
+set {"maxAge":1} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":"0 days","name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"x"}],"a=x; a=x"]
+set {"maxAge":0} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"maxAge":-1} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"maxAge":86400.9} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":"1 days","name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"x"}],"a=x; a=x"]
+set {"maxAge":N} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":"400 days","name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"x"}],"a=x; a=x"]
+set {"maxAge":86400,"expires":N} TypeError
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+set {"maxAge":86400,"expires":null} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":"1 days","name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"x"}],"a=x; a=x"]
+set {"domain":"LOCALHOST"} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"x"}],"a=x; a=x"]
+set {"domain":null} undefined
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"x"}],"a=x; a=x"]
+set {"domain":"a;b"} TypeError
+   [[{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}],"a=x"]
+getAll null [{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/","sameSite":"strict","secure":true,"value":"2"},{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"}]
+two [{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/","sameSite":"strict","secure":true,"value":"2"},{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"}]
+first {"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}
+order a=x; a=2; a=1
+delete undefined
+left [{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/","sameSite":"strict","secure":true,"value":"2"}]
+delete none undefined
+delete wrong undefined
+delete path undefined
+left [{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}]
+delete empty TypeError
+delete object TypeError
+delete bad TypeError
+delete domain TypeError
+set one TypeError
+set none TypeError
+delete no name undefined
+event set change [{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"}][] truefalsefalse truetrue true
+event same no event
+event other change [{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"2"}][] truefalsefalse truetrue true
+event delete change [][{"domain":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true}] truefalsefalse truetrue true
+event delete none no event
+event document change [{"domain":null,"expires":null,"name":"d","partitioned":false,"path":"/tests/chrome","sameSite":"lax","secure":false,"value":"1"}][] truefalsefalse truetrue true
+event document same no event
+event document delete change [][{"domain":null,"name":"d","partitioned":false,"path":"/tests/chrome","secure":false}] truefalsefalse truetrue true
+event path no event
+event two change [{"domain":null,"expires":null,"name":"x","partitioned":false,"path":"/tests/chrome","sameSite":"lax","secure":false,"value":"1"}][] truefalsefalse truetrue true ; change [{"domain":null,"expires":null,"name":"y","partitioned":false,"path":"/tests/chrome","sameSite":"lax","secure":false,"value":"2"}][] truefalsefalse truetrue true
+event gone change [{"domain":null,"expires":null,"name":"z","partitioned":false,"path":"/tests/chrome","sameSite":"lax","secure":false,"value":"1"}][] truefalsefalse truetrue true ; change [][{"domain":null,"name":"z","partitioned":false,"path":"/tests/chrome","secure":false}] truefalsefalse truetrue true
+event attributes change [{"domain":null,"expires":null,"name":"x","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":false,"value":"1"}][] truefalsefalse truetrue true
+event expires change [{"domain":null,"expires":"0 days","name":"x","partitioned":false,"path":"/tests/chrome","sameSite":"lax","secure":false,"value":"1"}][] truefalsefalse truetrue true
+order sync,event,promise
+event [{"name":"a","value":"b"}] [{"name":"c"}] true true []
+types function [object CookieStore] true TypeError
+frame [{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"},{"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/","sameSite":"strict","secure":true,"value":"1"}]
+frame url {"domain":null,"expires":null,"name":"a","partitioned":false,"path":"/tests/chrome","sameSite":"strict","secure":true,"value":"x"}
+gone all InvalidStateError
+gone set InvalidStateError
+gone delete InvalidStateError
+gone InvalidStateError

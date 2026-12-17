@@ -17,10 +17,11 @@ use crate::net::http;
 use crate::net::url::{percent_decode_to_string, Url, MAX_URL_LEN};
 use crate::frames::HandOff;
 use crate::policy::potentially_trustworthy;
+use gloria_js::Value;
 use crate::download::{name_for, Disposition, Download, FileData};
 use crate::net::mime::MimeType;
 use crate::page::{Core, DocOrigin, Initiator, Load, LogLevel, Page, Pending};
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::rc::{Rc, Weak};
 
 /// What the page tells the host. `Page::take_events` returns the events in the order in which they occurred.
@@ -145,11 +146,32 @@ pub struct NavRequest {
     pub(crate) client: Option<crate::policy::Client>,
     /// The part of the message budget that the body of a form takes.
     pub(crate) held: Option<std::rc::Rc<crate::budget::Charge>>,
+    pub(crate) start: NavStart,
+}
+
+/// What the Navigation API knows about the start of a navigation (`js/navigation.rs`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct NavStart {
+    /// The element that started the navigation: a link, a submit button, or a form.
+    pub(crate) source: Option<NodeId>,
+    /// An action of the user on a link, a button, or a form started the navigation.
+    pub(crate) user: bool,
+    /// The host started the navigation (`Page::load`), or a document of another origin. The document learns of it only
+    /// if the document stays.
+    pub(crate) outside: bool,
+    /// The document had its `navigate` event already (`navigation.navigate()`).
+    pub(crate) announced: bool,
+    /// The state of `navigation.navigate(url, { state })`.
+    pub(crate) state: Option<Rc<HistoryState>>,
+    /// The `download` attribute of the link: the navigation gives a file to the host.
+    pub(crate) download: Option<String>,
+    /// A form sends its entries in the body.
+    pub(crate) post: bool,
 }
 
 impl NavRequest {
     pub fn get(url: &str) -> NavRequest {
-        NavRequest { url: url.to_string(), method: "GET".to_string(), body: Vec::new(), content_type: None, client: None, held: None }
+        NavRequest { url: url.to_string(), method: "GET".to_string(), body: Vec::new(), content_type: None, client: None, held: None, start: NavStart::default() }
     }
 }
 
@@ -173,6 +195,12 @@ pub(crate) struct Navigation {
     pub(crate) kind: &'static str,
     pub(crate) status: u16,
     pub(crate) url: String,
+    /// `push`, `replace`, `reload`, or `traverse` (`navigation.activation`).
+    pub(crate) how: &'static str,
+    /// The entry that the frame showed before.
+    pub(crate) from: Option<Rc<HistoryEntry>>,
+    /// A script of the document read `window.navigation`. The page gives the events of the Navigation API only then.
+    pub(crate) api: bool,
 }
 
 /// A navigation that waits for its response.
@@ -304,17 +332,76 @@ impl std::fmt::Debug for HistoryState {
     }
 }
 
+/// The names and the states of a history entry. The entry of the page and the copy for the scripts (`HistoryView`) share
+/// them.
+#[derive(Default)]
+pub(crate) struct EntryFacts {
+    /// The names of the place in the session history and of the entry in it (`NavigationHistoryEntry.key`, `id`).
+    /// 0: no script read the name until now.
+    pub(crate) key: Rc<Cell<u128>>,
+    pub(crate) id: Cell<u128>,
+    /// The state of `history.pushState`.
+    pub(crate) state: RefCell<Option<Rc<HistoryState>>>,
+    /// The state of the Navigation API (`getState()`), as a text of the same form.
+    pub(crate) nav_state: RefCell<Option<Rc<HistoryState>>>,
+}
+
+impl EntryFacts {
+    pub(crate) fn new(state: Option<Rc<HistoryState>>, nav_state: Option<Rc<HistoryState>>) -> EntryFacts {
+        EntryFacts { state: RefCell::new(state), nav_state: RefCell::new(nav_state), ..EntryFacts::default() }
+    }
+
+    /// The two states.
+    pub(crate) fn states(&self) -> impl Iterator<Item = Rc<HistoryState>> {
+        self.state.borrow().clone().into_iter().chain(self.nav_state.borrow().clone())
+    }
+}
+
+/// The session history as a script sees it in its task: `Page::lend` copies the entries of the page if they changed, and
+/// `history.pushState` changes the copy at once (`js::state`). The page changes its own entries after the task.
+#[derive(Default)]
+pub(crate) struct HistoryView {
+    pub(crate) entries: Vec<Rc<HistoryEntry>>,
+    pub(crate) index: usize,
+    /// `HistoryEntry::document` of the document.
+    pub(crate) document: u64,
+    /// Counts the changes: `navigation.js` keeps its list for one number.
+    pub(crate) version: u64,
+}
+
+impl HistoryView {
+    /// The change of the entries that `Page::push_state` makes after the task.
+    pub(crate) fn push(&mut self, entry: Rc<HistoryEntry>, replace: bool) {
+        self.version += 1;
+        if replace {
+            if let Some(current) = self.entries.get_mut(self.index) {
+                *current = entry;
+            }
+            return;
+        }
+        self.entries.truncate(self.index + 1);
+        self.entries.push(entry);
+        let mut gone = self.entries.len().saturating_sub(MAX_HISTORY_ENTRIES);
+        let mut over = self.entries[gone..].iter().map(|e| e.text_bytes()).sum::<usize>().saturating_sub(MAX_HISTORY_TEXT_BYTES);
+        while over > 0 && gone + 1 < self.entries.len() {
+            over = over.saturating_sub(self.entries[gone].text_bytes());
+            gone += 1;
+        }
+        self.entries.drain(..gone);
+        self.index = self.entries.len() - 1;
+    }
+}
+
 /// One entry of the session history.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 pub(crate) struct HistoryEntry {
+    pub facts: Rc<EntryFacts>,
     pub url: String,
     pub scroll: Point,
     /// `history.scrollRestoration` is `manual`: a traversal to the entry does not restore the scroll position.
     pub manual_scroll: bool,
     /// The number of the document. Two entries with one number differ only in the fragment.
     pub document: u64,
-    /// The state of `history.pushState`.
-    pub state: Option<Rc<HistoryState>>,
     /// `document.referrer` of the document of the entry.
     pub referrer: String,
     /// For an `about:` document or a `data:` document of a frame: its origin, the URL that gives the origin, and
@@ -323,7 +410,28 @@ pub(crate) struct HistoryEntry {
     pub about_origin: Option<crate::page::Creator>,
 }
 
+/// The decision of the listeners of a `navigate` event.
+#[derive(Clone, Copy, PartialEq)]
+enum Verdict {
+    Go,
+    /// A listener canceled the navigation.
+    Stop,
+    /// A listener took the navigation (`intercept()`). The document stays, and it has the URL already.
+    Intercepted,
+}
+
 impl HistoryEntry {
+    /// The entry gets a new document. Its states stay only with their origin: a redirect can give the entry a document
+    /// of another origin.
+    fn enter(&mut self, document: u64, url: &str) {
+        if !state_stays(&self.url, url) {
+            self.facts = Rc::default();
+        }
+        self.document = document;
+        self.url = url.to_string();
+        self.about_origin = None;
+    }
+
     /// The bytes of the text of the entry for `MAX_HISTORY_TEXT_BYTES`.
     fn text_bytes(&self) -> usize {
         self.url.len() + self.referrer.len() + self.about_origin.as_ref().map_or(0, |c| c.origin_url.len() + c.csp.bytes())
@@ -333,13 +441,17 @@ impl HistoryEntry {
 pub(crate) struct NavState {
     /// `document.referrer` of the document that the page commits next.
     next_referrer: String,
+    /// The state of the Navigation API for the entry of that document.
+    next_state: Option<Rc<HistoryState>>,
     /// True if the document that the page commits next comes from a reload (`Core::revalidate`).
     pub(crate) reload_commit: bool,
     /// True while the page dispatches `beforeunload`, `pagehide`, or `unload`: a script cannot start a navigation
     /// then, and the session history does not change (`Page::frame_work`).
     pub(crate) unloading: bool,
-    pub entries: Vec<HistoryEntry>,
+    pub entries: Vec<Rc<HistoryEntry>>,
     pub index: usize,
+    /// The entries changed since the last copy for the scripts (`Core::history`).
+    pub(crate) changed: bool,
     document: u64,
     pending: Option<PendingNav>,
     /// The time of the Clock and the URL of a `Refresh`.
@@ -357,10 +469,12 @@ impl NavState {
     pub fn new() -> NavState {
         NavState {
             next_referrer: String::new(),
+            next_state: None,
             reload_commit: false,
             unloading: false,
             entries: Vec::new(),
             index: 0,
+            changed: false,
             document: 0,
             pending: None,
             refresh: None,
@@ -374,7 +488,20 @@ impl NavState {
     /// The states of the entries of the other documents of the frame, the oldest first: a `pushState` without
     /// room can discard them (`Core::history_old`).
     pub(crate) fn old_states(&self) -> Vec<Weak<HistoryState>> {
-        self.entries.iter().filter(|e| e.document != self.document).filter_map(|e| e.state.as_ref().map(Rc::downgrade)).collect()
+        self.entries.iter().filter(|e| e.document != self.document).flat_map(|e| e.facts.states()).map(|s| Rc::downgrade(&s)).collect()
+    }
+
+    /// The entry with this index, for a change.
+    fn entry_mut(&mut self, index: usize) -> &mut HistoryEntry {
+        self.changed = true;
+        Rc::make_mut(&mut self.entries[index])
+    }
+
+    /// Copies the entries for the scripts of the document.
+    pub(crate) fn show(&mut self, view: &mut HistoryView) {
+        if std::mem::take(&mut self.changed) {
+            *view = HistoryView { entries: self.entries.clone(), index: self.index, document: self.document, version: view.version + 1 };
+        }
     }
 }
 
@@ -738,6 +865,7 @@ impl Core {
         let now = self.hosts.clock.unix_time();
         for value in header_values(headers, "set-cookie") {
             self.cookies.set_from_header(value, &target, &context, now, &no_public_suffix);
+            self.cookies_changed();
         }
     }
 
@@ -807,13 +935,13 @@ impl Page {
     /// Goes to the entry before the current one in the session history. The values of form controls do not come back.
     pub fn go_back(&mut self) {
         if self.can_go_back() {
-            self.traverse(self.nav.index - 1);
+            self.traverse(self.nav.index - 1, NavStart { outside: true, user: true, ..NavStart::default() });
         }
     }
 
     pub fn go_forward(&mut self) {
         if self.can_go_forward() {
-            self.traverse(self.nav.index + 1);
+            self.traverse(self.nav.index + 1, NavStart { outside: true, user: true, ..NavStart::default() });
         }
     }
 
@@ -821,21 +949,25 @@ impl Page {
     pub(crate) fn traverse_by(&mut self, delta: i32) {
         let to = self.nav.index as i64 + delta as i64;
         if delta == 0 {
-            self.reload();
+            self.reload_with(NavStart::default());
         } else if to >= 0 && (to as usize) < self.nav.entries.len() {
-            self.traverse(to as usize);
+            self.traverse(to as usize, NavStart::default());
         }
     }
 
     /// Loads the document of the current entry again, with a `GET` request.
     pub fn reload(&mut self) {
+        self.reload_with(NavStart { outside: true, user: true, ..NavStart::default() });
+    }
+
+    pub(crate) fn reload_with(&mut self, start: NavStart) {
         if !self.c.url.is_empty() {
             // A document that a script opened again loads the file that it had first.
             let url = match &self.c.reload_url {
                 Some((shown, loaded)) if *shown == self.c.url => loaded.clone(),
                 _ => self.c.url.clone(),
             };
-            self.navigate_with(NavRequest::get(&url), NavKind::Reload);
+            self.navigate_with(NavRequest { start, ..NavRequest::get(&url) }, NavKind::Reload);
         }
     }
 
@@ -843,8 +975,9 @@ impl Page {
     pub fn stop(&mut self) {
         let url = self.nav.pending.as_ref().map(|p| p.request.url.clone());
         self.cancel_navigation();
-        if let Some(url) = url {
-            self.events.push(PageEvent::NavigationAborted { url });
+        match url {
+            Some(url) => self.aborted(url),
+            None => self.tell_abort(),
         }
     }
 
@@ -874,29 +1007,150 @@ impl Page {
         (self.nav.entries.iter().map(|e| e.url.as_str()).collect(), self.nav.index)
     }
 
-    fn traverse(&mut self, index: usize) {
+    /// Goes to the entry with this index. With `start.announced`, the document had its `navigate` event already.
+    pub(crate) fn traverse(&mut self, index: usize, start: NavStart) {
         let entry = self.nav.entries[index].clone();
         // One more guard: the document gets the URL of the entry, and its cookies come from its URL.
-        if entry.document == self.nav.document && self.nav.entries[self.nav.index].document == entry.document && self.c.url_has_own_origin(&entry.url) {
+        if self.is_here(&entry) {
             // The entry is another fragment of the document that the page shows. A form submission still goes.
+            let mut held = false;
+            if self.c.navigation.api && !start.announced {
+                let verdict = self.navigate_event(&entry.url, NavKind::Traverse(index), &start, true);
+                // A listener can change the session history.
+                let found = self.nav.entries.iter().position(|e| Rc::ptr_eq(&e.facts, &entry.facts)).filter(|_| self.is_here(&entry));
+                match (verdict, found) {
+                    (Verdict::Stop, _) | (_, None) => return,
+                    (verdict, Some(_)) => held = verdict == Verdict::Intercepted,
+                }
+            }
+            let Some(index) = self.nav.entries.iter().position(|e| Rc::ptr_eq(&e.facts, &entry.facts)) else { return };
+            held |= start.announced;
             self.end_pending();
             self.save_scroll();
             let old_url = self.c.url.clone();
             self.nav.index = index;
+            self.nav.changed = true;
             self.set_url(&entry.url);
             self.set_target(fragment_of(&entry.url).map(str::to_string));
             self.nav.scroll_to_target = false;
-            self.nav.restore_scroll = (!entry.manual_scroll).then_some(entry.scroll);
+            // A listener that took the navigation says when the page scrolls (`Page::nav_settled`).
+            self.nav.restore_scroll = (!entry.manual_scroll && !held).then_some(entry.scroll);
             self.c.manual_scroll = entry.manual_scroll;
             self.c.paint_dirty = true;
-            self.c.nav_state = entry.state.clone();
-            let text = entry.state.as_ref().map(|s| s.text().to_string()).unwrap_or_default();
-            self.state_event(&["popstate", &text]);
-            if fragment_of(&old_url) != fragment_of(&entry.url) {
+            self.c.nav_state = entry.facts.state.borrow().clone();
+            let text = self.c.nav_state.as_ref().map(|s| s.text().to_string()).unwrap_or_default();
+            // The promises of the Navigation API run before `popstate`, but not after a `precommitHandler` (Chrome).
+            if start.announced {
+                self.state_event(&["popstate", &text, "traverse"]);
+            } else {
+                if self.c.navigation.api {
+                    self.state_event(&["traversed"]);
+                }
+                self.state_event(&["popstate", &text]);
+            }
+            if without_fragment(&old_url) == without_fragment(&entry.url) && fragment_of(&old_url) != fragment_of(&entry.url) {
                 self.state_event(&["hashchange", &old_url, &entry.url]);
             }
         } else {
-            self.navigate_with(NavRequest::get(&entry.url), NavKind::Traverse(index));
+            self.navigate_with(NavRequest { start, ..NavRequest::get(&entry.url) }, NavKind::Traverse(index));
+        }
+    }
+
+    /// True if the document that the page shows is the document of the entry, and it can have the URL of the entry.
+    fn is_here(&self, entry: &HistoryEntry) -> bool {
+        entry.document == self.nav.document && self.nav.entries.get(self.nav.index).is_some_and(|e| e.document == entry.document) && self.c.url_has_own_origin(&entry.url)
+    }
+
+    /// Goes to the place in the session history that the Navigation API named (`navigation.traverseTo(key)`).
+    pub(crate) fn traverse_to(&mut self, key: u128, announced: bool) {
+        match self.nav.entries.iter().position(|e| e.facts.key.get() == key) {
+            Some(index) if index != self.nav.index => self.traverse(index, NavStart { announced, ..NavStart::default() }),
+            _ => {
+                self.state_event(&["lost", &crate::js::navigation::uuid_text(key)]);
+            }
+        }
+    }
+
+    /// Dispatches the `navigate` event at the `navigation` object of the document (`navigation.js`), and gives the
+    /// decision of its listeners. A document that did not read the object gets no event.
+    fn navigate_event(&mut self, url: &str, kind: NavKind, start: &NavStart, same: bool) -> Verdict {
+        if !self.c.is_here() || self.nav.entries.is_empty() {
+            return Verdict::Go;
+        }
+        let (how, key) = match kind {
+            NavKind::New => ("push", 0),
+            NavKind::Replace => ("replace", 0),
+            NavKind::Reload => ("reload", 0),
+            NavKind::Traverse(index) => ("traverse", crate::js::navigation::key_of(&mut self.c, &self.nav.entries[index].facts)),
+        };
+        // The user can always leave a document: after one canceled traversal, the next one needs a new action of the
+        // user. A traversal of a script in the document takes nothing from the user.
+        let active = self.c.activated.is_finite() && self.c.activated != self.c.navigation_spent;
+        let cancelable = key == 0 || (self.frame == 0 && (active || (same && !start.outside)));
+        let hash = same && without_fragment(url) == without_fragment(&self.c.url) && fragment_of(url) != fragment_of(&self.c.url);
+        let key = if key == 0 { String::new() } else { crate::js::navigation::uuid_text(key) };
+        let (url, source, user) = (url.to_string(), start.source.filter(|n| self.dom.is_connected(*n) && self.dom.document_of(*n) == self.dom.document()), start.user);
+        let (post, download) = (start.post, start.download.clone());
+        let held: Vec<NodeId> = source.into_iter().collect();
+        let out = self.holding(&held, |page| {
+            page.task(move |vm| {
+                let args = [vm.str(how), vm.str(&url), Value::bool(same), Value::bool(hash), vm.str(&key), Value::bool(cancelable), Value::bool(user), crate::js::nv(source), Value::bool(post), crate::js::opt_str(vm, download.as_deref())];
+                let out = crate::js::hook(vm, "navigateEvent", &args)?;
+                vm.to_number(out)
+            })
+        });
+        match out {
+            Some(1.0) => {
+                if matches!(kind, NavKind::Traverse(_)) {
+                    self.c.navigation_spent = self.c.activated;
+                }
+                Verdict::Stop
+            }
+            Some(2.0) => Verdict::Intercepted,
+            // A listener has work before the navigation (`precommitHandler`). The bindings go on later.
+            Some(3.0) => Verdict::Stop,
+            _ => Verdict::Go,
+        }
+    }
+
+    /// The end of a navigation that a listener of `navigate` took: the page scrolls as it does after a navigation
+    /// (`restore`: to the offset of the entry), and the document gives the focus to its first `autofocus` element, or to
+    /// no element.
+    pub(crate) fn nav_settled(&mut self, scroll: Option<bool>, focus: bool) {
+        match scroll {
+            Some(true) => self.nav.restore_scroll = self.nav.entries.get(self.nav.index).map(|e| e.scroll),
+            Some(false) => {
+                self.set_target(fragment_of(&self.c.url.clone()).map(str::to_string));
+                if self.nav.target.is_none() && !fragment_of(&self.c.url).is_some_and(|f| !f.is_empty()) {
+                    self.nav.restore_scroll = Some(Point::default());
+                } else {
+                    self.nav.scroll_to_target = true;
+                    // The target of a fragment takes the focus away.
+                    if self.nav.target.is_some() {
+                        self.focus_element(None, false);
+                        self.input.autofocus = false;
+                    }
+                }
+            }
+            None => {}
+        }
+        if focus {
+            self.focus_element(None, false);
+            self.input.autofocus = true;
+        }
+        self.c.paint_dirty = true;
+    }
+
+    /// A navigation ended without a document.
+    fn aborted(&mut self, url: String) {
+        self.events.push(PageEvent::NavigationAborted { url });
+        self.tell_abort();
+    }
+
+    /// Tells the Navigation API that the navigation that it waits for ended.
+    fn tell_abort(&mut self) {
+        if self.c.navigation.api {
+            self.state_event(&["abort"]);
         }
     }
 
@@ -915,26 +1169,34 @@ impl Page {
         .unwrap_or(false)
     }
 
-    /// `history.pushState` and `history.replaceState`: the native function changed the URL of the document already.
-    pub(crate) fn push_state(&mut self, url: String, state: Option<Rc<HistoryState>>, replace: bool) {
+    /// `history.pushState`, `history.replaceState`, and the navigations in the document of the Navigation API: the
+    /// native function changed the URL of the document already. `fragment`: the page scrolls to the fragment.
+    pub(crate) fn push_state(&mut self, entry: Rc<HistoryEntry>, replace: bool, fragment: bool) {
         if self.nav.entries.is_empty() {
             return;
         }
+        if fragment {
+            self.cancel_navigation();
+        }
         self.save_scroll();
-        let document = self.nav.document;
-        let changed = self.nav.entries[self.nav.index].url != url;
-        let referrer = self.c.referrer.clone();
+        let (url, state) = (entry.url.clone(), entry.facts.state.borrow().clone());
+        let current = &self.nav.entries[self.nav.index];
+        let changed = current.url != url;
+        let mut entry = HistoryEntry { document: self.nav.document, referrer: self.c.referrer.clone(), about_origin: current.about_origin.clone(), ..(*entry).clone() };
         if replace {
-            let entry = &mut self.nav.entries[self.nav.index];
-            entry.url = url.clone();
-            entry.state = state.clone();
+            (entry.scroll, entry.manual_scroll) = (current.scroll, current.manual_scroll);
+            *self.nav.entry_mut(self.nav.index) = entry;
         } else {
-            let scroll = self.c.scroll;
-            let about_origin = self.nav.entries[self.nav.index].about_origin.clone();
-            self.add_entry(HistoryEntry { url: url.clone(), scroll, manual_scroll: self.c.manual_scroll, document, state: state.clone(), referrer, about_origin });
+            (entry.scroll, entry.manual_scroll) = (self.c.scroll, self.c.manual_scroll);
+            self.add_entry(entry);
         }
         self.c.nav_state = state;
         self.limit_history_text();
+        if fragment {
+            self.set_target(fragment_of(&url).map(str::to_string));
+            self.nav.scroll_to_target = true;
+            self.nav.restore_scroll = None;
+        }
         if changed {
             self.events.push(PageEvent::UrlChanged { url });
         }
@@ -948,7 +1210,8 @@ impl Page {
         if self.nav.entries.len() > current + 1 {
             self.remove_entries(|i, _| i > current);
         }
-        self.nav.entries.push(entry);
+        self.nav.entries.push(Rc::new(entry));
+        self.nav.changed = true;
         self.nav.index = self.nav.entries.len() - 1;
         let extra = self.nav.entries.len().saturating_sub(MAX_HISTORY_ENTRIES);
         if extra > 0 {
@@ -960,7 +1223,7 @@ impl Page {
     /// Removes the oldest entries before the current entry while the text of the entries is above
     /// `MAX_HISTORY_TEXT_BYTES`. Each change of the URL of an entry calls this.
     fn limit_history_text(&mut self) {
-        let mut over = self.nav.entries.iter().map(HistoryEntry::text_bytes).sum::<usize>().saturating_sub(MAX_HISTORY_TEXT_BYTES);
+        let mut over = self.nav.entries.iter().map(|e| e.text_bytes()).sum::<usize>().saturating_sub(MAX_HISTORY_TEXT_BYTES);
         let mut extra = 0;
         while over > 0 && extra < self.nav.index {
             over = over.saturating_sub(self.nav.entries[extra].text_bytes());
@@ -977,11 +1240,13 @@ impl Page {
     /// A script of another frame can discard a state of this frame, and a traversal can go to its entry before
     /// the frame does its actions. That entry is the current entry now: it stays without a state.
     pub(crate) fn drop_discarded_entries(&mut self) {
-        let discarded = |e: &HistoryEntry| e.state.as_ref().is_some_and(|s| s.discarded());
-        if let Some(entry) = self.nav.entries.get_mut(self.nav.index).filter(|e| discarded(e)) {
-            entry.state = None;
+        let discarded = |e: &HistoryEntry| e.facts.states().any(|s| s.discarded());
+        if self.nav.entries.get(self.nav.index).is_some_and(|e| discarded(e)) {
+            let facts = &self.nav.entries[self.nav.index].facts;
+            facts.state.borrow_mut().take_if(|s| s.discarded());
+            facts.nav_state.borrow_mut().take_if(|s| s.discarded());
         }
-        if self.nav.entries.iter().any(discarded) {
+        if self.nav.entries.iter().any(|e| discarded(e)) {
             self.remove_entries(|_, e| discarded(e));
         }
     }
@@ -997,6 +1262,7 @@ impl Page {
                 next - 1
             }));
         }
+        self.nav.changed = true;
         let mut i = 0;
         self.nav.entries.retain(|_| {
             i += 1;
@@ -1017,10 +1283,10 @@ impl Page {
     }
 
     fn save_scroll(&mut self) {
-        let scroll = self.c.scroll;
-        if let Some(entry) = self.nav.entries.get_mut(self.nav.index) {
+        let (scroll, manual) = (self.c.scroll, self.c.manual_scroll);
+        if let Some(entry) = self.nav.entries.get_mut(self.nav.index).map(Rc::make_mut) {
             entry.scroll = scroll;
-            entry.manual_scroll = self.c.manual_scroll;
+            entry.manual_scroll = manual;
         }
     }
 
@@ -1074,13 +1340,22 @@ impl Page {
         // `rel=noreferrer` and the `referrerpolicy` attribute give the policy of this navigation.
         let no_referrer = self.dom.attr(link, "rel").is_some_and(|rel| rel.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("noreferrer")));
         self.nav_policy = if no_referrer { Some(ReferrerPolicy::NoReferrer) } else { crate::page::element_policy(&self.dom, link) };
+        let mut start = NavStart { source: Some(link), user: self.nav_user, ..NavStart::default() };
         if let Some(name) = self.dom.attr(link, "download").map(str::to_string) {
+            if self.c.navigation.api && !self.nav.unloading {
+                start.download = Some(name.clone());
+                if self.navigate_event(&url, NavKind::New, &start, false) != Verdict::Go {
+                    self.nav_policy = None;
+                    return;
+                }
+                start.announced = true;
+            }
             if !self.nav.unloading && self.download_link(&url, &name, self.nav_policy) {
                 self.nav_policy = None;
                 return;
             }
         }
-        self.navigate_target(&target, self.nav_request(&url));
+        self.navigate_target(&target, NavRequest { start, ..self.nav_request(&url) });
         self.nav_policy = None;
     }
 
@@ -1090,7 +1365,7 @@ impl Page {
         self.navigate_with(request, NavKind::New);
     }
 
-    pub(crate) fn navigate_with(&mut self, request: NavRequest, kind: NavKind) {
+    pub(crate) fn navigate_with(&mut self, mut request: NavRequest, kind: NavKind) {
         // The URL parser refuses a URL that is longer than the limit. A text that is not a URL (the path of a
         // local file) and a `data:` URL do not go through that check.
         if request.url.len() > MAX_URL_LEN {
@@ -1127,17 +1402,32 @@ impl Page {
         if self.nav.unloading {
             return;
         }
+        let same = matches!(kind, NavKind::New | NavKind::Replace) && is_get && !self.nav.entries.is_empty() && fragment_of(&url).is_some() && without_fragment(&url) == without_fragment(&self.c.url);
+        let start = std::mem::take(&mut request.start);
+        // A document that read `window.navigation` learns of the navigation, and it can take it (the Navigation API).
+        let asks = self.c.navigation.api && !start.announced && (same || !start.outside || matches!(kind, NavKind::Traverse(_)));
+        if asks && !matches!(kind, NavKind::Traverse(_)) {
+            let how = if same && url == self.c.url { NavKind::Replace } else { kind };
+            if self.navigate_event(&url, how, &start, same) != Verdict::Go {
+                return;
+            }
+        }
         // A navigation to a fragment does not end the navigation to another document.
-        if matches!(kind, NavKind::New | NavKind::Replace) && is_get && !self.nav.entries.is_empty() && fragment_of(&url).is_some() && without_fragment(&url) == without_fragment(&self.c.url) {
+        if same {
             self.save_scroll();
             let document = self.nav.document;
             let old_url = self.c.url.clone();
             let referrer = self.c.referrer.clone();
             let about_origin = self.nav.entries[self.nav.index].about_origin.clone();
-            let entry = HistoryEntry { url: url.clone(), scroll: Point::default(), manual_scroll: self.c.manual_scroll, document, state: None, referrer, about_origin };
             // A navigation to the URL of the document makes no new entry.
-            if kind == NavKind::Replace || old_url == url {
-                self.nav.entries[self.nav.index] = entry;
+            let replace = kind == NavKind::Replace || old_url == url;
+            let mut facts = EntryFacts::new(None, start.state);
+            if replace {
+                facts.key = self.nav.entries[self.nav.index].facts.key.clone();
+            }
+            let entry = HistoryEntry { facts: Rc::new(facts), url: url.clone(), scroll: Point::default(), manual_scroll: self.c.manual_scroll, document, referrer, about_origin };
+            if replace {
+                *self.nav.entry_mut(self.nav.index) = entry;
                 self.limit_history_text();
             } else {
                 self.add_entry(entry);
@@ -1149,7 +1439,7 @@ impl Page {
             self.c.nav_state = None;
             // The new entry has no state. A navigation to a fragment gives `popstate` too (HTML Standard, "update
             // document for history step application").
-            self.state_event(&["popstate", ""]);
+            self.state_event(&["popstate", "", if replace { "replace" } else { "push" }]);
             if old_url != url {
                 self.state_event(&["hashchange", &old_url, &url]);
             }
@@ -1168,11 +1458,19 @@ impl Page {
                     _ => true,
                 };
                 if !leave {
-                    self.events.push(PageEvent::NavigationAborted { url });
-                    return;
+                    return self.aborted(url);
                 }
             }
         }
+        // A traversal has its event after `beforeunload`, as in Chrome. The document learns only of the entries of its
+        // own origin.
+        if let NavKind::Traverse(index) = kind {
+            let shown = crate::js::navigation::visible(&self.c).is_some_and(|r| r.contains(&index));
+            if asks && shown && self.navigate_event(&url, kind, &start, false) == Verdict::Stop {
+                return;
+            }
+        }
+        request.start.state = start.state;
         self.cancel_navigation();
         self.events.push(PageEvent::NavigationStarted { url: url.clone() });
         // A document with the URL `about:blank` or `about:srcdoc` sends the URL of its parent as the referrer.
@@ -1535,6 +1833,7 @@ impl Page {
                     if let Ok(target) = Url::parse(&pending.request.url, None) {
                         for value in header_values(&headers, "set-cookie") {
                             self.c.cookies.set_from_header(value, &target, &context, now, &no_public_suffix);
+                            self.c.cookies_changed();
                         }
                     }
                 }
@@ -1653,11 +1952,11 @@ impl Page {
 
     /// Selects what the page shows for a complete response.
     fn document_done(&mut self, mut pending: PendingNav) {
+        self.nav.next_state = pending.request.start.state.take();
         let url = pending.request.url.clone();
         let status = pending.status;
         if matches!(status, 204 | 205) {
-            self.events.push(PageEvent::NavigationAborted { url });
-            return;
+            return self.aborted(url);
         }
         let mut csp = crate::csp::Policies::from_headers(&pending.headers, &url);
         csp.status = status;
@@ -1674,8 +1973,7 @@ impl Page {
                 self.events.push(PageEvent::UnsupportedContent { url: url.clone(), content_type });
             }
             self.download_response(&mut pending);
-            self.events.push(PageEvent::NavigationAborted { url });
-            return;
+            return self.aborted(url);
         }
         self.nav.next_referrer = Url::parse(&url, None).ok().and_then(|target| referrer_with(&pending.initiator, &target, pending.policy)).unwrap_or_default();
         self.c.next_policy = ReferrerPolicy::from_headers(&pending.headers);
@@ -1733,8 +2031,7 @@ impl Page {
             self.c.next_csp = None;
             self.c.next_policy = None;
             self.events.push(PageEvent::UnsupportedContent { url: url.clone(), content_type: essence });
-            self.events.push(PageEvent::NavigationAborted { url });
-            return;
+            return self.aborted(url);
         }
         // The `Refresh` header. A `meta` element of the document does not replace it.
         if let Some(refresh) = header(&pending.headers, "refresh").and_then(http::parse_refresh) {
@@ -1762,6 +2059,7 @@ impl Page {
 
     /// Makes a document the document of the page, and changes the session history.
     pub(crate) fn commit(&mut self, html: &str, url: &str, kind: NavKind, status: u16) {
+        let api_state = std::mem::take(&mut self.nav.next_state);
         self.cancel_navigation();
         // The origin check for the document of a frame. Each document of a frame comes through this function.
         if self.frame != 0 {
@@ -1787,7 +2085,7 @@ impl Page {
         let (state, referrer) = match old_entry {
             // A redirect can give the entry a document of another origin. That document does not get the state:
             // a script of the first origin wrote it.
-            Some(entry) => (entry.state.clone().filter(|_| state_stays(&entry.url, url)), entry.referrer.clone()),
+            Some(entry) => (entry.facts.state.borrow().clone().filter(|_| state_stays(&entry.url, url)), entry.referrer.clone()),
             None => (None, next_referrer),
         };
         // An `about:` document of a history entry of a frame gets the origin that the entry had.
@@ -1800,7 +2098,13 @@ impl Page {
             NavKind::Traverse(_) => "back_forward",
             _ => "navigate",
         };
-        self.c.navigation = Navigation { kind: kind_name, status, url: url.to_string() };
+        let how = match kind {
+            NavKind::New => "push",
+            NavKind::Replace => "replace",
+            NavKind::Reload => "reload",
+            NavKind::Traverse(_) => "traverse",
+        };
+        self.c.navigation = Navigation { kind: kind_name, status, url: url.to_string(), how, from: self.nav.entries.get(self.nav.index).cloned(), api: false };
         self.c.referrer = referrer.clone();
         self.c.referrer_policy = self.c.next_policy.take().unwrap_or_default();
         self.c.last_modified = self.c.next_last_modified.take();
@@ -1816,25 +2120,25 @@ impl Page {
         match kind {
             NavKind::Traverse(index) if index < self.nav.entries.len() => {
                 self.nav.index = index;
-                self.nav.entries[index].document = document;
-                self.nav.entries[index].url = url.to_string();
-                self.nav.entries[index].about_origin = None;
-                let entry = &self.nav.entries[index];
+                let entry = self.nav.entry_mut(index);
+                entry.enter(document, url);
+                let entry = entry.clone();
                 self.nav.restore_scroll = (!entry.manual_scroll).then_some(entry.scroll);
                 self.c.manual_scroll = entry.manual_scroll;
             }
             NavKind::Reload if !self.nav.entries.is_empty() => {
-                let entry = &mut self.nav.entries[self.nav.index];
-                entry.document = document;
-                entry.url = url.to_string();
-                entry.about_origin = None;
+                let entry = self.nav.entry_mut(self.nav.index);
+                entry.enter(document, url);
+                let entry = entry.clone();
                 self.nav.restore_scroll = (!entry.manual_scroll).then_some(old_scroll);
                 self.c.manual_scroll = entry.manual_scroll;
             }
             NavKind::Replace if !self.nav.entries.is_empty() => {
-                self.nav.entries[self.nav.index] = HistoryEntry { url: url.to_string(), scroll: Point::default(), manual_scroll: false, document, state, referrer, about_origin: None };
+                let old = self.nav.entry_mut(self.nav.index);
+                let facts = EntryFacts { key: old.facts.key.clone(), ..EntryFacts::new(state, api_state) };
+                *old = HistoryEntry { facts: Rc::new(facts), url: url.to_string(), scroll: Point::default(), manual_scroll: false, document, referrer, about_origin: None };
             }
-            _ => self.add_entry(HistoryEntry { url: url.to_string(), scroll: Point::default(), manual_scroll: false, document, state, referrer, about_origin: None }),
+            _ => self.add_entry(HistoryEntry { facts: Rc::new(EntryFacts::new(state, api_state)), url: url.to_string(), scroll: Point::default(), manual_scroll: false, document, referrer, about_origin: None }),
         }
         self.limit_history_text();
         self.nav.reload_commit = matches!(kind, NavKind::Reload);
@@ -1843,8 +2147,9 @@ impl Page {
         self.about_asker = None;
         if self.frame != 0 && crate::policy::is_local(url) {
             let origin = self.asker().creator();
+            self.nav.changed = true;
             for entry in self.nav.entries.iter_mut().filter(|e| e.document == document) {
-                entry.about_origin = Some(origin.clone());
+                Rc::make_mut(entry).about_origin = Some(origin.clone());
             }
         }
         self.input.autofocus = true;

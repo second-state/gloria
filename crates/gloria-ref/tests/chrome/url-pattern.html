@@ -1,0 +1,73 @@
+<!doctype html><meta charset=utf-8><body><script src=lib.js></script><script>
+test(() => {
+const PARTS = ['protocol', 'username', 'password', 'hostname', 'port', 'pathname', 'search', 'hash'];
+const show = (p) => PARTS.map((k) => p[k]).join(' | ') + ' ' + p.hasRegExpGroups;
+const make = (...a) => { try { return new URLPattern(...a); } catch (e) { return e.name; } };
+const line = (name, ...a) => { const p = make(...a); out(`${name} ${typeof p === 'string' ? p : show(p)}`); return p; };
+// The components that have something else than the input of a `*`.
+const result = (p, ...a) => {
+  try {
+    const r = p.exec(...a);
+    if (p.test(...a) !== (r !== null)) return 'test differs';
+    if (r === null) return 'null';
+    return PARTS.map((k) => [k, r[k].input, JSON.stringify(Object.entries(r[k].groups).map(([n, v]) => [n, v === undefined ? '-' : v]))]).filter(([, i, g]) => i !== '' || g !== '[["0",""]]').map((x) => x.join('=')).join(' ');
+  } catch (e) { return e.name; }
+};
+
+// The strings of constructors.
+for (const s of ['https://example.com/a/:id', 'https://*.example.com:8080/x?q=*#h', '/a/b', 'https://example.com', 'https://example.com?a', 'https://example.com#a', 'https://example.com/?a#b', 'https://u:p@example.com/', 'https://u@example.com',
+    'http{s}?://example.com/*', 'http(s?)://a.test/', 'data\\:foobar', 'data:foobar', 'data:text/*', 'about:blank', 'javascript:x', 'mailto:a@b', 'file:///a/:b', 'https://[\\:\\:1]/', 'https://[::1]:80/', 'https://[:address]/', 'https://{sub.}?example.com/{a}/b', ':protocol://a.test',
+    'https://a.test:80/', 'https://a.test:443/', 'http://a.test:80', 'http{s}?://a.test:80', 'https://a.test:*/', 'https://a.test/(a|b)\\?x', 'https://a.test/a?b?c', 'https://a.test/:a?x', 'https://a.test/:a\\?x', 'https://a.test/*?x', 'https://a.test/{a}?x', 'https://a.test/(a)?x',
+    'https://A.TEST/A', 'https://ü.test/ü?ü#ü', 'https://a b.test/', 'https://a.test/ /', 'https://a.test/../b/./c', '', ':', '*', '*://*', '*://*/', 'https', 'https:', 'https:/', 'https://', 'https://:80', 'https://a.test/(', 'https://a.test/(x', 'https://a.test/{', 'https://a.test/}',
+    'https://a.test/{{a}}', 'https://a.test/\\', 'https://a.test/+', 'https://a.test/?+', 'https://a.test/:a:a', 'https://a.test/:', 'https://a.test/:1', 'https://a.test/()', 'https://a.test/(?:a)', 'https://a.test/((a))', 'https://a.test/(?<n>a)', 'https://a.test/(a(?:b))', 'https://a.test/(é)', 'https://a.test/([)',
+    'ws://a.test', 'foo://a.test/b', 'foo:bar/:c', '(https|foo)://a.test', '{https}://a.test', 'ht:t', ' https://a.test', 'https://a.test ', 'https://a.test/😀', 'https://a.test/:éé', 'https://a.test/:a‍b', 'https://a.test#a#b', 'https://a.test?#', '?q', '#h', 'q']) {
+  line(JSON.stringify(s), s);
+  if (!/^[a-z(*{:]/i.test(s) || s === 'q') line('  base', s, 'https://b.test:81/x/y?z#w');
+}
+for (const b of ['https://b.test', 'http://u:p@b.test:80/a*b/:c?d{e}#(f)', 'data:x/y', 'nothing', '', 'https://[::1]/']) { line('base ' + b, 'n', b); line('base/ ' + b, '/n', b); line('base? ' + b, '?n', b); line('init ' + b, { baseURL: b }); line('init2 ' + b, { baseURL: b, pathname: ':x', search: '?s' }); line('init3 ' + b, { baseURL: b, hostname: 'c.test' }); line('init4 ' + b, { baseURL: b, protocol: 'http' }); }
+
+// The parts of an object.
+for (const [k, list] of Object.entries({
+  protocol: ['https', 'https:', 'http{s}?', 'HTTPS', 'a b', '1', '*', '(.*)', ':a', 'a:b', '', 'h+', 'a+*', 'a\\+b', 'é'],
+  username: ['a b', '%61', ':u', 'é', '@', '/'], password: ['a b', ':p', 'é:'],
+  hostname: ['A.test', '*.a.test', ':s.a.test', '{:s.}*a.test', 'a/b', 'a?b', 'a\\?b', 'a#b', 'a:b', 'a\\:b', 'a@b', 'a%41', '[::1]', '[\\:\\:1]', '{[\\:\\:1]}', '[\\:\\:AB::num]', '[*\\:1]', '[\\:\\:g]', '1.2.3', '0x7f.1', 'a b', 'é.test', '\\\\a', 'a..b', 'a_b', '(a|b).test', 'a\tb', '­', '<', 'a|b'],
+  port: ['80', '080', '8{0}', ':p', '(8\\d)', '65536', '8a', '80/', 'a', '', '\t80', '8 0', '-1', '443', '*'],
+  pathname: ['/a/:b', 'a/b', ':a', '/:a/:b?', '/:a+', '/:a*', '/a{/b}*', '/a{/:b}?', '/:a(\\d+)', '/:a.:b', '/:a:b', '/:a{b}', '/:a{:b}', '/(a)(b)', '/*/*', '/**', '/*{a}', '/{*}b', '/(.*)', '/(.*)a', '/a(.*)', '/{a(.*)}', '/([^\\/]+?)', '/:a([^\\/]+?)', '/([^/]+?)', '/:a(.*)', '/{:a}b', '/{x:a}', '/{x:a}y', '/{:ax}', '/{:a}{x}', '/:a\\x', '/..', '/a/../b', '/./', '{/..}', '/é', '/%zz', '/a b', '/a?b', '/a\\?b', '/a#b', '/a%2fb', '\\/', '/{a}', '/{a}?', '/{a}+b', '/{}', '/{}?', '/\\:a', '/a{b}{c}', '//a', '/:a{/:b}*x', '/{:a}?', '/{a:b}+', '/{a:b.}*', '/{a*b}+', '/:a0', '/{:a}0', '/{:a}1(x)', '/:a(x)(y)', '/*(x)'],
+  search: ['a=:b', '?a', '??a', 'a b', 'é', "'", '*', 'a*', 'a{b}?', '#', '"', ''], hash: ['#a', '##a', 'a b', '`', 'é', ':h', '<'],
+})) for (const v of list) { line(`${k} ${JSON.stringify(v)}`, { [k]: v }); if (k !== 'protocol' && k !== 'port') line(`${k} data ${JSON.stringify(v)}`, { protocol: 'data', [k]: v }); }
+line('port http', { protocol: 'http', port: '80' }); line('port https', { protocol: 'https', port: '80' }); line('port http{s}?', { protocol: 'http{s}?', port: '80' }); line('port 443', { protocol: 'https:', port: '443' }); line('port 4{43}', { protocol: 'https', port: '4{43}' });
+
+// The conversions and the overloads.
+const log = [];
+make({ get baseURL() { log.push('baseURL'); }, get hash() { log.push('hash'); }, get hostname() { log.push('hostname'); }, get password() { log.push('password'); }, get pathname() { log.push('pathname'); }, get port() { log.push('port'); }, get protocol() { log.push('protocol'); }, get search() { log.push('search'); }, get username() { log.push('username'); } }, { get ignoreCase() { log.push('ignoreCase'); } });
+out('order ' + log.join());
+line('none'); line('undefined', undefined); line('null', null); line('object', {}); line('number', 1); line('number2', 1, 'https://a.test'); line('array', []); line('function', () => {});
+line('object string', {}, 'https://a.test'); line('object undefined', {}, undefined); line('object null', {}, null); line('object number', {}, 1); line('string undefined', 'https://a.test', undefined); line('string null', 'https://a.test', null);
+line('string object', 'https://a.test', {}); line('string undefined object', 'https://a.test', undefined, {}); line('three', '/x', 'https://a.test', { ignoreCase: true }); line('three null', '/x', 'https://a.test', null); line('three 1', '/x', 'https://a.test', 1); line('object string object', { pathname: 'a' }, 'https://a.test', {});
+line('values', { pathname: null, search: undefined, hash: 1, port: 80 }); line('pattern', make({ pathname: '/a' })); line('url', new URL('https://a.test/b'));
+out('call ' + (() => { try { return URLPattern(); } catch (e) { return e.name; } })() + ' ' + (() => { try { return new URLPattern(Symbol()); } catch (e) { return e.name; } })());
+
+// The matches. Chrome removes two '?' from the search of an object, and it accepts the host 'xn--a': the standards do not.
+for (const [p, ...inputs] of [
+  ['https://example.com/a/:id', 'https://example.com/a/b', 'https://example.com/a/', 'https://example.com/a/b/c', 'http://example.com/a/b', 'https://example.com/a/b?q#h', 'https://example.com:443/a/b', 'https://example.com:80/a/b', 'https://u:p@example.com/a/b', 'x', '', undefined, {}, { pathname: '/a/b' }, { protocol: 'https', hostname: 'example.com', pathname: '/a/b' }, { baseURL: 'https://example.com/', pathname: 'a/b' }, { baseURL: 'x', pathname: 'a/b' }, { protocol: 'https:', hostname: 'EXAMPLE.com', pathname: 'a/b' }, { protocol: '1' }],
+  [{ pathname: '/:a/:b?' }, 'https://a.test/x', 'https://a.test/x/', 'https://a.test/x/y', { pathname: '/x' }, { pathname: 'x/y' }, { pathname: '/../x' }, 'data:/x', { protocol: 'data', pathname: '/x' }, { hostname: 'a/b', pathname: '/x' }, { port: '8a', pathname: '/x' }, { port: 'a', pathname: '/x' }, { port: '99999', pathname: '/x' }, { hostname: 'a b', pathname: '/x' }],
+  [{ pathname: '/:a+' }, 'https://a.test/x/y', 'https://a.test/', { pathname: '/a/b/c' }], [{ pathname: '/:a*' }, 'https://a.test/x/y', 'https://a.test/', { pathname: '' }], [{ pathname: '/{a:b.}*z' }, { pathname: '/axz' }, { pathname: '/z' }, { pathname: '/ab.ac.z' }],
+  [{ pathname: '/(\\d+)/*' }, 'https://a.test/12/x/y', 'https://a.test/a/x'], [{ pathname: '/(a)?(b)?' }, 'https://a.test/b', 'https://a.test/a'], [{ pathname: '/a{/b}?' }, 'https://a.test/a', 'https://a.test/a/b'], [{ pathname: '/é' }, 'https://a.test/é', 'https://a.test/%C3%A9', { pathname: '/%c3%a9' }],
+  [{ protocol: 'http{s}?', hostname: '{*.}?a.test' }, 'https://a.test', 'http://b.c.a.test', 'ws://a.test', 'https://xa.test'], [{ search: 'a=:v' }, 'https://a.test/?a=1', 'https://a.test/?a=', { search: '?a=1' }, 'https://a.test/'], [{ hash: ':h' }, 'https://a.test/#x', { hash: '#x' }, 'https://a.test/#'],
+  [{ port: '' }, 'https://a.test:443', 'https://a.test:80', { protocol: 'https', port: '443' }, { port: '443' }], [{ port: '80' }, { protocol: 'https', port: '80' }, { protocol: 'http', port: '80' }, { port: ' 80' }, { port: '80x' }], [{ username: ':u', password: ':p' }, 'https://a:b@c', 'https://a@c', { username: 'a b', password: ':' }],
+  [{ protocol: 'data', pathname: 'a:x' }, 'data:ab', 'data:a b', { protocol: 'data', pathname: 'ab' }, { protocol: 'data', pathname: 'aé' }], [{ hostname: '[\\:\\:1]' }, 'https://[::1]/', 'https://[0:0::1]/'], [{ hostname: ':a.:b' }, 'https://x.y/', 'https://x.y.z/'],
+  [{}, 'https://a.test/x?y#z', {}, 'data:x', 'nothing'],
+]) { const pattern = make(p); inputs.forEach((i, n) => out(`match ${JSON.stringify(p)} ${n} ${result(pattern, i)}`)); }
+const abc = make('/a/:b', 'https://a.test');
+out('match base ' + result(abc, '/a/x', 'https://a.test/q') + ' ' + result(abc, 'x', 'https://a.test/a/q') + ' ' + result(abc, '/a/x', 'x') + ' ' + result(abc, '/a/x', undefined) + ' ' + result(abc, { pathname: '/a/x' }, 'https://a.test') + ' ' + result(abc, '/a/x', null) + ' ' + result(abc));
+// With `ignoreCase`, Chrome finds no match for an object with a user name, and it ignores the case of a user name in a URL.
+for (const [p, o] of [[{ pathname: '/Ab' }, { ignoreCase: true }], [{ protocol: 'https', hostname: 'a.test', pathname: '/Ab', search: 'Q', hash: 'H', username: 'U' }, { ignoreCase: true }], [{ pathname: '/Ab' }, { ignoreCase: 0 }], [{ pathname: '/\u00c9:x' }, { ignoreCase: 1 }]]) { const q = make(p, o); out(`case ${show(q)} ${q.test({ pathname: '/aB' })} ${q.test('https://U@A.TEST/aB?q#h')}`); }
+out('inner group ' + result(make({ pathname: '/(a(?<n>b))/:c' }), { pathname: '/ab/d' }) + ' ' + result(make({ pathname: '/((?<n>b))/:c' }), { pathname: '/ab/d' }) + ' ' + show(make({ pathname: '/(a(?=b)b)' })));
+const r = make({ pathname: '/:a/:b?' }).exec('https://a.test/x');
+out('result ' + JSON.stringify(Object.keys(r)) + ' ' + JSON.stringify(Object.keys(r.pathname)) + ' ' + JSON.stringify(r.inputs) + ' ' + ('b' in r.pathname.groups) + ' ' + Object.getPrototypeOf(r.pathname.groups) + ' ' + (Object.getPrototypeOf(r) === Object.prototype) + ' ' + JSON.stringify(r));
+const i = { pathname: '/x/y', extra: 1, search: undefined, hash: 5 }, r2 = make({ pathname: '/:a/:b?' }).exec(i);
+out('inputs ' + (r2.inputs[0] === i) + ' ' + JSON.stringify(r2.inputs) + ' ' + JSON.stringify(make({}).exec('/a', 'https://a.test').inputs) + ' ' + JSON.stringify(make({}).exec().inputs));
+out('proto ' + JSON.stringify(make({ pathname: '/:__proto__/:constructor' }).exec({ pathname: '/a/b' })?.pathname.groups) + ' ' + Object.prototype.toString.call(r2) + Object.prototype.toString.call(abc));
+out('length ' + URLPattern.length + ' ' + URLPattern.prototype.exec.length + URLPattern.prototype.test.length + ' ' + Object.keys(URLPattern.prototype).sort());
+});
+</script>

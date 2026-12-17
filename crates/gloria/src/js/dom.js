@@ -743,7 +743,7 @@
     insertAdjacentHTML(where, text) {
       $.attr(this, 'id');
       const w = asciiLower(str(where));
-      text = str(text);
+      text = $.trusted(0, text, 'Element insertAdjacentHTML', this);
       let context = this;
       if (w === 'beforebegin' || w === 'afterend') {
         context = parentOf(this);
@@ -1619,7 +1619,12 @@
   });
   mix(P('HTMLScriptElement'), {
     get text() { return textOf(this); },
-    set text(v) { setTextOf(node(this), str(v)); },
+    set text(v) { $.scriptText(this, v, 'text'); },
+    // The members of `HTMLElement` and `Node` have setters of their own here: the text of a script is a sink.
+    get textContent() { return textOf(this); },
+    set textContent(v) { $.scriptText(this, v, 'textContent'); },
+    get innerText() { return $.innerText(this); },
+    set innerText(v) { $.scriptText(this, v, 'innerText'); },
     get async() { return $.attr(this, 'async') !== null || $.forceAsync(this); },
     set async(v) { $.clearForceAsync(this); $.setAttr(this, 'async', v ? '' : null); },
   });
@@ -1732,11 +1737,17 @@
   const PRIVATE_EVENTS = ['beforeunloadevent', 'textevent'];
   // The result of the functions of `js/open.rs`: the name of an exception, or undefined.
   const written = (problem) => { if (problem !== undefined) fail(problem, 'The document cannot change its content with this method'); };
-  const joined = (d, parts, end) => {
+  // The text needs no check of Trusted Types only if each argument is a trusted value. Its text comes from the host data.
+  const joined = (d, parts, name, end) => {
     docThis(d);
     let text = '';
-    for (let i = 0; i < parts.length; i++) text += str(parts[i]);
-    return text + end;
+    let all = parts.length > 0;
+    for (let i = 0; i < parts.length; i++) {
+      const trusted = $.trustedKind(parts[i]) === 0;
+      text += trusted ? $.trusted(0, parts[i], '', d) : str(parts[i]);
+      all = all && trusted;
+    }
+    return (all ? text : $.trusted(0, text, `Document ${name}`, d)) + end;
   };
   const docThis = (v) => { if (!isNode(v) || $.kind(v) !== 9) throw new TypeError('Illegal invocation'); return v; };
   const rootElementOf = (d) => documentElementOf.call(docThis(d));
@@ -1789,8 +1800,8 @@
     close() { written($.docClose(this)); },
     // The members call the native functions themselves: `js/open.rs` finds the document of the script behind one
     // function of the bindings (`Vm::cross_realm_caller`).
-    write() { const text = joined(this, arguments, ''); written($.docWrite(this, text)); },
-    writeln() { const text = joined(this, arguments, '\n'); written($.docWrite(this, text)); },
+    write() { const text = joined(this, arguments, 'write', ''); written($.docWrite(this, text)); },
+    writeln() { const text = joined(this, arguments, 'writeln', '\n'); written($.docWrite(this, text)); },
     get forms() { return sameList(docThis(this), 'forms'); },
     get images() { return sameList(docThis(this), 'images'); },
     get links() { return sameList(docThis(this), 'links'); },

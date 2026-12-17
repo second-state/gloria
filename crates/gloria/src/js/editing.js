@@ -174,7 +174,9 @@
     // only the user starts them.
     execCommand(command, showUI = false, value) {
       command = str(command);
-      return $.execCommand(this, command, value === undefined ? '' : str(value));
+      if (value === undefined) value = '';
+      value = /^inserthtml$/i.test(command) ? $.trusted(0, value, 'Document execCommand', this) : str(value);
+      return $.execCommand(this, command, value);
     },
     queryCommandSupported(command) { $.designMode(this); return $.commandSupported(str(command)); },
     queryCommandEnabled(command) { return $.commandEnabled(this, str(command)); },

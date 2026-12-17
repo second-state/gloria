@@ -488,6 +488,30 @@ const platform = async () => {
   c.abort('over');
   try { await gone; } catch (e) { say('task ' + e + ' ' + any.aborted); }
   say('priority event ' + own(new TaskPriorityChangeEvent('p', D({ previousPriority: 'background' }))).previousPriority);
+  const tt = trustedTypes, tp = own(tt.createPolicy('ops', D({ createHTML: (s, a) => s + a, createScript: (s) => s, createScriptURL: (s) => s })));
+  const th = own(tp.createHTML('<i>t</i>', 'u')), ts = own(tp.createScript('1+2')), tu = own(tp.createScriptURL('/data'));
+  say('trusted ' + tp.name + ' ' + th + ' ' + th.toJSON() + ' ' + tu + ' ' + tt.isHTML(th) + tt.isScript(th) + tt.isScriptURL(tu) + ' ' + eval(ts) + ' ' + tt.emptyHTML + tt.emptyScript + tt.defaultPolicy);
+  say('trusted types ' + tt.getAttributeType('script', 'src') + ' ' + tt.getPropertyType('div', 'innerHTML') + ' ' + tt.getTypeMapping().iframe.properties.srcdoc);
+  if (typeof document === 'object') {
+    const td = document.createElement('div'), tr = td.attachShadow(D({ mode: 'open' }));
+    own(td); own(tr);
+    td.innerHTML = th; td.insertAdjacentHTML('beforeend', th); td.setAttribute('onclick', ts); tr.innerHTML = th; tr.setHTMLUnsafe(th); td.firstChild.outerHTML = th;
+    const tf = document.createElement('iframe'), tc = document.createElement('script');
+    tf.srcdoc = th; tc.src = tu; tc.text = ts; tc.textContent = ts; tc.innerText = ts;
+    say('trusted sinks ' + td.innerHTML + ' ' + tr.innerHTML + ' ' + tf.srcdoc + ' ' + tc.getAttribute('src') + tc.text + ' ' + new DOMParser().parseFromString(th, 'text/html').body.innerHTML);
+  }
+  if (typeof document === 'object') {
+    const sn = own(new Sanitizer(D({ elements: L('p', D({ name: 'b', attributes: L('title') })), attributes: L('id'), comments: true })));
+    sn.allowElement(D({ name: 'i', removeAttributes: L('id') })); sn.removeElement('q'); sn.replaceElementWithChildren('u'); sn.allowAttribute('lang'); sn.removeAttribute('dir');
+    sn.allowProcessingInstruction('x'); sn.removeProcessingInstruction(D({ target: 'x' })); sn.setComments(false); sn.setDataAttributes(false); sn.setJavascriptURLs(false); sn.removeUnsafe();
+    const sg = sn.get(), sd = document.createElement('div'), sr = sd.attachShadow(D({ mode: 'open' })), st = '<p id=a class=b onclick=1>x<b title=t>y</b><u>z</u><!--c--><script>1<\/script>';
+    own(sd); own(sr);
+    sd.setHTML(st); sr.setHTML(st, D({ sanitizer: sn })); const s1 = sd.innerHTML; sd.setHTMLUnsafe(st, D({ sanitizer: D({ removeElements: L('script') }) }));
+    say('sanitizer ' + sg.elements.length + sg.elements[0].name + sg.attributes.length + sg.replaceWithChildrenElements[0].name + ' ' + s1 + ' ' + sr.innerHTML + ' ' + sd.innerHTML + ' ' + Document.parseHTML(st, D({ sanitizer: 'default' })).body.innerHTML);
+  }
+  const up = own(new URLPattern(D({ pathname: '/:a/(\\d+)/*', baseURL: 'https://b.test' }), D({ ignoreCase: true })));
+  const ur = up.exec(D({ pathname: '/X/12/y', baseURL: 'https://b.test/z' }));
+  say('pattern ' + up.hostname + up.pathname + up.search + up.hasRegExpGroups + ' ' + ur.pathname.groups.a + ur.pathname.groups[0] + ur.hostname.input + ' ' + up.test('/x/a', 'https://b.test') + new URLPattern('/q', 'https://b.test').test('https://b.test/q'));
   performance.clearResourceTimings();
   performance.setResourceTimingBufferSize(0);
   performance.onresourcetimingbufferfull = (e) => {
@@ -503,6 +527,25 @@ const platform = async () => {
       if (e.name === location.origin + '/data#rt') say('resource ' + e.initiatorType + e.responseStatus + e.transferSize + e.toJSON().contentType + (e.duration >= 0));
     }
   }).observe(D({ type: 'resource', buffered: true }));
+  if (typeof EventCounts === 'function') {
+    const metricTypes = D({});
+    for (const type of ['paint', 'largest-contentful-paint', 'layout-shift', 'event', 'first-input']) {
+      const o = own(new PerformanceObserver((l) => {
+        for (const e of l.getEntries()) {
+          own(e);
+          const n = e.element || e.target || (e.sources && e.sources[0] && own(e.sources[0]).node);
+          if (n) own(n);
+          JSON.stringify(e);
+          if (metricTypes[e.entryType] === undefined) { metricTypes[e.entryType] = 1; say('metric ' + e.entryType); }
+        }
+      }));
+      o.observe(D({ type, buffered: true, durationThreshold: 16 }));
+      if (type === 'event') setTimeout(() => { o.takeRecords(); o.disconnect(); }, 5);
+    }
+    const counts = own(performance.eventCounts);
+    counts.forEach((n, type) => n + type);
+    say('metrics ' + counts.size + [...counts].length + counts.has('click') + (performance.interactionCount >= 0));
+  }
   await (await fetch('/data#rt')).text();
   await scheduler.postTask(() => {}, D({ delay: 1 }));
   say('resource entries ' + performance.getEntriesByName(location.origin + '/data#rt', 'resource').length);
@@ -510,7 +553,7 @@ const platform = async () => {
 "#;
 
 /// The lines of `PLATFORM_OPERATIONS`.
-const PLATFORM_LINES: &[&str] = &["permission persistent-storage denied", "priority background user-blocking background", "task yield", "tasks 12", "task over true", "priority event background", "resource full true", "resource fetch200308text/plaintrue", "resource entries 1"];
+const PLATFORM_LINES: &[&str] = &["permission persistent-storage denied", "priority background user-blocking background", "task yield", "tasks 12", "task over true", "priority event background", "trusted ops <i>t</i>u <i>t</i>u /data truefalsetrue 3 null", "trusted types TrustedScriptURL TrustedHTML TrustedHTML", "pattern b.test/:a/(\\d+)/**true X12b.test falsetrue", "resource full true", "resource fetch200308text/plaintrue", "resource entries 1"];
 
 /// The operations. Each one puts a line into `out`. `P(...)` marks the callbacks of the page.
 /// A value that a function converts (js/convert.rs) has its members and its iterator as own properties:
@@ -849,6 +892,14 @@ try {
   say('xpath ' + xpr.snapshotLength + xpr.snapshotItem(1).nodeName + xpr.resultType + xpr.invalidIteratorState + (xpn === document.body) + xpi.iterateNext() + ' ' + (xpe.evaluate(document, 9, xpr).singleNodeValue !== undefined)
     + typeof xpe.evaluate(document, 2).stringValue + document.evaluate('1 + 1', document).numberValue + new XPathEvaluator().createExpression('true()').evaluate(document).booleanValue + (document.createNSResolver(document) === document));
   // A policy and its violation. The policy forbids only the `base` element.
+  const ro = own(new ReportingObserver(P((l, o) => {
+    for (let i = 0; i < l.length; i++) {
+      const r = own(l[i]), b = own(r.body), j = r.toJSON();
+      say('report ' + [r.type, r.url, b.effectiveDirective, b.blockedURL, b.documentURL, b.disposition, b.statusCode, b.originalPolicy, b.lineNumber, b.sourceFile, b.sample + b.referrer, j.body.statusCode, b.toJSON().columnNumber, l.length, o === ro, o.takeRecords().length]);
+    }
+    o.disconnect();
+  }), D({ buffered: true, types: L('csp-violation') })));
+  ro.observe();
   document.onsecuritypolicyviolation = P((e) => { own(e); say('violation ' + [e.effectiveDirective, e.blockedURI, e.documentURI, e.disposition, e.statusCode, e.originalPolicy]); });
   const violation = own(new SecurityPolicyViolationEvent('v', D({ blockedURI: 'u', lineNumber: 3, disposition: 'report' })));
   say('violation event ' + violation.blockedURI + violation.lineNumber + violation.disposition);
@@ -1894,7 +1945,10 @@ fn operations(sweep: bool) -> (String, String) {
     for phase in [TouchPhase::Start, TouchPhase::End] {
         h.page.handle_event(InputEvent::Touch { id: 1, x: 12.0, y: 12.0, phase });
     }
+    // The host takes the list: the entries of the paint and of the input come.
+    h.page.display_list();
     settle(&mut h);
+    h.page.display_list();
     h.page.set_fullscreen(true);
     settle(&mut h);
     h.page.begin_print();
@@ -1916,7 +1970,7 @@ fn operations(sweep: bool) -> (String, String) {
 fn the_bindings_call_no_function_that_a_page_changed() {
     let (_, plain) = operations(false);
     assert!(!plain.contains("ERROR"), "{plain}");
-    for line in ["violation base-uri,http://b.test/,http://a.test/replaced,enforce,200,base-uri 'none'", "violation event u3report", "nonce n", "built new a1 in out adopted adopted new new a1 new a2 in new new <button is=\"x-built\" a=\"1\"></button> <button is=\"x-built\"></button> button x-built true true true NotSupportedError", "socket true hi 3 4 3000 bye true one 4 3 ws://a.test/live", "socket error 3", "close event 4rtrue",
+    for line in ["violation base-uri,http://b.test/,http://a.test/replaced,enforce,200,base-uri 'none'", "report csp-violation,http://a.test/replaced,base-uri,http://b.test/,http://a.test/replaced,enforce,200,base-uri 'none',,,,200,,1,true,0", "violation event u3report", "nonce n", "built new a1 in out adopted adopted new new a1 new a2 in new new <button is=\"x-built\" a=\"1\"></button> <button is=\"x-built\"></button> button x-built true true true NotSupportedError", "socket true hi 3 4 3000 bye true one 4 3 ws://a.test/live", "socket error 3", "close event 4rtrue",
         "points true true true", "aria 1truetruetruearia labeltrue1truenull", "xpath 2BODY7falsetruenull truestring2truetrue",
         "source open1 one3http://a.test two open1 one3http://a.test two 2 http://a.test/events", "fetch the data", "integrity the data", "part 8", "policy the data", "gbk 中 gbk", "xhr 200 the data 26", "worker 7 2", "frame to frame", "gzip zzzzzzzzzz", "pipe aabb", "port 2 1", "broadcast 2 http://a.test ops", "timeout", "mutation 1 attributes", "face entries 1", "face reset", "face disabled true", "face form null",
         "face form form", "face form true true missing false false true on 1 0 null label 1 false", "formdata 5 3 true", "picker NotAllowedError", "supports truefalse", "form 4 true true o a=1&s=o&t=x",
@@ -1944,7 +1998,8 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "beforeprint true", "beforematch true", "afterprint true", "contextmenu true",
         "links http: a.test a.test  /x/y ?q=1 #h http://a.test http://a.test/x/y?q=1#h 2 /z 1 http://a.test/z 1 a", "link text b",
         "animations ops running 500 0 2 div null 4 4 true number persisted two true opsk 1 2 height 50px", "animation event 1 2", "pseudo ::before ::after false true [rgb(0, 0, 0)] ::after accumulate replace", "animation ready false", "animation finished", "animation cancel cancel", "animation finish finished 500",
-        "subtle 32 16 32 true 8 16 16 128 162 10 InvalidAccessError", "key secret true AES-CBC 128 4 3 SHA-1 true"] {
+        "subtle 32 16 32 true 8 16 16 128 162 10 InvalidAccessError", "key secret true AES-CBC 128 4 3 SHA-1 true",
+        "metrics 3636truetrue", "metric paint", "metric largest-contentful-paint", "metric first-input", "trusted sinks <i>t</i>uu<i>t</i>u <i>t</i>u <i>t</i>u /data1+2 <i>t</i>u"] {
         assert!(plain.lines().any(|l| l == line), "the line '{line}' is not in:\n{plain}");
     }
     for line in DATABASE_LINES.iter().chain(PLATFORM_LINES) {
@@ -1971,6 +2026,46 @@ var out = [];
 var say = (line) => { out[out.length] = line; };
 var D = (o) => { o.__proto__ = null; return o; };
 var L = (...a) => { a[Symbol.iterator] = () => { let i = 0; return D({ next: () => D({ done: i >= a.length, value: a[i++] }) }); }; return a; };
+// The Navigation API: it needs no secure context, but its operations move the page.
+const moves = async () => {
+  const nav = own(navigation), start = own(nav.currentEntry);
+  const wait = () => new Promise((done) => setTimeout(done, 1));
+  const what = (e) => e.navigationType + ' ' + e.destination.url + ' ' + e.destination.index + e.destination.key.length + e.destination.id.length + e.destination.sameDocument + e.destination.getState() +
+    e.canIntercept + e.cancelable + e.userInitiated + e.hashChange + e.info + e.sourceElement + e.formData + e.downloadRequest + e.hasUAVisualTransition + e.signal.aborted;
+  nav.oncurrententrychange = (e) => { own(e); say('nav change ' + e.navigationType + ' ' + e.from.url); };
+  nav.onnavigatesuccess = (e) => { own(e); say('nav success'); };
+  nav.onnavigateerror = (e) => { own(e); say('nav error ' + e.error + ' ' + e.message); };
+  nav.onnavigate = (e) => { own(e); own(e.destination); own(e.signal); say('nav ' + what(e)); };
+  nav.updateCurrentEntry(D({ state: 'one' }));
+  say('nav start ' + start.url + start.index + start.sameDocument + start.getState() + nav.entries().length + nav.canGoBack + nav.canGoForward + nav.activation.navigationType + nav.activation.from + (nav.activation.entry === start));
+  const first = own(nav.navigate('#1', D({ state: 2, info: 'i' })));
+  say('nav first ' + own(await first.committed).index + (await first.finished).getState());
+  own(nav.currentEntry).ondispose = (e) => { own(e); say('nav dispose ' + e.target.getState()); };
+  nav.onnavigate = (e) => {
+    own(e);
+    e.intercept(D({
+      async precommitHandler(c) { own(c); c.redirect('/two', D({ state: 'r' })); c.addHandler(() => say('nav added')); },
+      async handler() { const t = own(nav.transition); say('nav handler ' + t.navigationType + t.from.index + t.to.url + typeof t.committed + typeof t.finished); await wait(); },
+      focusReset: 'manual', scroll: 'manual',
+    }));
+  };
+  say('nav two ' + (await nav.navigate('#2', D({ history: 'replace' })).finished).url);
+  nav.onnavigate = (e) => { e.intercept(D({ async handler() { own(e); e.scroll(); throw 'bad'; } })); };
+  try { await own(nav.reload(D({ state: 5 }))).finished; } catch (e) { say('nav reload ' + e + nav.currentEntry.getState()); }
+  nav.onnavigate = (e) => e.preventDefault();
+  try { await nav.navigate('/three').committed; } catch (e) { say('nav canceled ' + e.name); }
+  nav.onnavigate = null;
+  await nav.back().finished;
+  await nav.forward().finished;
+  await nav.traverseTo(start.key).finished;
+  try { await nav.traverseTo('none').finished; } catch (e) { say('nav none ' + e.name); }
+  let seen;
+  nav.onnavigate = (e) => { seen = e; e.preventDefault(); };
+  history.pushState(1, '', '#x');
+  const made = own(new NavigateEvent('n', D({ destination: own(seen).destination, signal: own(new AbortController()).signal, canIntercept: true, sourceElement: document.body, navigationType: 'reload' })));
+  try { made.intercept(D({})); } catch (e) { say('nav made ' + e.name + what(made)); }
+  say('nav change ' + own(new NavigationCurrentEntryChangeEvent('c', D({ from: start, navigationType: 'push' }))).from.index);
+};
 onclick = async () => {
   try {
     const board = own(navigator.clipboard);
@@ -2002,6 +2097,20 @@ onclick = async () => {
     const lost = locks.request('b', () => new Promise(() => {}));
     say('steal ' + (await locks.request('b', D({ steal: true }), () => 'mine')));
     try { await lost; } catch (e) { say('stolen ' + e.name); }
+    const jar = own(cookieStore);
+    const turn = new Promise((done) => { jar.onchange = (e) => { own(e); done('cookie ' + e.changed[0].name + e.changed[0].value + e.changed[0].path + e.deleted.length); }; });
+    await jar.set(D({ name: 'a', value: '1', path: '/', expires: null, sameSite: 'lax' }));
+    say(await turn);
+    jar.onchange = null;
+    await jar.set('b', '2');
+    const cookies = await jar.getAll(D({ url: location.href }));
+    say('cookies ' + cookies.length + cookies[1].name + (await jar.get('a')).sameSite + (await jar.get(D({ name: 'c' }))));
+    await jar.delete('a');
+    await jar.delete(D({ name: 'b', domain: null }));
+    try { await jar.get(); } catch (e) { say('cookie ' + e.name); }
+    const turned = own(new CookieChangeEvent('c', D({ changed: L(D({ name: 'x', expires: 5 })), deleted: L() })));
+    say('cookie ' + turned.changed[0].expires + turned.deleted.length + (await jar.getAll()).length);
+    await moves();
   } catch (e) {
     say('ERROR ' + e + ' ' + e.stack);
   }
@@ -2019,7 +2128,7 @@ onclick = async () => {
         settle(&mut h);
         settle(&mut h);
         let out = eval(&mut h, "var text = ''; for (var i = 0; i < out.length; i++) text += out[i] + '\\n'; text");
-        assert_eq!(out, "text one\nitem 2 text/html <b>two</b> inline true\ntwo NotAllowedError\ntype NotFoundError\ncoalesced 1\nstorage 0falsefalse\nlocks ashared1exclusive\nlock why\nlock busy null\nsteal mine\nstolen AbortError\n", "sweep: {sweep}");
+        assert_eq!(out, "text one\nitem 2 text/html <b>two</b> inline true\ntwo NotAllowedError\ntype NotFoundError\ncoalesced 1\nstorage 0falsefalse\nlocks ashared1exclusive\nlock why\nlock busy null\nsteal mine\nstolen AbortError\ncookie a1/0\ncookies 2blaxnull\ncookie TypeError\ncookie 500\nnav change null https://a.test/\nnav start https://a.test/0trueone1falsefalsepushnulltrue\nnav push https://a.test/#1 -100true2truetruefalsetrueinullnullnullfalsefalse\nnav change push https://a.test/\nnav success\nnav first 12\nnav change replace https://a.test/#1\nnav dispose 2\nnav handler replace-1https://a.test/twoobjectobject\nnav added\nnav success\nnav two https://a.test/two\nnav change reload https://a.test/two\nnav error bad Uncaught bad\nnav reload bad5\nnav error AbortError: The navigation was aborted Uncaught AbortError: The navigation was aborted\nnav canceled AbortError\nnav change traverse https://a.test/two\nnav success\nnav change traverse https://a.test/\nnav success\nnav change traverse https://a.test/two\nnav success\nnav none InvalidStateError\nnav error AbortError: The navigation was aborted Uncaught AbortError: The navigation was aborted\nnav made SecurityErrorreload https://a.test/#x -100trueundefinedtruefalsefalsefalseundefined[object HTMLBodyElement]nullnullfalsefalse\nnav change 0\n", "sweep: {sweep}");
         assert_eq!(eval(&mut h, "hits"), "");
     }
 }

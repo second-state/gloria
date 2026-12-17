@@ -4,45 +4,44 @@
 
 use super::{arg, core, string, R};
 use crate::budget::Charge;
-use crate::navigate::{HistoryState, MAX_HISTORY_ENTRIES, MAX_HISTORY_TEXT_BYTES, MAX_STATE_BYTES};
+use crate::navigate::{EntryFacts, HistoryEntry, HistoryState, MAX_HISTORY_ENTRIES, MAX_HISTORY_TEXT_BYTES, MAX_STATE_BYTES};
 use crate::net::url::Url;
 use crate::page::Action;
 use gloria_js::{ObjId, Value, Vm};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-fn opt_string(vm: &mut Vm, v: Value) -> gloria_js::JsResult<Option<String>> {
+pub(crate) fn opt_string(vm: &mut Vm, v: Value) -> gloria_js::JsResult<Option<String>> {
     Ok(if v.is_nullish() { None } else { Some(string(vm, v)?) })
 }
 
 /// Puts a `PushState` action into the queue of the actions that the page does after the task. A script can call
 /// `history.pushState` in a loop, and each action holds a state. The page keeps at most `MAX_HISTORY_ENTRIES`
 /// entries, so the queue keeps only the actions that have an effect:
-/// - A replacement directly after a replacement changes that action. A replacement directly after a push drops
+/// - A replacement directly after a replacement takes the place of that action. A replacement directly after a push drops
 ///   the state of the push: the replacement writes the state of the same entry. The host gets one `UrlChanged`
 ///   event for a run of replacements.
 /// - Of a run of `PushState` actions at the end of the queue, only the last `MAX_HISTORY_ENTRIES` pushes and the
 ///   actions after them have an effect: all entries before them go away when the page adds them. The same is
 ///   true for the last pushes whose URLs have `MAX_HISTORY_TEXT_BYTES` (`Page::limit_history_text`). An action
 ///   of another kind between two runs stays, and so do the runs before it.
-fn queue_state(actions: &mut VecDeque<Action>, url: String, state: Option<Rc<HistoryState>>, replace: bool) {
-    if replace {
+fn queue_state(actions: &mut VecDeque<Action>, entry: Rc<HistoryEntry>, replace: bool, fragment: bool) {
+    if replace && !fragment {
         match actions.back_mut() {
-            Some(Action::PushState { url: last_url, state: last_state, replace: true }) => {
-                *last_url = url;
-                *last_state = state;
+            Some(Action::PushState { entry: last, replace: true, fragment: false }) => {
+                *last = entry;
                 return;
             }
             // The replacement writes the state of the entry of the push. The push stays for its URL.
-            Some(Action::PushState { state: last_state, .. }) => *last_state = None,
+            Some(Action::PushState { entry: last, .. }) => drop_states(last),
             _ => {}
         }
     }
-    actions.push_back(Action::PushState { url, state, replace });
+    actions.push_back(Action::PushState { entry, replace, fragment });
     let run = actions.iter().rev().take_while(|a| matches!(a, Action::PushState { .. })).count();
     let start = actions.len() - run;
     let mut pushes = actions.range(start..).filter(|a| matches!(a, Action::PushState { replace: false, .. })).count();
-    let text = |a: &Action| if let Action::PushState { url, .. } = a { url.len() } else { 0 };
+    let text = |a: &Action| if let Action::PushState { entry, .. } = a { entry.url.len() } else { 0 };
     let mut bytes: usize = actions.range(start..).map(text).sum();
     while pushes > MAX_HISTORY_ENTRIES || (pushes > 1 && bytes > MAX_HISTORY_TEXT_BYTES) {
         let Some(action) = actions.remove(start) else { break };
@@ -51,6 +50,11 @@ fn queue_state(actions: &mut VecDeque<Action>, url: String, state: Option<Rc<His
             pushes -= 1;
         }
     }
+}
+
+fn drop_states(entry: &HistoryEntry) {
+    entry.facts.state.take();
+    entry.facts.nav_state.take();
 }
 
 /// Makes room for a state of `bytes` bytes in the budget of the session history. If the budget has no room, the
@@ -93,8 +97,29 @@ fn make_room(c: &mut crate::page::Core, bytes: usize, foreign: bool, waiting: Op
     false
 }
 
+/// Puts the text of a state into the budget of the session history. The error is the reason: `size` (the state is larger
+/// than `MAX_STATE_BYTES`), or `memory` (the budget has no room for the states of the current document and this state).
+/// `waiting` and `release`: the charge of an old state that the new one replaces, and the function that drops it. The page
+/// does not hold the two states together.
+pub(crate) fn hold_state(c: &mut crate::page::Core, text: Option<String>, foreign: bool, waiting: Option<(usize, bool)>, release: impl FnOnce()) -> Result<Option<Rc<HistoryState>>, &'static str> {
+    let Some(text) = text else { return Ok(None) };
+    if text.len() > MAX_STATE_BYTES {
+        return Err("size");
+    }
+    if !make_room(c, text.len(), foreign, waiting) {
+        return Err("memory");
+    }
+    release();
+    match Charge::take(&c.history_held, text.len(), foreign) {
+        Some(charge) => Ok(Some(HistoryState::new(text, charge, foreign))),
+        None => Err("memory"),
+    }
+}
+
 /// `$.state(what, ...)`.
-/// - `push`, state, url, replace, same: `history.pushState` and `history.replaceState`. `same` is false if the
+/// - `push`, state, url, replace, same, nav state, fragment: `history.pushState`, `history.replaceState`, and the
+///   navigations in the document of the Navigation API (`nav state` is the state for `getState()`; with `fragment` the
+///   page scrolls to the fragment). `same` is false if the
 ///   prelude found that the document cannot have the URL. The URL of the document changes at once. The page
 ///   changes the session history after the task. The result is `undefined`, or the reason of an error: `size`
 ///   (the state is larger than `MAX_STATE_BYTES`), `memory` (the budget of the session history has no room for
@@ -110,7 +135,9 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
             let text = opt_string(vm, arg(args, 1))?;
             let url = string(vm, arg(args, 2))?;
             let replace = vm.to_boolean(arg(args, 3));
-            if text.as_ref().is_some_and(|t| t.len() > MAX_STATE_BYTES) {
+            let nav_text = opt_string(vm, arg(args, 5))?;
+            let fragment = vm.to_boolean(arg(args, 6));
+            if text.iter().chain(&nav_text).any(|t| t.len() > MAX_STATE_BYTES) {
                 return Ok(vm.str("size"));
             }
             if !vm.to_boolean(arg(args, 4)) {
@@ -121,35 +148,45 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
             // document. The cookies and the requests of a document use its URL, so a URL of another origin
             // would give the document the cookies of that origin.
             let Some(c) = core(vm).filter(|c| c.url_has_own_origin(&url)) else { return Ok(Value::UNDEFINED) };
-            // A replacement drops the state of the last action of the queue (`queue_state`). The page does not hold
-            // that state and the new state together: a second `replaceState` in one task has the room of the first.
-            let waiting = match c.actions.back() {
-                Some(Action::PushState { state: Some(state), .. }) if replace => state.charge(),
+            // A replacement drops the states of the last action of the queue (`queue_state`). The page does not hold
+            // these states and the new ones together: a second `replaceState` in one task has the room of the first.
+            let last = match c.actions.back() {
+                Some(Action::PushState { entry, .. }) if replace && !fragment => Some(entry.clone()),
                 _ => None,
             };
-            let state = match text {
-                Some(text) => {
-                    if !make_room(c, text.len(), foreign, waiting) {
-                        return Ok(vm.str("memory"));
-                    }
-                    if let (Some(_), Some(Action::PushState { state, .. })) = (waiting, c.actions.back_mut()) {
-                        *state = None;
-                    }
-                    match Charge::take(&c.history_held, text.len(), foreign) {
-                        Some(charge) => Some(HistoryState::new(text, charge, foreign)),
-                        None => return Ok(vm.str("memory")),
-                    }
-                }
-                None => None,
+            let waiting = last.as_ref().and_then(|e| e.facts.states().filter_map(|s| s.charge()).reduce(|a, b| (a.0 + b.0, a.1)));
+            let held = hold_state(c, text, foreign, waiting, || last.iter().for_each(|e| drop_states(e)));
+            let nav_held = if held.is_ok() { hold_state(c, nav_text, foreign, None, || ()) } else { Ok(None) };
+            let (state, nav_state) = match (held, nav_held) {
+                (Ok(a), Ok(b)) => (a, b),
+                (Err(reason), _) | (_, Err(reason)) => return Ok(vm.str(reason)),
             };
             if c.base_url == c.url {
                 c.base_url = url.clone();
             }
             c.url = url.clone();
-            if !replace {
-                c.history_length = (c.history_length + 1).min(MAX_HISTORY_ENTRIES);
+            let mut facts = EntryFacts::new(state, nav_state);
+            let current = c.history.entries.get(c.history.index);
+            if let Some(current) = current.filter(|_| replace) {
+                facts.key = current.facts.key.clone();
             }
-            queue_state(&mut c.actions, url, state, replace);
+            // `Page::push_state` writes the other fields.
+            let entry = Rc::new(HistoryEntry {
+                facts: Rc::new(facts),
+                url,
+                scroll: c.scroll,
+                manual_scroll: c.manual_scroll,
+                document: c.history.document,
+                referrer: String::new(),
+                about_origin: current.and_then(|e| e.about_origin.clone()),
+            });
+            if c.history.entries.is_empty() {
+                c.history_length = if replace { c.history_length } else { (c.history_length + 1).min(MAX_HISTORY_ENTRIES) };
+            } else {
+                c.history.push(entry.clone(), replace);
+                c.history_length = c.history.entries.len();
+            }
+            queue_state(&mut c.actions, entry, replace, fragment);
             Ok(Value::UNDEFINED)
         }
         "initial" => match core(vm).and_then(|c| c.nav_state.clone()) {

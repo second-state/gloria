@@ -6499,7 +6499,7 @@ the page does the action after the task. Usual pages keep states of a few KiB.
 
 | | The states of the session history |
 |---|---|
-| What counts | The JSON text of the state of each entry of the session history of each frame, and of each `pushState` or `replaceState` that waits for the end of its task (`navigate::HistoryState`) |
+| What counts | The JSON text of the two states of each entry of the session history of each frame (`history.state`, and the state of the Navigation API), and of each state that waits for the end of its task (`navigate::HistoryState`) |
 | When the bytes go back | The entry goes away: a push removes the entries after the current entry, the oldest entry above 50 entries, an entry whose state a push discarded (below), the frame goes away |
 | Above the limit | The push first removes the oldest entries of other documents of its frame that have a state. `pushState` and `replaceState` throw a `DataCloneError` only if the states of the current document and the new state do not fit |
 | The side that pays | The document whose script called the function |
@@ -6552,6 +6552,8 @@ The rules:
   `DataCloneError`; a loop with states of 100 KiB keeps 50 entries and stays below 6 MiB (`tests/memory_review.rs`).
 - The entries, the action, and the document (`Core::nav_state`) share one copy of a state (`Rc<HistoryState>`).
 - The session history of a frame goes away with the frame (`Page::destroy_frame`).
+- `navigation.updateCurrentEntry()`, `navigate()`, and `reload()` have the same rules: a state without room is a
+  `DataCloneError`, and the old state stays. The old state goes away before the budget looks for room.
 
 What the two budgets do not count:
 
@@ -6718,13 +6720,44 @@ a change of a `meta` element has no effect. `page::Core` and the document in the
   script does not learn the target. If a frame navigates itself to another origin and `frame-src` of the document
   around it refuses the URL, that document gets only the origin of the URL. At most 200 events wait (`MAX_VIOLATIONS`).
 
+**Trusted Types** (`js/trusted.rs`, `js/trusted.js`; tests: `tests/trusted_types.rs`, `trusted-types.html` of
+`crates/gloria-ref/tests/chrome`). With `require-trusted-types-for 'script'`, a sink takes only a trusted value.
+
+- `TrustedHTML`, `TrustedScript`, and `TrustedScriptURL` are host data: the kind and the text. A script cannot change
+  them, and an object with a changed prototype has the kind of its host data.
+- `trusted::accept` is the one check. It reads the policies of the current global scope and of the owner document of the
+  element: a function of a frame without the directive does not go around the directive of another document.
+  Without the directive, the check is one test of a flag.
+- For a string, the check calls the default policy (`hooks.trustedDefault`). Without a text from it, each policy gives a
+  violation (`trusted-types-sink`), and a policy that enforces gives a `TypeError`.
+- The default policy is a script in the middle of a sink. The sink reads the tree again after the check.
+- A `script` element keeps a digest of the last text that a permitted sink or the parser gave to it
+  (`ElementPolicy::script`). If the content is different at the insertion, the check runs for the content. The element runs
+  the text that the check gave. A refused element is not "already started".
+- The table of the event handler attributes is `HANDLERS` of `trusted.rs`. A test compares it with the interfaces.
+- `trusted-types` gives the names that `createPolicy` accepts. Rust keeps the names of a document or a worker
+  (at most 1 MiB; above it, each name counts as a name that exists).
+- `'trusted-types-eval'` permits `eval` of a trusted value if the directive is there.
+- Differences: `new Function` accepts trusted parts, as the standard says, and Chrome refuses them. A script that the parser
+  made and that a script moves into the document for the first time counts as not trusted. `createParserOptions` is not done.
+
+**The reports of violations** (`js/common.js`; tests: `tests/reporting.rs`, `reporting.html` of `crates/gloria-ref/tests/chrome`).
+`ReportingObserver` gives the violations of a document or of a worker to its scripts as reports of the type `csp-violation`.
+
+- `Page::give_violations` makes the report in the task of the `securitypolicyviolation` event, from the same facts. Thus an observer learns
+  nothing that the event does not say, and a frame of another origin gives no report to the documents around it.
+- A document keeps its last 100 reports for an observer with `buffered`. Each observer gets its list in a task of its own.
+- Differences from Chrome: Chrome gives one report for equal violations, and it has the report at once, before the task of the event.
+- Gloria makes no report of the types `deprecation`, `intervention`, and `integrity-violation`: the types name changes and features of
+  Chrome that Gloria does not have. The page sends no report over the network.
+
 **The checks of a response.** `X-Content-Type-Options: nosniff` refuses a script without a JavaScript MIME type and
 a style sheet without `text/css`. A worker always needs the JavaScript MIME type. `Cross-Origin-Resource-Policy` refuses a
 response of a request in the mode `no-cors` (also a redirect). Without a public suffix list, `same-site` uses the rule of the cookies.
 
 **Not implemented.**
 
-- Reports over the network, Trusted Types, and `Cross-Origin-Opener-Policy` (with `Cross-Origin-Embedder-Policy`).
+- Reports over the network and `Cross-Origin-Opener-Policy` (with `Cross-Origin-Embedder-Policy`).
 - The directive `sandbox` of the response of a worker.
 - The modules that a script imports count as requests that the parser did not insert, so `'strict-dynamic'` permits them.
 - The page checks an event handler attribute when it uses the handler for the first time, not when the attribute
@@ -6920,6 +6953,25 @@ as the standard says for a permission that the browser does not support. The ans
 
 The tests are `crates/gloria/tests/platform.rs` and `tests/platform_review.rs` (the attack tests of an independent review).
 
+### The Cookie Store
+
+`cookieStore` is there in a secure context, for documents (`js/cookies.rs`, `js/platform.js`; tests: `tests/cookie_store.rs`,
+`cookie-store.html` of `crates/gloria-ref/tests/chrome`). It uses the cookie jar of the page:
+
+- Rust takes the URL, the origin, and the site of the document from `page::Core`. A list has the cookies of `document.cookie`:
+  an `HttpOnly` cookie is not in a list and not in an event, and `set` and `delete` do not change one.
+- `set` makes a cookie with `Secure`, `SameSite=Strict`, and the path `/`. The jar takes it from `http://localhost` too: a
+  connection to this device is secure, as in Chrome.
+- A document with an opaque origin gets a `SecurityError`, and a document whose frame left gets an `InvalidStateError`.
+- The first read of `cookieStore` makes a watcher (`cookies::Watcher`) with the cookies that the document sees. Each function that
+  changes the jar calls `Core::cookies_changed`, which compares the two lists. `pump` looks too: a cookie expires, and the host
+  can change the jar. At most 1000 changes wait, and each change is one `change` event in a task of its own.
+- The result of an operation comes in a task after the events of the operation (`Note::Done`).
+
+Differences from Chrome: the URL of an operation is the URL of the document now, not the URL at its start
+(`history.pushState` changes it). `expires` has a precision of one second. `partitioned` is always false, because the jar has
+no partitions. A worker has no `cookieStore`, as a dedicated worker in Chrome, and `CookieStoreManager` needs a service worker.
+
 ### The scheduler and the navigation entry
 
 **`scheduler`** (Prioritized Task Scheduling) has `postTask` and `yield`, for documents and for workers, with
@@ -6967,6 +7019,107 @@ interfaces are in `js/common.js`. The tests are `crates/gloria/tests/resource_ti
   last request, and `nextHopProtocol` is empty. `transferSize` is the size of the body and 300 bytes.
 - The connection of an `EventSource` gets its entry at its end. `serverTiming`, `contentEncoding`, `workerStart` with a value, and the
   entries of `WebSocket` (it has none in the standard) are not there.
+
+### The metrics of a page
+
+The performance timeline of a document has the entries that a library for page metrics reads: `paint` (Paint Timing),
+`largest-contentful-paint`, `layout-shift` (Layout Instability), `event`, and `first-input` (Event Timing). The module is
+`crates/gloria/src/metrics.rs`, the native functions are in `js/timing.rs`, and the interfaces, the observers, and the buffers are in
+`js/common.js`. The tests are `crates/gloria/tests/page_metrics.rs` and `metrics.html` of `crates/gloria-ref/tests/chrome`.
+
+**The time of a paint.** `pump` makes the display list, and `paintTime` is the end of that work. `presentationTime` is the
+time at which the host took the list (`Page::display_list`). The next `pump` makes the entries. If an observer waits for them,
+`Pump::next_timer` is the current time one time, so that the next `pump` comes soon. If the host does not take a list, the facts of
+the next paint replace the facts of that list.
+
+**The cost.** `Core::measure_paint` walks the fragment tree of a document after a paint, and only for one of three reasons:
+
+1. The document did not have its first content.
+2. The search for the largest content is not at its end. It ends at the first press, the first key, or the first scroll of the user.
+   Without a new layout, a new style, or a new image, there is no walk.
+3. An observer wants the layout shifts.
+
+**The entries.**
+
+- `first-paint`: a background, a border, a shadow, or a content shows. `first-contentful-paint`: a text, an image, an `svg` element, or a canvas
+  with a bitmap shows. The content of a frame belongs to the frame.
+- `largest-contentful-paint`: the candidates are the text of each block container and each image (`img`, `poster`, `input type=image`, and a
+  background). The size is what shows in the viewport, and an image has at most its natural size. An image that covers the
+  viewport and an image with less than 0.05 bits for each pixel are not candidates. Each candidate counts one time.
+- `layout-shift`: the page compares the start corner of each box and of each text with the last paint that the host took. A
+  move of less than 3 pixels, a transform, a scroll, and a box without a look and without children do not count. The value is the area
+  of the old and the new rectangles in the viewport times the largest distance. `sources` has the five largest moves.
+- `event`: an event of the user in the list `metrics::EVENTS`. Its duration ends at the next paint, with a step of 8 ms. The press of a pointer, its
+  release, and its `click` are one interaction with one `interactionId`, and a key is one. `first-input` is the first event of an
+  interaction. `performance.eventCounts` and `performance.interactionCount` count all of them.
+
+**What a script learns.** The entries of a document are in the `Core` of its frame, so a document gets no entry of another
+document. An entry gives a node only while it is in the tree of the document, and not in a shadow tree. The paint time of an image that the
+document must not read has a step of 4 ms.
+
+**The limits.** 150 entries of each type wait in Rust, and 150 entries of `event`, `layout-shift`, and `largest-contentful-paint` stay
+for an observer with `buffered: true`. The places of the boxes count in the layout limit. The search for the largest content ends after
+10000 images.
+
+**The differences from Chrome:**
+
+- The page finds layout shifts only while an observer of `layout-shift` exists. An entry from before it is not in the buffer. The new
+  observer compares the next paint with the boxes of now.
+- The text in a text control and in a `select` is content, but it is no candidate for the largest content.
+- `longtask` and `long-animation-frame` are not there. A task of the page is one part of the work of the thread of the host, so the page
+  cannot measure the time in which that thread is busy. `PerformanceObserver.supportedEntryTypes` does not name them.
+- `element`, `visibility-state`, and `navigationId` are not there.
+
+### The Navigation API
+
+`window.navigation` (HTML Standard, "The navigation API") is done for documents. The interfaces and the algorithm of the event
+`navigate` are in `js/navigation.js`, and the native functions are in `js/navigation.rs` (`$.nav`). The tests are
+`crates/gloria/tests/navigation_api.rs` (documents, the user, and the attacks) and `navigation.html` of
+`crates/gloria-ref/tests/chrome` (one document, 66 lines of Chrome).
+
+**One session history.** The entries are in Rust (`navigate::NavState`). Each entry has `EntryFacts`: the key, the id, the state
+of `history.pushState`, and the state of the Navigation API. `Core::history` (`HistoryView`) is the copy for scripts. It
+shares the `EntryFacts`, and a `pushState` changes it at once, before the page does the action after the task. The page
+writes the copy again before each task of the frame and after the actions (`NavState::show`). The bindings keep one
+`NavigationHistoryEntry` object for each visible entry, and they read the list again only if its version changed.
+
+**What a script sees.** `navigation::visible` selects the entries next to the current entry whose origin is the origin of
+the document (`page::DocOrigin`). It stops at the first entry of another origin, in each direction, as the standard says. A document
+with an opaque origin, and the first `about:blank` document of a frame, have no entries, no activation, and no events. The key and the id are random
+(UUID), and the page makes them at the first read. `traverseTo` finds a key only in the visible list.
+
+**The event.** A document that did not read `window.navigation` gets no event and costs nothing (`c.navigation.api`).
+Each navigation asks one time:
+
+| The navigation | Who asks |
+|---|---|
+| `navigation.navigate()`, `navigation.reload()`, `history.pushState()`, `history.replaceState()` | `fire` in `navigation.js`, in the call |
+| A link, a form, `location`, a download, a reload of the host | `Page::navigate_event`, before `beforeunload` |
+| A step in the session history | `Page::navigate_event`, when the page does the step: after `beforeunload` if the document changes |
+
+The hook gives one of four numbers (`navigate::Verdict`): go on, stop, a listener took the navigation (`intercept()`), or a
+`precommitHandler` runs first. After a `precommitHandler` the bindings start the navigation again with `announced`, and it gets
+no second event. If a listener took the navigation, the page makes an entry for the document that stays.
+`Page::nav_settled` does the scroll and the focus at the end.
+
+**The rules of security.**
+
+- A navigation that a document of another origin asks for gives no event, but the change of a fragment does
+  (`NavStart::outside`). The navigations of the host with a URL (`Page::navigate`) are such navigations too.
+- `canIntercept` uses the rule of `history.pushState` for the URL (`Core::url_has_own_origin`). The native function checks it again.
+- `userInitiated` comes from the event of the page, not from a script: a `click()` gives `false`.
+- The user can always leave. A listener can cancel a traversal only in the document of the page, and only one time for each action of the user
+  (`Core::navigation_spent`). A traversal of a script in one document is always cancelable.
+- An event that a script made cannot take a navigation (`recordOf`).
+- `sourceElement` does not show a node of a shadow tree.
+
+**The differences from Chrome:**
+
+- The state of `navigate(url, { state })` and `reload({ state })` goes to the next document, as the standard says. Chrome 159 loses it.
+- `location.hash = x` and a link to a fragment do their work after the task, as all navigations of `location` in Gloria. `navigation.navigate('#x')` does it in the call.
+- The text of `navigateerror.message` has the text of the error. Chrome has only `Uncaught`.
+- `hasUAVisualTransition` is always `false`.
+- The joint session history of the frames is not there (see "Frames"): each frame has its own `navigation` list.
 
 ### WebSocket and EventSource
 
@@ -7507,10 +7660,31 @@ Implemented:
   keeps the four values of its `StaticRangeInit`; a doctype or an `Attr` object as a container throws an
   `InvalidNodeTypeError`. `InputEvent.getTargetRanges()` gives the ranges of `targetRanges`; the events of the
   text controls of the page have no target ranges.
+- The sanitizer: `Sanitizer`, `setHTML` of `Element` and `ShadowRoot`, `Document.parseHTML`, and the option `sanitizer` of
+  `setHTMLUnsafe` and `Document.parseHTMLUnsafe` (`sanitizer.rs`, `js/sanitizer.rs`, `js/sanitizer.js`; tests: `tests/sanitizer.rs`,
+  `sanitizer.html` of `crates/gloria-ref/tests/chrome`). The default lists, the checks, and the results of the methods are those of Chrome.
+  - A `Sanitizer` object is a host object with its configuration. An object of another realm of the heap keeps its configuration.
+    The names count in the heap, and the loops over them count as steps.
+  - The walk (`sanitize`) runs in Rust on the new fragment, before a node goes into a tree that a script sees. It reads the
+    content of `template` elements and the shadow trees too. It has no recursion, and it moves each node at most one time.
+  - A safe method (`setHTML`, `parseHTML`) examines fixed lists first. It always removes the elements `script`, `iframe`, `frame`,
+    `object`, `embed`, `base`, and `use` and `script` of SVG, the event handler attributes of `js::trusted::HANDLERS`, and the `javascript:`
+    URLs of the links, the forms, and the animations of `href`. No configuration can keep them. A safe method is no sink of
+    Trusted Types, and it does not change a `script` element.
+  - The parser makes a declarative shadow root only if the configuration keeps the `template` element and its attribute
+    `shadowrootmode`, as in Chrome.
+  - An attribute `on…` that is not in `HANDLERS` is no event handler: an event with its name does not run it. The sanitizer keeps it.
+  - Not done: the lists of `processingInstructions` have no effect in HTML text, because the parser makes a comment from `<?x>`. Chrome 159 makes a
+    processing instruction. The other new members that put HTML into the tree (`appendHTML`, `streamHTML`, and the others) are not there.
 - The network interfaces (`js/net.js`, `js/net.rs`; the tests are `tests/dom_url.rs`, `tests/net_fetch.rs`,
   `tests/net_fetch_rules.rs`, `tests/net_xhr.rs`):
   - `URL`, `URLSearchParams`, `FormData`, `Blob`, `File`, `FileList`, `FileReader`, `TextEncoder`, `TextDecoder`,
     `URL.createObjectURL`.
+  - `URLPattern` (`net/url_pattern.rs`, `js/url_pattern.rs`; tests: `tests/url_pattern.rs`, `url-pattern.html` of
+    `crates/gloria-ref/tests/chrome`). Rust has the parser, the expressions, and the match. The regular expression engine runs
+    directly, and its steps are steps of the task. The bytes of a pattern count in the heap. Differences from Chrome: `ignoreCase`
+    has an effect only for the path, the search, and the hash, as the standard says, and an object with a user name matches. The
+    search of an object loses one `?`, and a host with a Punycode label that is not valid throws.
   - `fetch`, `Request`, `Response`, `Headers`, the body functions (`text`, `json`, `arrayBuffer`, `bytes`, `blob`,
     `formData`), `body` as a `ReadableStream`, a `ReadableStream` as the body of a new `Response`, an `AbortSignal`, the redirect modes, the credentials modes with the cookie jar of the page,
     `Referer` and `Origin`, `data:` and `blob:` URLs.
@@ -7584,7 +7758,8 @@ Implemented:
   submission, and the `inputType` of deletions, of a paste, and of a cut.
 - `isTrusted` is true for each event that the page makes, also when a function of the bindings dispatches it: such a
   function uses `S.dispatch`, never `dispatchEvent`. The event of `element.click()` is not trusted. A navigation to a
-  fragment gives `popstate` (the state is `null`) and then `hashchange`; `location.hash = text` does nothing if the
+  fragment gives `popstate` (the state is `null`) and then `hashchange`; a step in the session history gives
+  `hashchange` only if the two URLs differ only in the fragment, as in Chrome; `location.hash = text` does nothing if the
   document has the fragment already (tests: `crates/gloria/tests/event_trusted.rs`). A navigation that a listener
   of these events asks for runs after both events, not in them (`Core::acting`). The page does at most 100 actions
   (`MAX_ACTIONS`) after one task, and the others wait for the next `pump`. The actions of a listener of `beforeunload`,
@@ -7756,12 +7931,15 @@ members: the results, the errors, and the order of the events.
 |---|---|---|
 | Events | `Event`, `CustomEvent`, `UIEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent`, `InputEvent`, `CompositionEvent`, `PointerEvent`, `WheelEvent`, `TextEvent`, `document.createEvent` with the `init` functions of the events, `TouchEvent`, `Touch`, `TouchList`, and `ontouchstart` (only on a device with a touch screen: section 7, "Touch"), `setPointerCapture`, `SubmitEvent`, `FormDataEvent`, `ErrorEvent`, `TransitionEvent`, `AnimationEvent`, `ToggleEvent`, `CommandEvent`, `CloseWatcher`, `ProgressEvent`, `MessageEvent`, `PopStateEvent`, `HashChangeEvent`, `PageTransitionEvent`, `StorageEvent`, `PromiseRejectionEvent`, `SecurityPolicyViolationEvent`, `ClipboardEvent`, `DragEvent`, `DataTransfer`, `DataTransferItem`, `DataTransferItemList`, `AbortController` | `TouchEvent` and `ontouchstart` on a device without a touch screen |
 | Nodes and traversal | The node and element classes, `NodeFilter`, `TreeWalker`, `NodeIterator`, `XPathEvaluator`, `XPathExpression`, `XPathResult`, `MutationObserver` (also `WebKitMutationObserver`), `MutationRecord`, `HTMLDocument`, `RadioNodeList`, `HTMLFormControlsCollection`, `HTMLOptionsCollection`, `ValidityState`, `CaretPosition`, `document.caretPositionFromPoint`, `document.caretRangeFromPoint`, `MathMLElement`, `ResizeObserver`, `IntersectionObserver` (both give real notifications after each layout), `ResizeObserverEntry`, `ResizeObserverSize`, `IntersectionObserverEntry` (with its constructor), `Range`, `StaticRange`, `AbstractRange`, `Highlight`, `HighlightRegistry` (`CSS.highlights`), `Selection`, `getSelection`, `document.createRange`, `DOMParser`, `XMLSerializer`, `document.implementation`, `document.createAttribute`, `document.createAttributeNS`, `setAttributeNode`, `removeAttributeNode`, `getAttributeNodeNS`, `attributes.setNamedItem`, `attributes.removeNamedItem`, `lookupNamespaceURI`, `lookupPrefix`, `isDefaultNamespace`, `XMLDocument`, `ProcessingInstruction`, `customElements` and `CustomElementRegistry` (autonomous custom elements and customized built-in elements; `createElement` and `createElementNS` with the `is` member), `ShadowRoot`, `HTMLSlotElement`, `attachShadow`, `attachInternals`, `ElementInternals`, `CustomStateSet`, `getHTML`, `setHTMLUnsafe`, `Document.parseHTMLUnsafe`, `SVGElement` and the interface of each SVG element, the filter primitives too (section 6, "The SVG DOM"), `HTMLDialogElement`, `HTMLDetailsElement`, the rows and the cells of a table (`rows`, `cells`, `tBodies`, `insertRow`, `insertCell`, and the others), the interface of each HTML element of the standard except the media elements (`HTMLOutputElement`, `HTMLMeterElement`, `HTMLProgressElement`, `HTMLLegendElement`, `HTMLObjectElement`, `HTMLEmbedElement`, `HTMLDataListElement`, `HTMLTableCaptionElement`, `HTMLTableColElement`, `HTMLDListElement`, `HTMLQuoteElement`, `HTMLModElement`, `HTMLTimeElement`, `HTMLDataElement`, `HTMLMapElement`, `HTMLPictureElement`, `HTMLSourceElement`, `HTMLTrackElement`, `HTMLParamElement`, `HTMLMenuElement`, `HTMLDirectoryElement`, `HTMLFontElement`, `HTMLFrameSetElement`, and the others) | `element.animate`, `HTMLMediaElement`, `HTMLMarqueeElement` and `HTMLFrameElement` (a `marquee` and a `frame` element are `HTMLUnknownElement`), `track.track` |
-| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `MediaList`, `CSSRuleList`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSFunctionRule`, `CSSFunctionDeclarations`, `CSSFontFeatureValuesRule`, `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPositionTryRule` with `name` and `style`, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSRuleList`, `CSSMarginRule`, `CSSFontFeatureValuesRule`, `styleSheet` of a `CSSImportRule` |
-| Network | `fetch`, `XMLHttpRequest`, `URL`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
+| Style | `getComputedStyle`, `matchMedia`, `MediaQueryList`, `MediaQueryListEvent`, `element.style`, `CSS.supports`, `CSS.escape`, `CSSStyleSheet`, `MediaList`, `CSSRuleList`, `CSSRule`, and `CSSStyleRule` (with `style` and `selectorText`) for a `style` element and a `link` element (`style.sheet`, `link.sheet`, section 5, "The sheet objects", `document.styleSheets`, `shadowRoot.styleSheets`, `insertRule`, `deleteRule`, `cssRules`) and for a sheet of a script (`new CSSStyleSheet()`, `replaceSync`, `replace`, `adoptedStyleSheets` of a document and of a shadow root), the rule classes of the cascade layers (`CSSLayerBlockRule` with `name`, `CSSLayerStatementRule` with `nameList`), `CSSFunctionRule`, `CSSFunctionDeclarations`, `CSSFontFeatureValuesRule`, `CSSImportRule` with `href`, `media`, `layerName`, and `supportsText`, `CSSStartingStyleRule`, `CSSScopeRule` with `start` and `end`, `CSSConditionRule` with `conditionText`, `CSSMediaRule` with `media` (`MediaList`), `CSSSupportsRule`, `CSSNestedDeclarations`, `CSSKeyframesRule`, `CSSKeyframeRule`, `CSSFontFaceRule`, `CSSPageRule`, `CSSNamespaceRule` (section 5, "The rule objects"), `CSSContainerRule` with `containerName` and `containerQuery`, `CSSGroupingRule` with `cssRules`, `insertRule`, and `deleteRule`, `CSSCounterStyleRule` with `name` and the descriptors, `CSSPositionTryRule` with `name` and `style`, `CSSPropertyRule`, `CSS.registerProperty`, `FontFace`, `FontFaceSet` (`document.fonts`), `FontFaceSetLoadEvent` (section 6, "Web fonts"), the Web Animations API: `Animation`, `AnimationEffect`, `KeyframeEffect`, `AnimationTimeline`, `DocumentTimeline` (`document.timeline`), `AnimationPlaybackEvent`, `CSSAnimation`, `CSSTransition`, `element.animate`, `getAnimations` of an element, a document, and a shadow root (section 5, "Transitions and animations") | `ScrollTimeline`, `ViewTimeline`, `GroupEffect`, `SequenceEffect`, `CSSMarginRule`, `styleSheet` of a `CSSImportRule` |
+| Network | `fetch`, `XMLHttpRequest`, `URL`, `URLPattern`, `FormData`, `Blob`, `navigator.sendBeacon`, `MessageChannel`, `MessagePort`, `BroadcastChannel`, `WebSocket`, `CloseEvent`, `EventSource` (section 9, "WebSocket and EventSource"), and the others of the list above | `navigator.serviceWorker` |
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
-| State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie`, `indexedDB` with the `IDB` interfaces and `DOMStringList` (section 9, "IndexedDB"), `navigator.storage` and `navigator.locks` with `StorageManager`, `LockManager`, and `Lock` (only in a secure context), `navigator.permissions` with `Permissions` and `PermissionStatus` (section 9, "Web Locks, the storage manager, and the permissions") | `caches`, `openDatabase` |
-| Window | `Window`, `Location` with `ancestorOrigins`, `History`, `Screen`, `ScreenOrientation`, `BarProp`, `External`, `UserActivation`, `PluginArray` and `MimeTypeArray` (empty lists), `PerformanceTiming`, `PerformanceNavigation`, the timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `print` ("Printing" below), `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance` and its interface `Performance` (`now`, `mark`, `measure`, `getEntries`, `timing`, `setResourceTimingBufferSize`, `clearResourceTimings`), `PerformanceObserver` (the entry types `mark`, `measure`, `navigation`, and `resource` only), `PerformanceNavigationTiming`, `PerformanceResourceTiming` (section 9, "Resource timing"), `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `navigator.geolocation`, `navigator.connection`, `navigator.userAgentData`, `navigator.vibrate`, `navigator.wakeLock`, `navigator.getBattery`, `navigation`, `mediaDevices`, `credentials`, `share` |
+| State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie`, `indexedDB` with the `IDB` interfaces and `DOMStringList` (section 9, "IndexedDB"), `navigator.storage` and `navigator.locks` with `StorageManager`, `LockManager`, and `Lock` (only in a secure context), `cookieStore` with `CookieStore` and `CookieChangeEvent` (only in a secure context; section 9, "The Cookie Store"), `navigator.permissions` with `Permissions` and `PermissionStatus` (section 9, "Web Locks, the storage manager, and the permissions") | `caches`, `openDatabase`, `CookieStoreManager` |
+| Window | `Window`, `Location` with `ancestorOrigins`, `History`, `navigation` with `Navigation`, `NavigateEvent`, and the other six interfaces (section 9, "The Navigation API"), `Screen`, `ScreenOrientation`, `BarProp`, `External`, `UserActivation`, `PluginArray` and `MimeTypeArray` (empty lists), `PerformanceTiming`, `PerformanceNavigation`, the timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `print` ("Printing" below), `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance` and its interface `Performance` (`now`, `mark`, `measure`, `getEntries`, `timing`, `setResourceTimingBufferSize`, `clearResourceTimings`), `PerformanceObserver`, `PerformanceNavigationTiming`, `PerformanceResourceTiming` (section 9, "Resource timing"), `PerformancePaintTiming`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `PerformanceEventTiming`, `EventCounts` (section 9, "The metrics of a page"), `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `navigator.geolocation`, `navigator.connection`, `navigator.userAgentData`, `navigator.vibrate`, `navigator.wakeLock`, `navigator.getBattery`, `mediaDevices`, `credentials`, `share`, `PerformanceLongTaskTiming` |
+| Sanitizer | `Sanitizer`, `Element.setHTML`, `ShadowRoot.setHTML`, `Document.parseHTML` ("The sanitizer" above) |
+| Reports | `ReportingObserver`, `ReportBody`, `CSPViolationReportBody` (section 9, "The reports of violations") |
+| Trusted Types | `trustedTypes`, `TrustedHTML`, `TrustedScript`, `TrustedScriptURL`, `TrustedTypePolicy`, `TrustedTypePolicyFactory` (section 9, "Trusted Types") |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource` |
 | Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix` (in a document also `WebKitCSSMatrix`), `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `DOMRect`, `DOMRectReadOnly`, `DOMQuad`, `OffscreenCanvas` (`getContext`, `convertToBlob`, `transferToImageBitmap`), `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `canvas.transferControlToOffscreen`; in a document and in a worker (section 6, "Canvas") | `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `drawFocusIfNeeded`, the events `contextlost` and `contextrestored` |
 | Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |

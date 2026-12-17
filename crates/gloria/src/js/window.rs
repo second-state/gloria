@@ -50,6 +50,11 @@ fn prepare_here(vm: &mut Vm, node: NodeId) -> JsResult<()> {
     if slot(vm, node.value(), SLOT_STARTED) == Value::TRUE || !vm.is_connected(node) || core(vm).is_some_and(|c| c.sandbox.scripts) {
         return Ok(());
     }
+    // Trusted Types: the text of the element can come from a string. The default policy is a script.
+    let Some(text) = super::trusted::script_text(vm, node)? else { return Ok(()) };
+    if slot(vm, node.value(), SLOT_STARTED) == Value::TRUE || !vm.is_connected(node) {
+        return Ok(());
+    }
     let ty = vm.attr(node, "type").map(|t| t.trim_ascii().to_ascii_lowercase());
     let module = match ty.as_deref() {
         Some("module") => true,
@@ -58,7 +63,6 @@ fn prepare_here(vm: &mut Vm, node: NodeId) -> JsResult<()> {
         Some(_) => return Ok(()),
     };
     let has_src = vm.has_attr(node, "src");
-    let text = vm.text_content(node);
     if !has_src && text.is_empty() {
         return Ok(());
     }
@@ -67,6 +71,10 @@ fn prepare_here(vm: &mut Vm, node: NodeId) -> JsResult<()> {
         // start it again.
         set_slot(vm, node.value(), SLOT_STARTED, Value::TRUE);
         vm.document_data_mut().pinned.push(node);
+        // The page runs the text that Trusted Types permitted, not the text that the element has then.
+        if !has_src && super::trusted::active(vm, node) {
+            vm.set_script_run(node, text);
+        }
         if let Some(c) = core(vm) {
             c.dynamic_scripts.push_back(node);
         }
@@ -876,8 +884,8 @@ fn page(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             vm.document_data_mut().pinned.push(el);
             Action::ReportValidity(el, None, string(vm, arg(args, 2))?)
         }
-        "navigate" => Action::Navigate { url: string(vm, arg(args, 1))?, replace: vm.to_boolean(arg(args, 2)), hash: vm.to_boolean(arg(args, 3)) },
-        "reload" => Action::Reload,
+        "navigate" => Action::Navigate { url: string(vm, arg(args, 1))?, replace: vm.to_boolean(arg(args, 2)), hash: vm.to_boolean(arg(args, 3)), start: Default::default() },
+        "reload" => Action::Reload(false),
         "stop" => Action::Stop,
         "go" => {
             let delta = vm.to_number(arg(args, 1))?;
