@@ -406,6 +406,28 @@ const CASES: &[(&str, &str)] = &[
          <div><table><caption>five</caption><tr><td class=a>six <b class=on>34</b></td><td>seven</td></tr></table><p class=a>eight <span class=b>nine</span></p></div>",
     ),
     (
+        "functions in the values",
+        "<style>@property --r { syntax: '<length>'; inherits: true; initial-value: 1px } @function --f(--p <length>: attr(data-x px, 4px)) returns <length> { --q: attr(width px, 2px); result: calc(var(--p) + var(--q)) }
+         @function --g(--p) { @media (min-width: 200px) { result: if(style(--k > 2): var(--p); else: attr(title)) } } div { --k: attr(data-x type(<number>), 1); --r: attr(size type(<length>), 3px) }
+         .a { width: attr(data-x px, 50px); padding-left: --f() } .b { margin-left: --f(var(--r)); transition: margin-left 200ms } .on > * { color: if(style(--k: 3): red; style(--k > 10): blue; else: green) }
+         .hl { font-size: calc(10px + 2px * sibling-index()); width: calc(sibling-count() * 10px) } span::before { content: attr(title) --g('g') } p::after { content: attr(data-x, 'none'); margin-left: var(--r) }
+         div:hover { --r: 9px } @container style(--k > 2) { b { font-weight: 400; letter-spacing: --f(1px) } } i { width: random(element-scoped, 10px, 90px); display: inline-block }</style>
+         <div data-x=3 size=5><p class=a data-x=80>one <span title=t>two <b>three</b></span></p><p class=b width=7>four</p></div><div class=on><p class=hl>five <i>six</i></p><p class=hl title=x>seven <span>eight</span></p></div><p class=a>nine</p>",
+    ),
+    (
+        "limits of the height and lines that share a baseline",
+        "<style>body { width: 300px } .a { max-height: min-content; height: 60px } .b { display: flex; height: 70px } .b > * { max-height: max-content; min-height: calc-size(min-content, size / 2) } .on { baseline-source: last; display: inline-block; vertical-align: 3px }
+         .hl { position: absolute; inset: 4px; max-height: fit-content } section { position: relative; height: 90px; display: grid } section > * { max-height: min-content } div:hover { min-height: max-content; height: 5px } .b > .a { align-items: last baseline; display: grid }</style>
+         <div class=a>one<br>two</div><div class=b><p>three</p><p class=a>four<br>five</p><img width=20 height=30></div><section><p>six</p><div class=hl>seven</div></section><p>eight <span class=on>nine<br>ten</span> <span class='on a'>eleven</span></p>",
+    ),
+    (
+        "scroll bars, shaped borders, and orders",
+        "<style>section { width: 90px; height: 50px; overflow: auto } .a::-webkit-scrollbar { width: 9px; height: 5px } .a::-webkit-scrollbar-thumb { background: red; min-height: 10px } .on::-webkit-scrollbar { display: none } .hl::-webkit-scrollbar { width: attr(data-x px, 20px) }
+         .b { corner-shape: bevel squircle; border-radius: 9px; border: 2px dashed; overflow: clip } .on { border-shape: circle(40%); box-shadow: 2px 2px 3px } div { display: flex; reading-flow: flex-visual; border-image: linear-gradient(red, blue) 2 / 3px } div > * { order: calc(3 - sibling-index()); reading-order: 1 }
+         .hl { scrollbar-width: thin } .b.hl { scrollbar-color: red blue } p:hover { corner-shape: notch; border-radius: 4px }</style>
+         <section class=a><p style='height:90px'>one</p></section><section class='a hl' style='overflow:scroll'><p>two</p><p class=b>three <b>four</b></p><p>five</p></section><div><p class=b>six</p><p class=on>seven</p><input><p>eight</p></div><section><p class=on style='width:200px'>nine</p></section>",
+    ),
+    (
         "style sheets in the tree",
         "<style>p { color: red }</style><style media='(min-width: 1000px)'>p { color: blue }</style>
          <div><p>one</p><p class=a>two</p></div><style>.a { font-size: 30px } @media (max-width: 500px) { .b { margin: 10px } }</style><p class=b>three</p>",
@@ -634,6 +656,18 @@ const SHADOW_CASES: &[(&str, &str)] = &[
              'header ::slotted(*) { letter-spacing: 1px } .hl { background: yellow }</style><header><slot name=title>no title</slot></header><div class=a><slot></slot></div><footer><slot name=foot>no foot</slot></footer>';
            const b = document.getElementById('box').attachShadow({ mode: 'open' });
            b.innerHTML = '<style>:host { display: block } span { color: teal }</style><span part=label class=on>label</span><slot></slot>';
+         </script>",
+    ),
+    (
+        "functions in the values of a shadow tree",
+        "<style>@function --f(--p) { result: calc(var(--p) * 2) } #host { --k: attr(class type(*), 1); width: --f(50px) } x-box::part(label) { padding-left: --f(2px); --k: attr(part) }</style>
+         <div id=host class=on><b slot=title class=a>title</b><p class=item>one</p><i>two</i></div><x-box id=box class=item><span class=hl>three</span></x-box>
+         <script>
+           const r = document.getElementById('host').attachShadow({ mode: 'open' });
+           r.innerHTML = '<style>@function --f(--p) { result: var(--p) } :host { display: block; content: attr(class) } ::slotted(*) { margin-left: if(style(--k: attr(class type(*))): 3px; else: --f(6px)) } ::slotted(.a)::after { content: attr(class) attr(slot) }' +
+             'span { letter-spacing: calc(sibling-index() * 1px) } span::before { content: attr(part) } div { --k: attr(class type(*)) }</style><span part=label class=a>label</span><slot name=title></slot><div class=on><slot></slot></div>';
+           const b = document.getElementById('box').attachShadow({ mode: 'open' });
+           b.innerHTML = '<style>:host { display: block; width: --f(40px) } span { color: if(style(--k: label): red; else: blue) }</style><span part=label class=on>label</span><span class=b>b</span><slot></slot>';
          </script>",
     ),
     (
