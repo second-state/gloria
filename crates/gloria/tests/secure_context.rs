@@ -68,8 +68,13 @@ fn each_document_around_a_frame_counts() {
         h.settle();
         assert_eq!(h.page.eval_in_frame(0, names).unwrap(), secure, "{frame} in {top}");
     }
-    let mut h = open("http://localhost/", "<iframe srcdoc=x></iframe>");
-    assert_eq!(h.page.eval_in_frame(0, names).unwrap(), "true");
+    // A sandboxed document with an opaque origin too, as in Chrome.
+    for frame in ["<iframe srcdoc=x></iframe>", "<iframe sandbox=allow-scripts srcdoc=x></iframe>"] {
+        for (top, want) in [("http://localhost/", "true"), ("http://site.test/", "false")] {
+            let mut h = open(top, frame);
+            assert_eq!(h.page.eval_in_frame(0, names).unwrap(), want, "{frame} in {top}");
+        }
+    }
 }
 
 #[test]

@@ -247,6 +247,10 @@ fn secure_from(vm: &Vm, core: &Core, mut id: u32) -> bool {
 /// True if the URL of a document is potentially trustworthy. `source` is `FrameCore::origin_source`: the URL of the
 /// document that made a document with an `about:` URL.
 pub(crate) fn secure_url(url: &str, source: Option<&str>) -> bool {
+    // A sandboxed document with an `about:` URL: the documents around it decide, as in Chrome.
+    if source == Some("about:blank") && url.starts_with("about:") {
+        return true;
+    }
     let url = source.filter(|_| url.starts_with("about:")).unwrap_or(url);
     Url::parse(url, None).is_ok_and(|u| crate::policy::potentially_trustworthy(&u))
 }

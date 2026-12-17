@@ -4888,8 +4888,8 @@ has these names. Each function gives a promise. Rust makes each decision (`clipb
 from `Core`, not from the bindings. A call without permission gives a `NotAllowedError`:
 
 - **The secure context.** The URL of the document and of each document around it is potentially trustworthy
-  (`frames::secure_context`). `isSecureContext` has the same value. A `srcdoc` document has the URL of its parent, and a
-  worker has the value of its owner. One function decides about a URL (`policy::potentially_trustworthy`; Secure
+  (`frames::secure_context`). `isSecureContext` has the same value. A `srcdoc` document has the URL of its parent, also
+  with a sandboxed origin, and a worker has the value of its owner. One function decides about a URL (`policy::potentially_trustworthy`; Secure
   Contexts, section 3.1): the schemes `https` and `wss`, and the hosts `localhost`, `*.localhost`, `127.0.0.0/8`, and
   `[::1]` with `http` or `ws`.
 - **The origin.** The document has the origin of the page. A frame of another origin and a sandboxed frame without
