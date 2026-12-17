@@ -884,7 +884,13 @@ fn page(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             vm.document_data_mut().pinned.push(el);
             Action::ReportValidity(el, None, string(vm, arg(args, 2))?)
         }
-        "navigate" => Action::Navigate { url: string(vm, arg(args, 1))?, replace: vm.to_boolean(arg(args, 2)), hash: vm.to_boolean(arg(args, 3)), start: Default::default() },
+        "navigate" => {
+            let url = string(vm, arg(args, 1))?;
+            if !crate::policy::caller_permits_url(vm, arg(args, 4), &url) {
+                return Ok(Value::UNDEFINED);
+            }
+            Action::Navigate { url, replace: vm.to_boolean(arg(args, 2)), hash: vm.to_boolean(arg(args, 3)), start: Default::default() }
+        }
         "reload" => Action::Reload(false),
         "stop" => Action::Stop,
         "go" => {

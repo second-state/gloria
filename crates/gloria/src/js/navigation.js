@@ -293,7 +293,8 @@
     let left = values.length;
     if (left === 0) { Promise.resolve().then(good); return; }
     const one = () => { if (--left === 0) good(); };
-    for (const v of values) then.call(Promise.resolve(v), one, (e) => { if (left > 0) { left = -1; bad(e); } });
+    // The conversion of Web IDL: it reads no member `constructor` of a promise of a script, whose getter can throw.
+    for (const v of values) then.call(new Promise((resolve) => { resolve(v); }), one, (e) => { if (left > 0) { left = -1; bad(e); } });
   };
   // The results of functions of a script. An error is a promise that is rejected.
   const callAll = (functions, args) => functions.map((f) => {
@@ -432,7 +433,7 @@
     const verdict = fire({ type, url, same, hash, entry, text, cancelable, user, source, formData, download, tracker, commit });
     if (verdict === TAKEN && type !== 'traverse') {
       const n = ongoing;
-      commit(n);
+      try { commit(n); } catch (e) { stopNow(n, e); return STOP; }
       after(n.type);
     } else if (verdict === GO && same && type !== 'traverse') {
       keepStates(type === 'replace');
@@ -448,21 +449,22 @@
     if (t !== undefined) rejectTracker(t, invalid('The entry is not in the session history'));
     else if (key === undefined && ongoing !== null) stopNow(ongoing, aborted());
   };
-  // `history.pushState` and `history.replaceState`. `commit` makes the entry.
+  // `history.pushState` and `history.replaceState`. `commit` makes the entry for a URL.
   S.classicEntry = (url, replace, commit) => {
-    if (!used) return commit();
-    const type = replace ? 'replace' : 'push';
-    const change = () => { keepStates(replace); commit(); };
-    const verdict = fire({ type, url, same: true, hash: false, cancelable: true, user: false, commit: change });
+    if (!used) return commit(url, replace, null);
+    // A precommit handler can give another URL (`NavigationPrecommitController.redirect`).
+    const change = (n) => { keepStates(n.type === 'replace'); commit(n.destination.url, n.type === 'replace', n.destination.text); };
+    const verdict = fire({ type: replace ? 'replace' : 'push', url, same: true, hash: false, cancelable: true, user: false, commit: change });
     if (verdict !== GO && verdict !== TAKEN) return;
     const n = ongoing;
+    if (n === null) { keepStates(replace); commit(url, replace, null); after(replace ? 'replace' : 'push'); return; }
     try {
-      change();
+      change(n);
     } catch (e) {
-      if (n !== null) stopNow(n, e);
+      stopNow(n, e);
       throw e;
     }
-    after(type);
+    after(n.type);
   };
 
   // ---- window.navigation ----
@@ -542,10 +544,11 @@
       return promised(() => {
         const parsed = $.url(url);
         if (parsed === null) fail('SyntaxError', 'The URL is not valid');
-        const target = parsed[0], script = parsed[1] === 'javascript:';
+        const target = parsed[0];
+        if (parsed[1] === 'javascript:') fail('NotSupportedError', 'The method does not run a javascript: URL');
         refresh();
         const here = $.documentURL();
-        if (history === 'push' && (script || here === 'about:blank')) fail('NotSupportedError', 'This navigation makes no new entry');
+        if (history === 'push' && here === 'about:blank') fail('NotSupportedError', 'This navigation makes no new entry');
         const text = state === undefined ? null : S.stateText(state);
         checkActive();
         const t = newTracker(info);
@@ -553,7 +556,7 @@
         const bare = (u) => u.split('#', 1)[0];
         const same = at >= 0 && target.includes('#') && bare(target) === bare(here);
         const type = replace ? 'replace' : 'push', hash = same && target !== here;
-        const verdict = script ? GO : fire({ type, url: target, same, hash, text, cancelable: true, user: false, tracker: t, commit: enterTaken });
+        const verdict = fire({ type, url: target, same, hash, text, cancelable: true, user: false, tracker: t, commit: enterTaken });
         const n = ongoing;
         if (verdict === TAKEN) {
           try { enterTaken(n); } catch (e) { stopNow(n, e); return resultOf(t); }

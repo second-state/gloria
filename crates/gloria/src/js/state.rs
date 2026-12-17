@@ -25,7 +25,33 @@ pub(crate) fn opt_string(vm: &mut Vm, v: Value) -> gloria_js::JsResult<Option<St
 ///   actions after them have an effect: all entries before them go away when the page adds them. The same is
 ///   true for the last pushes whose URLs have `MAX_HISTORY_TEXT_BYTES` (`Page::limit_history_text`). An action
 ///   of another kind between two runs stays, and so do the runs before it.
-fn queue_state(actions: &mut VecDeque<Action>, entry: Rc<HistoryEntry>, replace: bool, fragment: bool) {
+///
+/// The document has its new entry at once, so the action goes before the traversals that the task started (HTML Standard,
+/// "session history synchronous navigation steps queue jumping"). Otherwise a replacement would change the entry that the
+/// traversal goes to. The first `older` actions are not actions of this task.
+fn queue_state(actions: &mut VecDeque<Action>, older: usize, entry: Rc<HistoryEntry>, replace: bool, fragment: bool) {
+    let own = actions.split_off(older.min(actions.len()));
+    let (mut later, mut kept): (VecDeque<Action>, VecDeque<Action>) = own.into_iter().partition(is_traversal);
+    actions.append(&mut kept);
+    put_state(actions, entry, replace, fragment);
+    if !replace {
+        // A step counts from the entry that was the current one. The entries after it went away.
+        if let Some(Action::Traverse(delta)) = later.front_mut() {
+            *delta -= 1;
+            if *delta >= 0 {
+                later.pop_front();
+            }
+        }
+    }
+    actions.append(&mut later);
+}
+
+/// True if the action goes to another entry. `history.go(0)` is a reload.
+fn is_traversal(a: &Action) -> bool {
+    matches!(a, Action::TraverseTo(..)) || matches!(a, Action::Traverse(delta) if *delta != 0)
+}
+
+fn put_state(actions: &mut VecDeque<Action>, entry: Rc<HistoryEntry>, replace: bool, fragment: bool) {
     if replace && !fragment {
         match actions.back_mut() {
             Some(Action::PushState { entry: last, replace: true, fragment: false }) => {
@@ -132,6 +158,9 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let what = string(vm, arg(args, 0))?;
     match what.as_str() {
         "push" => {
+            // `queue_state` reads the queue.
+            let queue = core(vm).map_or(0, |c| c.actions.len());
+            vm.tick(queue as u64 / 8)?;
             let text = opt_string(vm, arg(args, 1))?;
             let url = string(vm, arg(args, 2))?;
             let replace = vm.to_boolean(arg(args, 3));
@@ -150,7 +179,7 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
             let Some(c) = core(vm).filter(|c| c.url_has_own_origin(&url)) else { return Ok(Value::UNDEFINED) };
             // A replacement drops the states of the last action of the queue (`queue_state`). The page does not hold
             // these states and the new ones together: a second `replaceState` in one task has the room of the first.
-            let last = match c.actions.back() {
+            let last = match c.actions.iter().skip(c.older_actions).rfind(|a| !is_traversal(a)) {
                 Some(Action::PushState { entry, .. }) if replace && !fragment => Some(entry.clone()),
                 _ => None,
             };
@@ -186,7 +215,7 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
                 c.history.push(entry.clone(), replace);
                 c.history_length = c.history.entries.len();
             }
-            queue_state(&mut c.actions, entry, replace, fragment);
+            queue_state(&mut c.actions, c.older_actions, entry, replace, fragment);
             Ok(Value::UNDEFINED)
         }
         "initial" => match core(vm).and_then(|c| c.nav_state.clone()) {
@@ -218,7 +247,11 @@ fn state(vm: &mut Vm, _: Value, args: &[Value]) -> R {
             // function of the bindings (`Vm::cross_realm_caller`). A script of another frame that calls `open` of
             // this window (`parent.open()`) is that code. A call through a function of the bindings of a third
             // realm would hide the first caller; no binding calls `open`.
-            let entry = vm.cross_realm_caller().and_then(|r| crate::dom::state(vm).frames.get(&r).map(|e| e.core.sandbox));
+            let caller = vm.cross_realm_caller();
+            if !crate::policy::caller_permits_url(vm, caller.map_or(Value::UNDEFINED, |r| Value::num(r as f64)), &url) {
+                return Ok(Value::UNDEFINED);
+            }
+            let entry = caller.and_then(|r| crate::dom::state(vm).frames.get(&r).map(|e| e.core.sandbox));
             if let Some(c) = core(vm) {
                 c.actions.push_back(Action::Open(url, name, entry));
             }

@@ -1661,11 +1661,13 @@
   // The page navigates after the current task (`Page::navigate_with`). A URL that does not parse is a
   // SyntaxError (HTML Standard, `Location`). A document whose base URL is not a URL (the path of a local file)
   // gives the text to the page.
-  const go = (url, replace = false, hash = false) => {
+  // `from`: the result of `$.caller()` in the member that the script called (`policy::caller_permits_url`).
+  const go = (url, from, replace = false, hash = false) => {
     const text = usv(url);
     if ($.url(text) === null && $.url('') !== null) fail('SyntaxError', 'The URL is not valid');
-    $.page('navigate', text, replace, hash);
+    $.page('navigate', text, replace, hash, from);
   };
+  S.goTo = go;
   class Location {
     constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
   }
@@ -1682,7 +1684,7 @@
   // The members are on the object, and a script cannot change them (Web IDL, `[LegacyUnforgeable]`).
   mix(location, {
     get href() { here(this); return href(); },
-    set href(v) { here(this); go(v); },
+    set href(v) { here(this); go(v, $.caller()); },
     get origin() { here(this); return part(8); },
     get protocol() { here(this); return part(1); },
     set protocol(v) { here(this); setPart('protocol', v); },
@@ -1697,11 +1699,11 @@
     get search() { here(this); return part(6); },
     set search(v) { here(this); setPart('search', v); },
     get hash() { here(this); return part(7); },
-    set hash(v) { here(this); go(href().split('#')[0] + '#' + usv(v).replace(/^#/, ''), false, true); },
+    set hash(v) { here(this); go(href().split('#')[0] + '#' + usv(v).replace(/^#/, ''), undefined, false, true); },
     get ancestorOrigins() { here(this); return ancestors ??= S.stringList($.ancestorOrigins()); },
-    assign(url) { here(this); go(url); },
+    assign(url) { here(this); go(url, $.caller()); },
     reload() { here(this); $.page('reload'); },
-    replace(url) { here(this); go(url, true); },
+    replace(url) { here(this); go(url, $.caller(), true); },
     toString() { here(this); return href(); },
   }, true);
   let ancestors;
@@ -1723,7 +1725,7 @@
   expose('Location', Location);
   const history = S.history = new History(secret);
   mix(win, { get history() { return history; } });
-  mix(win, { get location() { return location; }, set location(v) { go(v); } }, true);
+  mix(win, { get location() { return location; }, set location(v) { go(v, $.caller()); } }, true);
 
   // ---- Document ----
 
@@ -1757,7 +1759,7 @@
   mix(P('Document'), {
     get defaultView() { return win; },
     get location() { return location; },
-    set location(v) { go(v); },
+    set location(v) { go(v, $.caller()); },
     get URL() { return location.href; },
     get documentURI() { return location.href; },
     get domain() { return location.hostname; },

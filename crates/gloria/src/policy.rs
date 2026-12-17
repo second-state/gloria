@@ -460,6 +460,18 @@ pub(crate) fn inline_ok(vm: &mut Vm, inline: Inline, text: &str, node: Option<No
     true
 }
 
+/// False if a script of another document gave the URL to the `Location` object or to the `open` function of this document, and
+/// the policies of that document do not permit a `javascript:` URL. The policies of this document decide later (`Page::run_javascript_url`).
+/// `caller` is the number of the realm of that script (`$.caller()`).
+pub(crate) fn caller_permits_url(vm: &mut Vm, caller: gloria_js::Value, url: &str) -> bool {
+    let Some(realm) = caller.as_num().map(|n| n as u16).filter(|r| crate::dom::state(vm).frames.contains_key(r)) else { return true };
+    let Some(url) = js::core(vm).map(|c| crate::navigate::resolve(&c.base_url, url)).filter(|u| crate::navigate::is_javascript(u)) else { return true };
+    let from = vm.enter_realm(realm);
+    let ok = inline_ok(vm, Inline::Navigation, &url, None);
+    vm.leave_realm(from);
+    ok
+}
+
 /// Records the violations of inline code. The event goes to the element if it is in the document.
 pub(crate) fn report_inline(vm: &mut Vm, inline: Inline, hits: Vec<Hit>, node: Option<NodeId>) {
     if hits.is_empty() {
