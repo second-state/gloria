@@ -98,3 +98,24 @@ var rm = new WebAssembly.Memory({ initial: 1, maximum: 4 }); var rb = rm.toResiz
 var rm2 = new WebAssembly.Memory({ initial: 1, maximum: 4 });
 var rx = instance(`(module (memory (import "m" "mem") 1 4) (func $h (import "m" "h")) (func (export "f") (result i32) (call $h) (i32.store (i32.const 131068) (i32.const 3)) (memory.size)))`, { m: { mem: rm2, h: () => rm2.toResizableBuffer().resize(65536 * 2) } });
 [rx.f(), new Int32Array(rm2.buffer).at(-1), rm2.buffer.resizable].join()
+====
+// 20 the start function calls a function of the new instance through an imported table and an import
+var st = new WebAssembly.Table({ element: 'anyfunc', initial: 2 }); var seen = [];
+var sm = instance(`(module (func $h (import "m" "h")) (table (import "m" "t") 2 funcref) (memory (export "mem") 1) (global $g (mut i32) (i32.const 5))
+  (func $f (param i32) (result i32) (global.set $g (i32.add (global.get $g) (local.get 0))) (i32.store (i32.const 0) (global.get $g)) (global.get $g))
+  (func $s (call $h) (drop (call $f (i32.const 100))))
+  (elem (i32.const 0) $f) (start $s))`, { m: { t: st, h: () => { seen.push(st.get(0)(1), st.get(0)(2)); } } });
+[seen, st.get(0)(0), new Int32Array(sm.mem.buffer)[0]].join()
+====
+// 21 an export that the start function stores in a table runs again during the start function, from inside a call of itself
+var st2 = new WebAssembly.Table({ element: 'anyfunc', initial: 1 }); var n2 = 0;
+instance(`(module (func $h (import "m" "h") (result i32)) (table (import "m" "t") 1 funcref)
+  (func $f (result i32) (i32.add (call $h) (i32.const 1))) (func $s (drop (call $f))) (elem (i32.const 0) $f) (start $s))`, { m: { t: st2, h: () => n2++ < 3 ? st2.get(0)() : 0 } });
+[n2, st2.get(0)()].join()
+
+====
+// 22 the arguments of an exception: the index, a hidden type, and a tag that is not the tag of the exception
+var et = new WebAssembly.Tag({ parameters: ['i32', 'f64'] }); var ee = new WebAssembly.Exception(et, [1, 2.5]);
+var vt = instance(`(module (tag (export "v") (param v128)))`);
+[ee.getArg(et, 1), error(() => ee.getArg(et, 2)).split(':')[0], error(() => ee.getArg(new WebAssembly.Tag({ parameters: ['i32', 'f64'] }), 0)).split(':')[0],
+ error(() => new WebAssembly.Exception(vt.v, [0])).split(':')[0], error(() => new WebAssembly.Exception(et, [1])).split(':')[0], error(() => ee.getArg(et, -1)).split(':')[0]].join()
