@@ -1,6 +1,6 @@
 viewport <anon> 0,0 400x300
-  block <html> 0,0 400x106
-    block <body> 0,0 400x106
+  block <html> 0,0 400x109
+    block <body> 0,0 400x109
       block <ul#ul> 0,0 400x24
         block <li#l1> 30,0 370x12
           marker <anon> 18,5 3x3
@@ -19,20 +19,21 @@ viewport <anon> 0,0 400x300
           text "10. " 10,37 20x10
           line 30,36 370x12
             text "ten" 30,37 15x10
-      block <form> 0,48 400x58
-        line 0,48 400x23
-          control <input#t> 0,48 139.33x18
-            line 3,50 133.33x14
-              text "abc" 3,50 20x14
-          replaced <input#cb> 143.33,53 13x13
-          replaced <input#rd> 164.33,53 13x13
-          control <button#bt> 180.33,53 27.33x18
-            line 187.33,55 13.33x14
-              text "OK" 187.33,55 13.33x14
-        line 0,71 400x35
-          control <select#sel> 0,85 93x18
-            line 5,87 67x14
-              text "short" 5,87 33.33x14
-          control <textarea#ta> 93,71 72.67x34
-            line 96,74 66.67x14
-              text "\u{200b}" 96,74 0x14
+      block <form> 0,48 400x61
+        line 0,48 400x22
+          control <input#t> 0,50 152x20
+            line 4,53 144x14
+              text "abc" 4,53 20x14
+          replaced <input#cb> 156,51 13x13
+          replaced <input#rd> 177,51 13x13
+          control <button#bt> 193,50 29.33x20
+            line 201,53 13.33x14
+              text "OK" 201,53 13.33x14
+        line 0,70 400x39
+          control <select#sel> 0,91 84.67x18
+            block <anon> 1,92 82.67x16
+              line 5,93 66.67x14
+                text "short" 5,93 33.33x14
+          control <textarea#ta> 84.67,70 92x34
+            line 87.67,73 86x14
+              text "\u{200b}" 87.67,73 0x14

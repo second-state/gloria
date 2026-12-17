@@ -1,0 +1,22 @@
+<!DOCTYPE html><meta charset=utf-8>
+<!-- The default styles, the sizes, and the baselines of the form controls. The page has no font-family (the engine has a
+fallback for Arial) and no rectangles of the date types and of the labels in a fallback font. -->
+<style>@font-face{font-family:B;src:url(../../pages/blocks.ttf)} body{margin:0} .c{position:absolute;left:0;top:0;width:800px} b{font-weight:400} .f *{font-family:B}</style><pre id="out"></pre><script>
+const L=[], r2=v=>Math.floor(v*4+.35)/4;
+const types=['text','search','tel','url','email','password','number','date','month','week','time','datetime-local','checkbox','radio','range','color','file','submit','reset','button','image'];
+const C={};
+for(const t of types)C[t]=`<input type=${t}>`;
+Object.assign(C,{value:'<input value=A>',size5:'<input size=5>',submitA:'<input type=submit value=A>',submit0:'<input type=submit value="">',button0:'<button></button>',buttonA:'<button>A</button>',button2:'<button>A<br>A</button>',buttonIn:'<button style="display:block;width:100px">A</button>',textarea:'<textarea></textarea>',textarea3:'<textarea rows=3 cols=5>A</textarea>',select0:'<select></select>',selectE:'<select><option></select>',select:'<select><option>A<option>AAA</select>',select2:'<select size=2><option>A<option>AAA</select>',selectM:'<select multiple><option>A<option>AAA</select>',selectG:'<select size=3><optgroup label=A><option>AAA</optgroup></select>',progress:'<progress></progress>',meter:'<meter></meter>',fieldset:'<fieldset><legend>A</legend>A</fieldset>',fieldset0:'<fieldset></fieldset>',output:'<output>A</output>',label:'<label>A</label>',details:'<details open><summary>A</summary>A</details>',dialog:'<dialog open>A</dialog>',hr:'<hr>'});
+const P=['display','margin','border-width','border-style','border-color','border-radius','padding','box-sizing','font-size','font-weight','font-family','line-height','color','background-color','text-align','white-space','cursor','vertical-align','overflow','appearance','resize','letter-spacing','text-transform','text-indent','text-shadow','user-select','outline-style','min-width','min-height'];
+function run(){
+  for(const k in C){
+    const d=document.createElement('div');d.className='c f';d.style.font='16px/20px B';d.innerHTML='A'+C[k]+'<b>A</b>';document.body.append(d);
+    const e=d.children[0],s=getComputedStyle(e);
+    for(const p of P){if(p=='font-family')continue;L.push(k+' '+p+': '+s.getPropertyValue(p))}
+    if(!/^(date|month|week|time|file|submit$|reset$|selectG)/.test(k)){const q=e.getBoundingClientRect(),b=d.lastChild.getBoundingClientRect();
+    L.push(k+' rect: '+[q.x,q.y,q.width,q.height,b.y,d.getBoundingClientRect().height,e.clientWidth,e.clientHeight].map(r2).join())}
+    d.remove();
+  }
+  document.getElementById('out').textContent=L.join('\n');
+}
+Promise.all([document.fonts.load('16px B')]).then(run)</script>

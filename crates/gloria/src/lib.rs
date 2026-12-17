@@ -58,6 +58,7 @@ mod sockets;
 pub mod storage;
 pub mod style;
 pub mod svg;
+mod theme;
 mod toplayer;
 pub mod visual;
 mod webp;

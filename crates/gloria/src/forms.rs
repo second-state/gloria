@@ -39,6 +39,11 @@ fn type_state(value: Option<&str>) -> String {
     if INPUT_TYPES.contains(&t.as_str()) { t } else { "text".to_string() }
 }
 
+/// True for a `select` that shows its options: a list box.
+pub(crate) fn is_list_box(dom: &Dom, n: NodeId) -> bool {
+    dom.has_attr(n, "multiple") || dom.attr(n, "size").and_then(crate::microsyntax::parse_non_negative_integer).is_some_and(|s| s > 1)
+}
+
 /// True for a form-associated custom element: an autonomous custom element whose definition has `formAssociated`.
 pub fn is_form_associated(dom: &Dom, n: NodeId) -> bool {
     crate::dom::custom_data(dom, n).is_some_and(|c| c.form_associated)

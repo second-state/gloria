@@ -10,7 +10,8 @@ use crate::forms::{self, number};
 use crate::geom::{Color, Edges, Radii, Rect};
 use crate::page::{DomEvent, Key, Page};
 use crate::paint::{BorderStyle, DisplayItem};
-use crate::style::{Appearance, ComputedStyle, Direction};
+use crate::style::{Appearance, Direction};
+use crate::theme::Theme;
 
 /// The slider that the pointer drags.
 pub(crate) struct SliderDrag {
@@ -19,16 +20,27 @@ pub(crate) struct SliderDrag {
     pub start: String,
 }
 
+/// The line of the swatch of a color well.
+const EDGE: Color = Color::rgb(0x77, 0x77, 0x77);
 /// The largest diameter of the thumb.
 const THUMB: f32 = 16.0;
-const TRACK: f32 = 4.0;
-pub(crate) const ACCENT: Color = Color { r: 0x00, g: 0x75, b: 0xff, a: 0xff };
-const OFF: Color = Color { r: 0xb0, g: 0xb0, b: 0xb0, a: 0xff };
-const EDGE: Color = Color { r: 0x76, g: 0x76, b: 0x76, a: 0xff };
+const TRACK: f32 = 8.0;
 
-/// The color of the track of a slider and of a gauge.
-pub(crate) fn track_color(style: &ComputedStyle) -> Color {
-    if style.inherited.dark { Color::rgb(0x4f, 0x4f, 0x4f) } else { Color::rgb(0xdd, 0xdd, 0xdd) }
+/// The display items of a bar with round ends: its background, its value part, and its line. `value` has the rectangle
+/// and the color of the value part, and the distance from the edge of the bar to the place where that part can start.
+pub(super) fn bar(track: Rect, (fill, line): (Color, Color), zoom: f32, value: Option<(Rect, Color, f32)>) -> Vec<DisplayItem> {
+    let r = track.width.min(track.height) / 2.0;
+    let radii = Radii([(r, r); 4]);
+    let mut items = vec![DisplayItem::Rect { rect: track, color: fill, radii }];
+    if let Some((rect, color, inside)) = value {
+        let edges = Edges::new(inside, inside, inside, inside);
+        items.push(DisplayItem::PushClip { rect: track.inset(&edges), radii: radii.shrink(&edges) });
+        items.push(DisplayItem::Rect { rect, color, radii: Radii::ZERO });
+        items.push(DisplayItem::PopClip);
+    }
+    let w = zoom;
+    items.push(DisplayItem::Border { rect: track, widths: Edges::new(w, w, w, w), colors: [line; 4], styles: [BorderStyle::Solid; 4], radii });
+    items
 }
 
 /// The minimum and the maximum of a slider. A maximum that is less than the minimum is the minimum.
@@ -54,45 +66,57 @@ impl Page {
         self.dom.style(n).is_some_and(|s| s.direction == Direction::Rtl)
     }
 
+    /// The diameter of the thumb of a slider with this content box.
+    fn thumb(&self, n: NodeId, content: &Rect) -> f32 {
+        let zoom = self.dom.style(n).map_or(1.0, |s| s.used_zoom());
+        (THUMB * zoom).min(content.height).min(content.width)
+    }
+
     /// The display items of a slider, relative to its content box: the track, its part below the value, and
     /// the thumb.
     fn paint_slider(&self, n: NodeId, geom: &BoxGeom) -> Vec<DisplayItem> {
+        let Some(style) = self.dom.style(n) else { return Vec::new() };
         let content = geom.content();
-        let d = THUMB.min(content.height).min(content.width);
+        let d = self.thumb(n, &content);
         // In a box from right to left, the smallest value is at the right end.
         let rtl = self.slider_rtl(n);
         let part = self.slider_part(n);
         let x = if rtl { 1.0 - part } else { part } * (content.width - d);
-        let top = (content.height - TRACK.min(content.height)) / 2.0;
-        let track = Rect::new(0.0, top, content.width, TRACK.min(content.height));
-        let round = |r: f32| Radii([(r, r); 4]);
-        let color = if forms::is_disabled(&self.dom, n) { OFF } else { self.accent(n) };
-        let mut items = vec![
-            DisplayItem::Rect { rect: track, color: self.dom.style(n).map_or(Color::TRANSPARENT, |s| track_color(s)), radii: round(TRACK / 2.0) },
-            if rtl {
-                DisplayItem::Rect { rect: Rect::new(x + d / 2.0, top, content.width - x - d / 2.0, track.height), color, radii: round(TRACK / 2.0) }
-            } else {
-                DisplayItem::Rect { rect: Rect::new(0.0, top, x + d / 2.0, track.height), color, radii: round(TRACK / 2.0) }
-            },
-            DisplayItem::Rect { rect: Rect::new(x, (content.height - d) / 2.0, d, d), color, radii: round(d / 2.0) },
-        ];
+        let theme = Theme::of(&self.dom, n, style).on_accent();
+        let color = theme.accent();
+        // Chrome paints the thumb and the track one half of a pixel smaller at each side.
+        let zoom = style.used_zoom();
+        let edge = 0.5 * zoom;
+        let inner = Edges::new(edge, edge, edge, edge);
+        let r = (d / 2.0 - edge).max(0.0);
+        let thumb = DisplayItem::Rect { rect: Rect::new(x, (content.height - d) / 2.0, d, d).inset(&inner), color, radii: Radii([(r, r); 4]) };
         // `appearance: none` removes the track. The thumb has its own look, so it stays.
-        if self.dom.style(n).is_some_and(|s| s.appearance == Appearance::None) {
-            items.drain(..2);
+        if style.appearance == Appearance::None {
+            return vec![thumb];
         }
+        let height = (TRACK * zoom).min(content.height);
+        let track = Rect::new(edge, (content.height - height) / 2.0, (content.width - 2.0 * edge).max(0.0), height);
+        let middle = x + d / 2.0;
+        let value = if rtl { Rect { x: middle, width: (track.right() - middle).max(0.0), ..track } } else { Rect { width: (middle - track.x).max(0.0), ..track } };
+        let mut items = bar(track, theme.track(), zoom, Some((value, color, 0.0)));
+        items.push(thumb);
         items
     }
 
     /// The display items of a color well, relative to its content box: a swatch with the color of the value.
     fn paint_color_well(&self, n: NodeId, geom: &BoxGeom) -> Vec<DisplayItem> {
         let content = geom.content();
-        let rect = Rect::new(0.0, 0.0, content.width, content.height);
+        let zoom = self.dom.style(n).map_or(1.0, |s| s.used_zoom());
+        let rect = Rect::new(0.0, 0.0, content.width, content.height).inset(&Edges::new(4.0 * zoom, 2.0 * zoom, 4.0 * zoom, 2.0 * zoom));
+        if rect.is_empty() {
+            return Vec::new();
+        }
         let value = forms::value(&self.dom, n);
         let part = |at: usize| u8::from_str_radix(value.get(at..at + 2).unwrap_or("00"), 16).unwrap_or(0);
         let color = Color { r: part(1), g: part(3), b: part(5), a: 0xff };
         vec![
             DisplayItem::Rect { rect, color, radii: Radii::ZERO },
-            DisplayItem::Border { rect, widths: Edges::new(1.0, 1.0, 1.0, 1.0), colors: [EDGE; 4], styles: [BorderStyle::Solid; 4], radii: Radii::ZERO },
+            DisplayItem::Border { rect, widths: Edges::new(zoom, zoom, zoom, zoom), colors: [EDGE; 4], styles: [BorderStyle::Solid; 4], radii: Radii::ZERO },
         ]
     }
 
@@ -132,7 +156,7 @@ impl Page {
     fn slider_to(&mut self, n: NodeId, x: f32) {
         let Some(geom) = self.box_of(n) else { return };
         let content = geom.content();
-        let d = THUMB.min(content.height).min(content.width);
+        let d = self.thumb(n, &content);
         let travel = content.width - d;
         let part = if travel > 0.0 { ((x - content.x - d / 2.0) / travel).clamp(0.0, 1.0) } else { 0.0 };
         let part = if self.slider_rtl(n) { 1.0 - part } else { part };

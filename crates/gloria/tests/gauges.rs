@@ -83,18 +83,17 @@ fn the_bar_shows_the_value() {
 #[test]
 fn a_progress_without_a_value_looks_different() {
     let mut h = harness(&format!("{PLAIN}<progress id=p style='display:block;margin:30px'></progress>"));
-    let gradients = |h: &Harness| h.page.display_list().items.iter().filter(|i| matches!(i, DisplayItem::Gradient { .. })).count();
-    assert_eq!((bars(&h, "p").len(), gradients(&h)), (1, 1));
-    let r = h.rect("p");
-    let found = h.page.display_list().items.iter().find_map(|i| match i {
-        DisplayItem::Gradient { rect, .. } => Some(*rect),
-        _ => None,
-    });
-    assert_eq!(found, Some(Rect::new(r.x, r.y + 5.0, 200.0, 10.0)));
+    // The part is in the middle of the bar. It does not move.
+    assert_eq!(bars(&h, "p").len(), 2);
+    let middle = |h: &Harness| {
+        let (rect, color, round) = bars(h, "p")[1];
+        (rect.x.round(), rect.y, rect.width.round(), rect.height, color, round)
+    };
+    assert_eq!(middle(&h), (80.0, 5.0, 40.0, 10.0, ACCENT, true));
     eval(&mut h, "document.getElementById('p').value = 0.5");
-    assert_eq!((bars(&h, "p").len(), gradients(&h)), (2, 0));
+    assert_eq!(part(&h, "p"), (Rect::new(0.0, 5.0, 100.0, 10.0), ACCENT));
     eval(&mut h, "document.getElementById('p').removeAttribute('value')");
-    assert_eq!((bars(&h, "p").len(), gradients(&h)), (1, 1));
+    assert_eq!(middle(&h), (80.0, 5.0, 40.0, 10.0, ACCENT, true));
 }
 
 #[test]
@@ -156,10 +155,10 @@ fn accent_color_gives_the_color_of_the_controls() {
 #[test]
 fn a_light_accent_color_has_a_dark_mark() {
     let mark = |color: &str| {
-        let h = harness(&format!("{PLAIN}<input type=radio id=c checked style='accent-color:{color}'>"));
-        part(&h, "c").1
+        let h = harness(&format!("{PLAIN}<input type=checkbox checked style='accent-color:{color}'>"));
+        h.page.display_list().items.iter().find_map(|i| if let DisplayItem::Line { color, .. } = i { Some(*color) } else { None })
     };
-    assert_eq!((mark("auto"), mark("navy"), mark("yellow")), (Color::WHITE, Color::WHITE, Color::BLACK));
+    assert_eq!((mark("auto"), mark("navy"), mark("yellow")), (Some(Color::WHITE), Some(Color::WHITE), Some(Color::rgb(0x3b, 0x3b, 0x3b))));
 }
 
 #[test]
@@ -168,7 +167,7 @@ fn appearance_none_gives_a_flat_bar() {
         "{PLAIN}<progress id=p value=.5></progress><progress id=flat value=.5 style='appearance:none'></progress>
         <progress id=styled value=.5 style='-webkit-appearance:none;background:red;border:2px solid;accent-color:blue'></progress>"
     ));
-    assert!(bars(&h, "p").iter().all(|b| b.2));
+    assert!(bars(&h, "p")[0].2);
     let flat = bars(&h, "flat");
     assert_eq!((flat.len(), flat.iter().any(|b| b.2)), (2, false));
     // The flat bar fills the content box, and the background of the author is the track.
@@ -191,11 +190,11 @@ fn appearance_none_removes_the_marks_of_the_other_controls() {
     }
     // The slider keeps its thumb, and the author gives the track.
     let h = harness(&format!("{PLAIN}<input type=range id=r style='appearance:none'>"));
-    let grey = Color::rgb(0xdd, 0xdd, 0xdd);
+    let grey = Color::rgb(0xef, 0xef, 0xef);
     assert!(bars(&h, "r").iter().all(|b| b.1 != grey));
-    assert_eq!((part(&h, "r").0.width, part(&h, "r").1), (16.0, ACCENT));
+    assert_eq!((part(&h, "r").0.width, part(&h, "r").1), (15.0, ACCENT));
     // The accent color of a checked box is a part of the look of the control.
-    let h = harness(&format!("{PLAIN}<input type=checkbox id=c checked style='appearance:none'><input type=checkbox id=d checked style='appearance:none;background:red'>"));
+    let h = harness(&format!("{PLAIN}<input type=checkbox id=c checked style='appearance:none'><input type=checkbox id=d checked style='appearance:none;width:20px;height:20px;background:red'>"));
     assert!(bars(&h, "c").iter().all(|b| b.1 != ACCENT));
     assert!(bars(&h, "d").iter().any(|b| b.1 == RED));
 }

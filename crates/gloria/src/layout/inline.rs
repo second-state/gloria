@@ -4,7 +4,7 @@ use super::block::Flow;
 use super::float::{FloatCtx, FloatRun};
 use super::fragment::{BoxContent, BoxFrag, FragKind, Fragment, Slice, TextFrag};
 use super::linebreak::{cluster_start, is_wide, pieces, segments, Finder, SegKind, SegState, SpaceMode, Tailor, FINDER_BYTES_PER_CHAR, TAB};
-use super::tree::{BoxKind, LayoutBox, LineText, Replaced};
+use super::tree::{BoxKind, Control, LayoutBox, LineText, Replaced};
 use super::{layout_unit, AbsPending, Cb, Dims, LayoutCx};
 use crate::dom::NodeId;
 use crate::geom::{Edges, Point, Rect};
@@ -1832,7 +1832,7 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                 let source = ab.style.baseline_source;
                 let own_baseline = frag
                     .as_box()
-                    .filter(|bf| (source != BaselineSource::Auto || !bf.style.scrolls()) && !matches!(ab.kind, BoxKind::Replaced(_)))
+                    .filter(|bf| source != BaselineSource::Auto || !bf.style.scrolls() || matches!(ab.control, Some(Control::TextInput { .. })))
                     .and_then(|bf| match source {
                         BaselineSource::Auto => bf.last_baseline,
                         BaselineSource::First => bf.first_baseline,
@@ -1840,9 +1840,11 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
                     })
                     .map(|v| if mirrored { frag.rect.height - v } else { v } + over_side(&dims.margin))
                     .unwrap_or_else(|| match &ab.kind {
-                        // The baseline of a check mark comes from its border box, not from its margin box.
-                        BoxKind::Replaced(Replaced::Check { .. }) if ab.style.appearance != Appearance::None => over_side(&dims.margin) + if central { frag.rect.height / 2.0 } else { frag.rect.height },
+                        // The baseline of a check mark and of a slider comes from the border box, not from the margin box.
+                        BoxKind::Replaced(Replaced::Check { .. } | Replaced::Slider) => over_side(&dims.margin) + if central { frag.rect.height / 2.0 } else { frag.rect.height },
                         _ if central => h / 2.0,
+                        // A button without a line has its baseline at the bottom of its content box.
+                        _ if matches!(ab.control, Some(Control::Button)) => h - dims.margin.bottom - dims.border.bottom - dims.padding.bottom,
                         _ => h,
                     });
                 let align = &ab.style.vertical_align;

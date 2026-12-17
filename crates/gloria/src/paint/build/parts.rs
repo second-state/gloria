@@ -361,6 +361,10 @@ impl Builder<'_> {
         if b.role == "viewport" {
             (overflow_x, overflow_y) = crate::css::cascade::viewport_overflow(dom).map_or((Overflow::Auto, Overflow::Auto), |(_, s)| (s.overflow_x, s.overflow_y));
         }
+        // A list box has `overflow-y: scroll`. Its bar shows only if it has more options than rows.
+        if overflow_y == Overflow::Scroll && b.node.is_some_and(|n| dom.is_html(n, "select")) {
+            overflow_y = Overflow::Auto;
+        }
         let unit = if b.role == "viewport" { 1.0 / self.input.view.scale } else { 1.0 };
         let margin = MARGIN * unit;
         let mut thickness = 6.0 * unit;

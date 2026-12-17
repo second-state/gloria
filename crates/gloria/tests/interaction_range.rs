@@ -23,7 +23,7 @@ fn at(h: &Harness, value: f32) -> (f32, f32) {
     (r.x + 8.0 + value, r.y + r.height / 2.0)
 }
 
-/// The thumb: the round item of the display list in the box of the slider that has the width of the thumb.
+/// The thumb: the round item of the display list in the box of the slider that has the width of the thumb (16 pixels without one half of a pixel at each side).
 fn thumb(h: &Harness) -> Rect {
     let r = h.rect("r");
     h.page
@@ -31,7 +31,7 @@ fn thumb(h: &Harness) -> Rect {
         .items
         .iter()
         .find_map(|i| match i {
-            DisplayItem::Rect { rect, .. } if rect.width == 16.0 && rect.height == 16.0 && rect.y >= r.y - 1.0 && rect.bottom() <= r.bottom() + 1.0 => Some(*rect),
+            DisplayItem::Rect { rect, .. } if rect.width == 15.0 && rect.height == 15.0 && rect.y >= r.y - 1.0 && rect.bottom() <= r.bottom() + 1.0 => Some(Rect::new(rect.x - 0.5, rect.y - 0.5, 16.0, 16.0)),
             _ => None,
         })
         .expect("the slider has a thumb")

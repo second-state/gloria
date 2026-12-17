@@ -244,12 +244,12 @@ fn field_sizing_gives_a_control_the_size_of_its_content() {
     for (id, want) in [
         ("a", "50x20"), ("b", "130x20"), ("c", "1x20"), ("d", "100x20"), ("e", "80x20"), ("f", "30x20"), ("g", "30x20"),
         ("j", "30x20"), ("k", "130x60"), ("l", "1x20"), ("m", "100x60"), ("n", "90x20"), ("o", "120x60"), ("q", "10x40"),
-        ("r", "10x20"), ("u", "14x120"),
+        ("r", "26x22"), ("u", "14x150"),
     ] {
         assert_eq!(size(id), want, "{id}");
     }
     // A control with `display: block` has its own width too, and not the width of its container.
-    assert_eq!(eval(&mut h, "a.style.fieldSizing = 'fixed'; a.offsetWidth"), "200");
+    assert_eq!(eval(&mut h, "a.style.fieldSizing = 'fixed'; a.offsetWidth"), "206");
     eval(&mut h, "a.style.fieldSizing = ''");
     h.settle();
     // The control grows while the user types, and its text does not move for the caret.

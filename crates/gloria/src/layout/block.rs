@@ -639,11 +639,16 @@ impl<'a> LayoutCx<'a> {
         let mut frag = self.make_box(b, content, dims, role);
         let (ox, mut oy) = (dims.content_x(), dims.content_y());
         // The content of a button and of a one-line text field is in the middle of the box.
-        if matches!(b.control, Some(Control::Button | Control::TextInput { .. } | Control::Select { rows: 1, .. })) && content.height > flow.height {
+        if matches!(b.control, Some(Control::Button | Control::InputButton | Control::Select { rows: 1, .. })) && content.height > flow.height {
             oy += (content.height - flow.height) / 2.0;
         }
-        let first = flow.first_baseline.map(|v| v + oy);
-        let last = flow.last_baseline.map(|v| v + oy);
+        let mut first = flow.first_baseline.map(|v| v + oy);
+        let mut last = flow.last_baseline.map(|v| v + oy);
+        if matches!(b.control, Some(Control::TextInput { .. })) {
+            let (top, baseline) = self.field_place(&b.style, content);
+            (first, last) = (Some(oy + baseline), Some(oy + baseline));
+            oy += top;
+        }
         for mut f in flow.fragments {
             f.rect.x += ox;
             f.rect.y += oy;

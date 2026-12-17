@@ -1977,7 +1977,7 @@ fn the_bindings_call_no_function_that_a_page_changed() {
         "controls 1 true true 0 1 o true 0 1 form", "numbers 7 2024-02-27 2024-W09 false true true datalist true true", "elements 3 fieldset form null form 6,0,10,2,8,5 1 a dv now true true form 0.125 1 1 2 http://a.test/c http://a.test/x form", "output reset dv dv",
         "numbers 1,65534,-1,20,20,20,3,0,0,0,80,4,0,typed,6,9,0 IndexSizeError IndexSizeError",
         "traversal #text,B,#text,#text,#text 18", "range e two threefo DIV 2 5 true -1 false 1 true U",
-        "selection true fourfive", "range2 2 oncxyd", "tree onp q true true 101 3 svg -1 0", "table 2 1 1 1 THEAD CAPTION", "select 3 y 3 true y y 1 4",
+        "selection true fourfive", "range2 2 oncxyd", "tree onp q true true 100 3 svg -1 0", "table 2 1 1 1 THEAD CAPTION", "select 3 y 3 true y y 1 4",
         "resize g 1", "intersection g 1", "selection2 a P 1 false Range forward 7 true 1",
         "objects color: blue; e c d 3 3 u rgb(0, 0, 255) u true", "attr nodes null en null P 9 6",
         "attr as node 2 data-n null 0 true 36 20 true 2 1 HierarchyRequestError nv http://www.w3.org/1999/xhtml null true", "attr removed true tc v 4 false v true", "own event false own1 true", "abort true true AbortError", "own url a=1&b=2 http://a.test/r 1",

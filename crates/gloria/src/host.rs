@@ -189,6 +189,12 @@ pub trait TextHost {
     fn cap_height(&mut self, font: FontId, size: f32) -> f32 {
         self.metrics(font, size).ascent
     }
+    /// The width of one character of a text field (`size`, `cols`): the advance of the letter x in the first font of
+    /// the selection, as in Chrome. If that font has no x, it is one half of the ascent. The default measures an x, which
+    /// can come from a fallback font.
+    fn average_width(&mut self, font: FontId, size: f32) -> f32 {
+        self.measure(font, size, "x")
+    }
     /// The advance width of the text on one line. The text has no line breaks.
     fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32;
     /// The positions of the glyphs. The default returns an empty list: then the host shapes the string again at paint time.

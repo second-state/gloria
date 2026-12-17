@@ -369,7 +369,9 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
         }
         if s.outline_style.line.is_visible() && s.outline_width > 0.0 {
             let color = s.outline_color.resolve(s.color);
-            spec.outline = Some(Box::new(Outline { width: s.outline_width * k, offset: s.outline_offset * k, color, style: s.outline_style.line }));
+            // The ring of `auto` has its own width (`paint::build::Builder::outline`).
+            let (width, offset) = if s.outline_style.auto { (2.0, s.outline_offset - 1.0) } else { (s.outline_width, s.outline_offset) };
+            spec.outline = Some(Box::new(Outline { width: width * k, offset: offset * k, color, style: s.outline_style.line }));
         }
         let id = |url: &str| url.strip_prefix('#').filter(|id| id.len() <= 1024).map(Rc::from);
         if let Some(Form::Url(url)) = s.clip_path.as_ref().map(|c| &c.form) {

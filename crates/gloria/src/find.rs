@@ -474,7 +474,7 @@ impl FrameFind {
             return;
         }
         let html = dom.element(n).is_some_and(|e| ["br", "img", "canvas", "video", "audio", "iframe", "embed", "object", "meter", "progress", "input", "textarea"].iter().any(|name| e.is_html(name)));
-        let piece = html || crate::svg::inline::is_svg(dom, n, "svg") || (dom.is_html(n, "select") && !is_list_box(dom, n));
+        let piece = html || crate::svg::inline::is_svg(dom, n, "svg") || (dom.is_html(n, "select") && !crate::forms::is_list_box(dom, n));
         let inline = style.display == Display::Contents || (style.display.is_inline_box() && !style.is_out_of_flow() && !style.is_floating());
         // An annotation of ruby is text of its own.
         let apart = piece || !inline || matches!(style.display, Display::RubyText | Display::RubyTextContainer);
@@ -582,11 +582,6 @@ impl FrameFind {
     pub(crate) fn marks(&self, key: Key) -> Option<(&Marks, Option<u32>)> {
         self.marks.as_ref().filter(|_| self.key == key).map(|m| (&m.0, self.active))
     }
-}
-
-/// True for a `select` element that shows its options as a list.
-fn is_list_box(dom: &Dom, n: NodeId) -> bool {
-    dom.has_attr(n, "multiple") || dom.attr(n, "size").and_then(|s| s.trim_ascii().parse::<u32>().ok()).is_some_and(|s| s > 1)
 }
 
 /// True for an element with `hidden=until-found`.

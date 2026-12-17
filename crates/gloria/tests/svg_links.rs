@@ -281,13 +281,13 @@ fn a_link_with_the_focus_has_a_ring() {
     let blue = |h: &Harness| {
         let image = h.page.display_list().items.iter().find_map(|i| if let DisplayItem::Image { image, .. } = i { h.page.image(*image) } else { None }).unwrap();
         let at = |x: usize| &image.rgba[(30 * 100 + x) * 4..][..3];
-        (0..100).filter(|x| at(*x) == [0x1a, 0x73, 0xe8]).collect::<Vec<_>>()
+        (0..100).filter(|x| at(*x) == [0x00, 0x5f, 0xcc]).collect::<Vec<_>>()
     };
     let mut h = page(&format!("{PLAIN}<body><svg width=100 height=100><a href='#x'><rect x=20 y=20 width=40 height=30 fill=silver /></a></svg>"));
     assert_eq!(blue(&h), []);
     h.key("Tab");
     h.settle();
-    assert_eq!(blue(&h), [17, 18, 61, 62]);
+    assert_eq!(blue(&h), [19, 20, 59, 60]);
     h.page.focus_element(None, false);
     h.settle();
     h.click(30.0, 30.0);

@@ -4243,20 +4243,62 @@ a reference tool. `docs/performance.md` has the speed and the ratio.
 
 ### Form controls
 
-Form controls are drawn by Gloria, not by the host. The user-agent style sheet gives the default look, so author CSS can change it.
+Form controls are drawn by Gloria, not by the host. The style sheet of the engine gives each control the computed style
+of Chrome, so the sizes, the baselines, and the effect of author CSS are the ones of Chrome.
 
 | Control | Layout | Paint |
 |---|---|---|
 | `input` text types, `password` | inline-block, the width comes from `size` (default 20 characters) | value or placeholder; a password shows bullets |
 | `input` `submit`, `button`, `reset`; `<button>` | inline-block, the size comes from the label | the label, centered |
-| `checkbox`, `radio` | a box of 13 by 13 pixels | a box or a circle, with a mark when `checked` |
-| `select` | inline-block, the width comes from the widest option | the selected option and an arrow |
+| `checkbox`, `radio` | a box of 13 by 13 pixels without a padding and without a border | a box or a circle, with a mark when `checked` or `indeterminate` |
+| `select` | inline-block, the width comes from the widest option | the selected option and an arrow; a list box shows its options |
 | `textarea` | inline-block, the size comes from `cols` and `rows` | the text, with `white-space: pre-wrap` |
-| `range` | a replaced box of 129 by 16 pixels without a ratio | a track, its part below the value, and a round thumb (`input/slider.rs`) |
-| `color` | a replaced box of 44 by 23 pixels without a ratio | a swatch with the color of the value |
+| `range` | a box of 129 by 16 pixels | a track, its part below the value, and a round thumb (`input/slider.rs`) |
+| `color` | a box of 50 by 27 pixels | a swatch with the color of the value |
 | `progress` | a replaced box of 10em by 1em without a ratio, with `vertical-align: -0.2em` | a track and the value part (`input/gauge.rs`) |
 | `meter` | the same, 5em by 1em | a track and the value part, in the color of its region |
 | `label` | an inline box | none |
+
+**The sizes** (`layout/controls.rs`).
+
+- The width of a text field is `a * (size - 1) + m`, rounded up. `a` is the average width of a character of the font
+  (`TextHost::average_width`), and it is not less than its rounded value. `m` is the ascent, and it is not less than `a`.
+  The width of a `textarea` is `a * cols`, rounded up, and 16 pixels for a scroll bar.
+- Some fonts have an average width that is not correct (the list `ZERO_WIDTH`, from Chrome). For them, `a` and `m` are
+  the width of "0".
+- The line of an `input` has at least the normal line height, and it is in the middle of the box. It can be higher than the box.
+- A drop-down list has the normal line height, also if the author sets `line-height`. Its text has a distance of 4 pixels from
+  the start side and 12 pixels from the end side (`tree::MENU_PADDING`).
+- An `input` is a scroll container for the engine, because its text scrolls. A script reads `overflow: clip`, as in Chrome, and
+  its `clientWidth` does not have the padding.
+
+**The baselines.** A text field has the baseline of its line, and a `textarea` has its bottom margin edge. A check box, a radio
+button, and a slider have their bottom border edge. A color well has the bottom of its swatch. A button without content has
+the bottom of its content box in a line, and its bottom border edge in a flex container.
+
+**The look** (`theme.rs`, `paint/build/controls.rs`). The computed border of a text field is `2px inset`, and the one of a
+button is `2px outset`. The page does not paint them as long as the author declares no property of the background or of the
+border: it paints a line of 1 pixel with a radius of 2 pixels. The colors are the colors of Chrome on macOS for a control at
+rest, below the pointer, during a press, and disabled, in the two color schemes.
+
+- `ComputedStyle::authored` says if the author declared such a property. The cascade sets it from the level of the
+  declaration that wins, so a value that is the same as the default counts too. `revert` gives the look back.
+- The properties are `background-*` without `background-repeat`, `border-*`, and `border-image-*`. `box-shadow` counts for a
+  text field and a `textarea`.
+- A check box, a radio button, and a slider keep their look with each of these properties.
+- A list box always has the look of its style.
+- `outline-style: auto` is a ring of 2 pixels with round corners, for each `outline-width`.
+
+**Differences from Chrome.**
+
+- The `font-family` of a control is `Arial, sans-serif`. Chrome has only `Arial`. A device without Arial gets the sans-serif font.
+- A date or time type is a text field without parts, so its size is not the size of Chrome.
+- Chrome rounds the metrics of a font in device pixels. The engine rounds them in CSS pixels, so on a screen with a density of
+  2 a text field is 6 pixels wider.
+- The font that the system uses for the user interface (`system-ui`) can have another average width.
+- The button of a file control has no look for the pointer.
+- A list box shows its scroll bar only if its options need it, and the bar takes no space.
+- A `progress` or a `meter` with a background or a border of the author is flat, and the value part keeps its color.
 
 **The gauges.** A `progress` without a `value` attribute shows a part in the middle that does not move: an animation
 would ask the host for frames without an end. The color of a `meter` is green in the region with the optimum, yellow
@@ -4265,14 +4307,15 @@ inline axis of the element, from the start side. There are no
 `::-webkit-progress-*` and `::-webkit-meter-*` pseudo-elements.
 
 **`accent-color`** gives the color of a progress bar, of a slider, and of a checked checkbox or radio button that is
-not disabled. The mark in a light color is black. A `meter` does not read it: its colors have a meaning. The property
+not disabled. If the contrast of the color with white (or with black, in the dark scheme) is less than 3, the control has
+the look of the other color scheme, as in Chrome. A `meter` does not read it: its colors have a meaning. The property
 does not animate.
 
 **`appearance`.** The style sheet of the engine gives the controls `auto`, and each keyword except `none` is `auto`.
 `none` removes what the page draws in the box of a control, and the CSS of the box stays:
 
 - A `select` has no arrow.
-- A checked checkbox or radio button has no mark and no accent color. Its colors are the colors of the author.
+- A checkbox or a radio button is a box without content: 0 by 0 pixels and its border. It has no mark and no accent color.
 - A slider has no track. Its thumb stays.
 - A gauge is flat: the value part fills the height of the content box. If the box has a background, that background is
   the track.
@@ -5163,6 +5206,8 @@ pub trait TextHost {
     /// The metrics of the first font of the selection at this size, in CSS pixels.
     fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics;
     fn cap_height(&mut self, font: FontId, size: f32) -> f32 { self.metrics(font, size).ascent }
+    /// The width of one character of a text field: the advance of the letter x in the first font.
+    fn average_width(&mut self, font: FontId, size: f32) -> f32 { self.measure(font, size, "x") }
     /// The advance width of the text on one line, in CSS pixels. The text has no line breaks.
     fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32;
     /// The positions of the glyphs. The default returns an empty list: then the host shapes the string again at paint time.

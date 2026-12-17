@@ -1,0 +1,1325 @@
+text display: inline-block
+text margin: 0px
+text border-width: 2px
+text border-style: inset
+text border-color: rgb(118, 118, 118)
+text border-radius: 0px
+text padding: 1px 2px
+text box-sizing: content-box
+text font-size: 13.3333px
+text font-weight: 400
+text line-height: normal
+text color: rgb(0, 0, 0)
+text background-color: rgb(255, 255, 255)
+text text-align: start
+text white-space: normal
+text cursor: text
+text vertical-align: baseline
+text overflow: clip
+text appearance: auto
+text resize: none
+text letter-spacing: normal
+text text-transform: none
+text text-indent: 0px
+text text-shadow: none
+text user-select: auto
+text outline-style: none
+text min-width: 0px
+text min-height: 0px
+text rect: 16,1,121,20,2,21,113,16
+search display: inline-block
+search margin: 0px
+search border-width: 2px
+search border-style: inset
+search border-color: rgb(118, 118, 118)
+search border-radius: 0px
+search padding: 1px 2px
+search box-sizing: border-box
+search font-size: 13.3333px
+search font-weight: 400
+search line-height: normal
+search color: rgb(0, 0, 0)
+search background-color: rgb(255, 255, 255)
+search text-align: start
+search white-space: normal
+search cursor: text
+search vertical-align: baseline
+search overflow: clip
+search appearance: auto
+search resize: none
+search letter-spacing: normal
+search text-transform: none
+search text-indent: 0px
+search text-shadow: none
+search user-select: auto
+search outline-style: none
+search min-width: 0px
+search min-height: 0px
+search rect: 16,1,121,20,2,21,113,16
+tel display: inline-block
+tel margin: 0px
+tel border-width: 2px
+tel border-style: inset
+tel border-color: rgb(118, 118, 118)
+tel border-radius: 0px
+tel padding: 1px 2px
+tel box-sizing: content-box
+tel font-size: 13.3333px
+tel font-weight: 400
+tel line-height: normal
+tel color: rgb(0, 0, 0)
+tel background-color: rgb(255, 255, 255)
+tel text-align: start
+tel white-space: normal
+tel cursor: text
+tel vertical-align: baseline
+tel overflow: clip
+tel appearance: auto
+tel resize: none
+tel letter-spacing: normal
+tel text-transform: none
+tel text-indent: 0px
+tel text-shadow: none
+tel user-select: auto
+tel outline-style: none
+tel min-width: 0px
+tel min-height: 0px
+tel rect: 16,1,121,20,2,21,113,16
+url display: inline-block
+url margin: 0px
+url border-width: 2px
+url border-style: inset
+url border-color: rgb(118, 118, 118)
+url border-radius: 0px
+url padding: 1px 2px
+url box-sizing: content-box
+url font-size: 13.3333px
+url font-weight: 400
+url line-height: normal
+url color: rgb(0, 0, 0)
+url background-color: rgb(255, 255, 255)
+url text-align: start
+url white-space: normal
+url cursor: text
+url vertical-align: baseline
+url overflow: clip
+url appearance: auto
+url resize: none
+url letter-spacing: normal
+url text-transform: none
+url text-indent: 0px
+url text-shadow: none
+url user-select: auto
+url outline-style: none
+url min-width: 0px
+url min-height: 0px
+url rect: 16,1,121,20,2,21,113,16
+email display: inline-block
+email margin: 0px
+email border-width: 2px
+email border-style: inset
+email border-color: rgb(118, 118, 118)
+email border-radius: 0px
+email padding: 1px 2px
+email box-sizing: content-box
+email font-size: 13.3333px
+email font-weight: 400
+email line-height: normal
+email color: rgb(0, 0, 0)
+email background-color: rgb(255, 255, 255)
+email text-align: start
+email white-space: normal
+email cursor: text
+email vertical-align: baseline
+email overflow: clip
+email appearance: auto
+email resize: none
+email letter-spacing: normal
+email text-transform: none
+email text-indent: 0px
+email text-shadow: none
+email user-select: auto
+email outline-style: none
+email min-width: 0px
+email min-height: 0px
+email rect: 16,1,121,20,2,21,113,16
+password display: inline-block
+password margin: 0px
+password border-width: 2px
+password border-style: inset
+password border-color: rgb(118, 118, 118)
+password border-radius: 0px
+password padding: 1px 2px
+password box-sizing: content-box
+password font-size: 13.3333px
+password font-weight: 400
+password line-height: normal
+password color: rgb(0, 0, 0)
+password background-color: rgb(255, 255, 255)
+password text-align: start
+password white-space: normal
+password cursor: text
+password vertical-align: baseline
+password overflow: clip
+password appearance: auto
+password resize: none
+password letter-spacing: normal
+password text-transform: none
+password text-indent: 0px
+password text-shadow: none
+password user-select: auto
+password outline-style: none
+password min-width: 0px
+password min-height: 0px
+password rect: 16,1,121,20,2,21,113,16
+number display: inline-block
+number margin: 0px
+number border-width: 2px
+number border-style: inset
+number border-color: rgb(118, 118, 118)
+number border-radius: 0px
+number padding: 1px 2px
+number box-sizing: content-box
+number font-size: 13.3333px
+number font-weight: 400
+number line-height: normal
+number color: rgb(0, 0, 0)
+number background-color: rgb(255, 255, 255)
+number text-align: start
+number white-space: normal
+number cursor: text
+number vertical-align: baseline
+number overflow: clip
+number appearance: auto
+number resize: none
+number letter-spacing: normal
+number text-transform: none
+number text-indent: 0px
+number text-shadow: none
+number user-select: auto
+number outline-style: none
+number min-width: 0px
+number min-height: 0px
+number rect: 16,1,121,20,2,21,113,16
+date display: inline-block
+date margin: 0px
+date border-width: 2px
+date border-style: inset
+date border-color: rgb(118, 118, 118)
+date border-radius: 0px
+date padding: 0px 0px 0px 1px
+date box-sizing: content-box
+date font-size: 13.3333px
+date font-weight: 400
+date line-height: normal
+date color: rgb(0, 0, 0)
+date background-color: rgb(255, 255, 255)
+date text-align: start
+date white-space: normal
+date cursor: default
+date vertical-align: baseline
+date overflow: clip
+date appearance: auto
+date resize: none
+date letter-spacing: normal
+date text-transform: none
+date text-indent: 0px
+date text-shadow: none
+date user-select: auto
+date outline-style: none
+date min-width: 0px
+date min-height: 0px
+month display: inline-block
+month margin: 0px
+month border-width: 2px
+month border-style: inset
+month border-color: rgb(118, 118, 118)
+month border-radius: 0px
+month padding: 0px 0px 0px 1px
+month box-sizing: content-box
+month font-size: 13.3333px
+month font-weight: 400
+month line-height: normal
+month color: rgb(0, 0, 0)
+month background-color: rgb(255, 255, 255)
+month text-align: start
+month white-space: normal
+month cursor: default
+month vertical-align: baseline
+month overflow: clip
+month appearance: auto
+month resize: none
+month letter-spacing: normal
+month text-transform: none
+month text-indent: 0px
+month text-shadow: none
+month user-select: auto
+month outline-style: none
+month min-width: 0px
+month min-height: 0px
+week display: inline-block
+week margin: 0px
+week border-width: 2px
+week border-style: inset
+week border-color: rgb(118, 118, 118)
+week border-radius: 0px
+week padding: 0px 0px 0px 1px
+week box-sizing: content-box
+week font-size: 13.3333px
+week font-weight: 400
+week line-height: normal
+week color: rgb(0, 0, 0)
+week background-color: rgb(255, 255, 255)
+week text-align: start
+week white-space: normal
+week cursor: default
+week vertical-align: baseline
+week overflow: clip
+week appearance: auto
+week resize: none
+week letter-spacing: normal
+week text-transform: none
+week text-indent: 0px
+week text-shadow: none
+week user-select: auto
+week outline-style: none
+week min-width: 0px
+week min-height: 0px
+time display: inline-block
+time margin: 0px
+time border-width: 2px
+time border-style: inset
+time border-color: rgb(118, 118, 118)
+time border-radius: 0px
+time padding: 0px 0px 0px 1px
+time box-sizing: content-box
+time font-size: 13.3333px
+time font-weight: 400
+time line-height: normal
+time color: rgb(0, 0, 0)
+time background-color: rgb(255, 255, 255)
+time text-align: start
+time white-space: normal
+time cursor: default
+time vertical-align: baseline
+time overflow: clip
+time appearance: auto
+time resize: none
+time letter-spacing: normal
+time text-transform: none
+time text-indent: 0px
+time text-shadow: none
+time user-select: auto
+time outline-style: none
+time min-width: 0px
+time min-height: 0px
+datetime-local display: inline-block
+datetime-local margin: 0px
+datetime-local border-width: 2px
+datetime-local border-style: inset
+datetime-local border-color: rgb(118, 118, 118)
+datetime-local border-radius: 0px
+datetime-local padding: 0px 0px 0px 1px
+datetime-local box-sizing: content-box
+datetime-local font-size: 13.3333px
+datetime-local font-weight: 400
+datetime-local line-height: normal
+datetime-local color: rgb(0, 0, 0)
+datetime-local background-color: rgb(255, 255, 255)
+datetime-local text-align: start
+datetime-local white-space: normal
+datetime-local cursor: default
+datetime-local vertical-align: baseline
+datetime-local overflow: clip
+datetime-local appearance: auto
+datetime-local resize: none
+datetime-local letter-spacing: normal
+datetime-local text-transform: none
+datetime-local text-indent: 0px
+datetime-local text-shadow: none
+datetime-local user-select: auto
+datetime-local outline-style: none
+datetime-local min-width: 0px
+datetime-local min-height: 0px
+checkbox display: inline-block
+checkbox margin: 3px 3px 3px 4px
+checkbox border-width: 0px
+checkbox border-style: none
+checkbox border-color: rgb(0, 0, 0)
+checkbox border-radius: 0px
+checkbox padding: 0px
+checkbox box-sizing: border-box
+checkbox font-size: 13.3333px
+checkbox font-weight: 400
+checkbox line-height: normal
+checkbox color: rgb(0, 0, 0)
+checkbox background-color: rgba(0, 0, 0, 0)
+checkbox text-align: start
+checkbox white-space: normal
+checkbox cursor: default
+checkbox vertical-align: baseline
+checkbox overflow: visible
+checkbox appearance: auto
+checkbox resize: none
+checkbox letter-spacing: normal
+checkbox text-transform: none
+checkbox text-indent: 0px
+checkbox text-shadow: none
+checkbox user-select: auto
+checkbox outline-style: none
+checkbox min-width: 0px
+checkbox min-height: 0px
+checkbox rect: 20,3,13,13,3,21,13,13
+radio display: inline-block
+radio margin: 3px 3px 0px 5px
+radio border-width: 0px
+radio border-style: none
+radio border-color: rgb(0, 0, 0)
+radio border-radius: 50%
+radio padding: 0px
+radio box-sizing: border-box
+radio font-size: 13.3333px
+radio font-weight: 400
+radio line-height: normal
+radio color: rgb(0, 0, 0)
+radio background-color: rgba(0, 0, 0, 0)
+radio text-align: start
+radio white-space: normal
+radio cursor: default
+radio vertical-align: baseline
+radio overflow: visible
+radio appearance: auto
+radio resize: none
+radio letter-spacing: normal
+radio text-transform: none
+radio text-indent: 0px
+radio text-shadow: none
+radio user-select: auto
+radio outline-style: none
+radio min-width: 0px
+radio min-height: 0px
+radio rect: 21,3,13,13,3,21,13,13
+range display: inline-block
+range margin: 2px
+range border-width: 0px
+range border-style: none
+range border-color: rgb(16, 16, 16)
+range border-radius: 0px
+range padding: 0px
+range box-sizing: content-box
+range font-size: 13.3333px
+range font-weight: 400
+range line-height: normal
+range color: rgb(16, 16, 16)
+range background-color: rgb(255, 255, 255)
+range text-align: start
+range white-space: normal
+range cursor: default
+range vertical-align: baseline
+range overflow: visible
+range appearance: auto
+range resize: none
+range letter-spacing: normal
+range text-transform: none
+range text-indent: 0px
+range text-shadow: none
+range user-select: auto
+range outline-style: none
+range min-width: 0px
+range min-height: 0px
+range rect: 18,2,129,16,5,23,129,16
+color display: inline-block
+color margin: 0px
+color border-width: 1px
+color border-style: solid
+color border-color: rgb(0, 0, 0)
+color border-radius: 0px
+color padding: 1px 2px
+color box-sizing: border-box
+color font-size: 13.3333px
+color font-weight: 400
+color line-height: normal
+color color: rgb(0, 0, 0)
+color background-color: rgb(239, 239, 239)
+color text-align: start
+color white-space: normal
+color cursor: default
+color vertical-align: baseline
+color overflow: clip
+color appearance: auto
+color resize: none
+color letter-spacing: normal
+color text-transform: none
+color text-indent: 0px
+color text-shadow: none
+color user-select: auto
+color outline-style: none
+color min-width: 0px
+color min-height: 0px
+color rect: 16,0,50,27,8,27,48,25
+file display: inline-block
+file margin: 0px
+file border-width: 0px
+file border-style: none
+file border-color: rgb(0, 0, 0)
+file border-radius: 0px
+file padding: 0px
+file box-sizing: content-box
+file font-size: 13.3333px
+file font-weight: 400
+file line-height: normal
+file color: rgb(0, 0, 0)
+file background-color: rgba(0, 0, 0, 0)
+file text-align: start
+file white-space: pre
+file cursor: default
+file vertical-align: baseline
+file overflow: clip
+file appearance: none
+file resize: none
+file letter-spacing: normal
+file text-transform: none
+file text-indent: 0px
+file text-shadow: none
+file user-select: auto
+file outline-style: none
+file min-width: 0px
+file min-height: 0px
+submit display: inline-block
+submit margin: 0px
+submit border-width: 2px
+submit border-style: outset
+submit border-color: rgb(0, 0, 0)
+submit border-radius: 0px
+submit padding: 1px 6px
+submit box-sizing: border-box
+submit font-size: 13.3333px
+submit font-weight: 400
+submit line-height: normal
+submit color: rgb(0, 0, 0)
+submit background-color: rgb(239, 239, 239)
+submit text-align: center
+submit white-space: pre
+submit cursor: default
+submit vertical-align: baseline
+submit overflow: clip
+submit appearance: auto
+submit resize: none
+submit letter-spacing: normal
+submit text-transform: none
+submit text-indent: 0px
+submit text-shadow: none
+submit user-select: none
+submit outline-style: none
+submit min-width: 0px
+submit min-height: 0px
+reset display: inline-block
+reset margin: 0px
+reset border-width: 2px
+reset border-style: outset
+reset border-color: rgb(0, 0, 0)
+reset border-radius: 0px
+reset padding: 1px 6px
+reset box-sizing: border-box
+reset font-size: 13.3333px
+reset font-weight: 400
+reset line-height: normal
+reset color: rgb(0, 0, 0)
+reset background-color: rgb(239, 239, 239)
+reset text-align: center
+reset white-space: pre
+reset cursor: default
+reset vertical-align: baseline
+reset overflow: clip
+reset appearance: auto
+reset resize: none
+reset letter-spacing: normal
+reset text-transform: none
+reset text-indent: 0px
+reset text-shadow: none
+reset user-select: none
+reset outline-style: none
+reset min-width: 0px
+reset min-height: 0px
+button display: inline-block
+button margin: 0px
+button border-width: 2px
+button border-style: outset
+button border-color: rgb(0, 0, 0)
+button border-radius: 0px
+button padding: 1px 6px
+button box-sizing: border-box
+button font-size: 13.3333px
+button font-weight: 400
+button line-height: normal
+button color: rgb(0, 0, 0)
+button background-color: rgb(239, 239, 239)
+button text-align: center
+button white-space: pre
+button cursor: default
+button vertical-align: baseline
+button overflow: clip
+button appearance: auto
+button resize: none
+button letter-spacing: normal
+button text-transform: none
+button text-indent: 0px
+button text-shadow: none
+button user-select: none
+button outline-style: none
+button min-width: 0px
+button min-height: 0px
+button rect: 16,1,16,20,2,21,12,16
+image display: inline-block
+image margin: 0px
+image border-width: 0px
+image border-style: none
+image border-color: rgb(0, 0, 0)
+image border-radius: 0px
+image padding: 0px
+image box-sizing: content-box
+image font-size: 13.3333px
+image font-weight: 400
+image line-height: normal
+image color: rgb(0, 0, 0)
+image background-color: rgba(0, 0, 0, 0)
+image text-align: start
+image white-space: normal
+image cursor: pointer
+image vertical-align: baseline
+image overflow: clip
+image appearance: none
+image resize: none
+image letter-spacing: normal
+image text-transform: none
+image text-indent: 0px
+image text-shadow: none
+image user-select: auto
+image outline-style: none
+image min-width: 0px
+image min-height: 0px
+image rect: 16,15,0,0,2,20,0,0
+value display: inline-block
+value margin: 0px
+value border-width: 2px
+value border-style: inset
+value border-color: rgb(118, 118, 118)
+value border-radius: 0px
+value padding: 1px 2px
+value box-sizing: content-box
+value font-size: 13.3333px
+value font-weight: 400
+value line-height: normal
+value color: rgb(0, 0, 0)
+value background-color: rgb(255, 255, 255)
+value text-align: start
+value white-space: normal
+value cursor: text
+value vertical-align: baseline
+value overflow: clip
+value appearance: auto
+value resize: none
+value letter-spacing: normal
+value text-transform: none
+value text-indent: 0px
+value text-shadow: none
+value user-select: auto
+value outline-style: none
+value min-width: 0px
+value min-height: 0px
+value rect: 16,1,121,20,2,21,113,16
+size5 display: inline-block
+size5 margin: 0px
+size5 border-width: 2px
+size5 border-style: inset
+size5 border-color: rgb(118, 118, 118)
+size5 border-radius: 0px
+size5 padding: 1px 2px
+size5 box-sizing: content-box
+size5 font-size: 13.3333px
+size5 font-weight: 400
+size5 line-height: normal
+size5 color: rgb(0, 0, 0)
+size5 background-color: rgb(255, 255, 255)
+size5 text-align: start
+size5 white-space: normal
+size5 cursor: text
+size5 vertical-align: baseline
+size5 overflow: clip
+size5 appearance: auto
+size5 resize: none
+size5 letter-spacing: normal
+size5 text-transform: none
+size5 text-indent: 0px
+size5 text-shadow: none
+size5 user-select: auto
+size5 outline-style: none
+size5 min-width: 0px
+size5 min-height: 0px
+size5 rect: 16,1,41,20,2,21,33,16
+submitA display: inline-block
+submitA margin: 0px
+submitA border-width: 2px
+submitA border-style: outset
+submitA border-color: rgb(0, 0, 0)
+submitA border-radius: 0px
+submitA padding: 1px 6px
+submitA box-sizing: border-box
+submitA font-size: 13.3333px
+submitA font-weight: 400
+submitA line-height: normal
+submitA color: rgb(0, 0, 0)
+submitA background-color: rgb(239, 239, 239)
+submitA text-align: center
+submitA white-space: pre
+submitA cursor: default
+submitA vertical-align: baseline
+submitA overflow: clip
+submitA appearance: auto
+submitA resize: none
+submitA letter-spacing: normal
+submitA text-transform: none
+submitA text-indent: 0px
+submitA text-shadow: none
+submitA user-select: none
+submitA outline-style: none
+submitA min-width: 0px
+submitA min-height: 0px
+submitA rect: 16,1,29.25,20,2,21,25,16
+submit0 display: inline-block
+submit0 margin: 0px
+submit0 border-width: 2px
+submit0 border-style: outset
+submit0 border-color: rgb(0, 0, 0)
+submit0 border-radius: 0px
+submit0 padding: 1px 6px
+submit0 box-sizing: border-box
+submit0 font-size: 13.3333px
+submit0 font-weight: 400
+submit0 line-height: normal
+submit0 color: rgb(0, 0, 0)
+submit0 background-color: rgb(239, 239, 239)
+submit0 text-align: center
+submit0 white-space: pre
+submit0 cursor: default
+submit0 vertical-align: baseline
+submit0 overflow: clip
+submit0 appearance: auto
+submit0 resize: none
+submit0 letter-spacing: normal
+submit0 text-transform: none
+submit0 text-indent: 0px
+submit0 text-shadow: none
+submit0 user-select: none
+submit0 outline-style: none
+submit0 min-width: 0px
+submit0 min-height: 0px
+submit0 rect: 16,1,16,20,2,21,12,16
+button0 display: inline-block
+button0 margin: 0px
+button0 border-width: 2px
+button0 border-style: outset
+button0 border-color: rgb(0, 0, 0)
+button0 border-radius: 0px
+button0 padding: 1px 6px
+button0 box-sizing: border-box
+button0 font-size: 13.3333px
+button0 font-weight: 400
+button0 line-height: normal
+button0 color: rgb(0, 0, 0)
+button0 background-color: rgb(239, 239, 239)
+button0 text-align: center
+button0 white-space: normal
+button0 cursor: default
+button0 vertical-align: baseline
+button0 overflow: visible
+button0 appearance: auto
+button0 resize: none
+button0 letter-spacing: normal
+button0 text-transform: none
+button0 text-indent: 0px
+button0 text-shadow: none
+button0 user-select: auto
+button0 outline-style: none
+button0 min-width: 0px
+button0 min-height: 0px
+button0 rect: 16,12,16,6,2,20,12,2
+buttonA display: inline-block
+buttonA margin: 0px
+buttonA border-width: 2px
+buttonA border-style: outset
+buttonA border-color: rgb(0, 0, 0)
+buttonA border-radius: 0px
+buttonA padding: 1px 6px
+buttonA box-sizing: border-box
+buttonA font-size: 13.3333px
+buttonA font-weight: 400
+buttonA line-height: normal
+buttonA color: rgb(0, 0, 0)
+buttonA background-color: rgb(239, 239, 239)
+buttonA text-align: center
+buttonA white-space: normal
+buttonA cursor: default
+buttonA vertical-align: baseline
+buttonA overflow: visible
+buttonA appearance: auto
+buttonA resize: none
+buttonA letter-spacing: normal
+buttonA text-transform: none
+buttonA text-indent: 0px
+buttonA text-shadow: none
+buttonA user-select: auto
+buttonA outline-style: none
+buttonA min-width: 0px
+buttonA min-height: 0px
+buttonA rect: 16,1,29.25,20,2,21,25,16
+button2 display: inline-block
+button2 margin: 0px
+button2 border-width: 2px
+button2 border-style: outset
+button2 border-color: rgb(0, 0, 0)
+button2 border-radius: 0px
+button2 padding: 1px 6px
+button2 box-sizing: border-box
+button2 font-size: 13.3333px
+button2 font-weight: 400
+button2 line-height: normal
+button2 color: rgb(0, 0, 0)
+button2 background-color: rgb(239, 239, 239)
+button2 text-align: center
+button2 white-space: normal
+button2 cursor: default
+button2 vertical-align: baseline
+button2 overflow: visible
+button2 appearance: auto
+button2 resize: none
+button2 letter-spacing: normal
+button2 text-transform: none
+button2 text-indent: 0px
+button2 text-shadow: none
+button2 user-select: auto
+button2 outline-style: none
+button2 min-width: 0px
+button2 min-height: 0px
+button2 rect: 16,0,29.25,34,15,34,25,30
+buttonIn display: block
+buttonIn margin: 0px
+buttonIn border-width: 2px
+buttonIn border-style: outset
+buttonIn border-color: rgb(0, 0, 0)
+buttonIn border-radius: 0px
+buttonIn padding: 1px 6px
+buttonIn box-sizing: border-box
+buttonIn font-size: 13.3333px
+buttonIn font-weight: 400
+buttonIn line-height: normal
+buttonIn color: rgb(0, 0, 0)
+buttonIn background-color: rgb(239, 239, 239)
+buttonIn text-align: center
+buttonIn white-space: normal
+buttonIn cursor: default
+buttonIn vertical-align: baseline
+buttonIn overflow: visible
+buttonIn appearance: auto
+buttonIn resize: none
+buttonIn letter-spacing: normal
+buttonIn text-transform: none
+buttonIn text-indent: 0px
+buttonIn text-shadow: none
+buttonIn user-select: auto
+buttonIn outline-style: none
+buttonIn min-width: 0px
+buttonIn min-height: 0px
+buttonIn rect: 0,20,100,20,42,60,96,16
+textarea display: inline-block
+textarea margin: 0px
+textarea border-width: 1px
+textarea border-style: solid
+textarea border-color: rgb(118, 118, 118)
+textarea border-radius: 0px
+textarea padding: 2px
+textarea box-sizing: content-box
+textarea font-size: 13.3333px
+textarea font-weight: 400
+textarea line-height: normal
+textarea color: rgb(0, 0, 0)
+textarea background-color: rgb(255, 255, 255)
+textarea text-align: start
+textarea white-space: pre-wrap
+textarea cursor: text
+textarea vertical-align: baseline
+textarea overflow: auto
+textarea appearance: auto
+textarea resize: both
+textarea letter-spacing: normal
+textarea text-transform: none
+textarea text-indent: 0px
+textarea text-shadow: none
+textarea user-select: auto
+textarea outline-style: none
+textarea min-width: 0px
+textarea min-height: 0px
+textarea rect: 16,0,129,34,21,39,127,32
+textarea3 display: inline-block
+textarea3 margin: 0px
+textarea3 border-width: 1px
+textarea3 border-style: solid
+textarea3 border-color: rgb(118, 118, 118)
+textarea3 border-radius: 0px
+textarea3 padding: 2px
+textarea3 box-sizing: content-box
+textarea3 font-size: 13.3333px
+textarea3 font-weight: 400
+textarea3 line-height: normal
+textarea3 color: rgb(0, 0, 0)
+textarea3 background-color: rgb(255, 255, 255)
+textarea3 text-align: start
+textarea3 white-space: pre-wrap
+textarea3 cursor: text
+textarea3 vertical-align: baseline
+textarea3 overflow: auto
+textarea3 appearance: auto
+textarea3 resize: both
+textarea3 letter-spacing: normal
+textarea3 text-transform: none
+textarea3 text-indent: 0px
+textarea3 text-shadow: none
+textarea3 user-select: auto
+textarea3 outline-style: none
+textarea3 min-width: 0px
+textarea3 min-height: 0px
+textarea3 rect: 16,0,49,48,35,53,47,46
+select0 display: inline-block
+select0 margin: 0px
+select0 border-width: 1px
+select0 border-style: solid
+select0 border-color: rgb(118, 118, 118)
+select0 border-radius: 0px
+select0 padding: 0px
+select0 box-sizing: border-box
+select0 font-size: 13.3333px
+select0 font-weight: 400
+select0 line-height: normal
+select0 color: rgb(0, 0, 0)
+select0 background-color: rgb(255, 255, 255)
+select0 text-align: start
+select0 white-space: pre
+select0 cursor: default
+select0 vertical-align: baseline
+select0 overflow: clip
+select0 appearance: auto
+select0 resize: none
+select0 letter-spacing: normal
+select0 text-transform: none
+select0 text-indent: 0px
+select0 text-shadow: none
+select0 user-select: auto
+select0 outline-style: none
+select0 min-width: 0px
+select0 min-height: 0px
+select0 rect: 16,2,18,18,2,20,16,16
+selectE display: inline-block
+selectE margin: 0px
+selectE border-width: 1px
+selectE border-style: solid
+selectE border-color: rgb(118, 118, 118)
+selectE border-radius: 0px
+selectE padding: 0px
+selectE box-sizing: border-box
+selectE font-size: 13.3333px
+selectE font-weight: 400
+selectE line-height: normal
+selectE color: rgb(0, 0, 0)
+selectE background-color: rgb(255, 255, 255)
+selectE text-align: start
+selectE white-space: pre
+selectE cursor: default
+selectE vertical-align: baseline
+selectE overflow: clip
+selectE appearance: auto
+selectE resize: none
+selectE letter-spacing: normal
+selectE text-transform: none
+selectE text-indent: 0px
+selectE text-shadow: none
+selectE user-select: auto
+selectE outline-style: none
+selectE min-width: 0px
+selectE min-height: 0px
+selectE rect: 16,2,18,18,2,20,16,16
+select display: inline-block
+select margin: 0px
+select border-width: 1px
+select border-style: solid
+select border-color: rgb(118, 118, 118)
+select border-radius: 0px
+select padding: 0px
+select box-sizing: border-box
+select font-size: 13.3333px
+select font-weight: 400
+select line-height: normal
+select color: rgb(0, 0, 0)
+select background-color: rgb(255, 255, 255)
+select text-align: start
+select white-space: pre
+select cursor: default
+select vertical-align: baseline
+select overflow: clip
+select appearance: auto
+select resize: none
+select letter-spacing: normal
+select text-transform: none
+select text-indent: 0px
+select text-shadow: none
+select user-select: auto
+select outline-style: none
+select min-width: 0px
+select min-height: 0px
+select rect: 16,2,58,18,2,20,56,16
+select2 display: inline-block
+select2 margin: 0px
+select2 border-width: 1px
+select2 border-style: solid
+select2 border-color: rgb(118, 118, 118)
+select2 border-radius: 2px
+select2 padding: 0px
+select2 box-sizing: border-box
+select2 font-size: 13.3333px
+select2 font-weight: 400
+select2 line-height: normal
+select2 color: rgb(0, 0, 0)
+select2 background-color: rgb(255, 255, 255)
+select2 text-align: start
+select2 white-space: nowrap
+select2 cursor: default
+select2 vertical-align: text-bottom
+select2 overflow: hidden scroll
+select2 appearance: auto
+select2 resize: none
+select2 letter-spacing: normal
+select2 text-transform: none
+select2 text-indent: 0px
+select2 text-shadow: none
+select2 user-select: auto
+select2 outline-style: none
+select2 min-width: 0px
+select2 min-height: 0px
+select2 rect: 16,0,46,36,20,38,44,34
+selectM display: inline-block
+selectM margin: 0px
+selectM border-width: 1px
+selectM border-style: solid
+selectM border-color: rgb(118, 118, 118)
+selectM border-radius: 2px
+selectM padding: 0px
+selectM box-sizing: border-box
+selectM font-size: 13.3333px
+selectM font-weight: 400
+selectM line-height: normal
+selectM color: rgb(0, 0, 0)
+selectM background-color: rgb(255, 255, 255)
+selectM text-align: start
+selectM white-space: nowrap
+selectM cursor: default
+selectM vertical-align: text-bottom
+selectM overflow: hidden scroll
+selectM appearance: auto
+selectM resize: none
+selectM letter-spacing: normal
+selectM text-transform: none
+selectM text-indent: 0px
+selectM text-shadow: none
+selectM user-select: auto
+selectM outline-style: none
+selectM min-width: 0px
+selectM min-height: 0px
+selectM rect: 16,0,46,70,54,72,44,68
+selectG display: inline-block
+selectG margin: 0px
+selectG border-width: 1px
+selectG border-style: solid
+selectG border-color: rgb(118, 118, 118)
+selectG border-radius: 2px
+selectG padding: 0px
+selectG box-sizing: border-box
+selectG font-size: 13.3333px
+selectG font-weight: 400
+selectG line-height: normal
+selectG color: rgb(0, 0, 0)
+selectG background-color: rgb(255, 255, 255)
+selectG text-align: start
+selectG white-space: nowrap
+selectG cursor: default
+selectG vertical-align: text-bottom
+selectG overflow: hidden scroll
+selectG appearance: auto
+selectG resize: none
+selectG letter-spacing: normal
+selectG text-transform: none
+selectG text-indent: 0px
+selectG text-shadow: none
+selectG user-select: auto
+selectG outline-style: none
+selectG min-width: 0px
+selectG min-height: 0px
+progress display: inline-block
+progress margin: 0px
+progress border-width: 0px
+progress border-style: none
+progress border-color: rgb(0, 0, 0)
+progress border-radius: 0px
+progress padding: 0px
+progress box-sizing: border-box
+progress font-size: 16px
+progress font-weight: 400
+progress line-height: 20px
+progress color: rgb(0, 0, 0)
+progress background-color: rgba(0, 0, 0, 0)
+progress text-align: start
+progress white-space: normal
+progress cursor: auto
+progress vertical-align: -3.2px
+progress overflow: visible
+progress appearance: auto
+progress resize: none
+progress letter-spacing: normal
+progress text-transform: none
+progress text-indent: 0px
+progress text-shadow: none
+progress user-select: auto
+progress outline-style: none
+progress min-width: 0px
+progress min-height: 0px
+progress rect: 16,2.25,160,16,2,20,160,16
+meter display: inline-block
+meter margin: 0px
+meter border-width: 0px
+meter border-style: none
+meter border-color: rgb(0, 0, 0)
+meter border-radius: 0px
+meter padding: 0px
+meter box-sizing: border-box
+meter font-size: 16px
+meter font-weight: 400
+meter line-height: 20px
+meter color: rgb(0, 0, 0)
+meter background-color: rgba(0, 0, 0, 0)
+meter text-align: start
+meter white-space: normal
+meter cursor: auto
+meter vertical-align: -3.2px
+meter overflow: visible
+meter appearance: auto
+meter resize: none
+meter letter-spacing: normal
+meter text-transform: none
+meter text-indent: 0px
+meter text-shadow: none
+meter user-select: auto
+meter outline-style: none
+meter min-width: 0px
+meter min-height: 0px
+meter rect: 16,2.25,80,16,2,20,80,16
+fieldset display: block
+fieldset margin: 0px 2px
+fieldset border-width: 2px
+fieldset border-style: groove
+fieldset border-color: rgb(239, 239, 239)
+fieldset border-radius: 0px
+fieldset padding: 5.6px 12px 10px
+fieldset box-sizing: content-box
+fieldset font-size: 16px
+fieldset font-weight: 400
+fieldset line-height: 20px
+fieldset color: rgb(0, 0, 0)
+fieldset background-color: rgba(0, 0, 0, 0)
+fieldset text-align: start
+fieldset white-space: normal
+fieldset cursor: auto
+fieldset vertical-align: baseline
+fieldset overflow: visible
+fieldset appearance: none
+fieldset resize: none
+fieldset letter-spacing: normal
+fieldset text-transform: none
+fieldset text-indent: 0px
+fieldset text-shadow: none
+fieldset user-select: auto
+fieldset outline-style: none
+fieldset min-width: min-content
+fieldset min-height: 0px
+fieldset rect: 2,20,796,57.5,79.5,97.5,792,54
+fieldset0 display: block
+fieldset0 margin: 0px 2px
+fieldset0 border-width: 2px
+fieldset0 border-style: groove
+fieldset0 border-color: rgb(239, 239, 239)
+fieldset0 border-radius: 0px
+fieldset0 padding: 5.6px 12px 10px
+fieldset0 box-sizing: content-box
+fieldset0 font-size: 16px
+fieldset0 font-weight: 400
+fieldset0 line-height: 20px
+fieldset0 color: rgb(0, 0, 0)
+fieldset0 background-color: rgba(0, 0, 0, 0)
+fieldset0 text-align: start
+fieldset0 white-space: normal
+fieldset0 cursor: auto
+fieldset0 vertical-align: baseline
+fieldset0 overflow: visible
+fieldset0 appearance: none
+fieldset0 resize: none
+fieldset0 letter-spacing: normal
+fieldset0 text-transform: none
+fieldset0 text-indent: 0px
+fieldset0 text-shadow: none
+fieldset0 user-select: auto
+fieldset0 outline-style: none
+fieldset0 min-width: min-content
+fieldset0 min-height: 0px
+fieldset0 rect: 2,20,796,19.5,41.5,59.5,792,16
+output display: inline
+output margin: 0px
+output border-width: 0px
+output border-style: none
+output border-color: rgb(0, 0, 0)
+output border-radius: 0px
+output padding: 0px
+output box-sizing: content-box
+output font-size: 16px
+output font-weight: 400
+output line-height: 20px
+output color: rgb(0, 0, 0)
+output background-color: rgba(0, 0, 0, 0)
+output text-align: start
+output white-space: normal
+output cursor: auto
+output vertical-align: baseline
+output overflow: visible
+output appearance: none
+output resize: none
+output letter-spacing: normal
+output text-transform: none
+output text-indent: 0px
+output text-shadow: none
+output user-select: auto
+output outline-style: none
+output min-width: 0px
+output min-height: 0px
+output rect: 16,2,16,16,2,20,0,0
+label display: inline
+label margin: 0px
+label border-width: 0px
+label border-style: none
+label border-color: rgb(0, 0, 0)
+label border-radius: 0px
+label padding: 0px
+label box-sizing: content-box
+label font-size: 16px
+label font-weight: 400
+label line-height: 20px
+label color: rgb(0, 0, 0)
+label background-color: rgba(0, 0, 0, 0)
+label text-align: start
+label white-space: normal
+label cursor: default
+label vertical-align: baseline
+label overflow: visible
+label appearance: none
+label resize: none
+label letter-spacing: normal
+label text-transform: none
+label text-indent: 0px
+label text-shadow: none
+label user-select: auto
+label outline-style: none
+label min-width: 0px
+label min-height: 0px
+label rect: 16,2,16,16,2,20,0,0
+details display: block
+details margin: 0px
+details border-width: 0px
+details border-style: none
+details border-color: rgb(0, 0, 0)
+details border-radius: 0px
+details padding: 0px
+details box-sizing: content-box
+details font-size: 16px
+details font-weight: 400
+details line-height: 20px
+details color: rgb(0, 0, 0)
+details background-color: rgba(0, 0, 0, 0)
+details text-align: start
+details white-space: normal
+details cursor: auto
+details vertical-align: baseline
+details overflow: visible
+details appearance: none
+details resize: none
+details letter-spacing: normal
+details text-transform: none
+details text-indent: 0px
+details text-shadow: none
+details user-select: auto
+details outline-style: none
+details min-width: 0px
+details min-height: 0px
+details rect: 0,20,800,40,62,80,800,40
+dialog display: block
+dialog margin: 0px 373px
+dialog border-width: 3px
+dialog border-style: solid
+dialog border-color: rgb(0, 0, 0)
+dialog border-radius: 0px
+dialog padding: 16px
+dialog box-sizing: content-box
+dialog font-size: 16px
+dialog font-weight: 400
+dialog line-height: 20px
+dialog color: rgb(0, 0, 0)
+dialog background-color: rgb(255, 255, 255)
+dialog text-align: start
+dialog white-space: normal
+dialog cursor: auto
+dialog vertical-align: baseline
+dialog overflow: visible
+dialog appearance: none
+dialog resize: none
+dialog letter-spacing: normal
+dialog text-transform: none
+dialog text-indent: 0px
+dialog text-shadow: none
+dialog user-select: auto
+dialog outline-style: none
+dialog min-width: 0px
+dialog min-height: 0px
+dialog rect: 373,20,54,58,2,20,48,52
+hr display: block
+hr margin: 8px 0px
+hr border-width: 1px
+hr border-style: inset
+hr border-color: rgb(128, 128, 128)
+hr border-radius: 0px
+hr padding: 0px
+hr box-sizing: content-box
+hr font-size: 16px
+hr font-weight: 400
+hr line-height: 20px
+hr color: rgb(128, 128, 128)
+hr background-color: rgba(0, 0, 0, 0)
+hr text-align: start
+hr white-space: normal
+hr cursor: auto
+hr vertical-align: baseline
+hr overflow: hidden
+hr appearance: none
+hr resize: none
+hr letter-spacing: normal
+hr text-transform: none
+hr text-indent: 0px
+hr text-shadow: none
+hr user-select: auto
+hr outline-style: none
+hr min-width: 0px
+hr min-height: 0px
+hr rect: 0,28,800,2,40,58,798,0

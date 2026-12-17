@@ -526,6 +526,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `crates/gloria/tests/composition_events.rs`). A `KeyDown` of the host ends a composition without text.
   The input events of a paste and of `Page::replace_text` in an editing host have a `dataTransfer`.
 - The form controls (`docs/browser-design.md`, section 12, "Interaction, forms, and navigation"):
+  - The default sizes, baselines, and computed styles are the ones of Chrome (`css/ua.rs`, `layout/controls.rs`), and
+    `theme.rs` has the look (`docs/browser-design.md`, section 6, "Form controls"; tests: `tests/control_look.rs`,
+    `controls.html` and `controls-author.html` of `crates/gloria-ref/tests/chrome`). The paint shows the look only if
+    `ComputedStyle::authored` is 0: a new property of the background or of the border goes into `LOOK` of
+    `css/cascade.rs`. Code that paints a control takes its colors from `theme::Theme`. The width of a text field comes from
+    `TextHost::average_width`.
   - Constraint validation is in Rust (`forms::problems`; `forms/number.rs` has the numbers, the dates, and the steps
     of each input type). The validity selectors, the bindings, and the submission read that one result. A script
     cannot change the result of `pattern`: Rust runs the expression (`forms::pattern_mismatch`). A new attribute
@@ -552,7 +558,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   - A text control has undo and redo with limits (`input/history.rs`, `Page::undo`, `Page::redo`; tests:
     `tests/interaction_undo.rs`), and `text-align` moves its lines (`input/text.rs`).
   - `progress` and `meter` are replaced boxes that the page paints (`input/gauge.rs`; tests: `tests/gauges.rs`).
-    `accent-color` gives the color of the marks (`gauge::accent`), and `appearance: none` takes the look of a control
+    `accent-color` gives the color of the marks (`theme::Theme::accent`), and `appearance: none` takes the look of a control
     away. A new control that the page paints reads both.
 - The legend of a `fieldset` is in its border (`crates/gloria/src/layout/fieldset.rs`; `docs/browser-design.md`,
   section 6, "Fieldset and legend"). The other content is in an anonymous box with the properties of

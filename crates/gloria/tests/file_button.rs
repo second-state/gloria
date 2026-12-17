@@ -23,10 +23,10 @@ fn a_file_control_has_a_button_and_a_text() {
     let mut h = harness(&format!("{PLAIN}<input type=file id=f style='{FONT}'>"));
     let list = texts(&h);
     assert_eq!(list.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["Choose File", "No file chosen"]);
-    // The border and the padding of the button are 7 pixels at each side, and its margin is 4 pixels.
+    // The border and the padding of the button are 8 pixels at each side, and its margin is 4 pixels.
     let button = eval(&mut h, "const c = getComputedStyle(f, '::file-selector-button'); [c.display, c.marginRight, c.paddingLeft, c.textAlign, c.boxSizing].join()");
     assert_eq!(button, "inline-block,4px,6px,center,border-box");
-    assert_eq!(list[0].1, h.rect("f").x + 7.0);
+    assert_eq!(list[0].1, h.rect("f").x + 8.0);
     let zero = h.rect("f").width / 34.0;
     assert!(zero > 1.0 && zero < 10.0);
     // The button and the text have one baseline.
@@ -53,10 +53,10 @@ fn the_styles_of_the_button() {
     h.page.check_incremental().unwrap();
     let styled = texts(&h);
     assert_eq!(styled[0].1, h.rect("f").x + 23.0);
-    // Before: 7 pixels at the right and a margin of 4 pixels. Now: 20 pixels.
-    assert_eq!(gap(&styled), gap(&plain) - 11.0 + 20.0);
+    // Before: 8 pixels at the right and a margin of 4 pixels. Now: 20 pixels.
+    assert_eq!(gap(&styled), gap(&plain) - 12.0 + 20.0);
     let read = "const c = getComputedStyle(f, '::file-selector-button'); [c.backgroundColor, c.color, c.paddingTop].join(' ')";
-    assert_eq!(eval(&mut h, read), "rgb(9, 8, 7) rgb(1, 2, 3) 5px");
+    assert_eq!(eval(&mut h, read), "rgb(9, 8, 7) rgb(0, 0, 0) 5px");
     // Only a file control has the button.
     assert_eq!(texts(&h).len(), 2);
     let height = h.rect("f").height;

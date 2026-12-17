@@ -166,7 +166,9 @@ impl TextLayout {
         let font = font_of(host, style);
         let size = style.font_size;
         let m = style.line_metrics(host.metrics(font, size));
-        let line_height = style.line_height_px(m.ascent + m.descent + m.line_gap).max(1.0);
+        let normal = m.ascent + m.descent + m.line_gap;
+        // A `line-height` that is less than the normal one has no effect in an `input` (`LayoutCx::field_line`).
+        let line_height = style.line_height_px(normal).max(if source.multiline { 1.0 } else { normal.max(1.0) });
 
         let mut display = String::with_capacity(source.value.len());
         let mut bounds = Vec::with_capacity(source.value.len() + 1);
@@ -207,7 +209,7 @@ impl TextLayout {
                 line.y = i as f32 * line_height;
             }
         } else {
-            lines.push(Line { start: 0, end: display.len(), y: ((height - line_height) / 2.0).max(0.0) });
+            lines.push(Line { start: 0, end: display.len(), y: (height - line_height) / 2.0 });
         }
         // The direction of the control: `unicode-bidi: plaintext` (`dir=auto`) takes it from each line.
         let base = match style.unicode_bidi {
@@ -409,7 +411,8 @@ impl TextLayout {
     pub fn scroll_range(&self, size: (f32, f32), end: f32) -> ScrollRange {
         let runs = self.runs.iter().flatten();
         let mut range = ScrollRange::default();
-        range.max.y = (self.height() - size.1).max(0.0);
+        // The line of an `input` has its place in the middle of the box, also if it is higher: it does not scroll there.
+        range.max.y = if self.multiline { (self.height() - size.1).max(0.0) } else { 0.0 };
         let end = if self.multiline { end } else { 0.0 };
         if self.rtl {
             range.min.x = (runs.map(|r| r.x).fold(0.0, f32::min) + end).min(0.0);

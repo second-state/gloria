@@ -79,7 +79,7 @@ fn a_pointer_press_focuses_the_nearest_focusable_ancestor() {
     // The keyboard shows the ring.
     h.key("Tab");
     assert!(h.page.dom().state(h.id("b")).contains(ElementState::FOCUS_VISIBLE));
-    assert_eq!(h.page.dom().style(h.id("b")).unwrap().outline_width, 2.0);
+    assert_eq!(h.page.dom().style(h.id("b")).unwrap().outline_width, 1.0);
 }
 
 #[test]

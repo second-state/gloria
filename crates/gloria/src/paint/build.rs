@@ -18,6 +18,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+mod controls;
 mod gaps;
 mod reflect;
 pub(crate) mod parts;
@@ -1944,21 +1945,33 @@ impl<'a> Builder<'a> {
         if !style.outline_style.line.is_visible() || style.outline_width <= 0.0 || style.visibility != Visibility::Visible {
             return;
         }
-        let w = style.outline_width;
-        let grow = w + style.outline_offset;
+        // The ring of `outline: auto` has its own width, as in Chrome: the middle of its line is on the edge of the box,
+        // or one pixel inside of it if the box has a border.
+        let ring = style.outline_style.auto;
+        let (w, offset) = if ring {
+            let border = b.border.top.min(b.border.right).min(b.border.bottom).min(b.border.left) >= 1.0;
+            (2.0, style.outline_offset - if border { 2.0 } else { 1.0 })
+        } else {
+            (style.outline_width, style.outline_offset)
+        };
+        let grow = w + offset;
         let border_box = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
         let rect = Rect::new(pos.x - grow, pos.y - grow, f.rect.width + 2.0 * grow, f.rect.height + 2.0 * grow);
         let color = style.outline_color.resolve(style.color);
         let inner = border_radii(style, &border_box);
         if let Some(edge) = Edge::of(b, border_box, inner) {
-            let line = Edge::ring(edge.outer(grow), edge.outer(style.outline_offset));
+            let line = Edge::ring(edge.outer(grow), edge.outer(offset));
             let far = line.0.iter().fold(rect, |r, p| r.union(&Rect::new(p.x, p.y, 0.1, 0.1)));
             self.push_polygon(line);
             self.items.push(DisplayItem::Rect { rect: far, color, radii: Radii::ZERO });
             self.pop_clip();
             return;
         }
-        let radii = if inner.is_zero() { Radii::ZERO } else { Radii(inner.0.map(|r| (r.0 + grow, r.1 + grow))) };
+        let radii = match inner {
+            _ if ring => Radii(inner.0.map(|r| ((r.0 + grow).max(3.0), (r.1 + grow).max(3.0)))),
+            _ if inner.is_zero() => Radii::ZERO,
+            _ => Radii(inner.0.map(|r| (r.0 + grow, r.1 + grow))),
+        };
         self.items.push(DisplayItem::Border {
             rect,
             widths: Edges::new(w, w, w, w),
@@ -1985,6 +1998,20 @@ impl<'a> Builder<'a> {
         }
     }
 
+    fn outer_shadows(&mut self, style: &ComputedStyle, rect: Rect, radii: Radii) {
+        for s in style.box_shadow.iter().rev().filter(|s| !s.inset) {
+            self.items.push(DisplayItem::Shadow {
+                rect,
+                radii,
+                offset: Point::new(s.x, s.y),
+                blur: s.blur,
+                spread: s.spread,
+                color: s.color.resolve(style.color),
+                inset: false,
+            });
+        }
+    }
+
     fn box_decorations(&mut self, f: &Fragment, pos: Point) {
         let Some(b) = f.as_box() else { return };
         let style = &b.style;
@@ -2004,11 +2031,8 @@ impl<'a> Builder<'a> {
         if style.inherited.text.empty_cells == EmptyCells::Hide && style.display == Display::TableCell && style.border_collapse == BorderCollapse::Separate && f.children.is_empty() {
             return;
         }
-        if let BoxContent::Check { checked: true, .. } = b.content {
-            if let Some(look) = crate::input::gauge::checked_look(style) {
-                let own = Fragment::new_box(f.rect, BoxFrag { style: std::rc::Rc::new(look), ..b.clone() });
-                return self.box_decorations(&own, pos);
-            }
+        if style.appearance != Appearance::None && self.themed(f, b, rect) {
+            return;
         }
         if let BoxContent::Fieldset(legend) = b.content {
             let (own, at) = fieldset_box(f, b, legend);
@@ -2021,17 +2045,7 @@ impl<'a> Builder<'a> {
         if let Some(edge) = edge {
             return self.edge_decorations(f, b, rect, &edge);
         }
-        for s in style.box_shadow.iter().rev().filter(|s| !s.inset) {
-            self.items.push(DisplayItem::Shadow {
-                rect,
-                radii,
-                offset: Point::new(s.x, s.y),
-                blur: s.blur,
-                spread: s.spread,
-                color: s.color.resolve(style.color),
-                inset: false,
-            });
-        }
+        self.outer_shadows(style, rect, radii);
         self.background(f, b, rect, radii, None);
         // The scroll bars are above the background and the inner shadows.
         let border = b.own_border();
@@ -2088,7 +2102,6 @@ impl<'a> Builder<'a> {
     /// Paints the rules between the columns and the replaced content of a box.
     fn box_content(&mut self, f: &Fragment, b: &BoxFrag, rect: Rect, radii: Radii) {
         let style = &b.style;
-        let padding_box = rect.inset(&b.own_border());
         if style.rules.shows() {
             self.gap_rules(f, b, rect);
         }
@@ -2127,43 +2140,10 @@ impl<'a> Builder<'a> {
                 }
             }
             BoxContent::BrokenIcon => self.broken_icon(content_box),
-            BoxContent::Check { radio, checked } => {
-                if !*checked || style.appearance == Appearance::None {
-                    return;
-                }
-                let white = crate::input::gauge::mark_color(style);
-                if *radio {
-                    let d = (rect.width.min(rect.height) * 0.4).max(2.0);
-                    let dot = Rect::new(rect.x + (rect.width - d) / 2.0, rect.y + (rect.height - d) / 2.0, d, d);
-                    self.items.push(DisplayItem::Rect { rect: dot, color: white, radii: Radii([(d / 2.0, d / 2.0); 4]) });
-                } else {
-                    // The check mark: two lines.
-                    let (w, h) = (rect.width, rect.height);
-                    let p = |fx: f32, fy: f32| Point::new(rect.x + w * fx, rect.y + h * fy);
-                    let width = (w / 7.0).max(1.5);
-                    for (from, to) in [(p(0.22, 0.52), p(0.42, 0.72)), (p(0.42, 0.72), p(0.78, 0.28))] {
-                        self.items.push(DisplayItem::Line { from, to, width, color: white, style: BorderStyle::Solid });
-                    }
-                }
-            }
-            BoxContent::Fieldset(_) | BoxContent::BorderGap(_) | BoxContent::Gaps(_) => {}
+            // The theme paints the marks (`themed`).
+            BoxContent::Check { .. } | BoxContent::Fieldset(_) | BoxContent::BorderGap(_) | BoxContent::Gaps(_) => {}
             BoxContent::SelectArrow if style.appearance == Appearance::None => {}
-            BoxContent::SelectArrow => {
-                // A small arrow at the right side of the padding box.
-                let size = (style.font_size * 0.3).max(3.0);
-                let cx = padding_box.right() - 10.0;
-                let cy = padding_box.y + padding_box.height / 2.0;
-                let color = style.color;
-                let width = 1.5;
-                let top = cy - size * 0.3;
-                let bottom = cy + size * 0.4;
-                for (from, to) in [
-                    (Point::new(cx - size * 0.7, top), Point::new(cx, bottom)),
-                    (Point::new(cx, bottom), Point::new(cx + size * 0.7, top)),
-                ] {
-                    self.items.push(DisplayItem::Line { from, to, width, color, style: BorderStyle::Solid });
-                }
-            }
+            BoxContent::SelectArrow => self.select_arrow(style, rect),
             BoxContent::Bullet(ty) => {
                 let color = style.color;
                 let r = rect.width / 2.0;

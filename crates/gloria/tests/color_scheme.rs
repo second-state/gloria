@@ -134,7 +134,7 @@ fn the_controls_and_the_scroll_bars_are_dark() {
     };
     let mut light = harness(&html("light"));
     let mut dark = harness(&html("dark"));
-    let (track, thumb) = (Color::rgb(0xdd, 0xdd, 0xdd), Color::rgba(96, 96, 96, 170));
+    let (track, thumb) = (Color::rgb(0xef, 0xef, 0xef), Color::rgba(96, 96, 96, 170));
     assert!(rect_colors(&light).contains(&track) && rect_colors(&light).contains(&thumb));
     assert!(!rect_colors(&dark).contains(&track) && !rect_colors(&dark).contains(&thumb), "{:?}", rect_colors(&dark));
     // The list of a `select`.

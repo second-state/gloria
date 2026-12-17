@@ -173,6 +173,7 @@ pub trait TextHost {
     fn font_abilities(&self) -> FontAbilities { FontAbilities::NONE }
     fn metrics(&mut self, font: FontId, size: f32) -> FontMetrics;
     fn cap_height(&mut self, font: FontId, size: f32) -> f32 { self.metrics(font, size).ascent }
+    fn average_width(&mut self, font: FontId, size: f32) -> f32 { self.measure(font, size, "x") }
     fn measure(&mut self, font: FontId, size: f32, text: &str) -> f32;
     fn shape(&mut self, _font: FontId, _size: f32, _text: &str) -> Vec<Glyph> { Vec::new() }
     // Web fonts. The defaults are for a host that does not add fonts.
@@ -204,6 +205,9 @@ The contract:
 - `metrics` gives the metrics of the first font of the selection at a size. All numbers are positive CSS pixels.
   `cap_height` gives the height of the capital letters of that font. The page needs it for `text-box-edge: cap` and for the units
   `cap` and `rcap`. The units `ex` and `rex` use `x_height`.
+- `average_width` gives the width of one character of a text field: the page calculates the width of an `input` and of a
+  `textarea` without a width from it. The default measures the letter x. A host whose font can have no x returns one half of
+  the ascent for such a font, as Chrome does.
 - `measure` gives the advance width of a text on one line. The text has no line breaks. The page adds
   `letter-spacing` and `word-spacing` itself.
 - All sizes are CSS pixels. The device pixel ratio is not in them.

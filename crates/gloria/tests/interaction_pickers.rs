@@ -191,7 +191,7 @@ fn the_request_of_a_frame_has_a_place_in_the_viewport_of_the_page() {
     // The box of the control in the viewport of the frame.
     let inner = h.page.eval_in_frame(0, "const r = document.getElementById('c').getBoundingClientRect(); [r.x, r.y, r.width, r.height].join()").unwrap();
     let inner: Vec<f32> = inner.split(',').map(|v| v.parse().unwrap()).collect();
-    assert_eq!((inner[0], inner[2], inner[3]), (20.0, 44.0, 23.0));
+    assert_eq!((inner[0], inner[2], inner[3]), (20.0, 50.0, 27.0));
     h.click(f.x + inner[0] + 5.0, f.y + inner[1] + 5.0);
     let events = h.page.take_events();
     let (node, rect) = events

@@ -4,6 +4,7 @@ pub mod anchor;
 pub mod block;
 pub mod boxes;
 mod clamp;
+mod controls;
 mod fieldset;
 pub mod flex;
 pub mod flip;
@@ -850,6 +851,8 @@ impl<'a> LayoutCx<'a> {
             Replaced::BrokenIcon => tree::BROKEN_ICON,
             Replaced::Check { .. } => (13.0, 13.0),
             Replaced::Empty(w, h) | Replaced::Canvas(w, h) | Replaced::Control(w, h) => (*w, *h),
+            Replaced::Slider => (129.0, 16.0),
+            Replaced::ColorWell => (0.0, 0.0),
         }
     }
 
@@ -883,7 +886,7 @@ impl<'a> LayoutCx<'a> {
         let contained = self.contained(b).0.is_some();
         let (iw, ih) = if contained { self.viewed_size(b, r) } else { self.replaced_intrinsic(b, r) };
         // The box of an image that is not loaded has a default size, but no ratio.
-        let missing = matches!(r, Replaced::Image { info: None, .. } | Replaced::Control(..));
+        let missing = matches!(r, Replaced::Image { info: None, .. } | Replaced::Control(..) | Replaced::Slider | Replaced::Check { .. });
         let ratio = if iw > 0.0 && ih > 0.0 && !missing { Some(iw / ih) } else { None };
         let ratio = match r {
             // Size containment takes the ratio of the content away. The attributes of a canvas give an `aspect-ratio`
@@ -968,36 +971,6 @@ impl<'a> LayoutCx<'a> {
             }
         }
         GSize::new(w.clamp(min_w, max_w), h.clamp(min_h, max_h))
-    }
-
-    /// The size that a form control has when its width or height is `auto`: content-box width and height.
-    pub fn control_size(&mut self, b: &LayoutBox) -> (Option<f32>, Option<f32>) {
-        let style = &b.style;
-        let line = self.line_height(style);
-        match &b.control {
-            Some(Control::TextInput { cols }) => (cols.map(|cols| cols as f32 * self.measure(style, "0")), Some(line)),
-            Some(Control::TextArea { cols, rows }) => {
-                (Some(*cols as f32 * self.measure(style, "0")), Some(*rows as f32 * line))
-            }
-            Some(Control::Select { rows, .. }) if self.contained(b).0.is_some() => (self.contained(b).0, Some(*rows as f32 * line)),
-            Some(Control::Select { options, rows }) => {
-                let mut w = 0.0f32;
-                for o in options {
-                    w = w.max(self.measure(style, o));
-                }
-                // The options of a list box have a padding of 2 pixels at each side.
-                let pad = if *rows > 1 { 4.0 } else { 0.0 };
-                (Some(w.ceil() + pad), Some(*rows as f32 * line))
-            }
-            // The width of 34 characters, as in Chrome.
-            Some(Control::File) => (Some(34.0 * self.measure(style, "0")), None),
-            Some(Control::Button | Control::Content) => (None, None),
-            Some(Control::Symbol(ty)) => {
-                let m = self.metrics(style);
-                (Some(marker::Symbol::new(*ty, style, m.ascent).width), Some(m.ascent + m.descent))
-            }
-            None => (None, None),
-        }
     }
 
     /// The definite content-box height that the style gives, with its limits.
@@ -1404,6 +1377,13 @@ impl<'a> LayoutCx<'a> {
                         Replaced::Check { radio, checked } => BoxContent::Check { radio: *radio, checked: *checked },
                         _ => BoxContent::None,
                     };
+                    if let Replaced::ColorWell = r {
+                        // The baseline is the bottom of the swatch, which has a padding of 4 pixels. In a small box the
+                        // swatch has no height and is near the middle (measured in Chrome).
+                        let zoom = b.style.used_zoom();
+                        let baseline = dims.content_y() + (h / 2.0 + 2.0 * zoom).min(6.0 * zoom).max(h - 4.0 * zoom);
+                        (bf.first_baseline, bf.last_baseline) = (Some(baseline), Some(baseline));
+                    }
                 }
                 frag
             }

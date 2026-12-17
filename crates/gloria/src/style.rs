@@ -2011,6 +2011,11 @@ impl<T: Clone> std::ops::DerefMut for Shared<T> {
     }
 }
 
+/// A bit of `ComputedStyle::authored`: the author declared a property of the background or of the border.
+pub(crate) const AUTHORED_BOX: u8 = 1;
+/// A bit of `ComputedStyle::authored`: the author declared `box-shadow`.
+pub(crate) const AUTHORED_SHADOW: u8 = 2;
+
 /// The computed values of all properties.
 ///
 /// The cascade makes one style for each element, and the box tree makes more, so the fields of this structure are
@@ -2106,6 +2111,8 @@ pub struct ComputedStyle {
     pub ruby_position: RubyPosition,
     pub ruby_align: RubyAlign,
     pub appearance: Appearance,
+    /// For a box with an `appearance`: the parts of its look that the author declared (`AUTHORED_BOX`, `AUTHORED_SHADOW`).
+    pub(crate) authored: u8,
     pub text_emphasis_position: TextEmphasisPosition,
     pub text_underline_position: TextUnderlinePosition,
     pub text_transform: TextTransform,
@@ -2971,6 +2978,7 @@ impl ComputedStyle {
             ruby_position: RubyPosition::Alternate,
             ruby_align: RubyAlign::SpaceAround,
             appearance: Appearance::None,
+            authored: 0,
             text_emphasis_position: TextEmphasisPosition::OverRight,
             text_underline_position: TextUnderlinePosition::Auto,
             text_transform: TextTransform::NONE,
@@ -3126,7 +3134,7 @@ impl ComputedStyle {
             color visibility cursor pointer_events user_select touch_action opacity z_index
             border_top_color border_right_color border_bottom_color border_left_color background_color
             text_decoration_line text_decoration_color decorations text_underline_position
-            appearance text_shadow interpolate_size image_rendering reads_parent
+            authored text_shadow interpolate_size image_rendering reads_parent
         );
         // The layout reads the groups `font` and `text`. The other properties of this group are properties of paint.
         // The zoom is in the lengths, and it gives the natural size of an image too.

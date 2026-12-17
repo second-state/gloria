@@ -1,0 +1,640 @@
+text {} 16,1,121,20 137,2 21 4,2,113,16 121,20
+text {padding:0} 16,2,117,18 133,2 20 2,2,113,14 117,18
+text {padding:8px} 16,0,133,34 149,8 34 10,2,113,30 133,34
+text {border:1px solid} 16,2,119,18 135,2 20 3,1,113,16 119,18
+text {border:0} 16,3,117,16 133,2 20 2,0,113,16 117,16
+text {border:5px solid;padding:10px} 16,0,143,44 159,13 44 15,5,113,34 143,44
+text {border:0;padding:0} 16,4,113,14 129,2 20 0,0,113,14 113,14
+text {height:40px} 16,0,121,46 137,14 46 4,2,113,42 121,46
+text {line-height:30px} 16,0,121,36 137,9 36 4,2,113,32 121,36
+text {line-height:5px} 16,1,121,20 137,2 21 4,2,113,16 121,20
+text {line-height:30px;height:50px} 16,0,121,56 137,19 56 4,2,113,52 121,56
+text {height:5px} 16,5.5,121,11 137,2 20 4,2,113,7 121,11
+text {width:200px} 16,1,208,20 224,2 21 4,2,200,16 208,20
+text {box-sizing:border-box} 16,1,121,20 137,2 21 4,2,113,16 121,20
+text {width:200px;box-sizing:border-box;height:30px} 16,0,200,30 216,6 30 4,2,192,26 200,30
+text {font:inherit} 16,0,143,26 159,5 26 4,2,135,22 143,26
+text {font-size:30px} 16,0,260,36 276,14 36 4,2,252,32 260,36
+text {appearance:none} 16,1,121,20 137,2 21 4,2,113,16 121,20
+text {appearance:none;border:0} 16,3,117,16 133,2 20 2,0,113,16 117,16
+text {display:block} 0,20,121,20 0,42 60 4,2,113,16 121,20
+text {width:100px;border-radius:3px} 16,1,108,20 124,2 21 4,2,100,16 108,20
+text {background:red} 16,1,121,20 137,2 21 4,2,113,16 121,20
+text {vertical-align:top} 16,0,121,20 137,2 20 4,2,113,16 121,20
+text {vertical-align:middle} 16,1.75,121,20 137,2 21.75 4,2,113,16 121,20
+text {zoom:2} 16,0,246,38 262,14 38 4,2,115,15 123,19
+text {min-height:50px} 16,0,121,56 137,19 56 4,2,113,52 121,56
+text {padding:10px 0 0} 16,0,117,28 133,10 28 2,2,113,24 117,28
+text {border-top:9px solid} 16,0,121,27 137,8 27 4,9,113,16 121,27
+text in flex 16,1,121,20 137,0 21 4,2,113,16 121,20
+text in stretch 16,0,121,60 137,0 60 4,2,113,56 121,60
+text in column 0,20,800,20 0,40 60 4,2,792,16 800,20
+text in center 339.5,35,121,20 392,65 90 4,2,113,16 121,20
+text in grid 0,30,100,20 0,50 70 4,2,92,16 100,20
+text in cell 16,1,121,20 137,2 21 4,2,113,16 121,20
+text in small 8,0,121,20 129,8 20 4,2,113,16 121,20
+text in large 40,23,121,20 161,5 50 4,2,113,16 121,20
+value {} 16,1,121,20 137,2 21 4,2,113,16 121,20
+value {padding:0} 16,2,117,18 133,2 20 2,2,113,14 117,18
+value {padding:8px} 16,0,133,34 149,8 34 10,2,113,30 133,34
+value {border:1px solid} 16,2,119,18 135,2 20 3,1,113,16 119,18
+value {border:0} 16,3,117,16 133,2 20 2,0,113,16 117,16
+value {border:5px solid;padding:10px} 16,0,143,44 159,13 44 15,5,113,34 143,44
+value {border:0;padding:0} 16,4,113,14 129,2 20 0,0,113,14 113,14
+value {height:40px} 16,0,121,46 137,14 46 4,2,113,42 121,46
+value {line-height:30px} 16,0,121,36 137,9 36 4,2,113,32 121,36
+value {line-height:5px} 16,1,121,20 137,2 21 4,2,113,16 121,20
+value {line-height:30px;height:50px} 16,0,121,56 137,19 56 4,2,113,52 121,56
+value {height:5px} 16,5.5,121,11 137,2 20 4,2,113,7 121,11
+value {width:200px} 16,1,208,20 224,2 21 4,2,200,16 208,20
+value {box-sizing:border-box} 16,1,121,20 137,2 21 4,2,113,16 121,20
+value {width:200px;box-sizing:border-box;height:30px} 16,0,200,30 216,6 30 4,2,192,26 200,30
+value {font:inherit} 16,0,143,26 159,5 26 4,2,135,22 143,26
+value {font-size:30px} 16,0,260,36 276,14 36 4,2,252,32 260,36
+value {appearance:none} 16,1,121,20 137,2 21 4,2,113,16 121,20
+value {appearance:none;border:0} 16,3,117,16 133,2 20 2,0,113,16 117,16
+value {display:block} 0,20,121,20 0,42 60 4,2,113,16 121,20
+value {width:100px;border-radius:3px} 16,1,108,20 124,2 21 4,2,100,16 108,20
+value {background:red} 16,1,121,20 137,2 21 4,2,113,16 121,20
+value {vertical-align:top} 16,0,121,20 137,2 20 4,2,113,16 121,20
+value {vertical-align:middle} 16,1.75,121,20 137,2 21.75 4,2,113,16 121,20
+value {zoom:2} 16,0,246,38 262,14 38 4,2,115,15 123,19
+value {min-height:50px} 16,0,121,56 137,19 56 4,2,113,52 121,56
+value {padding:10px 0 0} 16,0,117,28 133,10 28 2,2,113,24 117,28
+value {border-top:9px solid} 16,0,121,27 137,8 27 4,9,113,16 121,27
+value in flex 16,1,121,20 137,0 21 4,2,113,16 121,20
+value in stretch 16,0,121,60 137,0 60 4,2,113,56 121,60
+value in column 0,20,800,20 0,40 60 4,2,792,16 800,20
+value in center 339.5,35,121,20 392,65 90 4,2,113,16 121,20
+value in grid 0,30,100,20 0,50 70 4,2,92,16 100,20
+value in cell 16,1,121,20 137,2 21 4,2,113,16 121,20
+value in small 8,0,121,20 129,8 20 4,2,113,16 121,20
+value in large 40,23,121,20 161,5 50 4,2,113,16 121,20
+search {} 16,1,121,20 137,2 21 4,2,113,16 121,20
+search {padding:0} 16,2,117,18 133,2 20 2,2,113,14 117,18
+search {padding:8px} 16,0,133,34 149,8 34 10,2,113,30 133,34
+search {border:1px solid} 16,2,119,18 135,2 20 3,1,113,16 119,18
+search {border:0} 16,3,117,16 133,2 20 2,0,113,16 117,16
+search {border:5px solid;padding:10px} 16,0,143,44 159,13 44 15,5,113,34 143,44
+search {border:0;padding:0} 16,4,113,14 129,2 20 0,0,113,14 113,14
+search {height:40px} 16,0,121,40 137,11 40 4,2,113,36 121,40
+search {line-height:30px} 16,0,121,36 137,9 36 4,2,113,32 121,36
+search {line-height:5px} 16,1,121,20 137,2 21 4,2,113,16 121,20
+search {line-height:30px;height:50px} 16,0,121,50 137,16 50 4,2,113,46 121,50
+search {height:5px} 16,8,121,6 137,2 20 4,2,113,2 121,6
+search {width:200px} 16,1,200,20 216,2 21 4,2,192,16 200,20
+search {box-sizing:border-box} 16,1,121,20 137,2 21 4,2,113,16 121,20
+search {width:200px;box-sizing:border-box;height:30px} 16,0,200,30 216,6 30 4,2,192,26 200,30
+search {font:inherit} 16,0,143,26 159,5 26 4,2,135,22 143,26
+search {font-size:30px} 16,0,260,36 276,14 36 4,2,252,32 260,36
+search {appearance:none} 16,1,121,20 137,2 21 4,2,113,16 121,20
+search {appearance:none;border:0} 16,3,117,16 133,2 20 2,0,113,16 117,16
+search {display:block} 0,20,121,20 0,42 60 4,2,113,16 121,20
+search {width:100px;border-radius:3px} 16,1,100,20 116,2 21 4,2,92,16 100,20
+search {background:red} 16,1,121,20 137,2 21 4,2,113,16 121,20
+search {vertical-align:top} 16,0,121,20 137,2 20 4,2,113,16 121,20
+search {vertical-align:middle} 16,1.75,121,20 137,2 21.75 4,2,113,16 121,20
+search {zoom:2} 16,0,246,38 262,14 38 4,2,115,15 123,19
+search {min-height:50px} 16,0,121,50 137,16 50 4,2,113,46 121,50
+search {padding:10px 0 0} 16,0,117,28 133,10 28 2,2,113,24 117,28
+search {border-top:9px solid} 16,0,121,27 137,8 27 4,9,113,16 121,27
+search in flex 16,1,121,20 137,0 21 4,2,113,16 121,20
+search in stretch 16,0,121,60 137,0 60 4,2,113,56 121,60
+search in column 0,20,800,20 0,40 60 4,2,792,16 800,20
+search in center 339.5,35,121,20 392,65 90 4,2,113,16 121,20
+search in grid 0,30,100,20 0,50 70 4,2,92,16 100,20
+search in cell 16,1,121,20 137,2 21 4,2,113,16 121,20
+search in small 8,0,121,20 129,8 20 4,2,113,16 121,20
+search in large 40,23,121,20 161,5 50 4,2,113,16 121,20
+number {} 16,1,121,20 137,2 21 4,2,113,16 121,20
+number {padding:0} 16,2,117,18 133,2 20 2,2,113,14 117,18
+number {padding:8px} 16,0,133,34 149,8 34 10,2,113,30 133,34
+number {border:1px solid} 16,2,119,18 135,2 20 3,1,113,16 119,18
+number {border:0} 16,3,117,16 133,2 20 2,0,113,16 117,16
+number {border:5px solid;padding:10px} 16,0,143,44 159,13 44 15,5,113,34 143,44
+number {border:0;padding:0} 16,4,113,14 129,2 20 0,0,113,14 113,14
+number {height:40px} 16,0,121,46 137,14 46 4,2,113,42 121,46
+number {line-height:30px} 16,0,121,36 137,9 36 4,2,113,32 121,36
+number {line-height:5px} 16,1,121,20 137,2 21 4,2,113,16 121,20
+number {line-height:30px;height:50px} 16,0,121,56 137,19 56 4,2,113,52 121,56
+number {height:5px} 16,5.5,121,11 137,2 20 4,2,113,7 121,11
+number {width:200px} 16,1,208,20 224,2 21 4,2,200,16 208,20
+number {box-sizing:border-box} 16,1,121,20 137,2 21 4,2,113,16 121,20
+number {width:200px;box-sizing:border-box;height:30px} 16,0,200,30 216,6 30 4,2,192,26 200,30
+number {font:inherit} 16,0,143,26 159,5 26 4,2,135,22 143,26
+number {font-size:30px} 16,0,260,36 276,14 36 4,2,252,32 260,36
+number {appearance:none} 16,1,121,20 137,2 21 4,2,113,16 121,20
+number {appearance:none;border:0} 16,3,117,16 133,2 20 2,0,113,16 117,16
+number {display:block} 0,20,121,20 0,42 60 4,2,113,16 121,20
+number {width:100px;border-radius:3px} 16,1,108,20 124,2 21 4,2,100,16 108,20
+number {background:red} 16,1,121,20 137,2 21 4,2,113,16 121,20
+number {vertical-align:top} 16,0,121,20 137,2 20 4,2,113,16 121,20
+number {vertical-align:middle} 16,1.75,121,20 137,2 21.75 4,2,113,16 121,20
+number {zoom:2} 16,0,246,38 262,14 38 4,2,115,15 123,19
+number {min-height:50px} 16,0,121,56 137,19 56 4,2,113,52 121,56
+number {padding:10px 0 0} 16,0,117,28 133,10 28 2,2,113,24 117,28
+number {border-top:9px solid} 16,0,121,27 137,8 27 4,9,113,16 121,27
+number in flex 16,1,121,20 137,0 21 4,2,113,16 121,20
+number in stretch 16,0,121,60 137,0 60 4,2,113,56 121,60
+number in column 0,20,800,20 0,40 60 4,2,792,16 800,20
+number in center 339.5,35,121,20 392,65 90 4,2,113,16 121,20
+number in grid 0,30,100,20 0,50 70 4,2,92,16 100,20
+number in cell 16,1,121,20 137,2 21 4,2,113,16 121,20
+number in small 8,0,121,20 129,8 20 4,2,113,16 121,20
+number in large 40,23,121,20 161,5 50 4,2,113,16 121,20
+button {} 16,1,29.25,20 45.25,2 21 2,2,25,16 29,20
+button {padding:0} 16,2,17.25,18 33.25,2 20 2,2,13,14 17,18
+button {padding:8px} 16,0,33.25,34 49.25,8 34 2,2,29,30 33,34
+button {border:1px solid} 16,2,27.25,18 43.25,2 20 1,1,25,16 27,18
+button {border:0} 16,3,25.25,16 41.25,2 20 0,0,25,16 25,16
+button {border:5px solid;padding:10px} 16,0,43.25,44 59.25,13 44 5,5,33,34 43,44
+button {border:0;padding:0} 16,4,13.25,14 29.25,2 20 0,0,13,14 13,14
+button {height:40px} 16,0,29.25,40 45.25,11 40 2,2,25,36 29,40
+button {line-height:30px} 16,0,29.25,36 45.25,9 36 2,2,25,32 29,36
+button {line-height:5px} 16,6,29.25,11 45.25,2 20 2,2,25,7 29,11
+button {line-height:30px;height:50px} 16,0,29.25,50 45.25,16 50 2,2,25,46 29,50
+button {height:5px} 16,1,29.25,6 45.25,2 20 2,2,25,2 29,6
+button {width:200px} 16,1,200,20 216,2 21 2,2,196,16 200,20
+button {box-sizing:border-box} 16,1,29.25,20 45.25,2 21 2,2,25,16 29,20
+button {width:200px;box-sizing:border-box;height:30px} 16,0,200,30 216,6 30 2,2,196,26 200,30
+button {font:inherit} 16,0,32,26 48,5 26 2,2,28,22 32,26
+button {font-size:30px} 16,0,46,36 62,14 36 2,2,42,32 46,36
+button {appearance:none} 16,1,29.25,20 45.25,2 21 2,2,25,16 29,20
+button {appearance:none;border:0} 16,3,25.25,16 41.25,2 20 0,0,25,16 25,16
+button {display:block} 0,20,29.25,20 0,42 60 2,2,25,16 29,20
+button {width:100px;border-radius:3px} 16,1,100,20 116,2 21 2,2,96,16 100,20
+button {background:red} 16,1,29.25,20 45.25,2 21 2,2,25,16 29,20
+button {vertical-align:top} 16,0,29.25,20 45.25,2 20 2,2,25,16 29,20
+button {vertical-align:middle} 16,1.75,29.25,20 45.25,2 21.75 2,2,25,16 29,20
+button {zoom:2} 16,0,58.75,38 74.75,14 38 2,2,25,15 29,19
+button {min-height:50px} 16,0,29.25,50 45.25,16 50 2,2,25,46 29,50
+button {padding:10px 0 0} 16,0,17.25,28 33.25,10 28 2,2,13,24 17,28
+button {border-top:9px solid} 16,0,29.25,27 45.25,8 27 2,9,25,16 29,27
+button in flex 16,1,29.25,20 45.25,0 21 2,2,25,16 29,20
+button in stretch 16,0,29.25,60 45.25,0 60 2,2,25,56 29,60
+button in column 0,20,800,20 0,40 60 2,2,796,16 800,20
+button in center 385.25,35,29.25,20 392,65 90 2,2,25,16 29,20
+button in grid 0,30,100,20 0,50 70 2,2,96,16 100,20
+button in cell 16,1,29.25,20 45.25,2 21 2,2,25,16 29,20
+button in small 8,0,29.25,20 37.25,8 20 2,2,25,16 29,20
+button in large 40,23,29.25,20 69.25,5 50 2,2,25,16 29,20
+submit {} 16,1,29.25,20 45.25,2 21 2,2,25,16 29,20
+submit {padding:0} 16,2,17.25,18 33.25,2 20 2,2,13,14 17,18
+submit {padding:8px} 16,0,33.25,34 49.25,8 34 2,2,29,30 33,34
+submit {border:1px solid} 16,2,27.25,18 43.25,2 20 1,1,25,16 27,18
+submit {border:0} 16,3,25.25,16 41.25,2 20 0,0,25,16 25,16
+submit {border:5px solid;padding:10px} 16,0,43.25,44 59.25,13 44 5,5,33,34 43,44
+submit {border:0;padding:0} 16,4,13.25,14 29.25,2 20 0,0,13,14 13,14
+submit {height:40px} 16,0,29.25,40 45.25,11 40 2,2,25,36 29,40
+submit {line-height:30px} 16,1,29.25,20 45.25,2 21 2,2,25,16 29,20
+submit {line-height:5px} 16,1,29.25,20 45.25,2 21 2,2,25,16 29,20
+submit {line-height:30px;height:50px} 16,0,29.25,50 45.25,16 50 2,2,25,46 29,50
+submit {height:5px} 16,1,29.25,6 45.25,2 20 2,2,25,2 29,6
+submit {width:200px} 16,1,200,20 216,2 21 2,2,196,16 200,20
+submit {box-sizing:border-box} 16,1,29.25,20 45.25,2 21 2,2,25,16 29,20
+submit {width:200px;box-sizing:border-box;height:30px} 16,0,200,30 216,6 30 2,2,196,26 200,30
+submit {font:inherit} 16,0,32,22 48,3 22 2,2,28,18 32,22
+submit {font-size:30px} 16,0,46,36 62,14 36 2,2,42,32 46,36
+submit {appearance:none} 16,1,29.25,20 45.25,2 21 2,2,25,16 29,20
+submit {appearance:none;border:0} 16,3,25.25,16 41.25,2 20 0,0,25,16 25,16
+submit {display:block} 0,20,29.25,20 0,42 60 2,2,25,16 29,20
+submit {width:100px;border-radius:3px} 16,1,100,20 116,2 21 2,2,96,16 100,20
+submit {background:red} 16,1,29.25,20 45.25,2 21 2,2,25,16 29,20
+submit {vertical-align:top} 16,0,29.25,20 45.25,2 20 2,2,25,16 29,20
+submit {vertical-align:middle} 16,1.75,29.25,20 45.25,2 21.75 2,2,25,16 29,20
+submit {zoom:2} 16,0,58.75,38 74.75,14 38 2,2,25,15 29,19
+submit {min-height:50px} 16,0,29.25,50 45.25,16 50 2,2,25,46 29,50
+submit {padding:10px 0 0} 16,0,17.25,28 33.25,10 28 2,2,13,24 17,28
+submit {border-top:9px solid} 16,0,29.25,27 45.25,8 27 2,9,25,16 29,27
+submit in flex 16,1,29.25,20 45.25,0 21 2,2,25,16 29,20
+submit in stretch 16,0,29.25,60 45.25,0 60 2,2,25,56 29,60
+submit in column 0,20,800,20 0,40 60 2,2,796,16 800,20
+submit in center 385.25,35,29.25,20 392,65 90 2,2,25,16 29,20
+submit in grid 0,30,100,20 0,50 70 2,2,96,16 100,20
+submit in cell 16,1,29.25,20 45.25,2 21 2,2,25,16 29,20
+submit in small 8,0,29.25,20 37.25,8 20 2,2,25,16 29,20
+submit in large 40,23,29.25,20 69.25,5 50 2,2,25,16 29,20
+empty {} 16,1,16,20 32,2 21 2,2,12,16 16,20
+empty {padding:0} 16,2,4,18 20,2 20 2,2,0,14 4,18
+empty {padding:8px} 16,0,20,34 36,8 34 2,2,16,30 20,34
+empty {border:1px solid} 16,2,14,18 30,2 20 1,1,12,16 14,18
+empty {border:0} 16,3,12,16 28,2 20 0,0,12,16 12,16
+empty {border:5px solid;padding:10px} 16,0,30,44 46,13 44 5,5,20,34 30,44
+empty {border:0;padding:0} 16,4,0,14 16,2 20 0,0,0,14 0,14
+empty {height:40px} 16,0,16,40 32,11 40 2,2,12,36 16,40
+empty {line-height:30px} 16,1,16,20 32,2 21 2,2,12,16 16,20
+empty {line-height:5px} 16,1,16,20 32,2 21 2,2,12,16 16,20
+empty {line-height:30px;height:50px} 16,0,16,50 32,16 50 2,2,12,46 16,50
+empty {height:5px} 16,1,16,6 32,2 20 2,2,12,2 16,6
+empty {width:200px} 16,1,200,20 216,2 21 2,2,196,16 200,20
+empty {box-sizing:border-box} 16,1,16,20 32,2 21 2,2,12,16 16,20
+empty {width:200px;box-sizing:border-box;height:30px} 16,0,200,30 216,6 30 2,2,196,26 200,30
+empty {font:inherit} 16,0,16,22 32,3 22 2,2,12,18 16,22
+empty {font-size:30px} 16,0,16,36 32,14 36 2,2,12,32 16,36
+empty {appearance:none} 16,1,16,20 32,2 21 2,2,12,16 16,20
+empty {appearance:none;border:0} 16,3,12,16 28,2 20 0,0,12,16 12,16
+empty {display:block} 0,20,16,20 0,42 60 2,2,12,16 16,20
+empty {width:100px;border-radius:3px} 16,1,100,20 116,2 21 2,2,96,16 100,20
+empty {background:red} 16,1,16,20 32,2 21 2,2,12,16 16,20
+empty {vertical-align:top} 16,0,16,20 32,2 20 2,2,12,16 16,20
+empty {vertical-align:middle} 16,1.75,16,20 32,2 21.75 2,2,12,16 16,20
+empty {zoom:2} 16,0,32,38 48,14 38 2,2,12,15 16,19
+empty {min-height:50px} 16,0,16,50 32,16 50 2,2,12,46 16,50
+empty {padding:10px 0 0} 16,0,4,28 20,10 28 2,2,0,24 4,28
+empty {border-top:9px solid} 16,0,16,27 32,8 27 2,9,12,16 16,27
+empty in flex 16,1,16,20 32,0 21 2,2,12,16 16,20
+empty in stretch 16,0,16,60 32,0 60 2,2,12,56 16,60
+empty in column 0,20,800,20 0,40 60 2,2,796,16 800,20
+empty in center 392,35,16,20 392,65 90 2,2,12,16 16,20
+empty in grid 0,30,100,20 0,50 70 2,2,96,16 100,20
+empty in cell 16,1,16,20 32,2 21 2,2,12,16 16,20
+empty in small 8,0,16,20 24,8 20 2,2,12,16 16,20
+empty in large 40,23,16,20 56,5 50 2,2,12,16 16,20
+button0 {} 16,12,16,6 32,2 20 2,2,12,2 16,6
+button0 {padding:0} 16,13,4,4 20,2 20 2,2,0,0 4,4
+button0 {padding:8px} 16,5,20,20 36,2 25 2,2,16,16 20,20
+button0 {border:1px solid} 16,13,14,4 30,2 20 1,1,12,2 14,4
+button0 {border:0} 16,14,12,2 28,2 20 0,0,12,2 12,2
+button0 {border:5px solid;padding:10px} 16,0,30,30 46,2 30 5,5,20,20 30,30
+button0 {border:0;padding:0} 16,15,0,0 16,2 20 0,0,0,0 0,0
+button0 {height:40px} 16,0,16,40 32,24 42 2,2,12,36 16,40
+button0 {line-height:30px} 16,12,16,6 32,2 20 2,2,12,2 16,6
+button0 {line-height:5px} 16,12,16,6 32,2 20 2,2,12,2 16,6
+button0 {line-height:30px;height:50px} 16,0,16,50 32,34 52 2,2,12,46 16,50
+button0 {height:5px} 16,12,16,6 32,2 20 2,2,12,2 16,6
+button0 {width:200px} 16,12,200,6 216,2 20 2,2,196,2 200,6
+button0 {box-sizing:border-box} 16,12,16,6 32,2 20 2,2,12,2 16,6
+button0 {width:200px;box-sizing:border-box;height:30px} 16,0,200,30 216,14 32 2,2,196,26 200,30
+button0 {font:inherit} 16,12,16,6 32,2 20 2,2,12,2 16,6
+button0 {font-size:30px} 16,12,16,6 32,2 20 2,2,12,2 16,6
+button0 {appearance:none} 16,12,16,6 32,2 20 2,2,12,2 16,6
+button0 {appearance:none;border:0} 16,14,12,2 28,2 20 0,0,12,2 12,2
+button0 {display:block} 0,20,16,6 0,28 46 2,2,12,2 16,6
+button0 {width:100px;border-radius:3px} 16,12,100,6 116,2 20 2,2,96,2 100,6
+button0 {background:red} 16,12,16,6 32,2 20 2,2,12,2 16,6
+button0 {vertical-align:top} 16,0,16,6 32,2 20 2,2,12,2 16,6
+button0 {vertical-align:middle} 16,8.75,16,6 32,2 20 2,2,12,2 16,6
+button0 {zoom:2} 16,9,32,12 48,2 21 2,2,12,2 16,6
+button0 {min-height:50px} 16,0,16,50 32,34 52 2,2,12,46 16,50
+button0 {padding:10px 0 0} 16,3,4,14 20,2 20 2,2,0,10 4,14
+button0 {border-top:9px solid} 16,5,16,13 32,2 20 2,9,12,2 16,13
+button0 in flex 16,9,16,6 32,0 20 2,2,12,2 16,6
+button0 in stretch 16,0,16,60 32,0 60 2,2,12,56 16,60
+button0 in column 0,20,800,6 0,26 46 2,2,796,2 800,6
+button0 in center 392,42,16,6 392,65 90 2,2,12,2 16,6
+button0 in grid 0,30,100,6 0,36 56 2,2,96,2 100,6
+button0 in cell 16,12,16,6 32,2 20 2,2,12,2 16,6
+button0 in small 8,3,16,6 24,0 9 2,2,12,2 16,6
+button0 in large 40,34,16,6 56,5 50 2,2,12,2 16,6
+select {} 16,2,58,18 74,2 20 1,1,56,16 58,18
+select {padding:0} 16,2,58,18 74,2 20 1,1,56,16 58,18
+select {padding:8px} 16,0,74,34 90,8 34 1,1,72,32 74,34
+select {border:1px solid} 16,2,58,18 74,2 20 1,1,56,16 58,18
+select {border:0} 16,3,56,16 72,2 20 0,0,56,16 56,16
+select {border:5px solid;padding:10px} 16,0,86,46 102,14 46 5,5,76,36 86,46
+select {border:0;padding:0} 16,3,56,16 72,2 20 0,0,56,16 56,16
+select {height:40px} 16,0,58,40 74,11 40 1,1,56,38 58,40
+select {line-height:30px} 16,2,58,18 74,2 20 1,1,56,16 58,18
+select {line-height:5px} 16,2,58,18 74,2 20 1,1,56,16 58,18
+select {line-height:30px;height:50px} 16,0,58,50 74,16 50 1,1,56,48 58,50
+select {height:5px} 16,2,58,5 74,2 20 1,1,56,3 58,5
+select {width:200px} 16,2,200,18 216,2 20 1,1,198,16 200,18
+select {box-sizing:border-box} 16,2,58,18 74,2 20 1,1,56,16 58,18
+select {width:200px;box-sizing:border-box;height:30px} 16,0,200,30 216,6 30 1,1,198,28 200,30
+select {font:inherit} 16,0,66,20 82,2 20 1,1,64,18 66,20
+select {font-size:30px} 16,0,108,34 124,13 34 1,1,106,32 108,34
+select {appearance:none} 16,3,42,16 58,2 20 1,1,40,14 42,16
+select {appearance:none;border:0} 16,4,40,14 56,2 20 0,0,40,14 40,14
+select {display:block} 0,20,58,18 0,40 58 1,1,56,16 58,18
+select {width:100px;border-radius:3px} 16,2,100,18 116,2 20 1,1,98,16 100,18
+select {background:red} 16,2,58,18 74,2 20 1,1,56,16 58,18
+select {vertical-align:top} 16,0,58,18 74,2 20 1,1,56,16 58,18
+select {vertical-align:middle} 16,2.75,58,18 74,2 20.75 1,1,56,16 58,18
+select {zoom:2} 16,0,116,34 132,12 34 1,1,56,15 58,17
+select {min-height:50px} 16,0,58,50 74,16 50 1,1,56,48 58,50
+select {padding:10px 0 0} 16,0,58,28 74,10 28 1,1,56,26 58,28
+select {border-top:9px solid} 16,0,58,26 74,8 26 1,9,56,16 58,26
+select in flex 16,2,58,18 74,0 20 1,1,56,16 58,18
+select in stretch 16,0,58,60 74,0 60 1,1,56,58 58,60
+select in column 0,20,800,18 0,38 58 1,1,798,16 800,18
+select in center 371,36,58,18 392,65 90 1,1,56,16 58,18
+select in grid 0,30,100,18 0,48 68 1,1,98,16 100,18
+select in cell 16,2,58,18 74,2 20 1,1,56,16 58,18
+select in small 8,0,58,18 66,7 18 1,1,56,16 58,18
+select in large 40,24,58,18 98,5 50 1,1,56,16 58,18
+list {} 16,0,46,53 62,37 55 1,1,44,51 46,53
+list {padding:0} 16,0,46,53 62,37 55 1,1,44,51 46,53
+list {padding:8px} 16,0,62,69 78,53 71 1,1,60,67 62,69
+list {border:1px solid} 16,0,46,53 62,37 55 1,1,44,51 46,53
+list {border:0} 16,0,44,51 60,35 53 0,0,44,51 44,51
+list {border:5px solid;padding:10px} 16,0,74,81 90,65 83 5,5,64,71 74,81
+list {border:0;padding:0} 16,0,44,51 60,35 53 0,0,44,51 44,51
+list {height:40px} 16,0,46,40 62,24 42 1,1,44,38 46,40
+list {line-height:30px} 16,0,46,53 62,37 55 1,1,44,51 46,53
+list {line-height:5px} 16,0,46,53 62,37 55 1,1,44,51 46,53
+list {line-height:30px;height:50px} 16,0,46,50 62,34 52 1,1,44,48 46,50
+list {height:5px} 16,13,46,5 62,2 20 1,1,44,3 46,5
+list {width:200px} 16,0,200,53 216,37 55 1,1,198,51 200,53
+list {box-sizing:border-box} 16,0,46,53 62,37 55 1,1,44,51 46,53
+list {width:200px;box-sizing:border-box;height:30px} 16,0,200,30 216,14 32 1,1,198,28 200,30
+list {font:inherit} 16,0,54,62.5 70,46.5 64.5 1,1,52,61 54,63
+list {font-size:30px} 16,0,96,113 112,97 115 1,1,94,111 96,113
+list {appearance:none} 16,0,46,53 62,37 55 1,1,44,51 46,53
+list {appearance:none;border:0} 16,0,44,51 60,35 53 0,0,44,51 44,51
+list {display:block} 0,20,46,53 0,75 93 1,1,44,51 46,53
+list {width:100px;border-radius:3px} 16,0,100,53 116,37 55 1,1,98,51 100,53
+list {background:red} 16,0,46,53 62,37 55 1,1,44,51 46,53
+list {vertical-align:top} 16,0,46,53 62,2 53 1,1,44,51 46,53
+list {vertical-align:middle} 16,0,46,53 62,16.75 53 1,1,44,51 46,53
+list {zoom:2} 16,0,92,106 108,90 108 1,1,44,51 46,53
+list {min-height:50px} 16,0,46,53 62,37 55 1,1,44,51 46,53
+list {padding:10px 0 0} 16,0,46,63 62,47 65 1,1,44,61 46,63
+list {border-top:9px solid} 16,0,46,61 62,45 63 1,9,44,51 46,61
+list in flex 16,3,46,53 62,0 56 1,1,44,51 46,53
+list in stretch 16,0,46,60 62,0 60 1,1,44,58 46,60
+list in column 0,20,800,53 0,73 93 1,1,798,51 800,53
+list in center 377,18.5,46,53 392,65 90 1,1,44,51 46,53
+list in grid 0,30,100,53 0,83 103 1,1,98,51 100,53
+list in cell 16,0,46,53 62,37 55 1,1,44,51 46,53
+list in small 8,0,46,53 54,45 54 1,1,44,51 46,53
+list in large 40,0,46,53 86,13 58 1,1,44,51 46,53
+textarea {} 16,0,129,34 145,21 39 1,1,127,32 129,34
+textarea {padding:0} 16,0,125,30 141,17 35 1,1,123,28 125,30
+textarea {padding:8px} 16,0,141,46 157,33 51 1,1,139,44 141,46
+textarea {border:1px solid} 16,0,129,34 145,21 39 1,1,127,32 129,34
+textarea {border:0} 16,0,127,32 143,19 37 0,0,127,32 127,32
+textarea {border:5px solid;padding:10px} 16,0,153,58 169,45 63 5,5,143,48 153,58
+textarea {border:0;padding:0} 16,0,123,28 139,15 33 0,0,123,28 123,28
+textarea {height:40px} 16,0,129,46 145,33 51 1,1,127,44 129,46
+textarea {line-height:30px} 16,0,129,66 145,53 71 1,1,127,64 129,66
+textarea {line-height:5px} 16,0,129,16 145,3 21 1,1,127,14 129,16
+textarea {line-height:30px;height:50px} 16,0,129,56 145,43 61 1,1,127,54 129,56
+textarea {height:5px} 16,4,129,11 145,2 20 1,1,127,9 129,11
+textarea {width:200px} 16,0,206,34 222,21 39 1,1,204,32 206,34
+textarea {box-sizing:border-box} 16,0,129,34 145,21 39 1,1,127,32 129,34
+textarea {width:200px;box-sizing:border-box;height:30px} 16,0,200,30 216,17 35 1,1,198,28 200,30
+textarea {font:inherit} 16,0,150,46 166,33 51 1,1,148,44 150,46
+textarea {font-size:30px} 16,0,262,66 278,53 71 1,1,260,64 262,66
+textarea {appearance:none} 16,0,129,34 145,21 39 1,1,127,32 129,34
+textarea {appearance:none;border:0} 16,0,127,32 143,19 37 0,0,127,32 127,32
+textarea {display:block} 0,20,129,34 0,56 74 1,1,127,32 129,34
+textarea {width:100px;border-radius:3px} 16,0,106,34 122,21 39 1,1,104,32 106,34
+textarea {background:red} 16,0,129,34 145,21 39 1,1,127,32 129,34
+textarea {vertical-align:top} 16,0,129,34 145,2 34 1,1,127,32 129,34
+textarea {vertical-align:middle} 16,0,129,34 145,7.25 34 1,1,127,32 129,34
+textarea {zoom:2} 16,0,248,64 264,51 69 1,1,122,30 124,32
+textarea {min-height:50px} 16,0,129,56 145,43 61 1,1,127,54 129,56
+textarea {padding:10px 0 0} 16,0,125,40 141,27 45 1,1,123,38 125,40
+textarea {border-top:9px solid} 16,0,129,42 145,29 47 1,9,127,32 129,42
+textarea in flex 16,1,129,34 145,0 35 1,1,127,32 129,34
+textarea in stretch 16,0,129,60 145,0 60 1,1,127,58 129,60
+textarea in column 0,20,800,34 0,54 74 1,1,798,32 800,34
+textarea in center 335.5,28,129,34 392,65 90 1,1,127,32 129,34
+textarea in grid 0,30,100,34 0,64 84 1,1,98,32 100,34
+textarea in cell 16,0,129,34 145,21 39 1,1,127,32 129,34
+textarea in small 8,0,129,34 137,28 37 1,1,127,32 129,34
+textarea in large 40,3,129,34 169,5 50 1,1,127,32 129,34
+checkbox {} 20,3,13,13 36,3 21 0,0,13,13 13,13
+checkbox {padding:0} 20,3,13,13 36,3 21 0,0,13,13 13,13
+checkbox {padding:8px} 20,3,13,13 36,3 21 0,0,13,13 13,13
+checkbox {border:1px solid} 20,3,13,13 36,3 21 0,0,13,13 13,13
+checkbox {border:0} 20,3,13,13 36,3 21 0,0,13,13 13,13
+checkbox {border:5px solid;padding:10px} 20,3,13,13 36,3 21 0,0,13,13 13,13
+checkbox {border:0;padding:0} 20,3,13,13 36,3 21 0,0,13,13 13,13
+checkbox {height:40px} 20,3,13,40 36,30 48 0,0,13,40 13,40
+checkbox {line-height:30px} 20,3,13,13 36,3 21 0,0,13,13 13,13
+checkbox {line-height:5px} 20,3,13,13 36,3 21 0,0,13,13 13,13
+checkbox {line-height:30px;height:50px} 20,3,13,50 36,40 58 0,0,13,50 13,50
+checkbox {height:5px} 20,10,13,5 36,2 20 0,0,13,5 13,5
+checkbox {width:200px} 20,3,200,13 223,3 21 0,0,200,13 200,13
+checkbox {box-sizing:border-box} 20,3,13,13 36,3 21 0,0,13,13 13,13
+checkbox {width:200px;box-sizing:border-box;height:30px} 20,3,200,30 223,20 38 0,0,200,30 200,30
+checkbox {font:inherit} 20,3,13,13 36,3 21 0,0,13,13 13,13
+checkbox {font-size:30px} 20,3,13,13 36,3 21 0,0,13,13 13,13
+checkbox {appearance:none} 20,12,0,0 23,2 20 0,0,0,0 0,0
+checkbox {appearance:none;border:0} 20,12,0,0 23,2 20 0,0,0,0 0,0
+checkbox {display:block} 4,23,13,13 0,41 59 0,0,13,13 13,13
+checkbox {width:100px;border-radius:3px} 20,3,100,13 123,3 21 0,0,100,13 100,13
+checkbox {background:red} 20,3,13,13 36,3 21 0,0,13,13 13,13
+checkbox {vertical-align:top} 20,3,13,13 36,2 20 0,0,13,13 13,13
+checkbox {vertical-align:middle} 20,5.25,13,13 36,2 21.25 0,0,13,13 13,13
+checkbox {zoom:2} 24,6,26,26 56,19 38 0,0,13,13 13,13
+checkbox {min-height:50px} 20,3,13,50 36,40 58 0,0,13,50 13,50
+checkbox {padding:10px 0 0} 20,3,13,13 36,3 21 0,0,13,13 13,13
+checkbox {border-top:9px solid} 20,3,13,13 36,3 21 0,0,13,13 13,13
+checkbox in flex 20,3,13,13 36,1 21 0,0,13,13 13,13
+checkbox in stretch 20,3,13,54 36,0 60 0,0,13,54 13,54
+checkbox in column 4,23,793,13 0,39 59 0,0,793,13 793,13
+checkbox in center 394,38.5,13,13 392,65 90 0,0,13,13 13,13
+checkbox in grid 4,33,93,13 0,49 69 0,0,93,13 93,13
+checkbox in cell 20,3,13,13 36,3 21 0,0,13,13 13,13
+checkbox in small 12,3,13,13 28,10 19 0,0,13,13 13,13
+checkbox in large 44,24,13,13 60,5 50 0,0,13,13 13,13
+radio {} 21,3,13,13 37,3 21 0,0,13,13 13,13
+radio {padding:0} 21,3,13,13 37,3 21 0,0,13,13 13,13
+radio {padding:8px} 21,3,13,13 37,3 21 0,0,13,13 13,13
+radio {border:1px solid} 21,3,13,13 37,3 21 0,0,13,13 13,13
+radio {border:0} 21,3,13,13 37,3 21 0,0,13,13 13,13
+radio {border:5px solid;padding:10px} 21,3,13,13 37,3 21 0,0,13,13 13,13
+radio {border:0;padding:0} 21,3,13,13 37,3 21 0,0,13,13 13,13
+radio {height:40px} 21,3,13,40 37,30 48 0,0,13,40 13,40
+radio {line-height:30px} 21,3,13,13 37,3 21 0,0,13,13 13,13
+radio {line-height:5px} 21,3,13,13 37,3 21 0,0,13,13 13,13
+radio {line-height:30px;height:50px} 21,3,13,50 37,40 58 0,0,13,50 13,50
+radio {height:5px} 21,10,13,5 37,2 20 0,0,13,5 13,5
+radio {width:200px} 21,3,200,13 224,3 21 0,0,200,13 200,13
+radio {box-sizing:border-box} 21,3,13,13 37,3 21 0,0,13,13 13,13
+radio {width:200px;box-sizing:border-box;height:30px} 21,3,200,30 224,20 38 0,0,200,30 200,30
+radio {font:inherit} 21,3,13,13 37,3 21 0,0,13,13 13,13
+radio {font-size:30px} 21,3,13,13 37,3 21 0,0,13,13 13,13
+radio {appearance:none} 21,15,0,0 24,2 20 0,0,0,0 0,0
+radio {appearance:none;border:0} 21,15,0,0 24,2 20 0,0,0,0 0,0
+radio {display:block} 5,23,13,13 0,38 56 0,0,13,13 13,13
+radio {width:100px;border-radius:3px} 21,3,100,13 124,3 21 0,0,100,13 100,13
+radio {background:red} 21,3,13,13 37,3 21 0,0,13,13 13,13
+radio {vertical-align:top} 21,3,13,13 37,2 20 0,0,13,13 13,13
+radio {vertical-align:middle} 21,6.75,13,13 37,2 20 0,0,13,13 13,13
+radio {zoom:2} 26,6,26,26 58,19 37 0,0,13,13 13,13
+radio {min-height:50px} 21,3,13,50 37,40 58 0,0,13,50 13,50
+radio {padding:10px 0 0} 21,3,13,13 37,3 21 0,0,13,13 13,13
+radio {border-top:9px solid} 21,3,13,13 37,3 21 0,0,13,13 13,13
+radio in flex 21,3,13,13 37,1 21 0,0,13,13 13,13
+radio in stretch 21,3,13,57 37,0 60 0,0,13,57 13,57
+radio in column 5,23,792,13 0,36 56 0,0,792,13 792,13
+radio in center 394.5,40,13,13 392,65 90 0,0,13,13 13,13
+radio in grid 5,33,92,13 0,46 66 0,0,92,13 92,13
+radio in cell 21,3,13,13 37,3 21 0,0,13,13 13,13
+radio in small 13,3,13,13 29,10 19 0,0,13,13 13,13
+radio in large 45,24,13,13 61,5 50 0,0,13,13 13,13
+range {} 18,2,129,16 149,5 23 0,0,129,16 129,16
+range {padding:0} 18,2,129,16 149,5 23 0,0,129,16 129,16
+range {padding:8px} 18,2,145,32 165,21 39 0,0,145,32 145,32
+range {border:1px solid} 18,2,131,18 151,7 25 1,1,129,16 131,18
+range {border:0} 18,2,129,16 149,5 23 0,0,129,16 129,16
+range {border:5px solid;padding:10px} 18,2,159,46 179,35 53 5,5,149,36 159,46
+range {border:0;padding:0} 18,2,129,16 149,5 23 0,0,129,16 129,16
+range {height:40px} 18,2,129,40 149,29 47 0,0,129,40 129,40
+range {line-height:30px} 18,2,129,16 149,5 23 0,0,129,16 129,16
+range {line-height:5px} 18,2,129,16 149,5 23 0,0,129,16 129,16
+range {line-height:30px;height:50px} 18,2,129,50 149,39 57 0,0,129,50 129,50
+range {height:5px} 18,10,129,5 149,2 20 0,0,129,5 129,5
+range {width:200px} 18,2,200,16 220,5 23 0,0,200,16 200,16
+range {box-sizing:border-box} 18,2,129,16 149,5 23 0,0,129,16 129,16
+range {width:200px;box-sizing:border-box;height:30px} 18,2,200,30 220,19 37 0,0,200,30 200,30
+range {font:inherit} 18,2,129,16 149,5 23 0,0,129,16 129,16
+range {font-size:30px} 18,2,129,16 149,5 23 0,0,129,16 129,16
+range {appearance:none} 18,2,129,16 149,5 23 0,0,129,16 129,16
+range {appearance:none;border:0} 18,2,129,16 149,5 23 0,0,129,16 129,16
+range {display:block} 2,22,129,16 0,42 60 0,0,129,16 129,16
+range {width:100px;border-radius:3px} 18,2,100,16 120,5 23 0,0,100,16 100,16
+range {background:red} 18,2,129,16 149,5 23 0,0,129,16 129,16
+range {vertical-align:top} 18,2,129,16 149,2 20 0,0,129,16 129,16
+range {vertical-align:middle} 18,3.75,129,16 149,2 21.75 0,0,129,16 129,16
+range {zoom:2} 20,4,258,32 282,23 41 0,0,129,16 129,16
+range {min-height:50px} 18,2,129,50 149,39 57 0,0,129,50 129,50
+range {padding:10px 0 0} 18,2,129,26 149,15 33 0,0,129,26 129,26
+range {border-top:9px solid} 18,2,129,25 149,14 32 0,9,129,16 129,25
+range in flex 18,2,129,16 149,3 23 0,0,129,16 129,16
+range in stretch 18,2,129,56 149,0 60 0,0,129,56 129,56
+range in column 2,22,796,16 0,40 60 0,0,796,16 796,16
+range in center 335.5,37,129,16 392,65 90 0,0,129,16 129,16
+range in grid 2,32,96,16 0,50 70 0,0,96,16 96,16
+range in cell 18,2,129,16 149,5 23 0,0,129,16 129,16
+range in small 10,2,129,16 141,12 21 0,0,129,16 129,16
+range in large 42,21,129,16 173,5 50 0,0,129,16 129,16
+color {} 16,0,50,27 66,8 27 1,1,48,25 50,27
+color {padding:0} 16,0,50,27 66,9 27 1,1,48,25 50,27
+color {padding:8px} 16,0,50,27 66,2 27 1,1,48,25 50,27
+color {border:1px solid} 16,0,50,27 66,8 27 1,1,48,25 50,27
+color {border:0} 16,0,50,27 66,9 27 0,0,50,27 50,27
+color {border:5px solid;padding:10px} 16,0,50,30 66,4 30 5,5,40,20 50,30
+color {border:0;padding:0} 16,0,50,27 66,10 28 0,0,50,27 50,27
+color {height:40px} 16,0,50,40 66,21 40 1,1,48,38 50,40
+color {line-height:30px} 16,0,50,27 66,8 27 1,1,48,25 50,27
+color {line-height:5px} 16,0,50,27 66,8 27 1,1,48,25 50,27
+color {line-height:30px;height:50px} 16,0,50,50 66,31 50 1,1,48,48 50,50
+color {height:5px} 16,10.5,50,5 66,2 20 1,1,48,3 50,5
+color {width:200px} 16,0,200,27 216,8 27 1,1,198,25 200,27
+color {box-sizing:border-box} 16,0,50,27 66,8 27 1,1,48,25 50,27
+color {width:200px;box-sizing:border-box;height:30px} 16,0,200,30 216,11 30 1,1,198,28 200,30
+color {font:inherit} 16,0,50,27 66,8 27 1,1,48,25 50,27
+color {font-size:30px} 16,0,50,27 66,8 27 1,1,48,25 50,27
+color {appearance:none} 16,0,50,27 66,8 27 1,1,48,25 50,27
+color {appearance:none;border:0} 16,0,50,27 66,9 27 0,0,50,27 50,27
+color {display:block} 0,20,50,27 0,49 67 1,1,48,25 50,27
+color {width:100px;border-radius:3px} 16,0,100,27 116,8 27 1,1,98,25 100,27
+color {background:red} 16,0,50,27 66,8 27 1,1,48,25 50,27
+color {vertical-align:top} 16,0,50,27 66,2 27 1,1,48,25 50,27
+color {vertical-align:middle} 16,0,50,27 66,3.75 27 1,1,48,25 50,27
+color {zoom:2} 16,0,100,54 116,29 54 1,1,48,25 50,27
+color {min-height:50px} 16,0,50,50 66,31 50 1,1,48,48 50,50
+color {padding:10px 0 0} 16,0,50,27 66,9 27 1,1,48,25 50,27
+color {border-top:9px solid} 16,0,50,27 66,8 27 1,9,48,17 50,27
+color in flex 16,0,50,27 66,6 27 1,1,48,25 50,27
+color in stretch 16,0,50,27 66,0 60 1,1,48,25 50,27
+color in column 0,20,50,27 0,47 67 1,1,48,25 50,27
+color in center 375,31.5,50,27 392,65 90 1,1,48,25 50,27
+color in grid 0,30,50,27 0,57 77 1,1,48,25 50,27
+color in cell 16,0,50,27 66,8 27 1,1,48,25 50,27
+color in small 8,0,50,27 58,15 27 1,1,48,25 50,27
+color in large 40,16,50,27 90,5 50 1,1,48,25 50,27
+image {} 16,15,0,0 16,2 20 0,0,0,0 0,0
+image {padding:0} 16,15,0,0 16,2 20 0,0,0,0 0,0
+image {padding:8px} 16,0,16,16 32,3 21 0,0,16,16 16,16
+image {border:1px solid} 16,13,2,2 18,2 20 1,1,0,0 2,2
+image {border:0} 16,15,0,0 16,2 20 0,0,0,0 0,0
+image {border:5px solid;padding:10px} 16,0,30,30 46,17 35 5,5,20,20 30,30
+image {border:0;padding:0} 16,15,0,0 16,2 20 0,0,0,0 0,0
+image {height:40px} 16,0,0,40 16,27 45 0,0,0,40 0,40
+image {line-height:30px} 16,15,0,0 16,2 20 0,0,0,0 0,0
+image {line-height:5px} 16,15,0,0 16,2 20 0,0,0,0 0,0
+image {line-height:30px;height:50px} 16,0,0,50 16,37 55 0,0,0,50 0,50
+image {height:5px} 16,10,0,5 16,2 20 0,0,0,5 0,5
+image {width:200px} 16,15,200,0 216,2 20 0,0,200,0 200,0
+image {box-sizing:border-box} 16,15,0,0 16,2 20 0,0,0,0 0,0
+image {width:200px;box-sizing:border-box;height:30px} 16,0,200,30 216,17 35 0,0,200,30 200,30
+image {font:inherit} 16,15,0,0 16,2 20 0,0,0,0 0,0
+image {font-size:30px} 16,15,0,0 16,2 20 0,0,0,0 0,0
+image {appearance:none} 16,15,0,0 16,2 20 0,0,0,0 0,0
+image {appearance:none;border:0} 16,15,0,0 16,2 20 0,0,0,0 0,0
+image {display:block} 0,20,0,0 0,22 40 0,0,0,0 0,0
+image {width:100px;border-radius:3px} 16,15,100,0 116,2 20 0,0,100,0 100,0
+image {background:red} 16,15,0,0 16,2 20 0,0,0,0 0,0
+image {vertical-align:top} 16,0,0,0 16,2 20 0,0,0,0 0,0
+image {vertical-align:middle} 16,11.75,0,0 16,2 20 0,0,0,0 0,0
+image {zoom:2} 16,15,0,0 16,2 20 0,0,0,0 0,0
+image {min-height:50px} 16,0,0,50 16,37 55 0,0,0,50 0,50
+image {padding:10px 0 0} 16,5,0,10 16,2 20 0,0,0,10 0,10
+image {border-top:9px solid} 16,6,0,9 16,2 20 0,9,0,0 0,9
+progress {} 16,2.25,160,16 176,2 20 0,0,160,16 160,16
+progress {padding:0} 16,2.25,160,16 176,2 20 0,0,160,16 160,16
+progress {padding:8px} 16,2.25,160,16 176,2 20 0,0,160,16 160,16
+progress {border:1px solid} 16,2.25,160,16 176,2 20 1,1,158,14 160,16
+progress {border:0} 16,2.25,160,16 176,2 20 0,0,160,16 160,16
+progress {border:5px solid;padding:10px} 16,0,160,30 176,13.75 31.75 5,5,150,20 160,30
+progress {border:0;padding:0} 16,2.25,160,16 176,2 20 0,0,160,16 160,16
+progress {height:40px} 16,0,160,40 176,23.75 41.75 0,0,160,40 160,40
+progress {line-height:30px} 16,2.25,160,16 176,2 20 0,0,160,16 160,16
+progress {line-height:5px} 16,2.25,160,16 176,2 20 0,0,160,16 160,16
+progress {line-height:30px;height:50px} 16,0,160,50 176,33.75 51.75 0,0,160,50 160,50
+progress {height:5px} 16,13.25,160,5 176,2 20 0,0,160,5 160,5
+progress {width:200px} 16,2.25,200,16 216,2 20 0,0,200,16 200,16
+progress {box-sizing:border-box} 16,2.25,160,16 176,2 20 0,0,160,16 160,16
+progress {width:200px;box-sizing:border-box;height:30px} 16,0,200,30 216,13.75 31.75 0,0,200,30 200,30
+progress {font:inherit} 16,2.25,160,16 176,2 20 0,0,160,16 160,16
+progress {font-size:30px} 16,0,300,30 316,11 30 0,0,300,30 300,30
+progress {appearance:none} 16,2.25,160,16 176,2 20 0,0,160,16 160,16
+progress {appearance:none;border:0} 16,2.25,160,16 176,2 20 0,0,160,16 160,16
+progress {display:block} 0,20,160,16 0,38 56 0,0,160,16 160,16
+progress {width:100px;border-radius:3px} 16,2.25,100,16 116,2 20 0,0,100,16 100,16
+progress {background:red} 16,2.25,160,16 176,2 20 0,0,160,16 160,16
+progress {vertical-align:top} 16,0,160,16 176,2 20 0,0,160,16 160,16
+progress {vertical-align:middle} 16,3.75,160,16 176,2 20 0,0,160,16 160,16
+progress {zoom:2} 16,0,320,32 336,12.5 32 0,0,160,16 160,16
+progress {min-height:50px} 16,0,160,50 176,33.75 51.75 0,0,160,50 160,50
+progress {padding:10px 0 0} 16,2.25,160,16 176,2 20 0,0,160,16 160,16
+progress {border-top:9px solid} 16,2.25,160,16 176,2 20 0,9,160,7 160,16
+progress in flex 16,0,160,16 176,1 21 0,0,160,16 160,16
+progress in stretch 16,0,160,16 176,0 60 0,0,160,16 160,16
+progress in column 0,20,160,16 0,36 56 0,0,160,16 160,16
+progress in center 320,37,160,16 392,65 90 0,0,160,16 160,16
+progress in grid 0,30,160,16 0,46 66 0,0,160,16 160,16
+progress in cell 16,2.25,160,16 176,2 20 0,0,160,16 160,16
+progress in small 8,0,80,8 88,0.25 9.25 0,0,80,8 80,8
+progress in large 40,5,400,40 440,5 50 0,0,400,40 400,40
+meter {} 16,2.25,80,16 96,2 20 0,0,80,16 80,16
+meter {padding:0} 16,2.25,80,16 96,2 20 0,0,80,16 80,16
+meter {padding:8px} 16,2.25,80,16 96,2 20 0,0,80,16 80,16
+meter {border:1px solid} 16,2.25,80,16 96,2 20 1,1,78,14 80,16
+meter {border:0} 16,2.25,80,16 96,2 20 0,0,80,16 80,16
+meter {border:5px solid;padding:10px} 16,0,80,30 96,13.75 31.75 5,5,70,20 80,30
+meter {border:0;padding:0} 16,2.25,80,16 96,2 20 0,0,80,16 80,16
+meter {height:40px} 16,0,80,40 96,23.75 41.75 0,0,80,40 80,40
+meter {line-height:30px} 16,2.25,80,16 96,2 20 0,0,80,16 80,16
+meter {line-height:5px} 16,2.25,80,16 96,2 20 0,0,80,16 80,16
+meter {line-height:30px;height:50px} 16,0,80,50 96,33.75 51.75 0,0,80,50 80,50
+meter {height:5px} 16,13.25,80,5 96,2 20 0,0,80,5 80,5
+meter {width:200px} 16,2.25,200,16 216,2 20 0,0,200,16 200,16
+meter {box-sizing:border-box} 16,2.25,80,16 96,2 20 0,0,80,16 80,16
+meter {width:200px;box-sizing:border-box;height:30px} 16,0,200,30 216,13.75 31.75 0,0,200,30 200,30
+meter {font:inherit} 16,2.25,80,16 96,2 20 0,0,80,16 80,16
+meter {font-size:30px} 16,0,150,30 166,11 30 0,0,150,30 150,30
+meter {appearance:none} 16,2.25,80,16 96,2 20 0,0,80,16 80,16
+meter {appearance:none;border:0} 16,2.25,80,16 96,2 20 0,0,80,16 80,16
+meter {display:block} 0,20,80,16 0,38 56 0,0,80,16 80,16
+meter {width:100px;border-radius:3px} 16,2.25,100,16 116,2 20 0,0,100,16 100,16
+meter {background:red} 16,2.25,80,16 96,2 20 0,0,80,16 80,16
+meter {vertical-align:top} 16,0,80,16 96,2 20 0,0,80,16 80,16
+meter {vertical-align:middle} 16,3.75,80,16 96,2 20 0,0,80,16 80,16
+meter {zoom:2} 16,0,160,32 176,12.5 32 0,0,80,16 80,16
+meter {min-height:50px} 16,0,80,50 96,33.75 51.75 0,0,80,50 80,50
+meter {padding:10px 0 0} 16,2.25,80,16 96,2 20 0,0,80,16 80,16
+meter {border-top:9px solid} 16,2.25,80,16 96,2 20 0,9,80,7 80,16
+meter in flex 16,0,80,16 96,1 21 0,0,80,16 80,16
+meter in stretch 16,0,80,16 96,0 60 0,0,80,16 80,16
+meter in column 0,20,80,16 0,36 56 0,0,80,16 80,16
+meter in center 360,37,80,16 392,65 90 0,0,80,16 80,16
+meter in grid 0,30,80,16 0,46 66 0,0,80,16 80,16
+meter in cell 16,2.25,80,16 96,2 20 0,0,80,16 80,16
+meter in small 8,0,40,8 48,0.25 9.25 0,0,40,8 40,8
+meter in large 40,5,200,40 240,5 50 0,0,200,40 200,40
