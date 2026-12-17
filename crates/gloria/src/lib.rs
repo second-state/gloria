@@ -45,6 +45,7 @@ mod scroll;
 pub mod microsyntax;
 pub mod navigate;
 pub mod net;
+mod sanitizer;
 pub mod paint;
 pub mod shape;
 pub mod srcset;

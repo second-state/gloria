@@ -30,6 +30,12 @@
     const slot = $.assignedSlot(node);
     return slot !== null && isOpen(tree.root(slot)) ? slot : null;
   };
+  // The element or the shadow root whose content a member changes.
+  const owner = (v) => {
+    const kind = v !== null && typeof v === 'object' ? $.kind(v) : 0;
+    if (kind !== 1) info(v);
+    return v;
+  };
   const html = {
     getHTML(options = undefined) {
       // The members of `GetHTMLOptions`, in the order of Web IDL.
@@ -38,7 +44,19 @@
       const roots = list === undefined ? [] : seq(list, (r) => { info(r); return r; });
       return $.getHTML(this, serializable, roots);
     },
-    setHTMLUnsafe(text) { $.setHTMLUnsafe(this, $.trusted(0, text, `${$.kind(this) === 11 ? 'ShadowRoot' : 'Element'} setHTMLUnsafe`, this)); },
+    setHTML(text, options = undefined) {
+      const place = owner(this);
+      S.needs(arguments, 1);
+      text = str(text);
+      $.setHTML(place, text, S.sanitizerOf(options, true), true);
+    },
+    setHTMLUnsafe(text, options = undefined) {
+      const place = owner(this);
+      S.needs(arguments, 1);
+      if ($.trustedKind(text) !== 0) text = str(text);
+      const sanitizer = S.sanitizerOf(options, false);
+      $.setHTML(place, $.trusted(0, text, `${$.kind(place) === 11 ? 'ShadowRoot' : 'Element'} setHTMLUnsafe`, place), sanitizer, false);
+    },
   };
 
   mix(P('Element'), {

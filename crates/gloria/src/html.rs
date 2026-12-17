@@ -250,6 +250,13 @@ impl<A: Access> TreeSink for Sink<A> {
         })
     }
 
+    fn is_mathml_annotation_xml_integration_point(&self, n: &NodeId) -> bool {
+        self.access.with(|dom| {
+            let encoding = dom.element(*n).filter(|e| e.name.ns == html5ever::ns!(mathml) && &*e.name.local == "annotation-xml").and_then(|e| e.attr("encoding"));
+            encoding.is_some_and(|v| v.eq_ignore_ascii_case("text/html") || v.eq_ignore_ascii_case("application/xhtml+xml"))
+        })
+    }
+
     fn allow_declarative_shadow_roots(&self, _intended_parent: &NodeId) -> bool {
         self.shadow
     }

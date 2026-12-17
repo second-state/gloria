@@ -521,8 +521,9 @@ fn handler_source(vm: &Vm, target: Value, kind: &str) -> Option<(NodeId, String)
         }
         None => return None,
     };
-    let source = vm.attr(el, &format!("on{}", kind.to_ascii_lowercase()))?.to_string();
-    Some((el, source))
+    let name = format!("on{}", kind.to_ascii_lowercase());
+    let source = vm.attr(el, &name)?;
+    super::trusted::is_handler(&name).then(|| (el, source.to_string()))
 }
 
 /// The event handler of a target (`onclick`). The function compiles the handler attribute at the first use.

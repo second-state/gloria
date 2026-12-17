@@ -236,6 +236,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `TextDecoder` and `TextDecoderStream` decode each encoding of the Encoding Standard with `encoding_rs`; the state
   of a decoder is host data (`js/net.rs`; tests: `tests/net_text_decoder.rs`).
   `URLPattern` is in `net/url_pattern.rs`: a new use of its match gives the steps of the task (`js/url_pattern.rs`, `run`).
+  The sanitizer (`Sanitizer`, `setHTML`, `Document.parseHTML`) is in `crates/gloria/src/sanitizer.rs` (`docs/browser-design.md`, section 12;
+  tests: `tests/sanitizer.rs`). A safe method must never keep code. A new element that runs code or loads a document goes into
+  `unsafe_element`, a new attribute with the URL of a navigation goes into `navigates`, and a new event handler attribute goes into
+  `js::trusted::HANDLERS`: only the names of that list are event handler attributes.
   A script error that no code handles is a `PageEvent::ScriptError` with the URL, the line, the column, and the stack;
   the line of an inline script is a line of the document (`tests/dom_errors.rs`). `gloria-ref/tests/portal.rs` runs two network
   logins with scripts from the first request to the last page.

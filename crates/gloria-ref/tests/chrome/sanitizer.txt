@@ -1,0 +1,396 @@
+default attributes,comments,dataAttributes,elements,javascriptURLs,processingInstructions false false 121 58
+athML|math[]
+athML|merror[]
+athML|mfrac[]
+athML|mi[]
+athML|mmultiscripts[]
+athML|mn[]
+athML|mo[fence,form,largeop,lspace,maxsize,minsize,movablelimits,rspace,separator,stretchy,symmetric]
+athML|mover[accent]
+athML|mpadded[depth,height,lspace,voffset,width]
+athML|mphantom[]
+athML|mprescripts[]
+athML|mroot[]
+athML|mrow[]
+athML|ms[]
+athML|mspace[depth,height,width]
+athML|msqrt[]
+athML|mstyle[]
+athML|msub[]
+athML|msubsup[]
+athML|msup[]
+athML|mtable[]
+athML|mtd[columnspan,rowspan]
+athML|mtext[]
+athML|mtr[]
+athML|munder[accentunder]
+athML|munderover[accent,accentunder]
+athML|semantics[]
+a[href,hreflang,type]
+abbr[]
+address[]
+article[]
+aside[]
+b[]
+bdi[]
+bdo[]
+blockquote[cite]
+body[]
+br[]
+caption[]
+cite[]
+code[]
+col[span]
+colgroup[span]
+data[value]
+dd[]
+del[cite,datetime]
+dfn[]
+div[]
+dl[]
+dt[]
+em[]
+figcaption[]
+figure[]
+footer[]
+h1[]
+h2[]
+h3[]
+h4[]
+h5[]
+h6[]
+head[]
+header[]
+hgroup[]
+hr[]
+html[]
+i[]
+ins[cite,datetime]
+kbd[]
+li[value]
+main[]
+mark[]
+menu[]
+nav[]
+ol[reversed,start,type]
+p[]
+pre[]
+q[]
+rp[]
+rt[]
+ruby[]
+s[]
+samp[]
+search[]
+section[]
+small[]
+span[]
+strong[]
+sub[]
+sup[]
+table[]
+tbody[]
+td[colspan,headers,rowspan]
+tfoot[]
+th[abbr,colspan,headers,rowspan,scope]
+thead[]
+time[datetime]
+title[]
+tr[]
+u[]
+ul[]
+var[]
+wbr[]
+0/svg|a[href,hreflang,type]
+0/svg|circle[cx,cy,pathLength,r]
+0/svg|defs[]
+0/svg|desc[]
+0/svg|ellipse[cx,cy,pathLength,rx,ry]
+0/svg|foreignObject[height,width,x,y]
+0/svg|g[]
+0/svg|line[pathLength,x1,x2,y1,y2]
+0/svg|marker[markerHeight,markerUnits,markerWidth,orient,preserveAspectRatio,refX,refY,viewBox]
+0/svg|metadata[]
+0/svg|path[d,pathLength]
+0/svg|polygon[pathLength,points]
+0/svg|polyline[pathLength,points]
+0/svg|rect[height,pathLength,rx,ry,width,x,y]
+0/svg|svg[height,preserveAspectRatio,viewBox,width,x,y]
+0/svg|text[dx,dy,lengthAdjust,rotate,textLength,x,y]
+0/svg|textPath[lengthAdjust,method,path,side,spacing,startOffset,textLength]
+0/svg|title[]
+0/svg|tspan[dx,dy,lengthAdjust,rotate,textLength,x,y]
+alignment-baseline
+baseline-shift
+clip-path
+clip-rule
+color
+color-interpolation
+cursor
+dir
+direction
+display
+displaystyle
+dominant-baseline
+fill
+fill-opacity
+fill-rule
+font-family
+font-size
+font-size-adjust
+font-stretch
+font-style
+font-variant
+font-weight
+lang
+letter-spacing
+marker-end
+marker-mid
+marker-start
+mathbackground
+mathcolor
+mathsize
+opacity
+paint-order
+pointer-events
+scriptlevel
+shape-rendering
+stop-color
+stop-opacity
+stroke
+stroke-dasharray
+stroke-dashoffset
+stroke-linecap
+stroke-linejoin
+stroke-miterlimit
+stroke-opacity
+stroke-width
+text-anchor
+text-decoration
+text-overflow
+text-rendering
+title
+transform
+transform-origin
+unicode-bidi
+vector-effect
+visibility
+white-space
+word-spacing
+writing-mode
+same true true
+config empty comments=true javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=()
+config elements comments=true elements=(b[-] p[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+config elements order comments=true elements=(|y[-] |z[-] A[-] b[-] p[-] 0/svg|a[-] x|q[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+config element twice TypeError
+config element twice 2 TypeError
+config element attributes comments=true elements=(p[a,b,d,x|c]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+config element remove comments=true elements=(p[-a,b]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+config element both TypeError
+config element both same TypeError
+config element attribute twice TypeError
+config element remove twice TypeError
+config remove comments=true javascriptURLs=true removeAttributes=() removeElements=(b p) removeProcessingInstructions=()
+config remove both TypeError
+config remove twice TypeError
+config remove attributes ignored comments=true javascriptURLs=true removeAttributes=() removeElements=(p) removeProcessingInstructions=()
+config replace comments=true javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=() replaceWithChildrenElements=(b p)
+config replace twice TypeError
+config replace and elements TypeError
+config replace and elements 2 comments=true elements=(b[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=() replaceWithChildrenElements=(p)
+config replace and remove TypeError
+config replace html TypeError
+config replace svg TypeError
+config replace math TypeError
+config replace body comments=true javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=() replaceWithChildrenElements=(body template)
+config attributes attributes=(a b) comments=true dataAttributes=true javascriptURLs=true removeElements=() removeProcessingInstructions=()
+config attributes twice TypeError
+config attributes both TypeError
+config attributes remove comments=true javascriptURLs=true removeAttributes=(a b) removeElements=() removeProcessingInstructions=()
+config attributes remove twice TypeError
+config local and global TypeError
+config local other attributes=(a) comments=true dataAttributes=true elements=(p[b]) javascriptURLs=true removeProcessingInstructions=()
+config local remove attributes=(a) comments=true dataAttributes=true elements=(p[-a]) javascriptURLs=true removeProcessingInstructions=()
+config local remove other TypeError
+config local all attributes=(a b) comments=true dataAttributes=true elements=(p[c][-b]) javascriptURLs=true removeProcessingInstructions=()
+config remove local and global TypeError
+config remove local other comments=true elements=(p[b]) javascriptURLs=true removeAttributes=(a) removeProcessingInstructions=()
+config remove local remove TypeError
+config remove local remove other comments=true elements=(p[-b]) javascriptURLs=true removeAttributes=(a) removeProcessingInstructions=()
+config remove local both TypeError
+config data TypeError
+config data false TypeError
+config data attributes attributes=(a) comments=true dataAttributes=true javascriptURLs=true removeElements=() removeProcessingInstructions=()
+config data attribute TypeError
+config data attribute false attributes=(data-x) comments=true dataAttributes=false javascriptURLs=true removeElements=() removeProcessingInstructions=()
+config data local TypeError
+config data remove TypeError
+config data local remove TypeError
+config comments comments=false javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=()
+config comments true comments=true elements=() javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+config urls comments=true javascriptURLs=false removeAttributes=() removeElements=() removeProcessingInstructions=()
+config urls true comments=true elements=() javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+config instructions comments=true javascriptURLs=true processingInstructions=({"target":"a"} {"target":"b"}) removeAttributes=() removeElements=()
+config instructions remove comments=true javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=({"target":"a"} {"target":"b"})
+config instructions both TypeError
+config instructions twice TypeError
+config instructions none TypeError
+config no name TypeError
+config no name attribute TypeError
+config null elements TypeError
+config number comments=true elements=(1[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+config null item TypeError
+config unsafe attributes=(a onclick) comments=true dataAttributes=true elements=(p[-] script[-]) javascriptURLs=true removeProcessingInstructions=()
+config upper attributes=(ID) comments=true dataAttributes=true elements=(DIV[-] P[-]) javascriptURLs=true removeProcessingInstructions=()
+config empty name attributes=() comments=true dataAttributes=true elements=([-]) javascriptURLs=true removeProcessingInstructions=()
+argument null comments=true javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=()
+argument 1 TypeError
+argument "x" TypeError
+argument "" TypeError
+argument [] comments=true javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=()
+argument function comments=true javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=()
+argument {} comments=true javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=()
+order attributes,comments,dataAttributes,elements,javascriptURLs,processingInstructions,removeAttributes,removeElements,removeProcessingInstructions,replaceWithChildrenElements
+element order name,namespace,attributes,removeAttributes
+remove order name,namespace,name,namespace
+allow allowElement ["p"] false comments=true elements=(p[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+allow allowElement ["b"] true comments=true elements=(b[-] p[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+allow allowElement [{"name":"b","attributes":["x"]}] true comments=true elements=(b[x] p[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+allow allowElement [{"name":"b","attributes":["x"]}] false comments=true elements=(b[x] p[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+allow allowElement [{"name":"b","attributes":["x","x"]}] false comments=true elements=(b[x] p[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+allow allowElement [{"name":"b","removeAttributes":["y"]}] true comments=true elements=(b[-y] p[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+allow allowElement [{"name":"b","attributes":["x","y"],"removeAttributes":["y"]}] true comments=true elements=(b[x] p[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+allow allowElement [{"name":"b","removeAttributes":[]}] true comments=true elements=(b[-] p[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+allow attributes allowElement [{"name":"b","attributes":["x","z"]}] true attributes=(x y) comments=true dataAttributes=true elements=(b[z]) javascriptURLs=true removeProcessingInstructions=()
+allow attributes allowElement [{"name":"b","removeAttributes":["x","z"]}] true attributes=(x y) comments=true dataAttributes=true elements=(b[-x]) javascriptURLs=true removeProcessingInstructions=()
+allow attributes allowElement [{"name":"b","attributes":["q","z"],"removeAttributes":["x","q"]}] true attributes=(x y) comments=true dataAttributes=true elements=(b[q,z][-x]) javascriptURLs=true removeProcessingInstructions=()
+allow attributes allowElement [{"name":"b","attributes":["data-x"]}] true attributes=(x y) comments=true dataAttributes=true elements=(b[]) javascriptURLs=true removeProcessingInstructions=()
+allow data allowElement [{"name":"b","attributes":["x","data-z"],"removeAttributes":["data-x"]}] true attributes=() comments=true dataAttributes=true elements=(b[x][-]) javascriptURLs=true removeProcessingInstructions=()
+allow removed allowElement ["p"] true comments=true javascriptURLs=true removeAttributes=() removeElements=(b) removeProcessingInstructions=()
+allow removed allowElement ["p"] false comments=true javascriptURLs=true removeAttributes=() removeElements=(b) removeProcessingInstructions=()
+allow removed allowElement [{"name":"b","attributes":["x"]}] false comments=true javascriptURLs=true removeAttributes=() removeElements=(b) removeProcessingInstructions=()
+allow removed allowElement [{"name":"b","attributes":[]}] false comments=true javascriptURLs=true removeAttributes=() removeElements=(b) removeProcessingInstructions=()
+allow removed allowElement [{"name":"b","removeAttributes":[]}] true comments=true javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=()
+allow replaced allowElement ["p"] true comments=true elements=(p[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=() replaceWithChildrenElements=(b)
+allow replaced removeElement ["b"] true comments=true elements=(p[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=() replaceWithChildrenElements=()
+allow replaced removeElement ["i"] false comments=true elements=(p[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=() replaceWithChildrenElements=()
+allow replaced 2 allowElement ["p"] true comments=true javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=() replaceWithChildrenElements=(b)
+allow replaced 2 removeElement ["b"] true comments=true javascriptURLs=true removeAttributes=() removeElements=(b) removeProcessingInstructions=() replaceWithChildrenElements=()
+allow replaced 2 removeElement ["i"] true comments=true javascriptURLs=true removeAttributes=() removeElements=(b i) removeProcessingInstructions=() replaceWithChildrenElements=()
+allow replaced 2 removeElement ["i"] false comments=true javascriptURLs=true removeAttributes=() removeElements=(b i) removeProcessingInstructions=() replaceWithChildrenElements=()
+remove removeElement ["p"] true comments=true elements=(b[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+remove removeElement ["p"] false comments=true elements=(b[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+remove removeElement [{"name":"b","namespace":"http://www.w3.org/2000/svg"}] false comments=true elements=(b[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+remove removeElement [{"name":"b","attributes":["a"]}] true comments=true elements=() javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+replace replaceElementWithChildren ["p"] true comments=true elements=(b[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=() replaceWithChildrenElements=(p)
+replace replaceElementWithChildren ["p"] false comments=true elements=(b[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=() replaceWithChildrenElements=(p)
+replace replaceElementWithChildren ["i"] true comments=true elements=(b[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=() replaceWithChildrenElements=(i p)
+replace replaceElementWithChildren ["html"] false comments=true elements=(b[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=() replaceWithChildrenElements=(i p)
+replace replaceElementWithChildren [{"name":"svg","namespace":"http://www.w3.org/2000/svg"}] false comments=true elements=(b[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=() replaceWithChildrenElements=(i p)
+replace replaceElementWithChildren [{"name":"math","namespace":"http://www.w3.org/1998/Math/MathML"}] false comments=true elements=(b[-]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=() replaceWithChildrenElements=(i p)
+replace removed replaceElementWithChildren ["p"] true comments=true javascriptURLs=true removeAttributes=() removeElements=(b) removeProcessingInstructions=() replaceWithChildrenElements=(p)
+replace removed replaceElementWithChildren ["i"] true comments=true javascriptURLs=true removeAttributes=() removeElements=(b) removeProcessingInstructions=() replaceWithChildrenElements=(i p)
+attribute allowAttribute ["x"] false attributes=(x) comments=true dataAttributes=true elements=(p[y][-x]) javascriptURLs=true removeProcessingInstructions=()
+attribute allowAttribute ["y"] true attributes=(x y) comments=true dataAttributes=true elements=(p[][-x]) javascriptURLs=true removeProcessingInstructions=()
+attribute removeAttribute ["x"] true attributes=(y) comments=true dataAttributes=true elements=(p[][-]) javascriptURLs=true removeProcessingInstructions=()
+attribute removeAttribute ["x"] false attributes=(y) comments=true dataAttributes=true elements=(p[][-]) javascriptURLs=true removeProcessingInstructions=()
+attribute allowAttribute ["data-x"] false attributes=(y) comments=true dataAttributes=true elements=(p[][-]) javascriptURLs=true removeProcessingInstructions=()
+attribute allowAttribute [{"name":"q","namespace":"x"}] true attributes=(y x|q) comments=true dataAttributes=true elements=(p[][-]) javascriptURLs=true removeProcessingInstructions=()
+attribute removeAttribute ["zz"] false attributes=(y x|q) comments=true dataAttributes=true elements=(p[][-]) javascriptURLs=true removeProcessingInstructions=()
+attribute removed allowAttribute ["y"] false comments=true elements=(b[-y,z] p[y]) javascriptURLs=true removeAttributes=(x) removeProcessingInstructions=()
+attribute removed allowAttribute ["x"] true comments=true elements=(b[-y,z] p[y]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+attribute removed allowAttribute ["x"] false comments=true elements=(b[-y,z] p[y]) javascriptURLs=true removeAttributes=() removeProcessingInstructions=()
+attribute removed removeAttribute ["y"] true comments=true elements=(b[-z] p[]) javascriptURLs=true removeAttributes=(y) removeProcessingInstructions=()
+attribute removed removeAttribute ["y"] false comments=true elements=(b[-z] p[]) javascriptURLs=true removeAttributes=(y) removeProcessingInstructions=()
+attribute removed removeAttribute ["z"] true comments=true elements=(b[-] p[]) javascriptURLs=true removeAttributes=(y z) removeProcessingInstructions=()
+attribute local removeAttribute ["y"] true attributes=(x) comments=true dataAttributes=true elements=(p[]) javascriptURLs=true removeProcessingInstructions=()
+attribute local setDataAttributes [true] false attributes=(x) comments=true dataAttributes=true elements=(p[]) javascriptURLs=true removeProcessingInstructions=()
+attribute local allowAttribute ["data-x"] false attributes=(x) comments=true dataAttributes=true elements=(p[]) javascriptURLs=true removeProcessingInstructions=()
+attribute local removeAttribute ["data-x"] false attributes=(x) comments=true dataAttributes=true elements=(p[]) javascriptURLs=true removeProcessingInstructions=()
+attribute local setDataAttributes [true] false attributes=(x) comments=true dataAttributes=true elements=(p[]) javascriptURLs=true removeProcessingInstructions=()
+attribute local setDataAttributes [false] true attributes=(x) comments=true dataAttributes=false elements=(p[]) javascriptURLs=true removeProcessingInstructions=()
+data setDataAttributes [true] true attributes=(data-a x) comments=true dataAttributes=true elements=(p[data-b,y]) javascriptURLs=true removeProcessingInstructions=()
+data setDataAttributes [1] false attributes=(data-a x) comments=true dataAttributes=true elements=(p[data-b,y]) javascriptURLs=true removeProcessingInstructions=()
+data remove setDataAttributes [true] true comments=true dataAttributes=true javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=()
+data remove setDataAttributes [false] true comments=true dataAttributes=false javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=()
+comments setComments [true] false comments=true javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=()
+comments setComments [false] true comments=false javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=()
+comments setComments [false] false comments=false javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=()
+comments setJavascriptURLs [false] true comments=false javascriptURLs=false removeAttributes=() removeElements=() removeProcessingInstructions=()
+comments setJavascriptURLs [false] false comments=false javascriptURLs=false removeAttributes=() removeElements=() removeProcessingInstructions=()
+comments setJavascriptURLs [true] true comments=false javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=()
+instruction allowProcessingInstruction ["a"] false comments=true javascriptURLs=true processingInstructions=({"target":"a"}) removeAttributes=() removeElements=()
+instruction allowProcessingInstruction ["b"] true comments=true javascriptURLs=true processingInstructions=({"target":"a"} {"target":"b"}) removeAttributes=() removeElements=()
+instruction removeProcessingInstruction [{"target":"a"}] true comments=true javascriptURLs=true processingInstructions=({"target":"b"}) removeAttributes=() removeElements=()
+instruction removeProcessingInstruction ["a"] false comments=true javascriptURLs=true processingInstructions=({"target":"b"}) removeAttributes=() removeElements=()
+instruction removed allowProcessingInstruction ["a"] false comments=true javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=()
+instruction removed removeProcessingInstruction ["a"] true comments=true javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=({"target":"a"})
+instruction removed removeProcessingInstruction ["a"] false comments=true javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=({"target":"a"})
+instruction removed allowProcessingInstruction ["a"] true comments=true javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=()
+unsafe removeUnsafe [] true comments=true javascriptURLs=false removeAttributes=(many) removeElements=(base embed frame iframe object script 0/svg|script 0/svg|use) removeProcessingInstructions=()
+unsafe removeUnsafe [] false comments=true javascriptURLs=false removeAttributes=(many) removeElements=(base embed frame iframe object script 0/svg|script 0/svg|use) removeProcessingInstructions=()
+unsafe list removeUnsafe [] true attributes=(onfoo y) comments=true dataAttributes=true elements=(a[x] p[-]) javascriptURLs=false removeProcessingInstructions=()
+unsafe list removeUnsafe [] false attributes=(onfoo y) comments=true dataAttributes=true elements=(a[x] p[-]) javascriptURLs=false removeProcessingInstructions=()
+unsafe replace removeUnsafe [] true comments=true elements=() javascriptURLs=false removeAttributes=(many) removeProcessingInstructions=() replaceWithChildrenElements=()
+unsafe urls removeUnsafe [] false attributes=() comments=true dataAttributes=true elements=(a[-]) javascriptURLs=false removeProcessingInstructions=()
+unsafe default removeUnsafe [] false
+errors allowElement [] TypeError
+errors allowElement [null] TypeError
+errors allowElement [{}] TypeError
+errors allowElement [5] false comments=true javascriptURLs=true removeAttributes=() removeElements=() removeProcessingInstructions=()
+errors removeAttribute [] TypeError
+errors setComments [] TypeError
+set plain <p title="c">x<b>y</></>
+set unsafe <0/svg:svg><0/svg:a><0/svg:text>t</></></><p onfoo="2" data-x="3">x</>
+set urls <a>a</><a>a</><a href="x">a</><area></><form><button>b</><input></></><img src="javascript:1"></><link href="javascript:1"></>
+set svg animate <0/svg:svg><0/svg:a><0/svg:animate to="javascript:1"></><0/svg:set to="javascript:1"></><0/svg:animate attributeName="x"></><0/svg:animateTransform></><0/svg:animateMotion attributeName="href"></></></>
+set math <athML:math><athML:mi>x</></>
+set template <template><p>x</></><template shadowrootmode="open"><i>y</></>
+set shadow <div>{<i>y</>}z</>
+set template default <div></>
+set shadow allowed <div>{}z</>
+set shadow no template <div>z</>
+set shadow removed template <div>z</>
+set shadow replaced template <div>z</>w
+set shadow raw removed <div>z</>
+set urls more <a xlink:href="javascript:2">a</><0/svg:svg href="javascript:1"><0/svg:image href="javascript:1"></><0/svg:a></><0/svg:a></><0/svg:animate attributeName=" href"></><0/svg:animate attributeName="HREF"></><0/svg:animate href="javascript:1"></><0/svg:discard attributeName="href"></></><meta http-equiv="refresh" content="0;url=javascript:1"></><input type="image" src="javascript:1"></>
+set foreign <0/svg:svg><0/svg:foreignObject><p>x</></><0/svg:title><i>t</></></><athML:math><athML:mtext><p>y</></><athML:annotation-xml encoding="text/html">z</></>
+set noscript <noscript><p title="</><img src="x"></>">
+set nested x
+set replace ac<i>d</><u>e</>
+set replace removed y
+set elements <p id="a">x<i>z</></>
+set local remove <p lang="b"><i id="a" lang="b"></></>
+set attributes <p id="a">x</>
+set data <p id="a" data-x="1" data-="2">x</>
+set comments <!--a--><p><!--b--></>
+set comments false <p></>
+set instance <p></>
+set script allowed <p></>
+set default name <p></>
+set bad name TypeError
+set null options <i>x</>
+set null sanitizer x
+set bad config TypeError
+set null text null
+set in tr <td>x</>
+set in table <tbody><tr><td>x</></></>
+set in template 
+set in script 
+set in textarea <i>x
+set in style x<i>
+set in html <head></><body>x</>
+set in iframe x
+set raw <p onclick="1"><script>1</><!--x--></>
+set raw remove <p id="2"><script>1</><a href="javascript:1"></></>
+set raw default <p><a></></>
+set raw urls <a></>
+shadow <p>x</>
+parse <!html><html><head><title>t</></><body><p>x</></></> about:blank text/html CSS1Compat true t
+parse all <html lang="a"><head></><body bgcolor="red">{s}</></>
+parse elements 
+parse replace <html><head></>x<b>y</></>
+parse unsafe <html><head></><body><p onclick="1">x</></></>
+no argument TypeError
+lengths 1,1,1,1
+returns 

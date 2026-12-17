@@ -23,8 +23,9 @@ fn create_document(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     Ok(vm.create_document(html, &content_type).value())
 }
 
-/// `$.parseDocument(text, contentType, shadow)`: a document from HTML text or from XML text. No script of the
-/// text runs. With `shadow`, a `template` element with `shadowrootmode` makes a shadow root (`parseHTMLUnsafe`).
+/// `$.parseDocument(text, contentType, shadow, sanitizer, safe)`: a document from HTML text or from XML text. No script of the
+/// text runs. With `shadow`, a `template` element with `shadowrootmode` makes a shadow root, and the
+/// sanitizer changes the tree (`parseHTML`, `parseHTMLUnsafe`).
 /// XML text that is not well-formed gives `[document, message]`: the document has the `parsererror` element.
 fn parse_document(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let text = string(vm, arg(args, 0))?;
@@ -33,8 +34,21 @@ fn parse_document(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let doc = vm.create_document(html, &content_type);
     let mut error = Value::NULL;
     if html {
-        let shadow = vm.to_boolean(arg(args, 2));
-        crate::html::parse_into_with(&text, vm, doc, shadow);
+        if vm.to_boolean(arg(args, 2)) {
+            let rules = super::sanitizer::Rules::read(vm, arg(args, 3), arg(args, 4));
+            crate::html::parse_into_with(&text, vm, doc, rules.shadow_roots());
+            // The walk is fast in a fragment: the nodes have no place in the tables of a document.
+            let part = vm.create_fragment_in(doc);
+            while let Some(child) = vm.first_child(doc) {
+                vm.append_child(part, child);
+            }
+            rules.apply(vm, part)?;
+            while let Some(child) = vm.first_child(part) {
+                vm.append_child(doc, child);
+            }
+        } else {
+            crate::html::parse_into(&text, vm, doc);
+        }
     } else if let Err(e) = crate::xml::parse_or_error_document(vm, doc, &text) {
         error = vm.str(&e.message);
     }

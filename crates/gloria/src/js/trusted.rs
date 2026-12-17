@@ -47,7 +47,7 @@ impl HostObject for Trusted {
 
 /// The event handler content attributes: the names of `globalHandlers` and `windowHandlers` in `dom.js`, and of the
 /// handlers that other files add to elements. `tests/trusted_types.rs` compares the list with the interfaces.
-const HANDLERS: &[&str] = &[
+pub(crate) const HANDLERS: &[&str] = &[
     "onabort", "onafterprint", "onanimationcancel", "onanimationend", "onanimationiteration", "onanimationstart", "onauxclick", "onbeforecopy", "onbeforecut", "onbeforeinput",
     "onbeforematch", "onbeforepaste", "onbeforeprint", "onbeforetoggle", "onbeforeunload", "onbegin", "onblur", "oncancel", "oncanplay", "oncanplaythrough", "onchange", "onclick", "onclose",
     "oncommand", "oncontextlost", "oncontextmenu", "oncontextrestored", "oncopy", "oncuechange", "oncut", "ondblclick", "ondrag", "ondragend", "ondragenter", "ondragleave",
@@ -62,6 +62,11 @@ const HANDLERS: &[&str] = &[
     "ontransitionstart", "onunhandledrejection", "onunload", "onvolumechange", "onwaiting", "onwaitingforkey", "onwebkitanimationend", "onwebkitanimationiteration",
     "onwebkitanimationstart", "onwebkitfullscreenchange", "onwebkitfullscreenerror", "onwebkittransitionend", "onwheel",
 ];
+
+/// True if `name` is an event handler content attribute. No other attribute is a script.
+pub(crate) fn is_handler(name: &str) -> bool {
+    name.starts_with("on") && HANDLERS.binary_search(&name).is_ok()
+}
 
 const XLINK: &str = "http://www.w3.org/1999/xlink";
 
@@ -91,7 +96,7 @@ fn attribute_kind(element: (&str, &str), ns: &str, local: &str) -> Option<(Kind,
     if !ns.is_empty() || ![html, svg, math].contains(&element.0) {
         return None;
     }
-    if local.starts_with("on") && HANDLERS.binary_search(&local).is_ok() {
+    if is_handler(local) {
         return Some((Kind::Script, "Element"));
     }
     if element.0 != html || !ATTRIBUTES.contains(&local) {

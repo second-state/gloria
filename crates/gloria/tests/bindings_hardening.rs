@@ -500,6 +500,15 @@ const platform = async () => {
     tf.srcdoc = th; tc.src = tu; tc.text = ts; tc.textContent = ts; tc.innerText = ts;
     say('trusted sinks ' + td.innerHTML + ' ' + tr.innerHTML + ' ' + tf.srcdoc + ' ' + tc.getAttribute('src') + tc.text + ' ' + new DOMParser().parseFromString(th, 'text/html').body.innerHTML);
   }
+  if (typeof document === 'object') {
+    const sn = own(new Sanitizer(D({ elements: L('p', D({ name: 'b', attributes: L('title') })), attributes: L('id'), comments: true })));
+    sn.allowElement(D({ name: 'i', removeAttributes: L('id') })); sn.removeElement('q'); sn.replaceElementWithChildren('u'); sn.allowAttribute('lang'); sn.removeAttribute('dir');
+    sn.allowProcessingInstruction('x'); sn.removeProcessingInstruction(D({ target: 'x' })); sn.setComments(false); sn.setDataAttributes(false); sn.setJavascriptURLs(false); sn.removeUnsafe();
+    const sg = sn.get(), sd = document.createElement('div'), sr = sd.attachShadow(D({ mode: 'open' })), st = '<p id=a class=b onclick=1>x<b title=t>y</b><u>z</u><!--c--><script>1<\/script>';
+    own(sd); own(sr);
+    sd.setHTML(st); sr.setHTML(st, D({ sanitizer: sn })); const s1 = sd.innerHTML; sd.setHTMLUnsafe(st, D({ sanitizer: D({ removeElements: L('script') }) }));
+    say('sanitizer ' + sg.elements.length + sg.elements[0].name + sg.attributes.length + sg.replaceWithChildrenElements[0].name + ' ' + s1 + ' ' + sr.innerHTML + ' ' + sd.innerHTML + ' ' + Document.parseHTML(st, D({ sanitizer: 'default' })).body.innerHTML);
+  }
   const up = own(new URLPattern(D({ pathname: '/:a/(\\d+)/*', baseURL: 'https://b.test' }), D({ ignoreCase: true })));
   const ur = up.exec(D({ pathname: '/X/12/y', baseURL: 'https://b.test/z' }));
   say('pattern ' + up.hostname + up.pathname + up.search + up.hasRegExpGroups + ' ' + ur.pathname.groups.a + ur.pathname.groups[0] + ur.hostname.input + ' ' + up.test('/x/a', 'https://b.test') + new URLPattern('/q', 'https://b.test').test('https://b.test/q'));

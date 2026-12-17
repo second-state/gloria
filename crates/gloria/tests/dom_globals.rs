@@ -113,6 +113,7 @@ const FUNCTIONS: &str = "
     document.body.getAttribute document.body.setAttribute document.body.hasAttribute document.body.removeAttribute document.body.toggleAttribute
     document.body.addEventListener document.body.compareDocumentPosition document.body.getRootNode
     ShadowRoot HTMLSlotElement document.body.attachShadow document.body.getHTML document.body.setHTMLUnsafe Document.parseHTMLUnsafe
+    Sanitizer document.body.setHTML ShadowRoot.prototype.setHTML Document.parseHTML
     ShadowRoot.prototype.getHTML ShadowRoot.prototype.elementFromPoint ShadowRoot.prototype.elementsFromPoint HTMLSlotElement.prototype.assign
     document.body.requestFullscreen document.exitFullscreen
     document.body.showPopover document.body.hidePopover document.body.togglePopover HTMLDialogElement.prototype.showModal HTMLDialogElement.prototype.requestClose
