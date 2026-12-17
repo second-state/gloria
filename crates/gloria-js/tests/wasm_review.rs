@@ -132,3 +132,22 @@ fn the_compiler_gives_the_results_of_a_model() {
     assert!(done >= rounds / 4, "only {done} programs ran");
     eprintln!("{done} programs, {} bytes each on average", size / done as usize);
 }
+
+/// The cases of `wasm_review/cases.js`: imports that grow the memory, throw, or call again, getters on the import
+/// object, deep recursion, tables and exceptions across instances. `cases.txt` has the results of V8 (Node 24 with
+/// `--experimental-wasm-exnref`).
+#[test]
+fn the_cases_give_the_results_of_v8() {
+    let mut e = engine();
+    run(&mut e, "var gc = () => {}");
+    let cases = include_str!("wasm_review/cases.js").split("\n====\n");
+    let want = include_str!("wasm_review/cases.txt").lines();
+    for (case, want) in cases.zip(want) {
+        let have = match e.eval_script(case) {
+            Ok(v) => v,
+            Err(EngineError::Thrown { message, .. }) => format!("THROWN {message}"),
+            Err(error) => format!("{error:?}"),
+        };
+        assert_eq!(have, want, "{case}");
+    }
+}

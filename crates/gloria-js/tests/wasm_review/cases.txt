@@ -1,0 +1,15 @@
+16,131072
+7,458752,7
+Error: boom,5
+3,m f m t
+RangeError
+RangeError
+10
+7;RuntimeError: null function or function signature mismatch;RuntimeError: table index is out of bounds;TypeError: WebAssembly.Table.set(): Argument 1 is invalid for table: function-typed object must be null (if nullable) or a Wasm function object
+true,42,true
+true
+true
+10,10
+0,131072,TypeError
+0,true,RangeError,2
+104
