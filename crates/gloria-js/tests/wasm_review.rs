@@ -210,3 +210,94 @@ fn the_code_of_a_large_function_is_in_the_heap_limit() {
     let code = e.heap_bytes() - before;
     assert!(code <= 17 * n, "{code} bytes of code for a body of {n} bytes");
 }
+
+/// Random calls of exports whose import does a random hostile action: it grows the memory or the table, changes the
+/// table and the global, calls an export again, makes a new instance, throws, or collects. The modules have random
+/// changes of their bytes too. Nothing may panic, and the engine must stay usable.
+#[test]
+fn random_hostile_imports() {
+    let mut e = engine();
+    e.set_heap_limit(256 << 20);
+    run(&mut e, r#"
+      var seed = 7; var next = n => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n };
+      var text = `(module
+        (func $h (import "m" "h") (param i32) (result i32))
+        (memory (import "m" "mem") 1 8)
+        (table (import "m" "t") 2 funcref)
+        (global $g (import "m" "g") (mut i64))
+        (tag $e (import "m" "e") (param i32))
+        (func $id (export "id") (param i32) (result i32) (local.get 0))
+        (func (export "a") (param i32) (result i32)
+          (i32.store (i32.and (local.get 0) (i32.const 65535)) (call $h (local.get 0)))
+          (i32.add (i32.load (i32.and (local.get 0) (i32.const 65535))) (memory.size)))
+        (func (export "b") (param i32) (result i32)
+          (global.set $g (i64.add (global.get $g) (i64.const 1)))
+          (drop (call $h (i32.const 1)))
+          (call_indirect (param i32) (result i32) (local.get 0) (i32.and (local.get 0) (i32.const 3))))
+        (func (export "c") (param i32) (result i32)
+          (block $k (result i32) (try_table (catch $e $k) (return (call $h (local.get 0)))) (unreachable)))
+        (func (export "d") (param i32) (result i32)
+          (drop (table.grow (ref.func $id) (i32.const 1))) (drop (memory.grow (i32.const 1))) (return_call $h (local.get 0)))
+        (elem (i32.const 0) $id))`;
+      var bytes = wat(text);
+      var mem, t, g, e, exports = [], depth = 0, counts = { ok: 0, thrown: 0, invalid: 0, link: 0 };
+      var hostile = (x) => {
+        if (depth > 3) return x;
+        depth++;
+        try {
+          switch (next(10)) {
+            case 0: mem.grow(next(2)); break;
+            case 1: try { t.grow(1, exports[next(exports.length)]?.id ?? null); } catch (_) {} break;
+            case 2: t.set(next(t.length), next(2) ? null : exports[next(exports.length)]?.id ?? null); break;
+            case 3: g.value = BigInt(next(1000)); break;
+            case 4: { const f = Object.values(exports[next(exports.length)] ?? {}); const h = f[next(f.length)]; if (typeof h === 'function') h(next(70000)); break; }
+            case 5: make(); break;
+            case 6: throw new WebAssembly.Exception(e, [next(9)]);
+            case 7: throw new Error('import');
+            case 8: new Uint8Array(mem.buffer).fill(next(256), 0, 64); break;
+          }
+          return next(100000);
+        } finally { depth--; }
+      };
+      var make = () => {
+        let b = bytes;
+        if (next(3) === 0) {
+          b = bytes.slice();
+          const at = 8 + next(b.length - 8);
+          b[at] = next(2) ? next(256) : b[at] ^ (1 << next(8));
+        }
+        let m;
+        try { m = new WebAssembly.Module(b); } catch (_) { counts.invalid++; return; }
+        try { exports.push(new WebAssembly.Instance(m, { m: { h: hostile, mem, t, g, e } }).exports); } catch (_) { counts.link++; }
+        if (exports.length > 8) exports.splice(next(exports.length), 1);
+      };
+      function step() {
+        if (next(50) === 0 || !mem) {
+          mem = new WebAssembly.Memory({ initial: 1, maximum: 8 }); t = new WebAssembly.Table({ element: 'anyfunc', initial: 2, maximum: 20 });
+          g = new WebAssembly.Global({ value: 'i64', mutable: true }, 0n); e = new WebAssembly.Tag({ parameters: ['i32'] }); exports = [];
+        }
+        if (exports.length === 0 || next(8) === 0) make();
+        const x = exports[next(exports.length)];
+        if (!x) return;
+        const names = Object.keys(x).filter(n => typeof x[n] === 'function');
+        if (names.length === 0) return;
+        try { x[names[next(names.length)]](next(70000)); counts.ok++; } catch (_) { counts.thrown++; }
+      }"#);
+    let start = std::time::Instant::now();
+    let rounds = std::env::var("WASM_REVIEW_ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(if cfg!(debug_assertions) { 2_000 } else { 30_000 });
+    let limit = if rounds > 30_000 { 3600 } else { 60 };
+    for i in 0..rounds {
+        if start.elapsed().as_secs() > limit {
+            break;
+        }
+        e.set_step_limit(2_000_000);
+        match e.eval_script("step()") {
+            Ok(_) | Err(EngineError::StepLimit | EngineError::OutOfMemory) => {}
+            Err(error) => panic!("round {i}: {error:?}"),
+        }
+    }
+    e.set_step_limit(0);
+    let counts = run(&mut e, "Object.values(counts).join()");
+    assert!(counts.split(',').all(|n| n.parse::<u32>().unwrap() > 0), "{counts}");
+    eprintln!("ok, thrown, invalid, link: {counts}");
+}

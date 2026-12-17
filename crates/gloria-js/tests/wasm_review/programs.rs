@@ -77,8 +77,8 @@ pub enum E {
     Call1(Box<E>, Box<E>),
     Call6(Vec<E>),
     CallIndirect(Box<E>, Box<E>, Box<E>),
-    /// The type, the opcode of the load, the offset, and the address. `Some` for the address with two parts.
-    Load(T, u8, u32, Box<E>, Option<Box<E>>),
+    /// The opcode of the load, the offset, and the address. `Some` for the address with two parts.
+    Load(u8, u32, Box<E>, Option<Box<E>>),
     /// `block (result t) try_table (result t) (catch $t 0) stmts cond if v1 throw end v2 end end`. `true`: a call of
     /// another function throws.
     Try(T, Vec<S>, Box<E>, Box<E>, Box<E>, bool),
@@ -91,7 +91,8 @@ pub enum S {
     Set(u32, E),
     Drop(E),
     GlobalSet(u32, E),
-    Store(T, u8, u32, E, E),
+    /// The opcode of the store, the offset, the address, and the value.
+    Store(u8, u32, E, E),
     /// The counter, the number of rounds, and the body.
     Loop(u32, u32, Vec<S>),
     ReturnIf(E, E),
@@ -233,7 +234,7 @@ impl Gen {
                     _ => 0,
                 };
                 let two = t == T::I32 && op == 0x28 && self.rng.chance(2);
-                E::Load(t, op, self.rng.next(16) as u32, b(self, T::I32), two.then(|| b(self, T::I32)))
+                E::Load(op, self.rng.next(16) as u32, b(self, T::I32), two.then(|| b(self, T::I32)))
             }
             21 if int => {
                 let n = self.rng.next(3) as u32;
@@ -271,7 +272,7 @@ impl Gen {
                     3 => (T::I64, 0x3d),
                     _ => (T::V, 0x0b),
                 };
-                S::Store(t, op, self.rng.next(16) as u32, self.expr(T::I32, d), self.expr(t, d))
+                S::Store(op, self.rng.next(16) as u32, self.expr(T::I32, d), self.expr(t, d))
             }
             6 if self.loops < 3 && d > 0 => {
                 let counter = COUNTERS + self.loops;
@@ -499,7 +500,7 @@ impl E {
                 i.emit(out);
                 out.extend([0x41, 1, 0x71, 0x11, 0, 0]);
             }
-            E::Load(_, op, offset, a, b) => {
+            E::Load(op, offset, a, b) => {
                 address(a, b, out);
                 out.extend([*op, 0]);
                 uleb(*offset as u64, out);
@@ -552,7 +553,7 @@ impl S {
                 e.emit(out);
                 out.extend([0x24, *g as u8]);
             }
-            S::Store(_, op, offset, a, v) => {
+            S::Store(op, offset, a, v) => {
                 address(a, &None, out);
                 v.emit(out);
                 if *op == 0x0b {
@@ -863,7 +864,7 @@ impl State {
                 self.eval(i)?;
                 Val::I64(f1(a.i32(), b.i64()))
             }
-            E::Load(_, op, offset, a, b) => {
+            E::Load(op, offset, a, b) => {
                 let av = self.eval(a)?.i32();
                 let bv = match b {
                     Some(b) => Some(self.eval(b)?.i32()),
@@ -912,7 +913,7 @@ impl State {
                     let v = self.eval(e)?;
                     self.globals[*g as usize] = v;
                 }
-                S::Store(_, op, offset, a, v) => {
+                S::Store(op, offset, a, v) => {
                     let at = self.eval(a)?.i32() as usize & MASK as usize;
                     let at = at + *offset as usize;
                     let v = self.eval(v)?;
