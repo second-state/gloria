@@ -13,3 +13,5 @@ true
 0,131072,TypeError
 0,true,RangeError,2
 104
+LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError,LinkError
+5,TypeError,7,1.5,true,RangeError

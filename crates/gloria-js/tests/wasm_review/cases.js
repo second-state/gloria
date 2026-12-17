@@ -67,3 +67,24 @@ var t3 = new WebAssembly.Table({ element: 'anyfunc', initial: 0, maximum: 3 });
 var mod = new WebAssembly.Module(wat(`(module (func $f (import "m" "f") (result i32)) (func (export "g") (result i32) (i32.add (call $f) (i32.const 1))))`));
 var level = 0; var imp = { m: { get f() { if (level++ < 3) { var inner = new WebAssembly.Instance(mod, imp).exports.g; return inner; } return () => 100; } } };
 new WebAssembly.Instance(mod, imp).exports.g()
+
+====
+// 16 the types of imports must match
+var gi = new WebAssembly.Global({ value: 'i64', mutable: true }, 5n), ge = new WebAssembly.Global({ value: 'externref', mutable: true }, {});
+var te = new WebAssembly.Table({ element: 'externref', initial: 1 }), tf = new WebAssembly.Table({ element: 'anyfunc', initial: 1 });
+var tg = new WebAssembly.Tag({ parameters: ['i64'] });
+[error(() => instance(`(module (global (import "m" "g") (mut externref)))`, { m: { g: gi } })).split(':')[0],
+ error(() => instance(`(module (global (import "m" "g") (mut i64)))`, { m: { g: ge } })).split(':')[0],
+ error(() => instance(`(module (global (import "m" "g") i64))`, { m: { g: gi } })).split(':')[0],
+ error(() => instance(`(module (global (import "m" "g") (mut funcref)))`, { m: { g: ge } })).split(':')[0],
+ error(() => instance(`(module (table (import "m" "t") 1 funcref))`, { m: { t: te } })).split(':')[0],
+ error(() => instance(`(module (table (import "m" "t") 1 externref))`, { m: { t: tf } })).split(':')[0],
+ error(() => instance(`(module (tag (import "m" "t") (param i32)))`, { m: { t: tg } })).split(':')[0],
+ error(() => instance(`(module (tag (import "m" "t") (param externref)))`, { m: { t: tg } })).split(':')[0]].join()
+====
+// 17 a global of a funcref from another instance, and a table of externref with any value
+var src = instance(`(module (func (export "five") (result i32) (i32.const 5)))`);
+var gf = new WebAssembly.Global({ value: 'anyfunc', mutable: true }, null); gf.value = src.five;
+var user = instance(`(module (global $g (import "m" "g") (mut funcref)) (table 1 funcref) (func (export "go") (result i32) (table.set (i32.const 0) (global.get $g)) (call_indirect (result i32) (i32.const 0))))`, { m: { g: gf } });
+var tx = new WebAssembly.Table({ element: 'externref', initial: 3 }, 7); tx.set(1, 1.5); tx.set(2, -0);
+[user.go(), error(() => { gf.value = () => 1; }).split(':')[0], tx.get(0), tx.get(1), Object.is(tx.get(2), -0), error(() => tx.get(3)).split(":")[0]].join()

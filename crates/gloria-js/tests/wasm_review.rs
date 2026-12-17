@@ -140,9 +140,10 @@ fn the_compiler_gives_the_results_of_a_model() {
 fn the_cases_give_the_results_of_v8() {
     let mut e = engine();
     run(&mut e, "var gc = () => {}");
-    let cases = include_str!("wasm_review/cases.js").split("\n====\n");
-    let want = include_str!("wasm_review/cases.txt").lines();
-    for (case, want) in cases.zip(want) {
+    let cases: Vec<&str> = include_str!("wasm_review/cases.js").split("\n====\n").collect();
+    let want: Vec<&str> = include_str!("wasm_review/cases.txt").lines().collect();
+    assert_eq!(cases.len(), want.len());
+    for (case, want) in cases.into_iter().zip(want) {
         let have = match e.eval_script(case) {
             Ok(v) => v,
             Err(EngineError::Thrown { message, .. }) => format!("THROWN {message}"),
