@@ -1157,6 +1157,10 @@ pub fn layout_inline<'a>(
                             // The first unit does not fit next to the floats: the line goes below a float.
                             if let Some(next) = floats.next_line(origin.y + y, strut_lh, w + uw, origin.x, origin.x + width) {
                                 y = next - origin.y;
+                                // The sum has a rounding error: a line above the bottom of the float would stay there for ever.
+                                if origin.y + y < next {
+                                    y += next.next_up() - next;
+                                }
                                 retry_lower = true;
                                 break;
                             }
