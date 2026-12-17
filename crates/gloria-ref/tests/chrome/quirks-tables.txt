@@ -1,0 +1,69 @@
+cellHeight html:0,0,800,600 body:8,8,784,584 table:8,8,16,54 tbody:10,10,12,50 tr:10,10,12,50 td:10,10,12,50
+cellHeightCss html:0,0,800,600 body:8,8,784,584 table:8,8,16,54 tbody:10,10,12,50 tr:10,10,12,50 td:10,10,12,50
+cellHeightPad html:0,0,800,600 body:8,8,784,584 table:8,8,34,54 tbody:10,10,30,50 tr:10,10,30,50 td:10,10,30,50
+cellHeightBorder html:0,0,800,600 body:8,8,784,584 table:8,8,30,54 tbody:10,10,26,50 tr:10,10,26,50 td:10,10,26,50
+cellHeightBorderBox html:0,0,800,600 body:8,8,784,584 table:8,8,30,54 tbody:10,10,26,50 tr:10,10,26,50 td:10,10,26,50
+cellHeightContentBox html:0,0,800,600 body:8,8,784,584 table:8,8,30,54 tbody:10,10,26,50 tr:10,10,26,50 td:10,10,26,50
+cellHeightSmall html:0,0,800,600 body:8,8,784,584 table:8,8,20,20 tbody:10,10,16,16 tr:10,10,16,16 td:10,10,16,16
+cellHeightSmall2 html:0,0,800,600 body:8,8,784,584 table:8,8,20,20 tbody:10,10,16,16 tr:10,10,16,16 td:10,10,16,16
+cellMaxHeight html:0,0,800,600 body:8,8,784,584 table:8,8,20,20 tbody:10,10,16,16 tr:10,10,16,16 td:10,10,16,16
+divCell html:0,0,800,600 body:8,8,784,584 div:8,8,20,50
+cellHeightPercentChild html:0,0,800,600 body:8,8,784,584 table:8,8,16,54 tbody:10,10,12,50 tr:10,10,12,50 td:10,10,12,50 div:11,11,10,48
+cellWidth html:0,0,800,600 body:8,8,784,584 table:8,8,56,16 tbody:10,10,52,12 tr:10,10,52,12 td:10,10,52,12
+cellWidthPad html:0,0,800,600 body:8,8,784,584 table:8,8,74,34 tbody:10,10,70,30 tr:10,10,70,30 td:10,10,70,30
+tableHeight html:0,0,800,600 body:8,8,784,584 table:8,8,16,50 tbody:10,10,12,46 tr:10,10,12,46 td:10,10,12,46
+tableWidth html:0,0,800,600 body:8,8,784,584 table:8,8,50,28 tbody:15,15,36,14 tr:15,15,36,14 td:15,15,36,14
+tableWidthCss html:0,0,800,600 body:8,8,784,584 table:8,8,50,36 tbody:20,20,26,12 tr:20,20,26,12 td:20,20,26,12
+divTable html:0,0,800,600 body:8,8,784,584 div:8,8,60,20
+nowrap html:0,0,800,600 body:8,8,784,584 table:8,8,46,16 tbody:10,10,42,12 tr:10,10,42,12 td:10,10,42,12
+nowrapWidth2 html:0,0,800,600 body:8,8,784,584 table:8,8,56,16 tbody:10,10,52,12 tr:10,10,52,12 td:10,10,52,12
+nowrapWidthCss html:0,0,800,600 body:8,8,784,584 table:8,8,56,16 tbody:10,10,52,12 tr:10,10,52,12 td:10,10,52,12
+nowrapPercent html:0,0,800,600 body:8,8,784,584 table:8,8,100,36 tbody:10,10,96,32 tr:10,10,96,32 td:10,10,47,32 td:59,10,47,32
+noNowrapFree html:0,0,800,600 body:8,8,784,584 table:8,8,56,36 tbody:10,10,52,32 tr:10,10,52,32 td:10,10,52,32
+nowrapTh html:0,0,800,600 body:8,8,784,584 table:8,8,56,16 tbody:10,10,52,12 tr:10,10,52,12 th:10,10,52,12
+nowrapPad html:0,0,800,600 body:8,8,784,584 table:8,8,64,24 tbody:10,10,60,20 tr:10,10,60,20 td:10,10,60,20
+nowrapBorderBox html:0,0,800,600 body:8,8,784,584 table:8,8,54,24 tbody:10,10,50,20 tr:10,10,50,20 td:10,10,50,20
+nowrapDiv html:0,0,800,600 body:8,8,784,584 div:8,8,50,10
+nowrapSpan html:0,0,800,600 body:8,8,784,584 table:8,8,56,30 tbody:10,10,52,26 tr:10,10,52,12 td:10,10,52,12 tr:10,24,52,12 td:10,24,25,12 td:37,24,25,12
+images html:0,0,800,600 body:8,8,784,584 table:8,8,26,26 tbody:10,10,22,22 tr:10,10,22,22 td:10,10,22,22 canvas:11,11,20,10 canvas:11,21,20,10
+imagesSpace html:0,0,800,600 body:8,8,784,584 table:8,8,26,26 tbody:10,10,22,22 tr:10,10,22,22 td:10,10,22,22 canvas:11,11,20,10 canvas:11,21,20,10
+imagesText html:0,0,800,600 body:8,8,784,584 table:8,8,26,76 tbody:10,10,22,72 tr:10,10,22,72 td:10,10,22,72 canvas:11,31,20,10 canvas:11,51,20,10
+imagesWidthPct html:0,0,800,600 body:8,8,784,584 table:8,8,26,26 tbody:10,10,22,22 tr:10,10,22,22 td:10,10,22,22 canvas:11,11,20,10 canvas:11,21,20,10
+imagesSpan html:0,0,800,600 body:8,8,784,584 table:8,8,26,26 tbody:10,10,22,22 tr:10,10,22,22 td:10,10,22,22 span:11,13,20,10 canvas:11,11,20,10 span:11,23,20,10 canvas:11,21,20,10
+imagesDiv html:0,0,800,600 body:8,8,784,584 table:8,8,26,26 tbody:10,10,22,22 tr:10,10,22,22 td:10,10,22,22 div:11,11,20,20 canvas:11,11,20,10 canvas:11,21,20,10
+imagesBr html:0,0,800,600 body:8,8,784,584 table:8,8,26,26 tbody:10,10,22,22 tr:10,10,22,22 td:10,10,22,22 canvas:11,11,20,10 canvas:11,21,20,10
+imagesWbr html:0,0,800,600 body:8,8,784,584 table:8,8,26,26 tbody:10,10,22,22 tr:10,10,22,22 td:10,10,22,22 canvas:11,11,20,10 wbr:0,0,0,0 canvas:11,21,20,10
+imagesIb html:0,0,800,600 body:8,8,784,584 table:8,8,26,26 tbody:10,10,22,22 tr:10,10,22,22 td:10,10,22,22 span:11,11,20,10 span:11,21,20,10
+imagesDivCell html:0,0,800,600 body:8,8,784,584 div:8,8,10,20 div:8,8,20,20 canvas:8,8,20,10 canvas:8,18,20,10
+imagesTwo html:0,0,800,600 body:8,8,784,584 table:8,8,60,26 tbody:10,10,56,22 tr:10,10,56,22 td:10,10,27,22 canvas:11,11,20,10 canvas:11,21,20,10 td:39,10,27,22 canvas:40,11,20,10 canvas:40,21,20,10
+imagesFloat html:0,0,800,600 body:8,8,784,584 div:8,8,10,20 div:8,8,20,20 canvas:8,8,20,10 canvas:8,18,20,10
+imagesTh html:0,0,800,600 body:8,8,784,584 table:8,8,26,26 tbody:10,10,22,22 tr:10,10,22,22 th:10,10,22,22 canvas:11,11,20,10 canvas:11,21,20,10
+imagesTextNo html:0,0,800,600 body:8,8,784,584 table:8,8,26,26 tbody:10,10,22,22 tr:10,10,22,22 td:10,10,22,22 canvas:11,21,20,10
+imagesTextNo2 html:0,0,800,600 body:8,8,784,584 table:8,8,26,26 tbody:10,10,22,22 tr:10,10,22,22 td:10,10,22,22 canvas:11,11,20,10
+lineHeight html:0,0,800,600 body:8,8,784,584 div:8,8,784,16 table:8,8,16,16 tbody:10,10,12,12 tr:10,10,12,12 td:10,10,12,12
+fontSize html:0,0,800,600 body:8,8,784,584 div:8,8,784,16 table:8,8,16,16 tbody:10,10,12,12 tr:10,10,12,12 td:10,10,12,12
+inline html:0,0,800,600 body:8,8,784,584 div:8,8,784,40 div:8,8,75,40 div:8,8,75,40
+displayTd html:0,0,800,600 body:8,8,784,584 table:8,8,30,16 tbody:10,10,26,12 tr:10,10,26,12 td:10,9,12,12 td:24,10,12,12
+displayTdBlock html:0,0,800,600 body:8,8,784,584 table:8,8,16,28 tbody:10,10,12,24 tr:10,10,12,24 td:10,10,12,12 td:10,22,12,12
+displayTableBlock html:0,0,800,600 body:8,8,784,584 table:8,8,784,16 tbody:10,10,12,12 tr:10,10,12,12 td:10,10,12,12
+displayTr html:0,0,800,600 body:8,8,784,584 table:8,8,34,20 tbody:10,10,30,16 tr:10,10,30,16 td:12,12,12,12 td:26,12,12,12
+emptyCell html:0,0,800,600 body:8,8,784,584 table:8,8,26,20 tbody:11,11,20,14 tr:11,11,20,14 td:11,11,4,14 td:17,11,14,14
+fixed html:0,0,800,600 body:8,8,784,584 table:8,8,100,16 tbody:10,10,96,12 tr:10,10,96,12 td:10,10,32,12 td:44,10,62,12
+fixedHeight html:0,0,800,600 body:8,8,784,584 table:8,8,100,34 tbody:10,10,96,30 tr:10,10,96,30 td:10,10,47,30 td:59,10,47,30
+align html:0,0,800,600 body:8,8,784,584 table:392,8,16,16 tbody:394,10,12,12 tr:394,10,12,12 td:394,10,12,12
+alignLeft html:0,0,800,600 body:8,8,784,584 table:8,8,16,16 tbody:10,10,12,12 tr:10,10,12,12 td:10,10,12,12
+alignRight html:0,0,800,600 body:8,8,784,584 table:776,8,16,16 tbody:778,10,12,12 tr:778,10,12,12 td:778,10,12,12
+hspace html:0,0,800,600 body:8,8,784,584 table:8,8,16,16 tbody:10,10,12,12 tr:10,10,12,12 td:10,10,12,12
+centerTable html:0,0,800,600 body:8,8,784,584 center:8,8,784,16 table:392,8,16,16 tbody:394,10,12,12 tr:394,10,12,12 td:394,10,12,12
+cellAlign html:0,0,800,600 body:8,8,784,584 table:8,8,100,22 tbody:10,10,96,18 tr:10,10,96,18 td:10,10,96,18 table:50,11,16,16 tbody:52,13,12,12 tr:52,13,12,12 td:52,13,12,12
+tdCenterText html:0,0,800,600 body:8,8,784,584 div:8,8,784,16 table:350,8,100,16 tbody:352,10,96,12 tr:352,10,96,12 td:352,10,96,12
+cellTable html:0,0,800,600 body:8,8,784,584 table:8,8,22,104 tbody:10,10,18,100 tr:10,10,18,100 td:10,10,18,100 table:11,93,16,16 tbody:13,95,12,12 tr:13,95,12,12 td:13,95,12,12
+widthPct html:0,0,800,600 body:8,8,784,584 table:8,8,784,16 tbody:10,10,780,12 tr:10,10,780,12 td:10,10,780,12
+widthPctCell html:0,0,800,600 body:8,8,784,584 table:8,8,784,16 tbody:10,10,780,12 tr:10,10,780,12 td:10,10,233.4,12 td:245.4,10,544.6,12
+tableMargin html:0,0,800,600 body:8,8,784,582 p:8,8,784,10 table:8,28,16,16 tbody:10,30,12,12 tr:10,30,12,12 td:10,30,12,12 p:8,54,784,10
+tableMarginIn html:0,0,800,600 body:8,8,784,584 table:8,8,22,22 tbody:10,10,18,18 tr:10,10,18,18 td:10,10,18,18 table:11,11,16,16 tbody:13,13,12,12 tr:13,13,12,12 td:13,13,12,12 p:14,14,10,10
+table color=rgb(0, 0, 0) fontSize=10px fontWeight=400 fontStyle=normal fontVariant=normal lineHeight=10px textAlign=start whiteSpace=normal letterSpacing=3px textTransform=uppercase wordSpacing=2px
+cell color=rgb(0, 0, 0) fontSize=10px fontWeight=400 fontStyle=normal fontVariant=normal lineHeight=10px textAlign=start whiteSpace=normal letterSpacing=3px textTransform=uppercase wordSpacing=2px
+div color=rgb(255, 0, 0) fontSize=30px fontWeight=700 fontStyle=italic fontVariant=small-caps lineHeight=50px textAlign=right whiteSpace=nowrap letterSpacing=3px textTransform=uppercase wordSpacing=2px
+nested color=rgb(0, 0, 0) fontSize=10px fontWeight=400 fontStyle=normal fontVariant=normal lineHeight=10px textAlign=start whiteSpace=normal letterSpacing=3px textTransform=uppercase wordSpacing=2px
+inherit color=rgb(255, 0, 0) fontSize=10px fontWeight=400 fontStyle=normal fontVariant=normal lineHeight=10px textAlign=start whiteSpace=normal letterSpacing=3px textTransform=uppercase wordSpacing=2px

@@ -2547,13 +2547,86 @@ rendered legend is the first `legend` child that does not float and is in the fl
 
 - The table makes a grid from row groups, rows, and cells with `colspan` and `rowspan`.
   A cell does not span rows of the next row group. `rowspan="0"` spans to the end of the row group
-  (HTML, "the algorithm for growing downward-growing cells"); in quirks mode it is 1. The rows that are
+  (HTML, "the algorithm for growing downward-growing cells"), in quirks mode too. The rows that are
   children of the table make one row group with the rows next to them.
 - `table-layout: auto`: each column gets a minimum and a maximum content width. The table width is distributed in proportion.
 - `table-layout: fixed`: the widths come from the columns and the cells of the first row.
 - `border-spacing` applies. `border-collapse: collapse` is an approximation: the spacing is zero and one of two borders that touch is not drawn.
   The conflict resolution of section 17.6.2 is not implemented.
 - Captions go above or below the grid. `vertical-align` in a cell is `top`, `middle`, `bottom`, or `baseline` (as `top`).
+
+### Quirks mode
+
+A document without a doctype is in quirks mode, and a document with the doctype of XHTML 1.0 Transitional or Frameset
+is in limited quirks mode (`Dom::quirks_mode`). The sources are the Quirks Mode Standard and the HTML Standard,
+section 15. Chrome 159 decides where it differs from them: the pages `quirks-*.html` and `limited-quirks.html` of
+`crates/gloria-ref/tests/chrome` compare the two. Limited quirks mode has only the quirk of the line height.
+The layout reads the mode from `layout::Canvas`, and its rules are in `layout/quirks.rs`.
+
+**The margins.** The margins of the engine sheet for `p`, `h1` to `h6`, `ul`, `ol`, `dir`, `menu`, `dl`, `blockquote`,
+`pre`, `listing`, `plaintext`, `xmp`, and `form` go away at the start of the body and of a cell. The margins of `figure`
+and `hr` stay.
+
+- Such a margin has the unit `__qem` in `css/ua.rs`. The unit is an `em`, and only the engine sheet can have it. The
+  style has a mark for each such margin (`ComputedStyle::quirk`, `QuirkBits`). A declaration of the page takes the mark
+  away, also with the same length. `getComputedStyle` gives the margin.
+- `block::Margin` keeps the marked margins apart from the others. At the start of the body or of a cell, only the
+  others stay, through each chain of first children.
+- At the end of a cell, the bottom margins of `p`, `pre`, `listing`, `plaintext`, and `xmp` go away. The margins of the
+  other elements stay: the standard says that they go away too, but Chrome keeps them.
+- A box that its margins collapse through has the mark of its top margin for the two margins.
+- A `form` has a top margin of 0 with the mark and a bottom margin of 1em.
+
+**The heights.**
+
+- The root element fills the viewport, and the body fills the root element, if `height` is `auto` and the box is in
+  flow. `min-height` and `max-height` apply. Content that is higher makes the box higher.
+- A percentage height reads the next height around it: a block with `height: auto` gives the height of its containing
+  block to its content (`LayoutCx::base_through`). A cell, a box out of flow, a flex container, a grid, and a
+  multi-column container do not give it. The limits of a replaced element, the offsets of a relative box, and `stretch`
+  do not read such a height (`LayoutCx::base_passed`).
+
+**The line height.** In the two quirks modes, the `line-height` of an inline box and of the block container has an
+effect on a line only if the box has text of its own there, or a border or a padding at its start or its end
+(`layout/inline/quirk.rs`). A `br` counts only in a box without other content on the line. A list item always counts.
+
+**The tables.**
+
+- A table does not inherit the font, `white-space`, `line-height`, and `text-align`. Its color is the color of the body:
+  the engine sheet has the internal value `-internal-body-color`, and a change of the color of the body gives each
+  element a new style.
+- The `height` of a cell has its padding and its border, and it is a minimum.
+- The percentages in a cell read the used height of the cell if the table, the row, or the cell has a height.
+
+**The controls and the images.** Each `input` except `type=image`, and `textarea`, have `box-sizing: border-box`. An
+`img` with `align=left` or `align=right` has a margin of 3px on the side of the text. An image that failed keeps a box
+for its `width` and its `height`, also with `alt=""`, and one of the two stands for both.
+
+**The values.** In a style sheet, in a `style` attribute, and in the CSSOM, some longhands accept a length without a
+unit and a color without `#`. `css/quirks.rs` has the two lists of Chrome. It changes the text of the value before the
+parser reads it, so a property parser does not know the mode. `border`, `background`, `outline-width`, `flex-basis`, the
+logical properties, and the values in a math function accept no such value.
+
+**Selectors and scrolling.** Classes and ids match without case. `:hover` and `:active` alone match only a link (the
+`selectors` crate). The body has the scroll offset of the viewport (section 6, "Overflow and scrolling"), and
+its `scrollWidth` and `scrollHeight` are those of the document if it does not scroll by itself.
+
+**Not in Chrome 159**, so not in Gloria: one row for `rowspan="0"`; the end of a text decoration at a table (the
+decoration goes into the table in each mode); a minimum width for a cell with `nowrap` only in quirks mode.
+
+**The differences from Chrome that stay:**
+
+- A root element that floats or that is out of flow fills nothing here.
+- A body with only a box that its margins collapse through gives the root element another height.
+- The percentages of cells and of rows against a table with a fixed height are approximations, also in standards mode.
+- The width of a replaced element with a percentage height in a cell does not go into the width of the column.
+- An item of a grid with `align-items: start` and a percentage in it can have another height.
+- `*:hover` matches each element here. In Chrome it matches only a link.
+- `font-size` keywords have one table: the second table of Chrome for quirks mode is not here.
+- Chrome gives a table the new color of the body one restyle late after a script changes it. Gloria does not.
+
+The other tests are `crates/gloria/tests/quirks.rs`, `quirks_mode` of `tests/incremental.rs`, and `quirks_mode` of
+`tests/layout_time.rs`.
 
 ### Positioned layout
 

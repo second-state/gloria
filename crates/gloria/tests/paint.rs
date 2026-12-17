@@ -31,7 +31,7 @@ fn rect_of(p: &Page, color: Color) -> Option<Rect> {
     })
 }
 
-const BASE: &str = "<style>html,body{margin:0} div{width:100px;height:100px}</style>";
+const BASE: &str = "<!doctype html><style>html,body{margin:0} div{width:100px;height:100px}</style>";
 
 #[test]
 fn the_hit_test_follows_z_index() {

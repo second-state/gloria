@@ -291,6 +291,9 @@ impl RuleSyn {
     }
 }
 
+/// A value of `color` in the engine sheet: the color of the body of the document.
+pub(crate) const BODY_COLOR: &str = "-internal-body-color";
+
 /// The syntax of the value of a longhand.
 #[derive(Clone, Copy)]
 pub enum Syn {
@@ -1498,15 +1501,15 @@ pub(super) fn ident_in(input: &mut Parser, ok: impl Fn(&str) -> bool) -> PR<Stri
 }
 
 /// Parses the value of one longhand. The function does not check that the input is at its end.
-pub fn parse_longhand(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
-    sourced(input, |i| parse_longhand_value(syn, i, quirk))
+pub fn parse_longhand(syn: Syn, input: &mut Parser) -> PR<Sv> {
+    sourced(input, |i| parse_longhand_value(syn, i))
 }
 
 /// Parses the numbers and the lengths of a presentation property of SVG that the parser of SVG does not read: the math
 /// functions and the units of CSS. A length can be a number without a unit.
 fn parse_svg_math(name: &str, input: &mut Parser) -> PR<Sv> {
     let length = |i: &mut Parser, least: f32| {
-        let len = i.try_parse(|i| if least == 0.0 { parse_len_nonneg(i, true) } else { parse_len(i, true, false) });
+        let len = i.try_parse(|i| if least == 0.0 { parse_len_nonneg(i, true) } else { parse_len(i, true) });
         len.or_else(|_| parse_number_in(i, least, f32::INFINITY).map(Len::Px)).map(Sv::Len)
     };
     match name {
@@ -1571,7 +1574,7 @@ fn parse_display(input: &mut Parser) -> PR<String> {
     .to_string())
 }
 
-fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
+fn parse_longhand_value(syn: Syn, input: &mut Parser) -> PR<Sv> {
     let kw =
         |input: &mut Parser, words: &[&str]| ident_in(input, |s| words.contains(&s)).map(Sv::Kw);
     match syn {
@@ -1593,17 +1596,9 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             input.reset(&state);
             parse_svg_math(name, input)
         }
-        Syn::Len => parse_len(input, false, quirk).map(Sv::Len),
-        Syn::Lp => parse_len(input, true, quirk).map(Sv::Len),
-        Syn::LpNN => parse_len_nonneg(input, true)
-            .or_else(|_| {
-                if quirk {
-                    parse_len(input, true, true)
-                } else {
-                    Err(())
-                }
-            })
-            .map(Sv::Len),
+        Syn::Len => parse_len(input, false).map(Sv::Len),
+        Syn::Lp => parse_len(input, true).map(Sv::Len),
+        Syn::LpNN => parse_len_nonneg(input, true).map(Sv::Len),
         Syn::BoxSize | Syn::SizeMax | Syn::Basis => input
             .try_parse(|i| {
                 i.expect_function_matching("calc-size").map_err(|_| ())?;
@@ -1611,10 +1606,10 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                     .map(|c| Sv::CalcSize(Box::new(c)))
                     .map_err(|_| ())
             })
-            .or_else(|_| parse_longhand(if matches!(syn, Syn::Basis) { Syn::Size } else { Syn::SizeLimit }, input, quirk)),
+            .or_else(|_| parse_longhand(if matches!(syn, Syn::Basis) { Syn::Size } else { Syn::SizeLimit }, input)),
         Syn::SizeLimit => {
             let state = input.state();
-            parse_longhand(Syn::Size, input, quirk).or_else(|_| {
+            parse_longhand(Syn::Size, input).or_else(|_| {
                 input.reset(&state);
                 parse_anchor_len(input, AnchorUse::Size, true).map(Sv::Len)
             })
@@ -1646,28 +1641,18 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 .map_err(|_: cssparser::ParseError<()>| ())
             })
         })
-        .or_else(|_| {
-            let state = input.state();
-            parse_len_nonneg(input, true)
-                .or_else(|_| {
-                    input.reset(&state);
-                    if quirk {
-                        parse_len(input, true, true)
-                    } else {
-                        Err(())
-                    }
-                })
-                .map(Sv::Len)
-        }),
+        .or_else(|_| parse_len_nonneg(input, true).map(Sv::Len)),
         Syn::Margin | Syn::Inset => {
             let state = input.state();
-            kw(input, &["auto"]).or_else(|_| parse_len(input, true, quirk).map(Sv::Len)).or_else(|_| {
+            kw(input, &["auto"]).or_else(|_| parse_len(input, true).map(Sv::Len)).or_else(|_| {
                 input.reset(&state);
                 parse_anchor_len(input, if matches!(syn, Syn::Inset) { AnchorUse::Inset } else { AnchorUse::Size }, false).map(Sv::Len)
             })
         }
         Syn::Align(of) => Alignment::parse(of, input).map(Sv::Align),
         Syn::Anchor(syn) => crate::style::parse_anchor(syn, input).map(Sv::Anchor),
+        // The color of a table in quirks mode (`ua::QUIRKS_CSS`).
+        Syn::Color if super::select::in_engine_sheet() => kw(input, &[BODY_COLOR]).or_else(|_| parse_color(input).map(Sv::Color)),
         Syn::Color => parse_color(input).map(Sv::Color),
         Syn::ColorScheme => parse_color_scheme(input).map(Sv::Kw),
         Syn::AutoColor => kw(input, &["auto"]).or_else(|_| parse_color(input).map(Sv::Color)),
@@ -1700,19 +1685,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 "larger",
             ],
         )
-        .or_else(|_| {
-            let state = input.state();
-            parse_len_nonneg(input, true)
-                .or_else(|_| {
-                    input.reset(&state);
-                    if quirk {
-                        parse_len(input, true, true)
-                    } else {
-                        Err(())
-                    }
-                })
-                .map(Sv::Len)
-        }),
+        .or_else(|_| parse_len_nonneg(input, true).map(Sv::Len)),
         Syn::FontStyle => kw(input, &["normal", "italic"]).or_else(|_| {
             ident_in(input, |s| s == "oblique")?;
             let state = input.state();
@@ -1750,19 +1723,11 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             _ => parse_len_nonneg(input, false).map(Sv::Len),
         },
         Syn::BorderWidth => kw(input, &["thin", "medium", "thick"]).or_else(|_| {
-            parse_len_nonneg(input, false)
-                .or_else(|_| {
-                    if quirk {
-                        parse_len(input, false, true)
-                    } else {
-                        Err(())
-                    }
-                })
-                .map(Sv::Len)
+            parse_len_nonneg(input, false).map(Sv::Len)
         }),
         Syn::Spacing => {
             // A percentage is a part of the font size (CSS Text 4, section 10.1).
-            kw(input, &["normal"]).or_else(|_| parse_len(input, true, false).map(Sv::Len))
+            kw(input, &["normal"]).or_else(|_| parse_len(input, true).map(Sv::Len))
         }
         Syn::Image => parse_image(input).map(Sv::Image),
         Syn::Layers(layer) => {
@@ -1806,13 +1771,10 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             Ok(Sv::Len(match ident_in(input, |s| s == "center" || ends.contains(&s)) {
                 Ok(word) if word == "center" => Len::Pct(0.5),
                 Ok(word) => Len::Pct(if word == ends[0] { 0.0 } else { 1.0 }),
-                Err(()) => parse_len(input, true, false)?,
+                Err(()) => parse_len(input, true)?,
             }))
         }
-        Syn::Spacing1 => {
-            let number = |i: &mut Parser| if quirk { parse_len(i, false, true) } else { Err(()) };
-            parse_len_nonneg(input, false).or_else(|_| number(input)).map(Sv::Len)
-        }
+        Syn::Spacing1 => parse_len_nonneg(input, false).map(Sv::Len),
         Syn::Shadows => {
             if ident_in(input, |s| s == "none").is_ok() {
                 return Ok(Sv::Shadows(Vec::new()));
@@ -1877,14 +1839,14 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             let turn = if word.as_deref() == Some("reverse") { 180.0 } else { 0.0 };
             Ok(Sv::OffsetRotate(word.is_some(), angle.unwrap_or(0.0) + turn))
         }
-        Syn::OffsetAnchor => kw(input, &["auto"]).or_else(|_| parse_longhand(Syn::Position2, input, quirk)),
-        Syn::OffsetPosition => kw(input, &["auto", "normal"]).or_else(|_| parse_longhand(Syn::Position2, input, quirk)),
-        Syn::ClipRect => parse_clip_rect(input, quirk).map(Sv::ClipRect),
+        Syn::OffsetAnchor => kw(input, &["auto"]).or_else(|_| parse_longhand(Syn::Position2, input)),
+        Syn::OffsetPosition => kw(input, &["auto", "normal"]).or_else(|_| parse_longhand(Syn::Position2, input)),
+        Syn::ClipRect => parse_clip_rect(input).map(Sv::ClipRect),
         Syn::BorderSlice => {
             let fill = |i: &mut Parser| i.try_parse(|i| kw(i, &["fill"])).ok();
             let before = fill(input);
             let one = |i: &mut Parser| {
-                i.try_parse(|i| parse_longhand(Syn::NumNN, i, false)).or_else(|_| match parse_len_nonneg(i, true)? {
+                i.try_parse(|i| parse_longhand(Syn::NumNN, i)).or_else(|_| match parse_len_nonneg(i, true)? {
                     l @ Len::Pct(_) => Ok(Sv::Len(l)),
                     _ => Err(()),
                 })
@@ -1900,20 +1862,20 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                         return Ok(auto);
                     }
                 }
-                i.try_parse(|i| parse_longhand(Syn::NumNN, i, false)).or_else(|_| parse_len_nonneg(i, width).map(Sv::Len))
+                i.try_parse(|i| parse_longhand(Syn::NumNN, i)).or_else(|_| parse_len_nonneg(i, width).map(Sv::Len))
             };
             one_to_four(input, one).map(Sv::List)
         }
         Syn::BorderRepeat => {
-            let x = parse_longhand(kw!(BorderRepeat), input, false)?;
-            let y = input.try_parse(|i| parse_longhand(kw!(BorderRepeat), i, false)).unwrap_or_else(|_| x.clone());
+            let x = parse_longhand(kw!(BorderRepeat), input)?;
+            let y = input.try_parse(|i| parse_longhand(kw!(BorderRepeat), i)).unwrap_or_else(|_| x.clone());
             Ok(Sv::List(vec![x, y]))
         }
         Syn::Filter => parse_filters(input).map(Sv::Filters),
         Syn::Transform => parse_transform(input).map(Sv::Transform),
         Syn::Origin => {
             let (x, y) = parse_position(input, 2)?;
-            let z = input.try_parse(|i| parse_len(i, false, false)).unwrap_or(Len::ZERO);
+            let z = input.try_parse(|i| parse_len(i, false)).unwrap_or(Len::ZERO);
             Ok(Sv::Origin([x, y, z]))
         }
         // `translate`, `rotate`, and `scale` are lists with one function. `none` is an empty list.
@@ -1921,9 +1883,9 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             if ident_in(input, |s| s == "none").is_ok() {
                 return Ok(Sv::Transform(Vec::new()));
             }
-            let x = parse_len(input, true, false)?;
-            let y = input.try_parse(|i| parse_len(i, true, false)).unwrap_or(Len::ZERO);
-            let z = input.try_parse(|i| parse_len(i, false, false)).unwrap_or(Len::ZERO);
+            let x = parse_len(input, true)?;
+            let y = input.try_parse(|i| parse_len(i, true)).unwrap_or(Len::ZERO);
+            let z = input.try_parse(|i| parse_len(i, false)).unwrap_or(Len::ZERO);
             Ok(Sv::Transform(vec![TransformOp::Translate3(x, y, z)]))
         }
         Syn::Rotate => {
@@ -2034,7 +1996,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                 "-webkit-baseline-middle",
             ],
         )
-        .or_else(|_| parse_len(input, true, false).map(Sv::Len)),
+        .or_else(|_| parse_len(input, true).map(Sv::Len)),
         Syn::DecorLine => {
             if ident_in(input, |s| s == "none").is_ok() {
                 return Ok(Sv::DecorLines(0));
@@ -2090,7 +2052,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         Syn::ClipMargin => {
             let edge = |i: &mut Parser| ident_in(i, |s| matches!(s, "content-box" | "padding-box" | "border-box"));
             let before = edge(input).ok();
-            let length = input.try_parse(|i| parse_len(i, false, false)).ok();
+            let length = input.try_parse(|i| parse_len(i, false)).ok();
             let edge = if before.is_none() { edge(input).ok() } else { before };
             if edge.is_none() && length.is_none() {
                 return Err(());
@@ -2148,13 +2110,13 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             }))
         }),
         Syn::DecorInset => kw(input, &["auto"]).or_else(|_| {
-            let start = parse_len(input, true, quirk)?;
-            let end = input.try_parse(|i| parse_len(i, true, quirk)).unwrap_or_else(|_| start.clone());
+            let start = parse_len(input, true)?;
+            let end = input.try_parse(|i| parse_len(i, true)).unwrap_or_else(|_| start.clone());
             Ok(Sv::Pair(start, end))
         }),
-        Syn::DecorThickness => kw(input, &["auto", "from-font"]).or_else(|_| parse_len(input, true, false).map(Sv::Len)),
+        Syn::DecorThickness => kw(input, &["auto", "from-font"]).or_else(|_| parse_len(input, true).map(Sv::Len)),
         Syn::TwoColors => kw(input, &["auto"]).or_else(|_| {
-            Ok(Sv::List(vec![parse_longhand(Syn::Color, input, false)?, parse_longhand(Syn::Color, input, false)?]))
+            Ok(Sv::List(vec![parse_longhand(Syn::Color, input)?, parse_longhand(Syn::Color, input)?]))
         }),
         Syn::Gutter => kw(input, &["auto"]).or_else(|_| {
             let both = ident_in(input, |s| s == "both-edges").is_ok();
@@ -2162,7 +2124,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             let both = both || ident_in(input, |s| s == "both-edges").is_ok();
             Ok(kwv(if both { "stable both-edges" } else { "stable" }))
         }),
-        Syn::AutoLp => kw(input, &["auto"]).or_else(|_| parse_len(input, true, false).map(Sv::Len)),
+        Syn::AutoLp => kw(input, &["auto"]).or_else(|_| parse_len(input, true).map(Sv::Len)),
         Syn::TabSize => input
             .try_parse(|i| parse_number(i).and_then(|n| if n >= 0.0 { Ok(Sv::Num(n)) } else { Err(()) }))
             .or_else(|_| parse_len_nonneg(input, false).map(Sv::Len)),
@@ -2176,7 +2138,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
                     }
                     words.push(word);
                 } else if length.is_none() && !input.is_exhausted() {
-                    length = Some(Sv::Len(parse_len(input, true, quirk)?));
+                    length = Some(Sv::Len(parse_len(input, true)?));
                 } else {
                     break;
                 }
@@ -2328,7 +2290,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
         Syn::Gap => kw(input, &["normal"]).or_else(|_| parse_len_nonneg(input, true).map(Sv::Len)),
         Syn::Lines => parse_integer(input, 1).map(|i| Sv::Num(i as f32)),
         Syn::ColumnCount => kw(input, &["auto"]).or_else(|_| parse_integer(input, 1).map(|i| Sv::Num(i as f32))),
-        Syn::Rule(rule) => Ok(gap_values(parse_gap_list(input, |i| parse_longhand(rule.value(), i, quirk))?)),
+        Syn::Rule(rule) => Ok(gap_values(parse_gap_list(input, |i| parse_longhand(rule.value(), i))?)),
         Syn::MarginTrim => {
             let first = ident_in(input, |s| MarginTrim::from_kw(s).is_some())?;
             let other = match first.as_str() {
@@ -2338,12 +2300,12 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser, quirk: bool) -> PR<Sv> {
             };
             Ok(if ident_in(input, |s| s == other).is_ok() { kwv("block") } else { Sv::Kw(first) })
         }
-        Syn::RuleInset => kw(input, &["overlap-join"]).or_else(|_| parse_len(input, true, false).map(Sv::Len)),
+        Syn::RuleInset => kw(input, &["overlap-join"]).or_else(|_| parse_len(input, true).map(Sv::Len)),
         Syn::Reflect => {
             // Chrome does not accept `none`, the initial value.
             let side = ident_in(input, |s| ReflectSide::from_kw(s).is_some())?;
             let mut mask = mask_box_initial().map(|(_, v)| v);
-            let offset = input.try_parse(|i| parse_len(i, true, false));
+            let offset = input.try_parse(|i| parse_len(i, true));
             if let Ok(image) = input.try_parse(|i| if offset.is_ok() { box_image(i) } else { Err(()) }) {
                 mask.iter_mut().zip(with_fill(image)).for_each(|(v, new)| if let Some(new) = new { *v = new });
             }
@@ -2496,8 +2458,8 @@ fn parse_layer_value(layer: LayerSyn, input: &mut Parser) -> PR<Sv> {
         }
         LayerSyn::Axis(vertical) => {
             let ends = if vertical { ["top", "bottom"] } else { ["left", "right"] };
-            let Ok(word) = ident_in(input, |s| s == "center" || ends.contains(&s)) else { return parse_len(input, true, false).map(Sv::Len) };
-            let offset = if word == "center" { None } else { input.try_parse(|i| parse_len(i, true, false)).ok() };
+            let Ok(word) = ident_in(input, |s| s == "center" || ends.contains(&s)) else { return parse_len(input, true).map(Sv::Len) };
+            let offset = if word == "center" { None } else { input.try_parse(|i| parse_len(i, true)).ok() };
             Ok(Sv::Len(match (word.as_str(), offset) {
                 ("center", _) => Len::Pct(0.5),
                 (word, offset) if word == ends[0] => offset.unwrap_or(Len::Pct(0.0)),
@@ -2505,7 +2467,7 @@ fn parse_layer_value(layer: LayerSyn, input: &mut Parser) -> PR<Sv> {
                 _ => Len::Pct(1.0),
             }))
         }
-        LayerSyn::Size => parse_longhand(Syn::BgSize, input, false),
+        LayerSyn::Size => parse_longhand(Syn::BgSize, input),
         LayerSyn::Repeat => {
             if let Ok(s) = ident_in(input, |s| matches!(s, "repeat-x" | "repeat-y")) {
                 let (x, y) = if s == "repeat-x" { (RepeatMode::Repeat, RepeatMode::NoRepeat) } else { (RepeatMode::NoRepeat, RepeatMode::Repeat) };
@@ -2823,7 +2785,7 @@ fn parse_conic_shape(input: &mut Parser, method: &mut Option<Interpolation>) -> 
 fn parse_stops(input: &mut Parser, conic: bool, webkit: bool) -> PR<Vec<GradientStop>> {
     let position = |i: &mut Parser| -> PR<Len> {
         if !conic {
-            return parse_len(i, true, false);
+            return parse_len(i, true);
         }
         if let Ok(p) = i.try_parse(parse_percentage) {
             return Ok(Len::Pct(p));
@@ -2930,7 +2892,7 @@ fn parse_position_edges(input: &mut Parser) -> PR<(Len, Len)> {
             centers += 1;
             continue;
         }
-        let offset = input.try_parse(|i| parse_len(i, true, false)).ok();
+        let offset = input.try_parse(|i| parse_len(i, true)).ok();
         offsets += usize::from(offset.is_some());
         // The distance from the right edge or from the bottom edge is `100% - offset`.
         let from_end = |o: Len| Len::Calc(Box::new(super::math::Calc::from_end(&[o])));
@@ -2974,7 +2936,7 @@ fn parse_position_two(input: &mut Parser) -> PR<(Len, Len)> {
                 _ => Part::Center,
             });
         }
-        parse_len(i, true, false).map(Part::Any)
+        parse_len(i, true).map(Part::Any)
     };
     let a = part(input)?;
     let b = input.try_parse(part).ok();
@@ -2998,7 +2960,7 @@ fn parse_position_two(input: &mut Parser) -> PR<(Len, Len)> {
 
 /// Parses the value of `clip`: `auto` or `rect()` with four offsets. The commas between the offsets can be absent
 /// (CSS Masking 1, section 9).
-fn parse_clip_rect(input: &mut Parser, quirk: bool) -> PR<Option<[Option<Len>; 4]>> {
+fn parse_clip_rect(input: &mut Parser) -> PR<Option<[Option<Len>; 4]>> {
     if ident_in(input, |s| s == "auto").is_ok() {
         return Ok(None);
     }
@@ -3015,7 +2977,7 @@ fn parse_clip_rect(input: &mut Parser, quirk: bool) -> PR<Option<[Option<Len>; 4
                         i.expect_comma().map_err(|_| ())?;
                     }
                     if ident_in(i, |s| s == "auto").is_err() {
-                        *offset = Some(parse_len(i, false, quirk)?);
+                        *offset = Some(parse_len(i, false)?);
                     }
                 }
                 Ok(Some(v))
@@ -3035,12 +2997,12 @@ fn parse_shadow(input: &mut Parser, text: bool) -> PR<ShadowSv> {
             continue;
         }
         if lengths.is_empty() {
-            if let Ok(x) = input.try_parse(|i| parse_len(i, false, false)) {
+            if let Ok(x) = input.try_parse(|i| parse_len(i, false)) {
                 lengths.push(x);
                 while lengths.len() < 4 {
                     // The third length is the blur radius.
                     let blur = lengths.len() == 2;
-                    match input.try_parse(|i| if blur { parse_len_nonneg(i, false) } else { parse_len(i, false, false) }) {
+                    match input.try_parse(|i| if blur { parse_len_nonneg(i, false) } else { parse_len(i, false) }) {
                         Ok(l) => lengths.push(l),
                         Err(()) => break,
                     }
@@ -3164,28 +3126,28 @@ fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
                 let r: PR<TransformOp<Len>> = (|| {
                     Ok(match name.as_str() {
                         "translate" => {
-                            let x = parse_len(i, true, false)?;
+                            let x = parse_len(i, true)?;
                             let y = if comma(i) {
-                                parse_len(i, true, false)?
+                                parse_len(i, true)?
                             } else {
                                 Len::ZERO
                             };
                             TransformOp::Translate(x, y)
                         }
                         "translatex" => {
-                            TransformOp::Translate(parse_len(i, true, false)?, Len::ZERO)
+                            TransformOp::Translate(parse_len(i, true)?, Len::ZERO)
                         }
                         "translatey" => {
-                            TransformOp::Translate(Len::ZERO, parse_len(i, true, false)?)
+                            TransformOp::Translate(Len::ZERO, parse_len(i, true)?)
                         }
                         "translate3d" => {
-                            let x = parse_len(i, true, false)?;
+                            let x = parse_len(i, true)?;
                             i.expect_comma().map_err(|_| ())?;
-                            let y = parse_len(i, true, false)?;
+                            let y = parse_len(i, true)?;
                             i.expect_comma().map_err(|_| ())?;
-                            TransformOp::Translate3(x, y, parse_len(i, false, false)?)
+                            TransformOp::Translate3(x, y, parse_len(i, false)?)
                         }
-                        "translatez" => TransformOp::Translate3(Len::ZERO, Len::ZERO, parse_len(i, false, false)?),
+                        "translatez" => TransformOp::Translate3(Len::ZERO, Len::ZERO, parse_len(i, false)?),
                         "scale" => {
                             let x = parse_number_or_percent(i)?;
                             let y = if comma(i) {
@@ -3267,15 +3229,15 @@ fn parse_transform(input: &mut Parser) -> PR<Vec<TransformOp<Len>>> {
 }
 
 /// Parses one to four values and gives them to the four sides in the order top, right, bottom, left.
-fn four_sides(input: &mut Parser, syn: Syn, quirk: bool) -> PR<[Sv; 4]> {
-    let a = parse_longhand(syn, input, quirk)?;
-    let Ok(b) = input.try_parse(|i| parse_longhand(syn, i, quirk)) else {
+fn four_sides(input: &mut Parser, syn: Syn) -> PR<[Sv; 4]> {
+    let a = parse_longhand(syn, input)?;
+    let Ok(b) = input.try_parse(|i| parse_longhand(syn, i)) else {
         return Ok([a.clone(), a.clone(), a.clone(), a]);
     };
-    let Ok(c) = input.try_parse(|i| parse_longhand(syn, i, quirk)) else {
+    let Ok(c) = input.try_parse(|i| parse_longhand(syn, i)) else {
         return Ok([a.clone(), b.clone(), a, b]);
     };
-    let Ok(d) = input.try_parse(|i| parse_longhand(syn, i, quirk)) else {
+    let Ok(d) = input.try_parse(|i| parse_longhand(syn, i)) else {
         return Ok([a, b.clone(), c, b]);
     };
     Ok([a, b, c, d])
@@ -3380,14 +3342,14 @@ fn gap_values(mut parts: GapParts<Sv>) -> Sv {
 }
 
 /// Parses `<line-width> || <line-style> || <color>`.
-fn parse_line(input: &mut Parser, style_syn: Syn, quirk: bool) -> PR<[Sv; 3]> {
+fn parse_line(input: &mut Parser, style_syn: Syn) -> PR<[Sv; 3]> {
     let syntax = [Syn::BorderWidth, style_syn, Syn::Color];
     let mut found: [Option<Sv>; 3] = [const { None }; 3];
     // Each step finds one more component.
     while (0..3).any(|k| {
         let missing = found[k].is_none();
         if missing {
-            found[k] = input.try_parse(|i| parse_longhand(syntax[k], i, quirk)).ok();
+            found[k] = input.try_parse(|i| parse_longhand(syntax[k], i)).ok();
         }
         missing && found[k].is_some()
     }) {}
@@ -3437,13 +3399,13 @@ fn rule_shorthand(name: &str) -> Option<Vec<Prop>> {
     })
 }
 
-fn parse_rule_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -> PR<()> {
+fn parse_rule_shorthand(name: &str, input: &mut Parser, out: &mut Out) -> PR<()> {
     let props = rule_shorthand(name).ok_or(())?;
     let values = if name.ends_with("rule") {
-        let parts = parse_gap_list(input, |i| parse_line(i, P::BorderTopStyle.syntax(), quirk))?;
+        let parts = parse_gap_list(input, |i| parse_line(i, P::BorderTopStyle.syntax()))?;
         (0..3).map(|k| gap_values(parts.iter().map(|(t, list)| (*t, list.iter().map(|line| line[k].clone()).collect())).collect())).collect()
     } else {
-        let one = |input: &mut Parser| parse_longhand(props[0].syntax(), input, quirk);
+        let one = |input: &mut Parser| parse_longhand(props[0].syntax(), input);
         let first = one(input)?;
         let pair = |input: &mut Parser, first: Sv| {
             let second = input.try_parse(one).unwrap_or_else(|_| first.clone());
@@ -3473,18 +3435,18 @@ fn box_image(input: &mut Parser) -> PR<[Option<Sv>; 5]> {
     let mut found: [Option<Sv>; 5] = [const { None }; 5];
     loop {
         if found[0].is_none() {
-            if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Image, i, false)) {
+            if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Image, i)) {
                 found[0] = Some(v);
                 continue;
             }
         }
         if found[1].is_none() {
-            if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::BorderSlice, i, false)) {
+            if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::BorderSlice, i)) {
                 found[1] = Some(v);
                 if input.try_parse(|i| i.expect_delim('/')).is_ok() {
-                    found[2] = input.try_parse(|i| parse_longhand(Syn::BorderEdges(true), i, false)).ok();
+                    found[2] = input.try_parse(|i| parse_longhand(Syn::BorderEdges(true), i)).ok();
                     if input.try_parse(|i| i.expect_delim('/')).is_ok() {
-                        found[3] = Some(parse_longhand(Syn::BorderEdges(false), input, false)?);
+                        found[3] = Some(parse_longhand(Syn::BorderEdges(false), input)?);
                     } else if found[2].is_none() {
                         return Err(());
                     }
@@ -3493,7 +3455,7 @@ fn box_image(input: &mut Parser) -> PR<[Option<Sv>; 5]> {
             }
         }
         if found[4].is_none() {
-            if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::BorderRepeat, i, false)) {
+            if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::BorderRepeat, i)) {
                 found[4] = Some(v);
                 continue;
             }
@@ -3811,16 +3773,16 @@ fn kwv(s: &str) -> Sv {
 }
 
 /// Parses the value of a shorthand and adds the longhands to `out`.
-fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -> PR<()> {
+fn parse_shorthand(name: &str, input: &mut Parser, out: &mut Out) -> PR<()> {
     let sides = |input: &mut Parser, props: &[Prop; 4], out: &mut Out| -> PR<()> {
-        let v = four_sides(input, props[0].syntax(), quirk)?;
+        let v = four_sides(input, props[0].syntax())?;
         out.extend(props.iter().copied().zip(v));
         Ok(())
     };
     let two = |input: &mut Parser, a: Prop, b: Prop, out: &mut Out| -> PR<()> {
-        let x = parse_longhand(a.syntax(), input, quirk)?;
+        let x = parse_longhand(a.syntax(), input)?;
         let y = input
-            .try_parse(|i| parse_longhand(b.syntax(), i, quirk))
+            .try_parse(|i| parse_longhand(b.syntax(), i))
             .unwrap_or(x.clone());
         out.push((a, x));
         out.push((b, y));
@@ -3852,15 +3814,15 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         "gap" => two(input, P::RowGap, P::ColumnGap, out),
         "position-try" => {
             // `<'position-try-order'>? <'position-try-fallbacks'>`.
-            let order = input.try_parse(|i| parse_longhand(Syn::Anchor(AnchorSyn::Order), i, false));
+            let order = input.try_parse(|i| parse_longhand(Syn::Anchor(AnchorSyn::Order), i));
             out.push((P::PositionTryOrder, order.unwrap_or(Sv::Anchor(AnchorValue::Order(TryOrder::Normal)))));
-            out.push((P::PositionTryFallbacks, parse_longhand(Syn::Anchor(AnchorSyn::Tries), input, quirk)?));
+            out.push((P::PositionTryFallbacks, parse_longhand(Syn::Anchor(AnchorSyn::Tries), input)?));
             Ok(())
         }
         "container" => {
             // `<'container-name'> [ / <'container-type'> ]?`.
-            let names = parse_longhand(Syn::ContainerNames, input, quirk)?;
-            let ty = if input.try_parse(|i| i.expect_delim('/')).is_ok() { parse_longhand(kw!(ContainerType), input, quirk)? } else { Sv::Kw("normal".to_string()) };
+            let names = parse_longhand(Syn::ContainerNames, input)?;
+            let ty = if input.try_parse(|i| i.expect_delim('/')).is_ok() { parse_longhand(kw!(ContainerType), input)? } else { Sv::Kw("normal".to_string()) };
             out.push((P::ContainerName, names));
             out.push((P::ContainerType, ty));
             Ok(())
@@ -3873,13 +3835,13 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             let (mut trim, mut edge) = (None, None);
             loop {
                 if trim.is_none() {
-                    trim = input.try_parse(|i| parse_longhand(P::TextBoxTrim.syntax(), i, false)).ok();
+                    trim = input.try_parse(|i| parse_longhand(P::TextBoxTrim.syntax(), i)).ok();
                     if trim.is_some() {
                         continue;
                     }
                 }
                 if edge.is_none() {
-                    edge = input.try_parse(|i| parse_longhand(Syn::BoxEdge, i, false)).ok();
+                    edge = input.try_parse(|i| parse_longhand(Syn::BoxEdge, i)).ok();
                     if edge.is_some() {
                         continue;
                     }
@@ -3899,21 +3861,21 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             Ok(())
         }
         "offset" => {
-            let position = input.try_parse(|i| parse_longhand(Syn::OffsetPosition, i, quirk)).ok();
-            let path = input.try_parse(|i| parse_longhand(Syn::OffsetPath, i, quirk)).ok();
+            let position = input.try_parse(|i| parse_longhand(Syn::OffsetPosition, i)).ok();
+            let path = input.try_parse(|i| parse_longhand(Syn::OffsetPath, i)).ok();
             if position.is_none() && path.is_none() {
                 return Err(());
             }
             let (mut distance, mut rotate) = (None, None);
             for _ in 0..if path.is_some() { 2 } else { 0 } {
                 if distance.is_none() {
-                    distance = input.try_parse(|i| parse_longhand(Syn::Lp, i, quirk)).ok();
+                    distance = input.try_parse(|i| parse_longhand(Syn::Lp, i)).ok();
                 }
                 if rotate.is_none() {
-                    rotate = input.try_parse(|i| parse_longhand(Syn::OffsetRotate, i, quirk)).ok();
+                    rotate = input.try_parse(|i| parse_longhand(Syn::OffsetRotate, i)).ok();
                 }
             }
-            let anchor = if input.try_parse(|i| i.expect_delim('/')).is_ok() { parse_longhand(Syn::OffsetAnchor, input, quirk)? } else { Sv::Kw("auto".to_string()) };
+            let anchor = if input.try_parse(|i| i.expect_delim('/')).is_ok() { parse_longhand(Syn::OffsetAnchor, input)? } else { Sv::Kw("auto".to_string()) };
             out.push((P::OffsetPosition, position.unwrap_or(kwv("normal"))));
             out.push((P::OffsetPath, path.unwrap_or(Sv::Motion(None))));
             out.push((P::OffsetDistance, distance.unwrap_or(Sv::Len(Len::ZERO))));
@@ -3930,13 +3892,13 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
                     continue;
                 }
                 if count.is_none() {
-                    if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::ColumnCount, i, quirk)) {
+                    if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::ColumnCount, i)) {
                         count = Some(v);
                         continue;
                     }
                 }
                 if width.is_none() {
-                    if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::ColumnWidth, i, quirk)) {
+                    if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::ColumnWidth, i)) {
                         width = Some(v);
                         continue;
                     }
@@ -3948,15 +3910,15 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             }
             out.push((P::ColumnWidth, width.unwrap_or(kwv("auto"))));
             out.push((P::ColumnCount, count.unwrap_or(kwv("auto"))));
-            let height = if input.try_parse(|i| i.expect_delim('/')).is_ok() { parse_longhand(Syn::ColumnWidth, input, quirk)? } else { kwv("auto") };
+            let height = if input.try_parse(|i| i.expect_delim('/')).is_ok() { parse_longhand(Syn::ColumnWidth, input)? } else { kwv("auto") };
             out.extend([(P::ColumnHeight, height), (P::ColumnWrap, kwv("auto"))]);
             Ok(())
         }
         "place-items" => two(input, P::AlignItems, P::JustifyItems, out),
         "place-self" => two(input, P::AlignSelf, P::JustifySelf, out),
         "place-content" => {
-            let align = parse_longhand(P::AlignContent.syntax(), input, quirk)?;
-            let justify = input.try_parse(|i| parse_longhand(P::JustifyContent.syntax(), i, quirk));
+            let align = parse_longhand(P::AlignContent.syntax(), input)?;
+            let justify = input.try_parse(|i| parse_longhand(P::JustifyContent.syntax(), i));
             // `justify-content` has no baseline.
             let baseline = matches!(&align, Sv::Align(a) if matches!(a.kind, AlignKind::Baseline | AlignKind::LastBaseline));
             let justify = justify.unwrap_or(if baseline { Sv::Align(Alignment::new(AlignKind::Start)) } else { align.clone() });
@@ -4026,13 +3988,13 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             let (mut x, mut y) = (None, None);
             for _ in 0..2 {
                 if x.is_none() {
-                    if let Ok(v) = input.try_parse(|i| parse_longhand(a.syntax(), i, false)) {
+                    if let Ok(v) = input.try_parse(|i| parse_longhand(a.syntax(), i)) {
                         x = Some(v);
                         continue;
                     }
                 }
                 if y.is_none() {
-                    if let Ok(v) = input.try_parse(|i| parse_longhand(b.syntax(), i, false)) {
+                    if let Ok(v) = input.try_parse(|i| parse_longhand(b.syntax(), i)) {
                         y = Some(v);
                         continue;
                     }
@@ -4087,7 +4049,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
         | "border-block" => {
             let outline = name == "outline";
             let style_syn = if outline { P::OutlineStyle.syntax() } else { P::BorderTopStyle.syntax() };
-            let [width, style, color] = parse_line(input, style_syn, quirk)?;
+            let [width, style, color] = parse_line(input, style_syn)?;
             if outline {
                 out.push((P::OutlineWidth, width));
                 out.push((P::OutlineStyle, style));
@@ -4128,9 +4090,9 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             out.extend(mask_box_initial().into_iter().zip(found).map(|((p, initial), v)| (p, v.unwrap_or(initial))));
             Ok(())
         }
-        name if rule_shorthand(name).is_some() => parse_rule_shorthand(name, input, quirk, out),
+        name if rule_shorthand(name).is_some() => parse_rule_shorthand(name, input, out),
         "marker" => {
-            let value = parse_longhand(P::MarkerStart.syntax(), input, false)?;
+            let value = parse_longhand(P::MarkerStart.syntax(), input)?;
             out.extend([P::MarkerStart, P::MarkerMid, P::MarkerEnd].map(|p| (p, value.clone())));
             Ok(())
         }
@@ -4160,14 +4122,14 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
                 }
                 if style.is_none() {
                     if let Ok(v) =
-                        input.try_parse(|i| parse_longhand(P::FontStyle.syntax(), i, false))
+                        input.try_parse(|i| parse_longhand(P::FontStyle.syntax(), i))
                     {
                         style = Some(v);
                         continue;
                     }
                 }
                 if weight.is_none() {
-                    if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::FontWeight, i, false)) {
+                    if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::FontWeight, i)) {
                         weight = Some(v);
                         continue;
                     }
@@ -4177,13 +4139,13 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             const SYSTEM: [&str; 6] = ["caption", "icon", "menu", "message-box", "small-caption", "status-bar"];
             let none_before = style.is_none() && weight.is_none() && caps.is_none() && width.is_none();
             let system = none_before && ident_in(input, |s| SYSTEM.contains(&s)).is_ok();
-            let size = if system { kwv("medium") } else { parse_longhand(Syn::FontSize, input, false)? };
+            let size = if system { kwv("medium") } else { parse_longhand(Syn::FontSize, input)? };
             let line_height = if input.try_parse(|i| i.expect_delim('/')).is_ok() {
-                parse_longhand(Syn::LineHeight, input, false)?
+                parse_longhand(Syn::LineHeight, input)?
             } else {
                 kwv("normal")
             };
-            let family = if system { Sv::Families(vec!["system-ui".to_string()]) } else { parse_longhand(Syn::Families, input, false)? };
+            let family = if system { Sv::Families(vec!["system-ui".to_string()]) } else { parse_longhand(Syn::Families, input)? };
             out.push((P::FontStyle, style.unwrap_or(kwv("normal"))));
             out.push((P::FontWeight, weight.unwrap_or(kwv("normal"))));
             out.push((P::FontSize, size));
@@ -4264,9 +4226,9 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             let (mut grow, mut shrink, mut basis) = (None, None, None);
             for _ in 0..2 {
                 if grow.is_none() {
-                    if let Ok(g) = input.try_parse(|i| parse_longhand(Syn::NumNN, i, false)) {
+                    if let Ok(g) = input.try_parse(|i| parse_longhand(Syn::NumNN, i)) {
                         grow = Some(g);
-                        if let Ok(s) = input.try_parse(|i| parse_longhand(Syn::NumNN, i, false)) {
+                        if let Ok(s) = input.try_parse(|i| parse_longhand(Syn::NumNN, i)) {
                             shrink = Some(s);
                         }
                         continue;
@@ -4274,7 +4236,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
                 }
                 if basis.is_none() {
                     // `calc-size()` is valid only in `flex-basis`, as in Chrome.
-                    if let Ok(b) = input.try_parse(|i| parse_longhand(Syn::Size, i, false)) {
+                    if let Ok(b) = input.try_parse(|i| parse_longhand(Syn::Size, i)) {
                         basis = Some(b);
                         continue;
                     }
@@ -4295,7 +4257,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             for _ in 0..2 {
                 if dir.is_none() {
                     if let Ok(v) =
-                        input.try_parse(|i| parse_longhand(P::FlexDirection.syntax(), i, false))
+                        input.try_parse(|i| parse_longhand(P::FlexDirection.syntax(), i))
                     {
                         dir = Some(v);
                         continue;
@@ -4303,7 +4265,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
                 }
                 if wrap.is_none() {
                     if let Ok(v) =
-                        input.try_parse(|i| parse_longhand(P::FlexWrap.syntax(), i, false))
+                        input.try_parse(|i| parse_longhand(P::FlexWrap.syntax(), i))
                     {
                         wrap = Some(v);
                         continue;
@@ -4324,7 +4286,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             for _ in 0..3 {
                 if pos.is_none() {
                     if let Ok(v) =
-                        input.try_parse(|i| parse_longhand(P::ListStylePosition.syntax(), i, false))
+                        input.try_parse(|i| parse_longhand(P::ListStylePosition.syntax(), i))
                     {
                         pos = Some(v);
                         any = true;
@@ -4333,7 +4295,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
                 }
                 if ty.is_none() {
                     if let Ok(v) =
-                        input.try_parse(|i| parse_longhand(P::ListStyleType.syntax(), i, false))
+                        input.try_parse(|i| parse_longhand(P::ListStyleType.syntax(), i))
                     {
                         ty = Some(v);
                         any = true;
@@ -4341,7 +4303,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
                     }
                 }
                 if image.is_none() {
-                    if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Image, i, false)) {
+                    if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Image, i)) {
                         image = Some(v);
                         any = true;
                         continue;
@@ -4354,7 +4316,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             }
             // One `none` is for the image if another word is the type.
             if matches!(&ty, Some(Sv::Kw(k)) if k == "none") && image.is_none() {
-                if let Ok(v) = input.try_parse(|i| parse_longhand(P::ListStyleType.syntax(), i, false)) {
+                if let Ok(v) = input.try_parse(|i| parse_longhand(P::ListStyleType.syntax(), i)) {
                     ty = Some(v);
                 }
             }
@@ -4369,13 +4331,13 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             let (mut style, mut color) = (None, None);
             loop {
                 if style.is_none() {
-                    style = input.try_parse(|i| parse_longhand(syn, i, false)).ok();
+                    style = input.try_parse(|i| parse_longhand(syn, i)).ok();
                     if style.is_some() {
                         continue;
                     }
                 }
                 if color.is_none() {
-                    color = input.try_parse(|i| parse_longhand(Syn::Color, i, false)).ok();
+                    color = input.try_parse(|i| parse_longhand(Syn::Color, i)).ok();
                     if color.is_some() {
                         continue;
                     }
@@ -4398,7 +4360,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, quirk: bool, out: &mut Out) -
             let mut found = [const { None }; 4];
             while !input.is_exhausted() {
                 let next = PARTS.iter().zip(&mut found).find_map(|(p, slot)| {
-                    let value = input.try_parse(|i| parse_longhand(p.syntax(), i, false)).ok()?;
+                    let value = input.try_parse(|i| parse_longhand(p.syntax(), i)).ok()?;
                     slot.is_none().then(|| *slot = Some(value))
                 });
                 next.ok_or(())?;
@@ -4548,7 +4510,7 @@ fn parse_layers(input: &mut Parser, out: &mut Out, props: &[(Prop, LayerSyn, Sv)
                 }
             }
             if color && found.is_none() {
-                if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Color, i, false)) {
+                if let Ok(v) = input.try_parse(|i| parse_longhand(Syn::Color, i)) {
                     found = Some(v);
                     any = true;
                     continue;
@@ -4611,7 +4573,6 @@ pub fn all_sets(prop: Prop) -> bool {
 pub fn parse_property(
     name: &str,
     input: &mut Parser,
-    quirk: bool,
     out: &mut Vec<(Prop, PValue)>,
 ) -> PR<()> {
     let name = canonical_name(name);
@@ -4631,13 +4592,13 @@ pub fn parse_property(
     let mut values: Out = Vec::new();
     match prop {
         Some(p) => {
-            let v = parse_longhand(p.syntax(), input, quirk)?;
+            let v = parse_longhand(p.syntax(), input)?;
             if matches!(&v, Sv::Kw(k) if !takes_keyword(p, k)) {
                 return Err(());
             }
             values.push((p, v));
         }
-        None => parse_shorthand(name, input, quirk, &mut values)?,
+        None => parse_shorthand(name, input, &mut values)?,
     }
     input.expect_exhausted().map_err(|_| ())?;
     out.extend(values.into_iter().map(|(p, v)| (p, PValue::Value(v))));
@@ -4704,7 +4665,7 @@ pub fn parse_property_text(name: &str, text: &str, out: &mut Vec<(Prop, PValue)>
     }
     let mut input = ParserInput::new(text);
     let mut parser = Parser::new(&mut input);
-    parse_property(name, &mut parser, false, out)
+    parse_property(name, &mut parser, out)
 }
 
 /// True if the tokens up to the end of the input contain `var(` or another function that the substitution replaces. The function reads the input to its end.

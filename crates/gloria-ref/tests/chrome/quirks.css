@@ -1,0 +1,3 @@
+@font-face { font-family: blocks; src: url(../../pages/blocks.ttf) }
+body { font: 10px/10px blocks }
+h1, h2, h3, h4, h5, h6, pre, xmp, listing, plaintext, table, th { font: 10px/10px blocks }

@@ -16,6 +16,7 @@ pub(crate) mod invalidate;
 pub mod math;
 pub(crate) mod nest;
 pub mod properties;
+mod quirks;
 pub mod registered;
 pub(crate) mod rule_text;
 pub mod select;

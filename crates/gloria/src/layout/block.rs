@@ -14,22 +14,32 @@ use crate::style::*;
 pub struct Margin {
     pos: f32,
     neg: f32,
+    /// The largest positive margin that can go away in quirks mode (`super::quirks`).
+    quirk: f32,
 }
 
 impl Margin {
     pub fn of(v: f32) -> Margin {
         if v >= 0.0 {
-            Margin { pos: v, neg: 0.0 }
+            Margin { pos: v, ..Margin::default() }
         } else {
-            Margin { pos: 0.0, neg: v }
+            Margin { neg: v, ..Margin::default() }
         }
+    }
+    pub(super) fn quirky(v: f32) -> Margin {
+        if v >= 0.0 { Margin { quirk: v, ..Margin::default() } } else { Margin::of(v) }
+    }
+    /// The margins without the ones that can go away.
+    pub(super) fn solid(self) -> Margin {
+        Margin { quirk: 0.0, ..self }
     }
     pub fn merge(&mut self, o: Margin) {
         self.pos = self.pos.max(o.pos);
         self.neg = self.neg.min(o.neg);
+        self.quirk = self.quirk.max(o.quirk);
     }
     pub fn value(&self) -> f32 {
-        self.pos + self.neg
+        self.pos.max(self.quirk) + self.neg
     }
 }
 
@@ -149,7 +159,7 @@ impl<'a> LayoutCx<'a> {
     }
 
     fn find_collapses_through(&self, b: &LayoutBox, cb_width: f32) -> bool {
-        if b.kind != BoxKind::Block || establishes_bfc(b) || crate::guard::stack_low() {
+        if b.kind != BoxKind::Block || establishes_bfc(b) || self.fills(b) || crate::guard::stack_low() {
             return false;
         }
         let s = &b.style;
@@ -195,7 +205,7 @@ impl<'a> LayoutCx<'a> {
 
     fn find_top_margin_chain(&self, b: &LayoutBox, cb_width: f32, sides: u8) -> Margin {
         let dims = self.dims(&b.style, cb_width);
-        let mut m = Margin::of(dims.margin.top);
+        let mut m = self.own_top_margin(&b.style, &dims);
         if b.kind != BoxKind::Block || establishes_bfc(b) || crate::guard::stack_low() {
             return m;
         }
@@ -206,13 +216,14 @@ impl<'a> LayoutCx<'a> {
                     m.merge(self.top_margin_chain(c, cb_width, sides));
                 }
             }
-            m.merge(Margin::of(dims.margin.bottom));
+            m.merge(self.own_through_margin(&b.style, &dims));
             return m;
         }
         if dims.border.top != 0.0 || dims.padding.top != 0.0 || b.has_inline_children() || trim.start() {
             return m;
         }
         let mut sides = sides;
+        let drops = self.drops_margins(b);
         for c in &b.children {
             if c.is_floating() {
                 sides |= side_bit(c.style.float_side());
@@ -223,7 +234,8 @@ impl<'a> LayoutCx<'a> {
             if sides & clear_bits(c.style.clear_side()) != 0 {
                 break;
             }
-            m.merge(self.top_margin_chain(c, cb_width, sides));
+            let top = self.top_margin_chain(c, cb_width, sides);
+            m.merge(if drops { top.solid() } else { top });
             if !self.collapses_through(c, cb_width) {
                 break;
             }
@@ -284,6 +296,9 @@ impl<'a> LayoutCx<'a> {
         let mut at_top = collapse_top;
         // The floats of this box before the child.
         let mut own_floats = 0;
+        // In quirks mode, some margins go away before the first child with a size and after the last one.
+        let drops = self.drops_margins(b);
+        let mut leading = drops;
         for (i, c) in b.children.iter().enumerate() {
             if matches!(c.kind, BoxKind::Marker(_)) {
                 continue;
@@ -302,11 +317,17 @@ impl<'a> LayoutCx<'a> {
             }
             let trimmed = trims_top || i >= trims_after;
             let mut top = if trimmed { Margin::default() } else { self.top_margin_chain(c, content_w, 0) };
+            if leading {
+                top = top.solid();
+            }
             let mut total = pending;
             total.merge(top);
             if !trimmed && floats.sides() != 0 && y + total.value() < floats.bottom() - origin.y {
                 // A float before the box can give clearance to a first child: the margin of that child is not here.
                 top = self.top_margin_chain(c, content_w, floats.sides());
+                if leading {
+                    top = top.solid();
+                }
                 total = pending;
                 total.merge(top);
             }
@@ -323,7 +344,7 @@ impl<'a> LayoutCx<'a> {
                 let before = if self.collapses_through(c, content_w) {
                     // The bottom margin of a box without a size is not above the place that the clearance compares.
                     let mut m = pending;
-                    m.merge(Margin::of(self.dims(&c.style, content_w).margin.top));
+                    m.merge(self.own_top_margin(&c.style, &self.dims(&c.style, content_w)));
                     if at_top { cy } else { y + m.value() }
                 } else {
                     cy
@@ -333,6 +354,7 @@ impl<'a> LayoutCx<'a> {
                     cleared = true;
                 }
                 at_top = false;
+                leading = false;
             }
             if trim.any() {
                 self.trim_child(c, Trim { start: std::mem::take(&mut first), end: last == Some(i) }, content_w);
@@ -353,6 +375,7 @@ impl<'a> LayoutCx<'a> {
                 continue;
             }
             at_top = false;
+            leading = false;
             flow.cleared = false;
             if let Some(bf) = frag.as_box() {
                 // A box that clips its content has no baseline for its parent.
@@ -384,7 +407,7 @@ impl<'a> LayoutCx<'a> {
             flow.bottom_margin = pending;
             flow.height = y;
         } else {
-            flow.height = y + pending.value();
+            flow.height = y + if drops { pending.solid() } else { pending }.value();
         }
         flow
     }
@@ -480,6 +503,7 @@ impl<'a> LayoutCx<'a> {
         }
         let mark = self.abs.len();
         let independent = establishes_bfc(c);
+        let base_cb = parent.map_or(cb, |p| self.cb_in(p, c, cb));
         let mut cy = cy;
 
         // The band between the floats. A box that shares the float context of its container ignores the floats:
@@ -537,24 +561,38 @@ impl<'a> LayoutCx<'a> {
         };
         let x = band.0 + ml;
 
-        let mut bottom_margin = Margin::of(dims.margin.bottom);
+        let mut bottom_margin = self.own_bottom_margin(style, &dims);
         let mut through = false;
         // The percentages in an anonymous block read the height of the block around it (CSS 2.2, section 9.2.1.1).
         let anonymous = c.node.is_none() && c.kind == BoxKind::Block && style.height.is_auto();
         let mut frag = if independent {
-            self.layout_box(c, content_w, cb, None)
+            self.layout_box(c, content_w, base_cb, None)
         } else {
             let ratio_h = self.ratio_height(style, content_w, cb.height, &dims);
             let inner_h = self.definite_height(style, cb.height, &dims).or(ratio_h);
             let collapse_top = dims.border.top == 0.0 && dims.padding.top == 0.0;
             let collapse_bottom = dims.border.bottom == 0.0 && dims.padding.bottom == 0.0 && inner_h.is_none();
             let content_origin = Point::new(origin.x + x + dims.content_x(), origin.y + cy + dims.content_y());
-            let flow = self.layout_contents(c, content_w, inner_h.or(cb.height.filter(|_| anonymous)), floats, content_origin, collapse_top, collapse_bottom);
+            let base = inner_h.or(cb.height.filter(|_| anonymous)).or_else(|| self.base_through(c, base_cb.height, &dims));
+            let passed = self.base_passed;
+            self.base_passed = inner_h.is_none() && base.is_some() && !self.fills(c) && (!anonymous || passed);
+            let flow = self.layout_contents(c, content_w, base, floats, content_origin, collapse_top, collapse_bottom);
+            self.base_passed = passed;
             // The height from `aspect-ratio` is not less than the content, unless the box clips its content.
             let grow = if ratio_h.is_some() && !style.scrolls() { self.contained(c).1.unwrap_or(flow.height) } else { 0.0 };
             let content_h = match inner_h {
                 Some(h) => Self::clamp_height_in(style, h.max(grow), Some(self.contained(c).1.unwrap_or(flow.height)), cb.height, &dims),
-                None => self.auto_height(c, flow.height, cb.height, &dims),
+                None => {
+                    // The body fills the root element, with its margins and the margins that collapse with them.
+                    let fill = cb.height.filter(|_| self.fills(c)).map_or(0.0, |h| {
+                        let mut end = bottom_margin;
+                        if collapse_bottom {
+                            end.merge(flow.bottom_margin);
+                        }
+                        h - cy - end.value() - dims.bp_v()
+                    });
+                    self.auto_height(c, flow.height.max(fill), cb.height, &dims)
+                }
             };
             if collapse_bottom && content_h <= self.contained(c).1.unwrap_or(flow.height) {
                 bottom_margin.merge(flow.bottom_margin);
@@ -712,9 +750,16 @@ impl<'a> LayoutCx<'a> {
         };
         let inner_h = self.known_height(style, height, cb.height, &dims).or(ratio_h);
         let mut floats = FloatCtx::new();
-        let mut flow = self.layout_contents(b, content_w, height.base(inner_h), &mut floats, Point::default(), false, false);
+        let base = height.base(inner_h).or_else(|| if matches!(height, BoxHeight::Fixed(_)) { None } else { self.base_through(b, cb.height, &dims) });
+        let passed = self.base_passed;
+        self.base_passed = inner_h.is_none() && base.is_some() && !self.fills(b);
+        let mut flow = self.layout_contents(b, content_w, base, &mut floats, Point::default(), false, false);
+        self.base_passed = passed;
         if let Some((lines, hides)) = style.clamp() {
             super::clamp::apply(self, b, &mut flow, lines, hides);
+        }
+        if b.kind == BoxKind::Cell && self.in_quirks() {
+            self.cells.insert(super::cell_key(b, content_w, height), flow.height.max(floats.bottom()) + dims.bp_v());
         }
         let content_h = match inner_h {
             Some(h) if height.value().is_some() => h,
@@ -730,6 +775,7 @@ impl<'a> LayoutCx<'a> {
                 if let (_, Some(ch)) = self.control_size(b) {
                     h = ch;
                 }
+                h = h.max(self.fill_height(b, cb.height, &dims).unwrap_or(0.0));
                 self.content_height(b, height, h, cb.height, &dims)
             }
         };

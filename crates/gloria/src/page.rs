@@ -8,8 +8,8 @@
 use crate::css::cascade::{Origin, RuleSet, Scopes, Sheets};
 use crate::css::invalidate;
 pub use crate::css::sheet::{ColorScheme, Contrast};
-use crate::css::sheet::{parse_page_stylesheet, parse_stylesheet, Device, ImportLayers, MediaList, Stylesheet};
-use crate::css::ua::{self, QUIRKS_CSS};
+use crate::css::sheet::{parse_page_stylesheet, Device, ImportLayers, MediaList, Stylesheet};
+use crate::css::ua;
 use crate::dom::{self, Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode, ReadyState};
 use crate::geom::{Color, Point, Rect, Size};
 use crate::host::{Clock, Entropy, Network, NetworkEvent, Request, RequestId, ResourceKind, TextHost};
@@ -18,6 +18,7 @@ use crate::input::InputState;
 use crate::js;
 use crate::layout::fragment::{self, Fragment};
 use crate::layout::tree::{self, ElementImage, ImageInfo, Resources};
+use crate::layout::Canvas;
 use crate::input::pointer::{Border, MOUSE};
 use crate::input::touch::TouchState;
 use crate::navigate::{resolve, NavKind, NavRequest, NavState, PageEvent};
@@ -989,7 +990,7 @@ frame_core! {
     url: String = String::new(),
     base_url: String = String::new(),
     title: String = String::new(),
-    quirks: bool = false,
+    quirks: QuirksMode = QuirksMode::NoQuirks,
     slots: Vec<SheetSlot> = Vec::new(),
     free_slots: Vec<usize> = Vec::new(),
     file_count: usize = 0,
@@ -1409,7 +1410,7 @@ pub(crate) struct Core {
     pub(crate) base_url: String,
     pub(crate) title: String,
     ua_sheet: Rc<Stylesheet>,
-    quirks: bool,
+    quirks: QuirksMode,
     slots: Vec<SheetSlot>,
     /// The slots of `slots` that no sheet uses (`Core::free_slots`).
     free_slots: Vec<usize>,
@@ -1508,7 +1509,6 @@ pub(crate) struct Core {
     pub(crate) looks: crate::bars::Looks,
     /// The fonts of the document at the last pass of the cascade for the full document.
     style_fonts: Rc<Vec<crate::font::LoadedFace>>,
-    quirks_sheet: Option<Rc<Stylesheet>>,
     pub(crate) control_items: HashMap<NodeId, Vec<DisplayItem>>,
     /// The transitions and the animations of the document (see `crate::animate`).
     pub(crate) animator: crate::animate::Animator,
@@ -2140,13 +2140,13 @@ impl Core {
 
     /// True if the document is in quirks mode: a length can have no unit.
     pub(crate) fn has_quirks(&self) -> bool {
-        self.quirks
+        self.quirks == QuirksMode::Quirks
     }
 
     /// Parses a style sheet into a slot and starts the loads of its imports. `layers` are the cascade layers that
     /// the `@import` rule of the sheet gives to it.
     fn install_sheet(&mut self, slot: usize, css: &str, base: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: &ImportLayers) {
-        let mut sheet = parse_page_stylesheet(css, self.quirks, crate::font::page_formats(self.hosts.text.get_mut().font_formats()));
+        let mut sheet = parse_page_stylesheet(css, self.has_quirks(), crate::font::page_formats(self.hosts.text.get_mut().font_formats()));
         sheet.resolve_urls(base);
         let closed = self.slots[slot].closed;
         if closed {
@@ -2614,7 +2614,11 @@ impl Core {
         // The style sheets and the images of a shadow tree count too.
         let nodes: Vec<NodeId> = dom.composed_descendants(dom.document());
         let shadow = dom.has_shadow_trees();
-        self.quirks = dom.quirks_mode() == QuirksMode::Quirks;
+        let mode = dom.quirks_mode();
+        if std::mem::replace(&mut self.quirks, mode) != mode {
+            // The layout reads the mode.
+            self.style_dirty = true;
+        }
         self.refresh_base(dom);
         self.title.clear();
         let old = std::mem::take(&mut self.doc_sheets);
@@ -2856,8 +2860,8 @@ impl Core {
     /// or the device changes; then all elements need new styles.
     fn rule_set(&mut self) -> Rc<RuleSet> {
         let mut sheets: Sheets = vec![(Origin::UserAgent, self.ua_sheet.clone(), None)];
-        if self.quirks {
-            sheets.push((Origin::UserAgent, self.quirks_sheet.get_or_insert_with(|| Rc::new(parse_stylesheet(QUIRKS_CSS, true))).clone(), None));
+        if self.has_quirks() {
+            sheets.push((Origin::UserAgent, ua::quirks_sheet(), None));
         }
         for s in self.doc_sheets.iter().filter(|s| s.scope.is_none()) {
             self.flatten(s.slot, s.owner, &mut sheets);
@@ -3191,7 +3195,7 @@ impl Core {
                 sources: if crate::css::math::has_anchor_functions() { crate::layout::anchor::Sources::new(dom.document_data().top.sources()) } else { Default::default() },
             };
             let shapes = ShapeImages { base: &self.base_url, urls: &self.image_urls, tainted: &self.tainted_images, pictures: RefCell::new(&mut self.pictures), svgs: &self.svgs, rows: RefCell::new(&mut self.shape_rows), pass: self.layout_count };
-            let fragment = boxes.as_ref().map(|b| crate::layout::layout_document(&b.root, &b.top, self.hosts.text.get_mut().as_mut(), size, direction, &anchors, &|url, threshold, text| shapes.get(url, threshold, text)));
+            let fragment = boxes.as_ref().map(|b| crate::layout::layout_document(&b.root, &b.top, self.hosts.text.get_mut().as_mut(), Canvas { viewport: size, direction, quirks: self.quirks }, &anchors, &|url, threshold, text| shapes.get(url, threshold, text)));
             self.shape_rows.retain(|_, r| r.1 == self.layout_count);
             // The box tree goes away before the count ends: the count is then the bytes of the results.
             let derived = boxes.map(|b| b.derived);
@@ -4054,7 +4058,7 @@ impl Page {
             base_url: String::new(),
             title: String::new(),
             ua_sheet: ua::sheet(),
-            quirks: false,
+            quirks: QuirksMode::NoQuirks,
             slots: Vec::new(),
             free_slots: Vec::new(),
             file_count: 0,
@@ -4110,7 +4114,6 @@ impl Page {
             bars: Default::default(),
             looks: Default::default(),
             style_fonts: Default::default(),
-            quirks_sheet: None,
             control_items: HashMap::new(),
             animator: Default::default(),
             prefs: Prefs::default(),

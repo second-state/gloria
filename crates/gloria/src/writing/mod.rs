@@ -286,6 +286,7 @@ pub fn logical_style(style: &Rc<ComputedStyle>, mode: Mode) -> Rc<ComputedStyle>
     [s.top, s.right, s.bottom, s.left] = mode.sides_in([&p.top, &p.right, &p.bottom, &p.left].map(Clone::clone));
     [s.margin_top, s.margin_right, s.margin_bottom, s.margin_left] =
         mode.sides_in([&p.margin_top, &p.margin_right, &p.margin_bottom, &p.margin_left].map(Clone::clone));
+    s.quirk = p.quirk.logical(mode);
     [s.padding_top, s.padding_right, s.padding_bottom, s.padding_left] =
         mode.sides_in([&p.padding_top, &p.padding_right, &p.padding_bottom, &p.padding_left].map(Clone::clone));
     [s.border_top_width, s.border_right_width, s.border_bottom_width, s.border_left_width] =

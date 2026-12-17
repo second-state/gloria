@@ -1,7 +1,7 @@
 //! The native functions of `globals.js`: the report of a script error, `CSS.supports`, random bytes for `crypto`,
 //! and the switch of the observers of the layout.
 
-use super::{arg, core, string, R};
+use super::{arg, core, has_quirks, string, R};
 use crate::css::feature_values::FeatureValuesRule;
 use crate::dom::DomTree;
 use crate::page::LogLevel;
@@ -124,14 +124,10 @@ fn rule_entry(vm: &mut Vm, rule: &crate::css::rule_text::RuleText) -> Value {
     Value::obj(vm.new_array(values))
 }
 
-fn quirk(vm: &mut Vm) -> bool {
-    core(vm).is_some_and(|c| c.has_quirks())
-}
-
 /// `$.ruleList(text, place)`: the entries of the rules of a text that are valid at a place.
 fn rule_list(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let text = css_arg(vm, args)?;
-    let quirk = quirk(vm);
+    let quirk = has_quirks(vm);
     let rules = crate::css::rule_text::rules(&text, place(arg(args, 1)), quirk);
     drop(text);
     vm.tick(rules.len() as u64)?;
@@ -143,7 +139,7 @@ fn rule_list(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 fn rule_one(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     use crate::css::rule_text::{one_rule, Refused};
     let text = css_arg(vm, args)?;
-    let quirk = quirk(vm);
+    let quirk = has_quirks(vm);
     Ok(match one_rule(&text, place(arg(args, 1)), quirk) {
         Ok(rule) => rule_entry(vm, &rule),
         Err(Refused::Syntax) => vm.str("SyntaxError"),
@@ -184,7 +180,8 @@ fn media_list(vm: &mut Vm, _: Value, args: &[Value]) -> R {
 fn block_text(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     use crate::css::declarations::{Block, BlockKind};
     let text = css_arg(vm, args)?;
-    let block = Block::parse_as(&text, BlockKind::of_rule(&string(vm, arg(args, 1))?));
+    let kind = BlockKind::of_rule(&string(vm, arg(args, 1))?);
+    let block = Block::parse_as(&text, kind, has_quirks(vm));
     Ok(vm.str(&block.text()))
 }
 

@@ -26,9 +26,14 @@ fn nested(level: &'static str) -> gloria::geom::Rect {
 
 /// The same, with `outer` around the levels.
 fn nested_in(outer: &'static str, level: &'static str) -> gloria::geom::Rect {
+    nested_as("<!doctype html><body style='height:100%'>", outer, level)
+}
+
+/// The same, with the start of the document.
+fn nested_as(start: &'static str, outer: &'static str, level: &'static str) -> gloria::geom::Rect {
     // Loads `levels` levels. Returns the rectangle of `x` and the count of the layout.
     let load = move |levels: usize| {
-        let mut html = String::from("<!doctype html><body style='height:100%'>");
+        let mut html = String::from(start);
         html.push_str(outer);
         for i in 0..levels {
             html.push_str(&level.replace("{h}", &((levels - i) * 30).to_string()));
@@ -173,6 +178,31 @@ fn items_that_read_the_height_do_not_multiply_the_layouts() {
         "<div style='display:flex'><div style='height:50%'>a</div><div style='display:flex;flex-direction:column'>a b ",
     ] {
         let r = nested(level);
+        assert!(r.width.is_finite() && r.height.is_finite(), "{level:?} {r:?}");
+    }
+}
+
+/// In quirks mode, a percentage goes through the boxes with an automatic height, a cell with a percentage in it has a
+/// second layout, and a box that fills the body has one more.
+#[test]
+fn quirks_mode() {
+    for level in [
+        "<div>",
+        "<div style='height:100%'>",
+        "<div><div style='height:50%;padding:1px'>a b ",
+        "<table><tr><td>",
+        "<table height='100%'><tr><td>",
+        "<table style='height:100%'><tr><td style='height:100%'>a b ",
+        "<table style='height:{h}px'><tr><td><div style='height:100%'>",
+        "<table style='height:{h}px'><tr><td height=10>a<td><div style='height:50%'>a b ",
+        "<div style='display:flex;height:100%'>",
+        "<div style='display:flex'><table height='100%'><tr><td>",
+        "<div style='display:grid'><div style='height:50%'>a ",
+        "<div style='columns:1'><div style='height:50%'>a ",
+        "<form><ul><li>a<p>",
+        "<table><tr><td><p>a<center>",
+    ] {
+        let r = nested_as("<body>", "", level);
         assert!(r.width.is_finite() && r.height.is_finite(), "{level:?} {r:?}");
     }
 }

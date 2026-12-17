@@ -20,6 +20,7 @@ mod emphasis;
 mod first;
 mod hanging;
 mod insets;
+mod quirk;
 mod ruby;
 
 use emphasis::Mark;
@@ -1686,8 +1687,13 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
 
     // Pass 1: the height of the line. Positions are distances above the baseline of the line.
     let (strut_a, strut_d) = leaded(on_line.unwrap_or(style), strut, strut_lh);
-    let mut max_a = strut_a;
-    let mut max_d = strut_d;
+    // In quirks mode and in limited quirks mode, only some boxes count. The line of a list item always has its strut.
+    let counted = cx.has_line_quirk().then(|| {
+        let content = first_content.zip(last_content).map(|(a, z)| (a - start, z - start));
+        quirk::counted(&units[start..end], boxes, open, content)
+    });
+    let has_strut = counted.as_ref().is_none_or(|c| c.strut || style.display == Display::ListItem);
+    let (mut max_a, mut max_d) = if has_strut { (strut_a, strut_d) } else { (f32::MIN, f32::MIN) };
     // The stack of open inline boxes: the box, and the shift of its baseline.
     let mut stack: Vec<(usize, f32)> = Vec::new();
     let parent_of = |stack: &Vec<(usize, f32)>| -> (FontMetrics, f32, f32) {
@@ -1711,14 +1717,20 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
             (*max_a, *max_d) = (f32::MIN, f32::MIN);
         }
         let (a, d) = leaded(ib.style, &ib.metrics, ib.line_height);
-        *max_a = max_a.max(shift + a);
-        *max_d = max_d.max(d - shift);
+        if counted.as_ref().is_none_or(|c| c.boxes.contains(&k)) {
+            *max_a = max_a.max(shift + a);
+            *max_d = max_d.max(d - shift);
+        }
         stack.push((k, shift));
     };
     // `stack` has no longer the box of the subtree.
     let leave = |stack: &Vec<(usize, f32)>, trees: &mut Subtrees, atoms: &mut [AtomV], max_a: &mut f32, max_d: &mut f32| {
         let Some((i, a, d)) = trees.open.pop() else { return };
         let (mut own_a, mut own_d) = (std::mem::replace(max_a, a), std::mem::replace(max_d, d));
+        // Quirks mode: no box of the subtree counts for the line.
+        if own_a + own_d == f32::NEG_INFINITY {
+            (own_a, own_d) = (0.0, 0.0);
+        }
         trees.to_edges(i + 1, atoms, &mut own_a, &mut own_d);
         let (pm, _, pshift) = parent_of(stack);
         let t = &mut trees.list[i];
@@ -1860,6 +1872,9 @@ fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Lin
         if to_edge(boxes[k].style) {
             leave(&stack, &mut trees, &mut atoms, &mut max_a, &mut max_d);
         }
+    }
+    if max_a + max_d == f32::NEG_INFINITY {
+        (max_a, max_d) = (0.0, 0.0);
     }
     trees.to_edges(0, &mut atoms, &mut max_a, &mut max_d);
     // A subtree is in the list after the subtree around it.

@@ -17,12 +17,14 @@ pub mod linebreak;
 mod marker;
 pub(crate) mod meter;
 pub mod multicol;
+mod quirks;
 mod ruby;
 pub mod sticky;
 pub mod table;
 pub mod tree;
 mod trim;
 
+use crate::dom::QuirksMode;
 use crate::geom::{Edges, Point, Rect, Size as GSize};
 use crate::host::{FontId, FontMetrics, TextHost};
 use crate::style::*;
@@ -214,6 +216,12 @@ pub struct LayoutCx<'a> {
     /// The images of `shape-outside`, and the number of points of gradients that the layout can read for it.
     shape_rows: &'a ShapeRows<'a>,
     shape_work: usize,
+    /// The mode of the document (`quirks`).
+    quirks: QuirksMode,
+    /// In quirks mode: the base of the percentage heights in the box in work comes from a box around it (`base_through`).
+    base_passed: bool,
+    /// In quirks mode: the height of the border box that the content of a cell needs, for the arguments of its layout (`cell_key`).
+    cells: HashMap<CellKey, f32>,
 }
 
 /// Gives the rows of the image with a URL for a threshold (`shape::ImageRows`). `None`: the image is not there, or the document
@@ -227,6 +235,13 @@ const SHAPE_WORK: usize = 1 << 23;
 /// other font properties.
 type FontKey = (usize, u16, bool, usize);
 
+/// The cell, the bits of its content width, and the height that it got.
+type CellKey = (*const LayoutBox, u32, (u8, u32));
+
+fn cell_key(b: &LayoutBox, content_w: f32, height: BoxHeight) -> CellKey {
+    (b, content_w.to_bits(), height.key())
+}
+
 /// The input of `layout_box`: the box, the content-box width, the containing block, the height, and the mode (a layout that only measures does not record the boxes out of flow, and a layout for an intrinsic
 /// width does not place the floats of inline content), and the number of the tracks that a subgrid got from its
 /// parent (zero for other boxes). The numbers are bit patterns.
@@ -235,12 +250,21 @@ type BoxKey = (*const LayoutBox, u32, u32, Option<u32>, (u8, u32), u8, u32);
 /// The output of `layout_box`: the fragment, and the positioned boxes that still wait for a containing block.
 type BoxResult<'a> = (Fragment, Vec<AbsPending<'a>>);
 
+/// The facts of a document that the layout reads: the size of the viewport, and the mode of the document.
+/// `direction` is the principal direction (`crate::direction::principal`): the direction of the viewport and of the
+/// initial containing block.
+pub struct Canvas {
+    pub viewport: GSize,
+    pub direction: Direction,
+    pub quirks: QuirksMode,
+}
+
 /// Lays out the box tree of a document. Returns the fragment of the viewport: its children are the root box and
-/// the positioned boxes whose containing block is the viewport. `direction` is the principal direction of the
-/// document (`crate::direction::principal`): the direction of the viewport and of the initial containing block.
+/// the positioned boxes whose containing block is the viewport.
 /// `top_layer` has the boxes of the top layer (`tree::Boxes`). `anchors` is for the boxes with an anchor,
 /// and `shape_rows` is for the images of `shape-outside`.
-pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn TextHost, viewport: GSize, direction: Direction, anchors: &anchor::AnchorInput, shape_rows: &ShapeRows) -> Fragment {
+pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn TextHost, canvas: Canvas, anchors: &anchor::AnchorInput, shape_rows: &ShapeRows) -> Fragment {
+    let Canvas { viewport, direction, quirks } = canvas;
     let alts = anchor::Alts::default();
     let mut cx = LayoutCx {
         text,
@@ -271,6 +295,9 @@ pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn
         option_room: anchor::ROOM.1,
         shape_rows,
         shape_work: SHAPE_WORK,
+        quirks,
+        base_passed: false,
+        cells: HashMap::new(),
     };
     // The layout is in the logical space of the principal writing mode: the root box has that mode (`tree::modes`).
     let mode = root.style.space;
@@ -548,6 +575,7 @@ impl<'a> LayoutCx<'a> {
 
     /// The specified content-box height, if it is definite.
     pub fn definite_height(&self, style: &ComputedStyle, cb_height: Option<f32>, dims: &Dims) -> Option<f32> {
+        let cb_height = cb_height.filter(|_| !self.base_passed || !matches!(style.height, Size::Stretch | Size::Calc(CalcSize { basis: SizeBasis::Stretch, .. })));
         Self::height_of(style, &style.height, cb_height, dims).map(|v| v.max(0.0))
     }
 
@@ -873,7 +901,7 @@ impl<'a> LayoutCx<'a> {
         let (iw, ih) = self.replaced_intrinsic(b, r);
         let ratio = self.replaced_ratio(b, r);
         let of_width = |size| Self::width_of(style, size, cb.width, dims).filter(|_| limits.0);
-        let of_height = |size| Self::height_of(style, size, cb.height, dims).filter(|_| limits.1);
+        let of_height = |size| Self::height_of(style, size, self.real_base(cb.height), dims).filter(|_| limits.1);
         let min_w = of_width(&style.min_width).unwrap_or(0.0);
         let max_w = of_width(&style.max_width).unwrap_or(f32::INFINITY).max(min_w);
         let min_h = of_height(&style.min_height).unwrap_or(0.0);
@@ -1071,7 +1099,8 @@ impl<'a> LayoutCx<'a> {
                 if c.is_out_of_flow() || matches!(c.kind, BoxKind::Marker(_)) {
                     continue;
                 }
-                let (cmin, cmax) = self.outer_intrinsic_in(c, height);
+                let base = if c.is_floating() { height } else { self.cb_in(&b.style, c, Cb { width: 0.0, height }).height };
+                let (cmin, cmax) = self.outer_intrinsic_in(c, base);
                 min = min.max(cmin);
                 floats.clear(c.style.clear_side());
                 if c.is_floating() {
@@ -1103,7 +1132,7 @@ impl<'a> LayoutCx<'a> {
     /// `outer_intrinsic` for a box in a containing block with the height `cb_height`, if it is definite.
     pub fn outer_intrinsic_in(&mut self, b: &'a LayoutBox, cb_height: Option<f32>) -> (f32, f32) {
         let dims = self.dims(&b.style, 0.0);
-        let height = self.own_height(&b.style, cb_height, &dims);
+        let height = self.own_height(&b.style, cb_height, &dims).or_else(|| self.base_through(b, cb_height, &dims));
         self.contributions(b, cb_height, height)
     }
 
@@ -1211,7 +1240,7 @@ impl<'a> LayoutCx<'a> {
             Size::Calc(c) if c.basis != SizeBasis::Stretch => Some(c),
             _ => None,
         };
-        let height = self.own_height(style, cb.height, dims);
+        let height = self.own_height(style, cb.height, dims).or_else(|| self.base_through(b, cb.height, dims));
         let w = match calc.map_or(style.width.clone(), |c| c.keyword()) {
             w if w.is_given() => self.definite_width(style, cb.width, dims).unwrap_or(0.0),
             Size::Auto | Size::FitContent => match self.control_size(b).0.or_else(|| self.ratio_box_width(b, cb.height, dims)) {
@@ -1245,7 +1274,7 @@ impl<'a> LayoutCx<'a> {
             cb.width.to_bits(),
             cb.height.map(f32::to_bits),
             height.key(),
-            (self.measuring > 0) as u8 + (self.sizing > 0) as u8,
+            (self.measuring > 0) as u8 + (self.sizing > 0) as u8 + 4 * u8::from(self.base_passed),
             match b.kind {
                 BoxKind::Grid => self.subgrids.get(&(b as *const LayoutBox)).map_or(0, |e| e.0),
                 _ => self.trim_of(b).bits(),
@@ -1272,8 +1301,12 @@ impl<'a> LayoutCx<'a> {
     fn layout_box_now(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, height: BoxHeight) -> Fragment {
         // The box makes a formatting context of its own: a box in it is not a spanner of a container around it.
         let spanners = self.spanners.take();
+        let passed = self.base_passed;
+        // A block container changes the flag for its content (`layout_block_root`).
+        self.base_passed = passed && matches!(b.kind, BoxKind::Replaced(_) | BoxKind::Block);
         let mut frag = self.layout_box_kind(b, content_w, cb, height);
         self.spanners = spanners;
+        self.base_passed = passed;
         // A box with layout containment has no baseline.
         if b.style.containment(false).has(Contain::LAYOUT) {
             if let Some(bf) = frag.as_box_mut() {
@@ -1294,6 +1327,20 @@ impl<'a> LayoutCx<'a> {
         self.end_measure();
         // The height from a ratio is definite. Another height is not: the percentages in the content are `auto`.
         if Ratio::of_style(&b.style).is_some() { BoxHeight::Fixed(h) } else { BoxHeight::Loose(h) }
+    }
+
+    /// The height of a flex container, a grid, or a multi-column container that fills its containing block in quirks mode
+    /// (`quirks`). Content that is higher gives the height.
+    fn filled(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, height: BoxHeight, dims: &Dims) -> BoxHeight {
+        let Some(fill) = self.fill_height(b, cb.height, dims).filter(|_| height == BoxHeight::Style) else { return height };
+        self.begin_measure();
+        let content = match b.kind {
+            BoxKind::Flex => flex::layout(self, b, content_w, cb, BoxHeight::Content),
+            BoxKind::Grid => grid::layout(self, b, content_w, cb, BoxHeight::Content),
+            _ => multicol::layout(self, b, content_w, cb, BoxHeight::Content),
+        };
+        self.end_measure();
+        if content.rect.height - dims.bp_v() <= fill { BoxHeight::Fixed(fill) } else { height }
     }
 
     fn layout_box_kind(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, height: BoxHeight) -> Fragment {
@@ -1330,6 +1377,7 @@ impl<'a> LayoutCx<'a> {
                 frag
             }
             BoxKind::Flex | BoxKind::Grid => {
+                let height = self.filled(b, content_w, cb, height, &dims);
                 let height = match height {
                     BoxHeight::Style | BoxHeight::Content => self.container_ratio_height(b, content_w, cb, height, &dims).map_or(height, BoxHeight::Fixed),
                     _ => height,
@@ -1342,7 +1390,10 @@ impl<'a> LayoutCx<'a> {
             }
             BoxKind::Table => table::layout(self, b, content_w, cb),
             _ if b.fieldset == Fieldset::Legend => fieldset::layout(self, b, content_w, cb, height),
-            _ if multicol::applies(b) => multicol::layout(self, b, content_w, cb, height),
+            _ if multicol::applies(b) => {
+                let height = self.filled(b, content_w, cb, height, &dims);
+                multicol::layout(self, b, content_w, cb, height)
+            }
             _ => self.layout_block_root(b, content_w, cb, height),
         };
         if let Some(fixed) = self.abs_container(b) {
@@ -1483,7 +1534,7 @@ impl<'a> LayoutCx<'a> {
             // is `auto`, and a percentage in `max-width` is `none`.
             _ if !available.is_finite() => {
                 let style = &b.style;
-                let height = self.own_height(style, cb.height, &dims);
+                let height = self.own_height(style, cb.height, &dims).or_else(|| self.base_through(b, cb.height, &dims));
                 let w = match &style.width {
                     Size::Lp(lp) if !lp.has_percent() => self.definite_width(style, cb.width, &dims),
                     Size::MinContent => Some(self.intrinsic_in(b, height).0),
@@ -1806,7 +1857,7 @@ impl<'a> LayoutCx<'a> {
             return (0.0, 0.0);
         }
         let [left, right] = [&style.left, &style.right].map(|v| v.resolve(Some(cb.width)));
-        let [top, bottom] = [&style.top, &style.bottom].map(|v| v.resolve(cb.height));
+        let [top, bottom] = [&style.top, &style.bottom].map(|v| v.resolve(self.real_base(cb.height)));
         // The side of a relative box with `auto` has the negative offset of the other side.
         let used = |own: Option<f32>, other: Option<f32>| match (own, other) {
             (Some(v), _) => v,
@@ -1832,9 +1883,9 @@ impl<'a> LayoutCx<'a> {
             (None, Some(r)) => -r,
             _ => 0.0,
         };
-        let dy = match (style.top.resolve(cb.height), style.bottom.resolve(cb.height)) {
-            (Some(t), _) => t,
-            (None, Some(b)) => -b,
+        let dy = match [&style.top, &style.bottom].map(|v| v.resolve(self.real_base(cb.height))) {
+            [Some(t), _] => t,
+            [None, Some(b)] => -b,
             _ => 0.0,
         };
         (dx, dy)

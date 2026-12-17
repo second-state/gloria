@@ -317,6 +317,8 @@ impl Ctx {
 pub enum Len {
     Px(f32),
     Em(f32),
+    /// `em` in a margin of the engine sheet that a page in quirks mode can drop (`QuirkBits`). The unit is `__qem`.
+    Qem(f32),
     Rem(f32),
     Lh(f32),
     Rlh(f32),
@@ -375,7 +377,7 @@ pub fn parse_calc_size(input: &mut Parser, auto: bool, content: bool) -> PR<Calc
             "fit-content" => CalcBasis::FitContent,
             _ => return Err(()),
         },
-        Err(_) => CalcBasis::Len(parse_len(input, true, false)?),
+        Err(_) => CalcBasis::Len(parse_len(input, true)?),
     };
     input.expect_comma().map_err(|_| ())?;
     let calc = Calc::parse_size(input)?;
@@ -392,7 +394,7 @@ impl Len {
     pub fn to_lp(&self, ctx: &Ctx) -> LP {
         let px = match self {
             Len::Px(v) => *v,
-            Len::Em(v) => v * ctx.em,
+            Len::Em(v) | Len::Qem(v) => v * ctx.em,
             Len::Rem(v) => v * ctx.rem,
             Len::Lh(v) => v * ctx.lh,
             Len::Rlh(v) => v * ctx.rlh,
@@ -423,15 +425,18 @@ impl Len {
 }
 
 /// Parses a length. `percent` permits a percentage. A number without a unit is a length only if it is zero
-/// (or if `quirk` is true: HTML attributes and quirks mode).
-pub fn parse_len(input: &mut Parser, percent: bool, quirk: bool) -> PR<Len> {
+/// (`super::quirks` gives a unit to the numbers of quirks mode).
+pub fn parse_len(input: &mut Parser, percent: bool) -> PR<Len> {
     let token = input.next().map_err(|_| ())?.clone();
     match token {
         Token::Dimension {
             value, ref unit, ..
+        } if &**unit == "__qem" && super::select::in_engine_sheet() => Ok(Len::Qem(value)),
+        Token::Dimension {
+            value, ref unit, ..
         } => dimension(value, unit).ok_or(()),
         Token::Percentage { unit_value, .. } if percent => Ok(Len::Pct(unit_value)),
-        Token::Number { value, .. } if value == 0.0 || quirk => Ok(Len::Px(value)),
+        Token::Number { value, .. } if value == 0.0 => Ok(Len::Px(value)),
         Token::Function(ref name) => {
             let percent = if percent { Percent::OfLength } else { Percent::No };
             Calc::parse(name, input, percent, &[Kind::Length]).map(|(c, _)| Len::Calc(Box::new(c)))
@@ -450,7 +455,7 @@ pub fn parse_anchor_len(input: &mut Parser, anchor: AnchorUse, non_negative: boo
 
 /// Parses a length that is not negative. A negative result of a math function is zero.
 pub fn parse_len_nonneg(input: &mut Parser, percent: bool) -> PR<Len> {
-    let len = parse_len(input, percent, false)?;
+    let len = parse_len(input, percent)?;
     match len {
         Len::Px(v)
         | Len::Em(v)

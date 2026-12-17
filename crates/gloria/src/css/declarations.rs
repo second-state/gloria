@@ -61,6 +61,8 @@ impl BlockKind {
 pub struct Block {
     items: Vec<Item>,
     kind: BlockKind,
+    /// True in a document in quirks mode (`super::quirks`).
+    quirk: bool,
 }
 
 /// The shorthands with their longhands in the preferred order of the serialization (CSSOM, "preferred order"): a
@@ -89,7 +91,7 @@ fn is_one_value(text: &str) -> bool {
 
 /// The longhands that a declaration sets. `None` if the property is not known or the value is not valid.
 /// `name` is a standard name.
-fn expand(name: &str, value: &str) -> Option<Vec<(String, Value)>> {
+fn expand(name: &str, value: &str, quirk: bool) -> Option<Vec<(String, Value)>> {
     let value = value.trim_ascii();
     if name.starts_with("--") {
         let valid = is_one_value(value) && super::vars::VarText::new(value).is_some();
@@ -114,7 +116,8 @@ fn expand(name: &str, value: &str) -> Option<Vec<(String, Value)>> {
             None => vec![(name.to_string(), Value::Text(value.to_string()))],
         });
     }
-    let list = declared(name, value)?;
+    let value = if quirk { super::quirks::value(name, value) } else { value.into() };
+    let list = declared(name, &value)?;
     let Some(names) = longhand_names(name) else {
         return Some(list.into_iter().map(|(_, text)| (name.to_string(), Value::Text(text))).collect());
     };
@@ -178,8 +181,8 @@ impl<'i> RuleBodyItemParser<'i, (String, String), ()> for Texts {
 
 impl Block {
     /// Parses the text of a declaration block. A declaration that is not valid is not in the result.
-    pub fn parse(text: &str) -> Block {
-        Block::parse_as(text, BlockKind::Style)
+    pub fn parse(text: &str, quirk: bool) -> Block {
+        Block::parse_as(text, BlockKind::Style, quirk)
     }
 
     /// The longhands of a declaration. `None`: the declaration is not valid in this block.
@@ -197,7 +200,7 @@ impl Block {
         if self.kind == BlockKind::PositionTry && !super::properties::position_try_property(name) {
             return None;
         }
-        let mut list = expand(name, value)?;
+        let mut list = expand(name, value, self.quirk)?;
         if self.kind == BlockKind::Keyframe {
             list.retain(|(name, _)| !name.starts_with("animation-") || name == "animation-timing-function");
         }
@@ -208,8 +211,8 @@ impl Block {
         if matches!(self.kind, BlockKind::FontFace | BlockKind::Function) { None } else { longhand_names(name) }
     }
 
-    pub fn parse_as(text: &str, kind: BlockKind) -> Block {
-        let mut block = Block { items: Vec::new(), kind };
+    pub fn parse_as(text: &str, kind: BlockKind, quirk: bool) -> Block {
+        let mut block = Block { items: Vec::new(), kind, quirk };
         let mut input = ParserInput::new(text);
         let mut parser = Parser::new(&mut input);
         // A later declaration of a longhand takes the place of the earlier one. A style can have thousands of

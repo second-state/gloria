@@ -16,7 +16,7 @@ pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32
     let style = &b.style;
     let (legend, content) = (&b.children[0], &b.children[1]);
     let mut dims = cx.dims(style, cb.width);
-    let inner_cb = Cb { width: content_w, height: None };
+    let inner_cb = Cb { width: content_w, height: cx.base_through(b, cb.height, &dims) };
 
     // The legend shrinks to fit the content box of the `fieldset`.
     let mark = cx.abs.len();

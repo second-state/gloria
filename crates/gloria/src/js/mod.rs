@@ -619,6 +619,12 @@ pub(crate) fn core(vm: &mut Vm) -> Option<&mut Core> {
     dom::state_mut(vm).page.as_deref_mut().filter(|c| !c.dead)
 }
 
+/// True if the document of the current realm is in quirks mode (`css::quirks`). `Core` knows the mode only after the
+/// first update of the styles.
+pub(crate) fn has_quirks(vm: &mut Vm) -> bool {
+    core(vm).is_some() && vm.quirks_mode() == crate::dom::QuirksMode::Quirks
+}
+
 /// Runs a function that needs the VM and the state of the page at the same time. The state leaves the VM for the call.
 /// The function must not run a script.
 pub(crate) fn with_core<T>(vm: &mut Vm, f: impl FnOnce(&mut Vm, &mut Core) -> T) -> Option<T> {

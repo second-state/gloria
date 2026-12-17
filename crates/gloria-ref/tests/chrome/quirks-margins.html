@@ -1,0 +1,100 @@
+<link rel=stylesheet href=quirks.css><body><script src=lib.js></script><script src=quirks.js></script><script>
+test(() => {
+    const list = {};
+    for (const tag of 'p dl ul ol menu dir blockquote figure pre xmp listing h1 h2 h3 h4 h5 h6 hr form fieldset address center dd'.split(' ')) {
+        list[tag] = `<${tag}>A</${tag}>B`;
+        list[tag + '-td'] = `<table><td><${tag}>A</${tag}></table>`;
+    }
+    list['ul-in-ul'] = '<ul><li>A<ul><li>B</ul></ul>B';
+    list['plaintext'] = '<plaintext>A';
+    cases(list);
+    cases({
+        text: 'A<p>A</p>B',
+        space: ' \n <p>A</p>B',
+        comment: '<!--c--><p>A</p>B',
+        hidden: '<div style="display:none">A</div><p>A</p>B',
+        empty: '<div></div><p>A</p>B',
+        emptyMargin: '<div style="margin:4px"></div><p>A</p>B',
+        emptyP: '<p></p><p>A</p>B',
+        emptyBoth: '<p></p><div style="margin-top:10px"></div><h1>A</h1>',
+        onlyEmpty: '<p></p>',
+        br: '<br><p>A</p>B',
+        authorTop: '<p style="margin-top:1em">A</p>B',
+        authorSmall: '<p style="margin-top:3px">A</p>B',
+        authorInherit: '<div style="margin-top:12px"><p style="margin-top:inherit">A</p></div>B',
+        authorInheritQuirk: '<blockquote><div style="margin-top:inherit">A</div></blockquote>B',
+        authorRevert: '<p style="margin-top:revert">A</p>B',
+        authorBottom: '<p style="margin-bottom:1em">A</p>B',
+        authorZero: '<p style="margin:0">A</p>B',
+        author2: '<p style="margin-top:20px">A</p>B',
+        inDiv: '<div><p>A</p></div>B',
+        inTwo: '<div><div><p>A</p></div></div>B',
+        divMargin: '<div style="margin-top:3px"><p>A</p></div>B',
+        divLarge: '<div style="margin-top:13px"><p>A</p></div>B',
+        divPadding: '<div style="padding-top:3px"><p>A</p></div>B',
+        divBorder: '<div style="border-top:3px solid"><p>A</p></div>B',
+        divBfc: '<div style="overflow:hidden"><p>A</p></div>B',
+        divFlex: '<div style="display:flex"><p>A</p></div>B',
+        divNegative: '<div style="margin-top:-3px"><p>A</p></div>B',
+        divRoot: '<div style="display:flow-root"><p>A</p></div>B',
+        second: '<p>A</p><p>A</p>B',
+        last: '<p>A</p>',
+        lastDiv: '<div><p>A</p></div>',
+        lastMargin: '<div style="margin-bottom:5px"><p>A</p></div>',
+        float: '<div style="float:left">A</div><p>B</p>B',
+        floatP: '<p style="float:left">A</p>B',
+        floatIn: '<div style="float:left"><p>A</p></div>B',
+        abs: '<div style="position:absolute">A</div><p>A</p>B',
+        absP: '<p style="position:absolute">A</p>B',
+        absIn: '<div style="position:absolute"><p>A</p></div>B',
+        inline: '<span style="display:inline-block"><p>A</p></span>',
+        inSpan: '<span><p>A</p></span>B',
+        clear: '<div style="float:left">A</div><p style="clear:left">B</p>B',
+        zero: ['<p>A</p>B', 'margin:0'],
+        small: ['<p>A</p>B', 'margin:3px'],
+        padding: ['<p>A</p>B', 'padding:5px'],
+        border: ['<p>A</p>B', 'border:5px solid'],
+        bodyFlex: ['<p>A</p>B', 'display:flex'],
+        bodyFloat: ['<p>A</p>B', 'float:left'],
+        bodyAbs: ['<p>A</p>B', 'position:absolute'],
+        bodyInline: ['<p>A</p>B', 'display:inline-block'],
+        bodyHidden: ['<p>A</p>B', 'overflow:hidden'],
+        bodyTable: ['<p>A</p>B', 'display:table'],
+        bodyColumns: ['<p>A</p>B', 'columns:2'],
+        vertical: ['<p>A</p>B', 'writing-mode:vertical-rl'],
+        verticalIn: '<div style="writing-mode:vertical-rl"><p>A</p></div>B',
+        rtl: ['<p>A</p>B', 'direction:rtl'],
+        marginTrim: ['<p>A</p>B', 'zoom:2'],
+    });
+    const td = (s, style = '') => `<table><td style="${style}">${s}</table>`;
+    cases({
+        tdText: td('A<p>A</p>'),
+        tdTextAfter: td('<p>A</p>A'),
+        tdTwo: td('<p>A</p><p>A</p>'),
+        tdDiv: td('<div><p>A</p></div>'),
+        tdDivMargin: td('<div style="margin:4px"><p>A</p></div>'),
+        tdAuthorBottom: td('<p style="margin-bottom:8px">A</p>'),
+        tdAuthorTop: td('<p style="margin-top:8px">A</p>'),
+        tdMixed: td('<p>A</p><div style="margin:4px"></div>'),
+        tdEmpty: td('<p></p>'),
+        tdHeight: td('<p>A</p>', 'height:50px'),
+        tdPadding: td('<p>A</p>', 'padding:5px'),
+        tdUlLast: td('A<ul><li>A</ul>'),
+        tdOlLast: td('A<ol><li>A</ol>'),
+        tdH1Last: td('A<h1>A</h1>'),
+        tdPreLast: td('A<pre>A</pre>'),
+        tdDlLast: td('A<dl><dd>A</dl>'),
+        tdQuoteLast: td('A<blockquote>A</blockquote>'),
+        tdNegative: td('<div style="margin-bottom:-3px"><p>A</p></div>'),
+        tdFlex: td('<div style="display:flex"><p>A</p></div>'),
+        tdBlock: td('<p>A</p>', 'display:block'),
+        divCell: '<div style="display:table-cell"><p>A</p></div>',
+        th: '<table><th><p>A</p></table>',
+        li: '<ul><li><p>A</p></ul>',
+        details: '<details open><summary>A</summary><p>A</p></details>',
+        fieldset: '<fieldset><p>A</p></fieldset>',
+    });
+    document.body.innerHTML = '<p>A</p><ul><li>A</ul><h1>A</h1><blockquote>A</blockquote>';
+    document.body.querySelectorAll('*').forEach((e) => out(e.localName, style(e, 'marginTop'), style(e, 'marginBottom')));
+});
+</script>

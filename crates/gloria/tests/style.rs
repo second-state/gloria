@@ -2,7 +2,7 @@
 
 use gloria::css::cascade::{Origin, Stylist};
 use gloria::css::sheet::{parse_stylesheet, Device};
-use gloria::css::ua::UA_CSS;
+use gloria::css::ua;
 use gloria::css::values::LP;
 use gloria::dom::{Dom, DomTree, NodeId};
 use gloria::geom::Color;
@@ -18,7 +18,7 @@ fn styled(html: &str, width: f32) -> Dom {
         device_pixel_ratio: 1.0,
         ..Device::default()
     });
-    stylist.add(Origin::UserAgent, Rc::new(parse_stylesheet(UA_CSS, false)));
+    stylist.add(Origin::UserAgent, ua::sheet());
     for n in dom.descendants(dom.document()) {
         if dom.is_html(n, "style") {
             stylist.add(

@@ -48,7 +48,7 @@ fn a_canvas_is_a_replaced_box_with_the_size_of_its_attributes() {
 
 #[test]
 fn a_draw_gives_a_new_image_and_no_new_layout() {
-    let mut h = harness(&format!("{PLAIN}<p id=p>text</p><canvas id=c width=40 height=30 style='display:block'></canvas><script>var x = document.getElementById('c').getContext('2d');</script>"));
+    let mut h = harness(&format!("<!doctype html>{PLAIN}<p id=p>text</p><canvas id=c width=40 height=30 style='display:block'></canvas><script>var x = document.getElementById('c').getContext('2d');</script>"));
     assert_eq!(images(&h).len(), 0);
     let layout = h.page.dump_layout();
     eval(&mut h, "x.fillStyle = '#ff0000'; x.fillRect(0, 0, 20, 30); return 1");

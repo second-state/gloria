@@ -1378,10 +1378,10 @@ impl Builder<'_> {
             b.fieldset = Fieldset::Plain;
         }
         if b.kind == BoxKind::Cell {
-            // HTML, "forming a table": `rowspan="0"` makes a cell that grows downward, but not in quirks mode.
+            // HTML, "forming a table": `rowspan="0"` makes a cell that grows downward. The standard has an exception
+            // for quirks mode, and Chrome does not have it.
             let rowspan = self.dom.attr(node, "rowspan").and_then(crate::microsyntax::parse_non_negative_integer);
-            let grows_down = rowspan == Some(0) && self.dom.quirks_mode() != QuirksMode::Quirks;
-            let rowspan = if grows_down { 0 } else { self.attr_u32(node, "rowspan", 1).min(65534) };
+            let rowspan = if rowspan == Some(0) { 0 } else { self.attr_u32(node, "rowspan", 1).min(65534) };
             b.span = (self.attr_u32(node, "colspan", 1).min(1000), rowspan);
         }
         if matches!(b.kind, BoxKind::Column | BoxKind::ColumnGroup) {
@@ -1736,11 +1736,13 @@ impl Builder<'_> {
                     }
                     Some(b)
                 };
+                let quirks = dom.quirks_mode() == QuirksMode::Quirks;
                 let inline_kind = if style.display == Display::Inline { BoxKind::Inline } else { BoxKind::Block };
                 match self.resources.element_image(dom, node) {
                     ElementImage::Ready(info, density) => replaced(Replaced::Image { info: Some(info), density }),
-                    // An image that failed and has an empty `alt` attribute shows nothing and has no size.
-                    ElementImage::Broken if alt == Some("") => Some(LayoutBox::new(style.clone(), Some(node), BoxKind::Inline)),
+                    // An image that failed and has an empty `alt` attribute shows nothing and has no size. In quirks mode
+                    // it keeps the size that it has in the document: the images for spaces in old pages.
+                    ElementImage::Broken if alt == Some("") && !(quirks && sized) => Some(LayoutBox::new(style.clone(), Some(node), BoxKind::Inline)),
                     // An image that failed and has a size keeps its box. The box clips the icon and the text.
                     ElementImage::Broken if sized => {
                         let mut clipped = (**style).clone();
@@ -1748,9 +1750,17 @@ impl Builder<'_> {
                             clipped.display = Display::InlineBlock;
                         }
                         (clipped.overflow_x, clipped.overflow_y) = (Overflow::Hidden, Overflow::Hidden);
+                        if quirks {
+                            // One length stands for the two sides, as in Chrome.
+                            match (&clipped.width, &clipped.height) {
+                                (Size::Lp(w), Size::Auto) if !w.has_percent() => clipped.height = clipped.width.clone(),
+                                (Size::Auto, Size::Lp(h)) if !h.has_percent() => clipped.width = clipped.height.clone(),
+                                _ => {}
+                            }
+                        }
                         // The style is not the style of the element, so `patch_styles` finds no box for a new
                         // style of the element, and layout runs.
-                        with_content(&Rc::new(clipped), BoxKind::Block, true)
+                        with_content(&Rc::new(clipped), BoxKind::Block, alt != Some(""))
                     }
                     ElementImage::Broken => with_content(style, inline_kind, true),
                     // No image yet: the box with the size of the style, or an inline box with the `alt` text.

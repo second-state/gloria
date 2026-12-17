@@ -1,0 +1,46 @@
+7: margin padding border-width border-color border-spacing background-color background-position font-size top right bottom left margin-left padding-top border-top-width border-left-color mask-position letter-spacing word-spacing text-indent vertical-align width height min-width max-height color
+7 7: margin padding border-width border-color border-spacing background-position mask-position
+-7: margin background-position top right bottom left margin-left mask-position letter-spacing word-spacing text-indent vertical-align
+7 solid: 
+rect(1 2 3 4): clip
+calc(7): 
+ff0000: border-color background-color border-left-color color
+123: margin padding border-width border-color border-spacing background-color background-position font-size top right bottom left margin-left padding-top border-top-width border-left-color mask-position letter-spacing word-spacing text-indent vertical-align width height min-width max-height color
+12: margin padding border-width border-color border-spacing background-color background-position font-size top right bottom left margin-left padding-top border-top-width border-left-color mask-position letter-spacing word-spacing text-indent vertical-align width height min-width max-height color
+ff0: border-color background-color border-left-color color
+1e3: margin padding border-width border-spacing background-position font-size top right bottom left margin-left padding-top border-top-width mask-position letter-spacing word-spacing text-indent vertical-align width height min-width max-height
+ff00000: 
+0000ff: border-color background-color border-left-color color
+ff0 00f: border-color
+1px solid ff0000: 
++12: margin padding border-width border-color border-spacing background-color background-position font-size top right bottom left margin-left padding-top border-top-width border-left-color mask-position letter-spacing word-spacing text-indent vertical-align width height min-width max-height color
+5e5e5e: 
+-123: margin background-position top right bottom left margin-left mask-position letter-spacing word-spacing text-indent vertical-align
+1.5: margin padding border-width border-spacing background-position font-size top right bottom left margin-left padding-top border-top-width mask-position letter-spacing word-spacing text-indent vertical-align width height min-width max-height
+ff0000ff: 
+color: rgb(255, 0, 0); width: 20px; margin: 3px;
+b { width: 20px; color: rgb(0, 1, 35); height: 30px; }
+img 20 20
+img 30 30
+img 20 10
+img 20 10
+img 20 10
+img 50 50
+10,8,20,0 rgb(255, 0, 0)
+text border-box
+password border-box
+checkbox border-box
+submit border-box
+image content-box
+hidden border-box
+textarea  border-box 0px
+img left content-box 0px 3px 0px 0px
+img RIGHT content-box 0px 0px 0px 3px
+img middle content-box 0px
+form  content-box 0px 0px 10px
+scroll   body 2016 3008 2016 600 2016
+scroll overflow:hidden  body 2016 3008 2016 600 2016
+scroll overflow:scroll  body 2016 3008 2016 600 2016
+scroll overflow:auto overflow:auto  2000 3000 2016 600 2016
+scroll overflow:scroll overflow:hidden  2000 3000 2016 600 2016
+scroll  overflow:hidden body 2016 3008 2016 600 2016

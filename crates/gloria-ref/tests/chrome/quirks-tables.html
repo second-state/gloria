@@ -1,0 +1,81 @@
+<link rel=stylesheet href=quirks.css><body><script src=lib.js></script><script src=quirks.js></script><script>
+test(() => {
+    cases({
+        cellHeight: '<table><td height=50>A</table>',
+        cellHeightCss: '<table><td style="height:50px">A</table>',
+        cellHeightPad: '<table cellpadding=10><td height=50>A</table>',
+        cellHeightBorder: '<table><td style="height:50px;border:5px solid;padding:3px">A</table>',
+        cellHeightBorderBox: '<table><td style="height:50px;border:5px solid;padding:3px;box-sizing:border-box">A</table>',
+        cellHeightContentBox: '<table><td style="height:50px;border:5px solid;padding:3px;box-sizing:content-box">A</table>',
+        cellHeightSmall: '<table><td style="height:5px;padding:3px">A</table>',
+        cellHeightSmall2: '<table><td style="height:12px;padding:3px">A</table>',
+        cellMaxHeight: '<table><td style="max-height:5px;padding:3px">A</table>',
+        divCell: '<div style="display:table-cell;height:50px;padding:5px">A</div>',
+        cellHeightPercentChild: '<table><td height=50><div style="height:100%;width:10px"></div></table>',
+        cellWidth: '<table><td width=50>A</table>',
+        cellWidthPad: '<table cellpadding=10><td width=50>A</table>',
+        tableHeight: '<table height=50><td>A</table>',
+        tableWidth: '<table width=50 border=5><td>A</table>',
+        tableWidthCss: '<table style="width:50px;padding:5px;border:5px solid"><td>A</table>',
+        divTable: '<div style="display:table;width:50px;padding:5px">A</div>',
+        nowrap: '<table width=10><td nowrap>A A A</table>',
+        nowrapWidth2: '<table width=10><td nowrap width=50>A</table>',
+        nowrapWidthCss: '<table width=10><td nowrap style="width:50px">A</table>',
+        nowrapPercent: '<table width=100><td nowrap width="50%">A<td>A A A A A A A</table>',
+        noNowrapFree: '<table><td width=50>A A A A A A A A A</table>',
+        nowrapTh: '<table width=10><th nowrap width=50>A</table>',
+        nowrapPad: '<table width=10 cellpadding=5><td nowrap width=50>A</table>',
+        nowrapBorderBox: '<table width=10 cellpadding=5><td nowrap style="width:50px;box-sizing:border-box">A</table>',
+        nowrapDiv: '<div nowrap style="display:table-cell;width:50px">A</div>',
+        nowrapSpan: '<table width=10><td nowrap width=50 colspan=2>A<tr><td>A<td>A</table>',
+        images: '<table width=10><td><canvas width=20 height=10></canvas><canvas width=20 height=10></canvas></table>',
+        imagesSpace: '<table width=10><td><canvas width=20 height=10></canvas> <canvas width=20 height=10></canvas></table>',
+        imagesText: '<table width=10><td>A A<canvas width=20 height=10></canvas>A <canvas width=20 height=10></canvas> A A</table>',
+        imagesWidthPct: '<table width=10><td width="50%"><canvas width=20 height=10></canvas><canvas width=20 height=10></canvas></table>',
+        imagesSpan: '<table width=10><td><span><canvas width=20 height=10></canvas></span><span><canvas width=20 height=10></canvas></span></table>',
+        imagesDiv: '<table width=10><td><div><canvas width=20 height=10></canvas><canvas width=20 height=10></canvas></div></table>',
+        imagesBr: '<table width=10><td><canvas width=20 height=10></canvas><br><canvas width=20 height=10></canvas></table>',
+        imagesWbr: '<table width=10><td><canvas width=20 height=10></canvas><wbr><canvas width=20 height=10></canvas></table>',
+        imagesIb: '<table width=10><td><span style="display:inline-block;width:20px">A</span><span style="display:inline-block;width:20px">A</span></table>',
+        imagesDivCell: '<div style="width:10px"><div style="display:table-cell"><canvas width=20 height=10></canvas><canvas width=20 height=10></canvas></div></div>',
+        imagesTwo: '<table width=60><td><canvas width=20 height=10></canvas><canvas width=20 height=10></canvas><td><canvas width=20 height=10></canvas><canvas width=20 height=10></canvas></table>',
+        imagesFloat: '<div style="float:left;width:10px"><div style="float:left"><canvas width=20 height=10></canvas><canvas width=20 height=10></canvas></div></div>',
+        imagesTh: '<table width=10><th><canvas width=20 height=10></canvas><canvas width=20 height=10></canvas></table>',
+        imagesTextNo: '<table width=10><td>A<canvas width=20 height=10></canvas></table>',
+        imagesTextNo2: '<table width=10><td><canvas width=20 height=10></canvas>A</table>',
+        lineHeight: '<div style="line-height:40px"><table><td>A</table></div>',
+        fontSize: '<div style="font-size:30px"><table><td>A</table></div>',
+        inline: '<div style="line-height:40px;font-size:30px;white-space:nowrap"><div style="display:table"><div style="display:table-cell">A A</div></div></div>',
+        displayTd: '<table><td style="display:inline">A<td>A</table>',
+        displayTdBlock: '<table><td style="display:block">A<td style="display:block">A</table>',
+        displayTableBlock: '<table style="display:block"><td>A</table>',
+        displayTr: '<table><tr style="display:block"><td>A<td>A</table>',
+        emptyCell: '<table border=1><td><td>A</table>',
+        fixed: '<table width=100 style="table-layout:fixed"><td width=30>A<td>A</table>',
+        fixedHeight: '<table width=100 style="table-layout:fixed"><td height=30>A<td>A</table>',
+        align: '<table align=center><td>A</table>B',
+        alignLeft: '<table align=left><td>A</table>B',
+        alignRight: '<table align=right><td>A</table>B',
+        hspace: '<table align=left hspace=5 vspace=5><td>A</table>B',
+        centerTable: '<center><table><td>A</table></center>',
+        cellAlign: '<table width=100><td align=center><table><td>A</table></table>',
+        tdCenterText: '<div align=center><table width=100><td>A</table></div>',
+        cellTable: '<table><td height=100 valign=bottom><table><td>A</table></table>',
+        widthPct: '<table width="100%"><td>A</table>',
+        widthPctCell: '<table width="100%"><td width="30%">A<td>A</table>',
+        tableMargin: '<p>A</p><table><td>A</table><p>A</p>',
+        tableMarginIn: '<table><td><table><td><p>A</p></table></table>',
+    });
+    const names = ['color', 'fontSize', 'fontWeight', 'fontStyle', 'fontVariant', 'lineHeight', 'textAlign', 'whiteSpace', 'letterSpacing', 'textTransform', 'wordSpacing'];
+    const styles = (name, content, selector) => {
+        document.body.innerHTML = content;
+        out(name, ...names.map((p) => p + '=' + style(selector, p)));
+    };
+    const font = 'color:red;font:italic small-caps bold 30px/50px blocks;text-align:right;white-space:nowrap;letter-spacing:3px;text-transform:uppercase;word-spacing:2px';
+    styles('table', `<div style="${font}"><table></table></div>`, 'table');
+    styles('cell', `<div style="${font}"><table><td>A</table></div>`, 'td');
+    styles('div', `<div style="${font}"><div id=t style="display:table">A</div></div>`, '#t');
+    styles('nested', `<table style="${font}"><td><table><td id=t>A</table></table>`, '#t');
+    styles('inherit', `<div style="${font}"><table style="color:inherit"></table></div>`, 'table');
+});
+</script>

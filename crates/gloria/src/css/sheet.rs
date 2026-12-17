@@ -298,7 +298,7 @@ fn feature_value(input: &mut Parser) -> Result<f32, ()> {
     let state = input.state();
     if matches!(input.next(), Ok(Token::Function(_))) {
         input.reset(&state);
-        if let Ok(len) = input.try_parse(|i| parse_len(i, false, false)) {
+        if let Ok(len) = input.try_parse(|i| parse_len(i, false)) {
             return Ok(len.to_px(&ctx, 0.0));
         }
         let n = parse_number(input)?;
@@ -758,6 +758,7 @@ pub(super) fn split_priority(text: &str) -> (&str, bool) {
 }
 
 /// Parses one declaration from the name and the text of the value. Returns `None` if the declaration is not valid.
+/// `quirk` is true in a document in quirks mode (`super::quirks`).
 pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Declaration>> {
     if super::nests_too_deep(raw) {
         return None;
@@ -791,19 +792,21 @@ pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Decla
     if name == "all" {
         return Some(vec![Declaration { decl: Decl::All(super::properties::parse_all(value)?), important, logical }]);
     }
+    let value = if quirk { super::quirks::value(&name, value) } else { value.into() };
+    let value = value.as_ref();
     let mut input = ParserInput::new(value);
     let mut parser = Parser::new(&mut input);
     let mut out = Vec::new();
     if super::math::reads_element(value) {
         // The value is different for each element: the cascade parses the text for the element.
-        let (ok, found) = super::math::with_element(&name, None, || parse_property(&name, &mut parser, quirk, &mut out).is_ok());
+        let (ok, found) = super::math::with_element(&name, None, || parse_property(&name, &mut parser, &mut out).is_ok());
         if ok && found {
             return Some(vec![Declaration { decl: Decl::WithVar(super::properties::canonical_name(&name).to_string(), VarText::new(value)?, None), important, logical }]);
         }
         out.clear();
         parser = Parser::new(&mut input);
     }
-    parse_property(&name, &mut parser, quirk, &mut out).ok()?;
+    parse_property(&name, &mut parser, &mut out).ok()?;
     Some(
         out.into_iter()
             .map(|(p, v)| Declaration {

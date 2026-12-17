@@ -7,7 +7,7 @@ use super::invalidate::Features;
 use super::registered::{self, Registration, Registry};
 use super::select::{self, Impl, Matcher};
 use super::sheet::{parse_declaration, parse_style_attribute, ColorScheme, Device, Keyframes, LayerPrefix, MediaList, Scope, Stylesheet};
-use super::values::{take_font_read, CssColor, Ctx, FontParts, NORMAL_LINE_HEIGHT};
+use super::values::{take_font_read, CssColor, Ctx, FontParts, Len, NORMAL_LINE_HEIGHT};
 use super::functions::{Env, Facts};
 use super::vars::{substitute_for_parser, CustomMap, VarText};
 use crate::bars::{state, Piece};
@@ -881,6 +881,8 @@ impl RuleSet {
             levels.on |= set.has_container;
             levels.styles |= set.has_style_query;
         }
+        let quirks = dom.quirks_mode() == QuirksMode::Quirks;
+        let body = if quirks { dom.root_element().and_then(|r| dom.children(r).find(|c| dom.is_html(*c, "body"))).and_then(|b| dom.style(b).cloned()) } else { None };
         let mut initial = ComputedStyle::initial();
         if !self.registry.is_empty() {
             initial.custom = self.registry.initial.clone();
@@ -904,7 +906,8 @@ impl RuleSet {
             matcher: Matcher::new(),
             ctx: Ctx { dppx: self.device.device_pixel_ratio, ..Ctx::new(16.0, 16.0, self.device.width, self.device.height) },
             initial,
-            quirks: dom.quirks_mode() == QuirksMode::Quirks,
+            quirks,
+            body,
             candidates: Candidates::default(),
             scratch: Vec::new(),
             matched: Vec::new(),
@@ -1283,6 +1286,8 @@ struct Cx<'a> {
     ctx: Ctx,
     initial: ComputedStyle,
     quirks: bool,
+    /// The style of the body, if the document is in quirks mode: a table has its color (`properties::BODY_COLOR`).
+    body: Option<Rc<ComputedStyle>>,
     /// The candidates of the rule set of the document for one element.
     candidates: Candidates,
     /// The list of `RuleSet::candidates` for the rule set of a shadow tree. The context keeps it, so that each
@@ -1303,6 +1308,12 @@ struct Cx<'a> {
     siblings: HashMap<NodeId, (NodeId, u32, u32)>,
 }
 
+/// True for the first `body` child of the `html` root element.
+fn is_document_body(dom: &Dom, node: NodeId) -> bool {
+    let html = dom.root_element().filter(|r| dom.is_html(*r, "html") && dom.parent(node) == Some(*r));
+    html.and_then(|r| dom.children(r).find(|c| dom.is_html(*c, "body"))) == Some(node)
+}
+
 /// True if the viewport has the `overflow` of the element: the root element, or the body if the root element has `visible`
 /// (CSS Overflow 3, section 3.3). The body keeps its own if one of the two has containment (CSS Containment 2, section 3).
 fn gives_overflow(dom: &Dom, node: NodeId, style: &ComputedStyle, root: &ComputedStyle, is_root: bool) -> bool {
@@ -1312,9 +1323,7 @@ fn gives_overflow(dom: &Dom, node: NodeId, style: &ComputedStyle, root: &Compute
     }
     let contained = |s: &ComputedStyle| s.containment(false) != Contain(0);
     is_root || {
-        let html = dom.root_element().filter(|r| dom.is_html(*r, "html") && dom.parent(node) == Some(*r));
-        let first = html.and_then(|r| dom.children(r).find(|c| dom.is_html(*c, "body")));
-        first == Some(node) && style.display != Display::Contents && visible(root) && !contained(root) && !contained(style)
+        is_document_body(dom, node) && style.display != Display::Contents && visible(root) && !contained(root) && !contained(style)
     }
 }
 
@@ -1734,6 +1743,9 @@ impl<'a> Cx<'a> {
         if is_root || dom.is_html(node, "body") {
             style.overflow_of_viewport = gives_overflow(dom, node, &style, parent, is_root);
             style.is_root = is_root;
+            if is_document_body(dom, node) {
+                style.quirk.set_body();
+            }
         }
         let old = dom.style(node).cloned();
         // A partial pass keeps the object of a style that did not change: the fragment tree has the same object.
@@ -1757,6 +1769,11 @@ impl<'a> Cx<'a> {
             if is_root && self.containers.reads_fonts.get() {
                 all = true;
             }
+        }
+        if self.quirks && style.quirk.is_body() {
+            // The tables have the color of the body, also if an element between the two has another color.
+            all |= self.body.as_ref().is_none_or(|b| b.color != style.color || b.inherited.color_wide != style.inherited.color_wide);
+            self.body = Some(style.clone());
         }
         // A new container for the descendants, or another value for their queries and for their units.
         if style.container_type != ContainerType::Normal || !style.container_name.is_empty() {
@@ -3086,7 +3103,8 @@ impl<'a> Cx<'a> {
                     set_wide(style, wide);
                     return;
                 }
-                PValue::Value(_) => return,
+                // `BODY_COLOR`.
+                PValue::Value(_) => self.body.as_deref().unwrap_or(parent),
                 PValue::Initial => {
                     style.color = canvas_text(ctx.dark);
                     return set_wide(style, None);
@@ -3101,6 +3119,11 @@ impl<'a> Cx<'a> {
         if p == Prop::VerticalAlign && style.baseline_source != BaselineSource::Auto {
             style.baseline_source = BaselineSource::Auto;
         }
+        style.quirk.declare(p, match v {
+            PValue::Value(sv) => matches!(sv, Sv::Len(Len::Qem(_))),
+            PValue::Inherit => parent.quirk.has(p),
+            _ => false,
+        });
         match v {
             PValue::Value(sv) => p.apply(style, sv, ctx),
             PValue::Inherit => {
@@ -3278,7 +3301,7 @@ pub(crate) fn canvas_font(text: &str, parent: &ComputedStyle, mut ctx: Ctx) -> O
 pub(crate) fn canvas_length(text: &str, ctx: &Ctx) -> Option<f32> {
     let mut input = cssparser::ParserInput::new(text);
     let mut parser = cssparser::Parser::new(&mut input);
-    let len = super::values::parse_len(&mut parser, false, false).ok()?;
+    let len = super::values::parse_len(&mut parser, false).ok()?;
     parser.expect_exhausted().ok()?;
     Some(len.to_px(ctx, 0.0)).filter(|v| v.is_finite())
 }
