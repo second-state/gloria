@@ -29,6 +29,7 @@ pub mod slice;
 pub mod stack;
 pub mod unicode;
 pub mod value;
+pub(crate) mod wasm;
 
 use std::fmt;
 
@@ -36,7 +37,7 @@ pub use builtins::intl::data as locale_data;
 pub use builtins::intl::data::LocaleData;
 pub use clock::{Clock, TimeZoneData, TimeZoneName};
 pub use heap::{GcMark, HostObject, NativeFn, ObjectKind, PropKey, Tracer};
-pub use host::{CodeMaker, CodeString, Handle, HostHooks};
+pub use host::{CodeMaker, CodeString, Handle, HostHooks, WasmModule};
 pub use interp::{JsResult, RealmHooks, Vm};
 pub use ops::Prop;
 pub use value::{ObjId, Value};

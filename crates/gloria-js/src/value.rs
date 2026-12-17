@@ -52,6 +52,12 @@ impl Value {
     pub fn bits(self) -> u64 {
         self.0
     }
+    /// The value with these bits. The bits come from `bits`, or the caller treats the value as one that can refer to
+    /// an item that is not there (`Heap::is_item`).
+    #[inline]
+    pub(crate) fn from_bits(bits: u64) -> Value {
+        Value(bits)
+    }
     #[inline]
     pub fn int(i: i32) -> Value {
         Value((TAG_INT << 48) | (i as u32 as u64))

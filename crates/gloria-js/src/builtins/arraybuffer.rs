@@ -28,6 +28,8 @@ pub struct BufferData {
     pub shared: bool,
     /// The bytes of an immutable buffer never change. The buffer cannot be detached or resized.
     pub immutable: bool,
+    /// The bytes are the memory of a `WebAssembly.Memory`: only a change of the size of the memory detaches the buffer.
+    pub wasm: bool,
     /// The bytes of a SharedArrayBuffer. Other engines can hold the same block. It is `Some` only when `shared` is true.
     pub block: Option<Arc<SharedBlock>>,
 }
@@ -359,7 +361,7 @@ pub fn alloc_buffer(vm: &mut Vm, proto: ObjId, len: f64, max: Option<f64>, share
     // `alloc_object` counts the bytes. A buffer that can grow counts its bytes of now.
     vm.heap_room(len, "Array buffer allocation failed")?;
     let (data, block) = if shared { (Vec::new(), Some(SharedBlock::new(vec![0; len]))) } else { (vec![0; len], None) };
-    let d = BufferData { data, max_len: max.map(|m| m as usize), detached: false, shared, block, immutable: false };
+    let d = BufferData { data, max_len: max.map(|m| m as usize), detached: false, shared, block, immutable: false, wasm: false };
     Ok(vm.heap.alloc_object(Value::obj(proto), ObjectKind::ArrayBuffer(Box::new(d))))
 }
 
@@ -370,7 +372,7 @@ pub fn buffer_from(vm: &mut Vm, data: Vec<u8>) -> JsResult<ObjId> {
     }
     vm.heap_room(data.len(), "Array buffer allocation failed")?;
     let proto = vm.realm.intrinsics["ArrayBufferPrototype"];
-    let d = BufferData { data, max_len: None, detached: false, shared: false, block: None, immutable: false };
+    let d = BufferData { data, max_len: None, detached: false, shared: false, block: None, immutable: false, wasm: false };
     Ok(vm.heap.alloc_object(Value::obj(proto), ObjectKind::ArrayBuffer(Box::new(d))))
 }
 
@@ -383,7 +385,7 @@ pub fn new_plain_buffer(vm: &mut Vm, len: f64) -> JsResult<ObjId> {
 /// A new SharedArrayBuffer object for a block that a second engine holds also.
 pub fn new_shared_buffer(vm: &mut Vm, block: Arc<SharedBlock>, max_len: Option<usize>) -> ObjId {
     let proto = vm.realm.intrinsics["SharedArrayBufferPrototype"];
-    let d = BufferData { data: Vec::new(), max_len, detached: false, shared: true, block: Some(block), immutable: false };
+    let d = BufferData { data: Vec::new(), max_len, detached: false, shared: true, block: Some(block), immutable: false, wasm: false };
     vm.heap.alloc_object(Value::obj(proto), ObjectKind::ArrayBuffer(Box::new(d)))
 }
 
@@ -407,10 +409,43 @@ pub fn detach(vm: &mut Vm, o: ObjId) {
     b.detached = true;
 }
 
+/// The buffer for the new bytes of a `WebAssembly.Memory`. A buffer of fixed length is detached, and a new one gets the
+/// bytes. A resizable buffer stays. The caller counted the bytes.
+pub(crate) fn move_wasm_buffer(vm: &mut Vm, old: ObjId, data: Vec<u8>) -> ObjId {
+    if buf(&vm.heap, old).max_len.is_some() {
+        buf_mut(&mut vm.heap, old).data = data;
+        return old;
+    }
+    detach(vm, old);
+    new_wasm_buffer(vm, data, None)
+}
+
+/// A buffer for the bytes of a `WebAssembly.Memory`. The caller counted the bytes.
+pub(crate) fn new_wasm_buffer(vm: &mut Vm, data: Vec<u8>, max_len: Option<usize>) -> ObjId {
+    let proto = vm.realm.intrinsics["ArrayBufferPrototype"];
+    let d = BufferData { data: Vec::new(), max_len, detached: false, shared: false, block: None, immutable: false, wasm: true };
+    let o = vm.heap.alloc_object(Value::obj(proto), ObjectKind::ArrayBuffer(Box::new(d)));
+    buf_mut(&mut vm.heap, o).data = data;
+    o
+}
+
+/// HostResizeArrayBuffer of the WebAssembly JavaScript interface.
+fn resize_wasm_buffer(vm: &mut Vm, o: ObjId, len: usize) -> JsResult<Value> {
+    let old = buf(&vm.heap, o).data.len();
+    if len < old || !len.is_multiple_of(crate::wasm::types::PAGE) {
+        return vm.range_err("The length of the memory of a WebAssembly.Memory can only grow by whole pages");
+    }
+    match crate::wasm::interp::grow_bytes(vm, o, len) {
+        Some(data) => buf_mut(&mut vm.heap, o).data = data,
+        None => return vm.range_err("Array buffer allocation failed"),
+    }
+    Ok(Value::UNDEFINED)
+}
+
 /// The implementation of `$262.detachArrayBuffer`.
 pub fn host_detach(vm: &mut Vm, v: Value) -> JsResult<Value> {
     match buffer_of(&vm.heap, v) {
-        Some(o) if !buf(&vm.heap, o).shared && !buf(&vm.heap, o).immutable => {
+        Some(o) if !buf(&vm.heap, o).shared && !buf(&vm.heap, o).immutable && !buf(&vm.heap, o).wasm => {
             detach(vm, o);
             Ok(Value::NULL)
         }
@@ -595,6 +630,9 @@ fn ab_resize(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
         return vm.range_err("The new length is larger than maxByteLength");
     }
     let new_len = new_len as usize;
+    if buf(&vm.heap, o).wasm {
+        return resize_wasm_buffer(vm, o, new_len);
+    }
     let old = buf(&vm.heap, o).data.capacity();
     if new_len > old {
         vm.heap_room(new_len - old, "Array buffer allocation failed")?;
@@ -640,6 +678,9 @@ fn transfer(vm: &mut Vm, this: Value, args: &[Value], preserve: bool, method: &s
     }
     if b.immutable {
         return vm.type_err("The ArrayBuffer is immutable");
+    }
+    if b.wasm {
+        return vm.type_err("The ArrayBuffer is the memory of a WebAssembly.Memory");
     }
     let max = if preserve { b.max_len.map(|m| m as f64) } else { None };
     if max.is_some_and(|m| new_len > m) {

@@ -255,7 +255,7 @@ pub struct Vm {
     /// The realms that the engine left with `enter_realm` and goes back to. The GC does not free them.
     realm_stack: Vec<u16>,
     /// The functions of the host for a change of the current realm and for a realm that the GC freed.
-    realm_hooks: Option<RealmHooks>,
+    pub(crate) realm_hooks: Option<RealmHooks>,
     /// One item for each active call of a function of another realm: the number of frames at the call and the
     /// realm of the caller.
     cross_calls: Vec<(usize, u16)>,
@@ -285,6 +285,8 @@ pub struct Vm {
     full_calls: u8,
     /// The memory that the host reported with `set_external_bytes`.
     external_bytes: usize,
+    /// The stack of the WebAssembly interpreter (`wasm/interp.rs`).
+    pub(crate) wasm: crate::wasm::Stack,
     /// The value of `native_depth` in the innermost run of the interpreter.
     run_depth: usize,
     /// The value of `native_depth` in a native function that a call instruction of the interpreter called,
@@ -306,6 +308,10 @@ pub struct Vm {
     pub(crate) import_meta_hook: Option<crate::host::ImportMetaHook>,
     /// The function of the host that permits a string as code (`set_compile_strings_hook`).
     pub(crate) compile_strings_hook: Option<crate::host::CompileStringsHook>,
+    /// The function of the host that permits the compilation of WebAssembly (`set_wasm_compile_hook`).
+    pub(crate) wasm_compile_hook: Option<crate::host::WasmCompileHook>,
+    /// The function of the host that reads the bytes of a module (`set_wasm_source_hook`).
+    pub(crate) wasm_source_hook: Option<crate::host::WasmSourceHook>,
     /// The function of the host that gives the text of an object that is code (`set_code_object_hook`).
     pub(crate) code_object_hook: Option<crate::host::CodeObjectHook>,
     pub steps: u64,
@@ -422,6 +428,7 @@ impl Vm {
             handlers: Vec::new(),
             native_depth: 0,
             external_bytes: 0,
+            wasm: Default::default(),
             run_depth: 0,
             safe_native: usize::MAX,
             gc_marks: Vec::new(),
@@ -435,6 +442,8 @@ impl Vm {
             track_rejections: false,
             import_meta_hook: None,
             compile_strings_hook: None,
+            wasm_compile_hook: None,
+            wasm_source_hook: None,
             code_object_hook: None,
             steps: 0,
             step_limit: 0,
@@ -1626,8 +1635,11 @@ impl Vm {
         if self.native_depth == 0 && self.jobs.is_empty() && self.jobs.capacity() > 16 {
             self.jobs = Default::default();
         }
+        if self.native_depth == 0 && self.wasm.frames.is_empty() {
+            self.wasm = Default::default();
+        }
         let args: usize = self.frames.iter().map(|f| f.args.capacity()).sum();
-        self.heap.extra_bytes = (self.stack.capacity() + args) * 8 + self.jobs.capacity() * std::mem::size_of::<crate::builtins::promise::Job>() + self.external_bytes;
+        self.heap.extra_bytes = (self.stack.capacity() + args) * 8 + self.wasm.bytes() + self.jobs.capacity() * std::mem::size_of::<crate::builtins::promise::Job>() + self.external_bytes;
     }
 
     /// The bytes of the heap by part. It is for measurements: it reads each item. Code that only a suspended
@@ -1711,6 +1723,7 @@ impl Vm {
         roots.extend(self.rejections.iter().map(|p| Value::obj(*p)));
         self.slice.trace(&mut roots);
         self.later_calls.trace(&mut roots);
+        self.wasm.trace(&self.heap, &mut roots);
         // Clear the old values above the frame on the stack, so that garbage is not kept alive.
         let len = self.stack.len();
         self.stack[top.min(len)..].fill(Value::UNDEFINED);

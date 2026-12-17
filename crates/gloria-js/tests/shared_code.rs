@@ -92,12 +92,16 @@ fn the_shared_code_counts_for_the_host_account() {
     let one = e.vm().guest_heap_bytes();
     let names = run_in(&mut e, first, "Object.keys(globalThis).length");
     assert_ne!(names, "0");
-    let second = realm(&mut e, true);
-    e.gc();
-    let two = e.vm().guest_heap_bytes();
-    // The realms have the same objects, so the second one adds what the first one has. The names of the
-    // built-in objects exist before the two.
-    let more = two - one;
+    // The realms have the same objects, so each one adds what the first one has. The names of the built-in objects exist
+    // before them. A table of the heap that is full grows, and the realm that is current then gets its bytes: this
+    // occurs for one of two realms at most.
+    let mut add = || {
+        let before = e.vm().guest_heap_bytes();
+        let id = realm(&mut e, true);
+        e.gc();
+        (e.vm().guest_heap_bytes() - before, id)
+    };
+    let (more, second) = add().min(add());
     assert!(one.abs_diff(more) < 4096, "{one} {more}");
     assert_eq!(run_in(&mut e, second, "make(1).next()"), "2");
 }
