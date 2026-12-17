@@ -274,8 +274,9 @@ fn a_popstate_listener_that_navigates_does_not_stop_the_page() {
     }
 }
 
-/// The page does the navigation of a `popstate` listener after the events of the navigation before it, not in them.
-/// Thus each event comes, the stack does not grow, and `pump` ends.
+/// A navigation to a fragment gives `popstate` in the call, as in Chrome, so a `popstate` listener that navigates to a
+/// fragment calls itself. The limit of nested native calls ends the recursion with a `RangeError`: the stack does not
+/// overflow, each `hashchange` comes later, and `pump` ends.
 #[test]
 fn a_navigation_of_a_popstate_listener_is_no_recursion() {
     let mut h = open("<script>var n = 0, log = [];
@@ -283,14 +284,13 @@ fn a_navigation_of_a_popstate_listener_is_no_recursion() {
         addEventListener('hashchange', () => { if (n < 3) log.push('hash' + n); });</script>", &[]);
     h.page.eval("location.hash = 'a'; 0").unwrap();
     let after_one = h.page.eval("n").unwrap().parse::<u32>().unwrap();
-    assert!((1..=100).contains(&after_one), "{after_one}");
+    assert!((3..=200).contains(&after_one), "{after_one}");
     for _ in 0..20 {
         if h.page.pump().next_timer.is_none() {
             break;
         }
     }
-    assert_eq!(h.page.eval("n").unwrap(), "1001");
-    assert_eq!(h.page.eval("log.join()").unwrap(), "pop0,hash1,pop1,hash2,pop2");
+    assert_eq!(h.page.eval("[n, history.length === n + 1, log.join()].join()").unwrap(), format!("{after_one},true,pop0,pop1,pop2"));
 }
 
 /// Each move of the mouse has six kinds of events. The page makes no object for them if nothing listens, and it

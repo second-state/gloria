@@ -584,6 +584,24 @@ impl FrameFind {
     }
 }
 
+/// The elements around a node that hide it: each element with `hidden=until-found` (true), and each closed `details`
+/// element (false), from the node to the root.
+pub(crate) fn hidden_around(dom: &Dom, node: NodeId) -> Vec<(NodeId, bool)> {
+    let mut hidden = Vec::new();
+    let mut at = node;
+    loop {
+        if is_until_found(dom, at) {
+            hidden.push((at, true));
+        }
+        let Some(parent) = dom.flat_parent_element(at) else { break };
+        if dom.is_html(parent, "details") && !dom.has_attr(parent, "open") && dom.children(parent).find(|c| dom.is_html(*c, "summary")) != Some(at) {
+            hidden.push((parent, false));
+        }
+        at = parent;
+    }
+    hidden
+}
+
 /// True for an element with `hidden=until-found`.
 pub(crate) fn is_until_found(dom: &Dom, n: NodeId) -> bool {
     dom.element(n).is_some_and(|e| e.name.ns == html5ever::ns!(html)) && dom.attr(n, "hidden").is_some_and(|v| v.eq_ignore_ascii_case("until-found"))
@@ -957,19 +975,7 @@ impl Page {
     /// Shows the content that a closed `details` element or `hidden=until-found` hides around a node (HTML Standard,
     /// "ancestor revealing algorithm"). Returns true if the document changed.
     pub(crate) fn reveal(&mut self, node: NodeId) -> bool {
-        let dom = &self.dom;
-        let mut hidden = Vec::new();
-        let mut at = node;
-        loop {
-            if is_until_found(dom, at) {
-                hidden.push((at, true));
-            }
-            let Some(parent) = dom.flat_parent_element(at) else { break };
-            if dom.is_html(parent, "details") && !dom.has_attr(parent, "open") && dom.children(parent).find(|c| dom.is_html(*c, "summary")) != Some(at) {
-                hidden.push((parent, false));
-            }
-            at = parent;
-        }
+        let hidden = hidden_around(&self.dom, node);
         let changed = !hidden.is_empty();
         let document = self.c.doc_id;
         for (n, until_found) in hidden {

@@ -37,6 +37,7 @@ pub mod image;
 pub mod js;
 mod keepalive;
 pub mod input;
+mod joint;
 pub mod layout;
 pub mod linebreak;
 mod locks;

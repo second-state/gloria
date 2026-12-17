@@ -619,6 +619,8 @@ pub struct DocumentData {
     pub focus: Option<NodeId>,
     /// During the `click` event that the page dispatches at a `use` element: the element, and the link in its copy.
     pub(crate) copied_link: Option<(NodeId, NodeId)>,
+    /// The number of frames that the document made until now: the slot of the next frame (`FrameRec::slot`).
+    pub(crate) frame_slots: u32,
     /// The `script` element that runs now.
     pub current_script: Option<NodeId>,
     /// The nodes that the HTML parser holds while it is paused for a script. They are roots until the parse ends.
@@ -1214,6 +1216,7 @@ impl DocumentData {
             active: None,
             focus: None,
             copied_link: None,
+            frame_slots: 0,
             current_script: None,
             parser_nodes: Vec::new(),
             parsed_sheets: false,

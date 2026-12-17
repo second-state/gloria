@@ -420,7 +420,10 @@ pub(crate) fn ensure_record(vm: &mut Vm, core: &mut Core, element: NodeId) -> Op
     core.next_frame_id += 1;
     let element_root = vm.root(element.value());
     let name = vm.attr(element, "name").unwrap_or("").to_string();
-    core.frames.push(FrameRec { id, parent, realm: None, element, element_root, global_root: None, depth, key: None, first_key: None, attr_name: name.clone(), name, name_charge: None, never, foreign, parent_origin, parent_origin_url, parent_third_party, parent_csp, parent_home });
+    let data = vm.doc_data_mut(document);
+    let slot = data.frame_slots;
+    data.frame_slots += 1;
+    core.frames.push(FrameRec { slot, id, parent, realm: None, element, element_root, global_root: None, depth, key: None, first_key: None, attr_name: name.clone(), name, name_charge: None, never, foreign, parent_origin, parent_origin_url, parent_third_party, parent_csp, parent_home });
     define_window_properties(vm, core, parent);
     Some(core.frames.len() - 1)
 }
@@ -885,6 +888,14 @@ impl Page {
             return self.report_block(id, target, "the page cannot make the document of the frame".to_string());
         }
         self.repaint.push(self.frame);
+        // A traversal made the document again: the frame goes to its entry of the session history that it had.
+        if first && srcdoc.is_none() {
+            if let Some((url, index)) = self.restore_frame(id) {
+                let request = NavRequest::get(&url);
+                self.in_frame(id, move |page| page.navigate_with(request, NavKind::Traverse(index)));
+                return;
+            }
+        }
         match srcdoc {
             Some(html) => {
                 self.in_frame(id, move |page| page.commit(&html, "about:srcdoc", NavKind::New, 200));
@@ -977,8 +988,10 @@ impl Page {
         self.frame_loaded.retain(|f| *f != id);
         self.frame_blocked.retain(|b| b.0 != id);
         // The session history of the frame goes away with the frame, and with it the states of its entries
-        // (`navigate::HistoryState`): they are in the budget of the messages.
+        // (`navigate::HistoryState`): they are in the budget of the messages. Its steps leave the joint session
+        // history, and the saved session histories of its old documents go too (`crate::joint`).
         self.sides.remove(&id);
+        self.collect_saved();
     }
 
     /// Replaces the document of the current frame, which is not the frame of the page. The frame gets a new
@@ -1029,7 +1042,6 @@ impl Page {
         self.c.release(old);
         // The state of the interaction has nodes of the old document.
         self.input.reset();
-        self.nav.target = None;
         self.c.fullscreen.leave |= crate::fullscreen::element_of(&self.dom, self.dom.document()).is_some();
         self.dom.document_data_mut().shown = false;
         self.dom.leave_realm(previous_realm);
@@ -1096,15 +1108,15 @@ impl Page {
         if self.c.frames.is_empty() {
             return held;
         }
-        for (input, nav) in self.sides.values() {
+        for (input, _) in self.sides.values() {
             held.extend(input.nodes());
-            held.extend(nav.target);
         }
         for entry in dom::state(&self.dom).frames.values() {
             let c = &entry.core;
             held.extend(crate::page::held_nodes(&c.scripts, &c.doc_sheets, &c.image_waiters, &c.resource_events, &c.actions, &c.dynamic_scripts, &c.animator, [&c.scrolled, &c.scroll_ends]));
             held.extend(c.motion.nodes());
             held.extend(c.metrics.nodes());
+            held.extend(c.target);
         }
         held
     }

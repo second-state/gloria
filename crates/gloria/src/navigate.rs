@@ -266,9 +266,9 @@ impl PendingNav {
 /// The identity of a document (`Core::doc_id`), and the record of a request for it.
 pub(crate) type FrameTiming = (u64, Box<crate::resource_timing::Record>);
 
-/// The largest number of entries of the session history of one frame. A script controls the number of entries
-/// (`history.pushState` in a loop), and each entry can have a state. Firefox (`browser.sessionhistory.max_entries`)
-/// and Chrome keep 50 entries: a new entry above the limit removes the oldest entry.
+/// The largest number of steps of the joint session history of the page (`crate::joint`). A script controls the number
+/// of entries (`history.pushState` in a loop), and each entry can have a state. Firefox
+/// (`browser.sessionhistory.max_entries`) and Chrome keep 50 entries: a new entry above the limit removes the oldest step.
 pub(crate) const MAX_HISTORY_ENTRIES: usize = 50;
 
 /// The largest number of bytes of the URLs and of the referrers of the entries of the session history of one
@@ -408,6 +408,22 @@ pub(crate) struct HistoryEntry {
     /// its policies. A traversal to the entry makes a document with this origin, so the state of the entry stays
     /// with the origin that wrote it.
     pub about_origin: Option<crate::page::Creator>,
+    /// The step of the entry in the joint session history (`crate::joint`). Two entries of one frame have two steps,
+    /// and a replacement keeps the step.
+    pub step: u64,
+    /// The number of the session histories of the frames of the document that the page keeps after the document went
+    /// away (`Page::saved`), or 0.
+    pub saved: u64,
+}
+
+/// The session history of a frame of a document that went away. A traversal to the document gives it to the frame
+/// with the same slot (`FrameRec::slot`).
+pub(crate) struct SavedFrame {
+    pub(crate) slot: u32,
+    pub(crate) entries: Vec<Rc<HistoryEntry>>,
+    pub(crate) index: usize,
+    /// The number of the last document of the frame (`NavState::document`): the next document gets another number.
+    pub(crate) document: u64,
 }
 
 /// The decision of the listeners of a `navigate` event.
@@ -426,6 +442,8 @@ impl HistoryEntry {
     fn enter(&mut self, document: u64, url: &str) {
         if !state_stays(&self.url, url) {
             self.facts = Rc::default();
+            // The frames of the document of another origin do not get the session histories of the first one.
+            self.saved = 0;
         }
         self.document = document;
         self.url = url.to_string();
@@ -460,9 +478,11 @@ pub(crate) struct NavState {
     restore_scroll: Option<Point>,
     /// The page scrolls to the target of the fragment after the layout.
     scroll_to_target: bool,
-    pub(crate) target: Option<NodeId>,
     /// The page sends `LoadFinished` when no request is open.
     finish: bool,
+    /// The step of the traversal that gives the frame another document: the frames of the new document get their
+    /// entries for this step (`Page::restore_frame`).
+    pub(crate) restore_step: Option<u64>,
 }
 
 impl NavState {
@@ -480,9 +500,27 @@ impl NavState {
             refresh: None,
             restore_scroll: None,
             scroll_to_target: false,
-            target: None,
             finish: false,
+            restore_step: None,
         }
+    }
+
+    /// The session history of a frame for its document that went away (`crate::joint`).
+    pub(crate) fn save(&self, slot: u32) -> SavedFrame {
+        SavedFrame { slot, entries: self.entries.clone(), index: self.index, document: self.document }
+    }
+
+    /// Gives a new frame the session history that its slot had. The page goes to the entry `index` next.
+    pub(crate) fn restore(&mut self, saved: SavedFrame) {
+        self.entries = saved.entries;
+        self.index = saved.index;
+        self.document = saved.document;
+        self.changed = true;
+    }
+
+    /// The entry of the step: the newest entry that is not newer than the step.
+    pub(crate) fn index_for(&self, step: u64) -> Option<usize> {
+        self.entries.iter().rposition(|e| e.step <= step)
     }
 
     /// The states of the entries of the other documents of the frame, the oldest first: a `pushState` without
@@ -559,7 +597,7 @@ pub(crate) fn is_javascript(url: &str) -> bool {
     Url::parse(url, None).is_ok_and(|u| u.scheme() == "javascript")
 }
 
-fn without_fragment(url: &str) -> &str {
+pub(crate) fn without_fragment(url: &str) -> &str {
     url.split('#').next().unwrap_or(url)
 }
 
@@ -844,6 +882,62 @@ fn is_image_bytes(bytes: &[u8]) -> bool {
 }
 
 impl Core {
+    /// Makes the element that a fragment names the target (`:target`): the element with that `id`, or the `a`
+    /// element with that `name`.
+    pub(crate) fn set_target(&mut self, dom: &mut Dom, fragment: Option<&str>) {
+        if let Some(old) = self.target.take() {
+            dom.set_state(old, ElementState::TARGET, false);
+        }
+        let Some(fragment) = fragment.filter(|f| !f.is_empty()) else { return };
+        let decoded = percent_decode_to_string(fragment);
+        let document = dom.document();
+        // A script can navigate to a fragment in a loop: the tables of the document find the element, and a walk counts its steps.
+        let by_id = |dom: &mut Dom, text: &str| crate::dom::id_element(dom, document, text).ok().flatten();
+        let by_name = |dom: &mut Dom, text: &str| {
+            crate::dom::indexed(dom, document, crate::dom::Table::Name, text).next()?;
+            let (mut cur, mut steps) = (dom.first_child(document), 0);
+            while let Some(n) = cur {
+                steps += 1;
+                if dom.is_html(n, "a") && dom.attr(n, "name") == Some(text) {
+                    break;
+                }
+                cur = dom.next_in_tree(document, n, false);
+            }
+            let _ = dom.tick(steps);
+            cur
+        };
+        let target = by_id(dom, fragment).or_else(|| by_id(dom, &decoded)).or_else(|| by_name(dom, fragment)).or_else(|| by_name(dom, &decoded));
+        if let Some(n) = target {
+            dom.set_state(n, ElementState::TARGET, true);
+            self.target = Some(n);
+        }
+    }
+
+    /// True if a navigation of the frame to a URL is a navigation to a fragment of its document, which the bindings
+    /// do in the call: the document is the document of the current entry, and the URL differs from its URL only in the
+    /// fragment.
+    pub(crate) fn fragment_navigation_ok(&self, url: &str) -> bool {
+        let here = self.history.entries.get(self.history.index).is_some_and(|e| e.document == self.history.document);
+        here && fragment_of(url).is_some() && without_fragment(url) == without_fragment(&self.url) && self.url_has_own_origin(url)
+    }
+
+    /// Scrolls to the target of the fragment (HTML Standard, "scroll to the fragment"): to the target, or to the top
+    /// of the document for an empty fragment and for `#top`. The layout must be current. The result is the work in steps.
+    pub(crate) fn scroll_to_fragment(&mut self, dom: &mut Dom) -> u64 {
+        use crate::scroll::{aligned, Around, Behavior, Intent};
+        match self.target {
+            Some(n) => {
+                let how = aligned(dom, n, 0, 3);
+                self.show_element(dom, n, how, Behavior::Auto, Intent::End, Around::SameOrigin)
+            }
+            None if matches!(fragment_of(&self.url), Some("" | "top")) => {
+                let to = Point::new(self.view_scroll().x, 0.0);
+                self.move_view(dom, to, Behavior::Auto, Intent::End)
+            }
+            None => 0,
+        }
+    }
+
     /// The headers that each request has.
     pub(crate) fn common_headers(&self, accept: &str) -> Vec<(String, String)> {
         let mut headers = vec![("Accept".to_string(), accept.to_string())];
@@ -896,6 +990,43 @@ pub(crate) fn link_href(dom: &Dom, n: NodeId) -> Option<&str> {
     (e.is_html("a") || e.is_html("area")).then(|| e.attr("href")).flatten()
 }
 
+/// Removes the entries of the session history of a frame for which `gone` is true. The current entry and a traversal
+/// that waits get the new index of their entry; a traversal whose entry went away makes a new entry. `later` has the
+/// navigations that wait for the page.
+pub(crate) fn remove_from(nav: &mut NavState, later: &mut [crate::page::Later], frame: u32, gone: impl Fn(usize, &HistoryEntry) -> bool) {
+    if nav.entries.is_empty() {
+        return;
+    }
+    let mut moved = Vec::with_capacity(nav.entries.len());
+    let mut next = 0;
+    for (i, e) in nav.entries.iter().enumerate() {
+        moved.push((!gone(i, e)).then(|| {
+            next += 1;
+            next - 1
+        }));
+    }
+    if next == nav.entries.len() {
+        return;
+    }
+    nav.changed = true;
+    let mut i = 0;
+    nav.entries.retain(|_| {
+        i += 1;
+        moved[i - 1].is_some()
+    });
+    // The current entry is not removed: it is the new entry, or an entry of the current document.
+    nav.index = moved[..=nav.index.min(moved.len() - 1)].iter().rev().flatten().next().copied().unwrap_or(0);
+    let shift = |kind: &mut NavKind| {
+        if let NavKind::Traverse(index) = kind {
+            *index = moved.get(*index).copied().flatten().unwrap_or(usize::MAX);
+        }
+    };
+    if let Some(pending) = nav.pending.as_mut() {
+        shift(&mut pending.kind);
+    }
+    later.iter_mut().filter(|l| l.frame == frame).for_each(|l| shift(&mut l.kind));
+}
+
 impl Page {
     /// The events since the last call, in order.
     pub fn take_events(&mut self) -> Vec<PageEvent> {
@@ -924,34 +1055,45 @@ impl Page {
         &mut self.c.settings
     }
 
+    /// True if the joint session history of the page has a step before the current step.
     pub fn can_go_back(&self) -> bool {
-        self.nav.index > 0 && !self.nav.entries.is_empty()
+        self.joint_place().1 > 0
     }
 
+    /// True if the joint session history of the page has a step after the current step.
     pub fn can_go_forward(&self) -> bool {
-        self.nav.index + 1 < self.nav.entries.len()
+        let (length, place) = self.joint_place();
+        place + 1 < length
     }
 
-    /// Goes to the entry before the current one in the session history. The values of form controls do not come back.
+    /// Goes to the step before the current one in the joint session history: the top frame, a frame, or more than
+    /// one frame goes to another entry. The values of form controls do not come back.
     pub fn go_back(&mut self) {
-        if self.can_go_back() {
-            self.traverse(self.nav.index - 1, NavStart { outside: true, user: true, ..NavStart::default() });
-        }
+        self.go_by(-1, None);
     }
 
+    /// Goes to the step after the current one in the joint session history.
     pub fn go_forward(&mut self) {
-        if self.can_go_forward() {
-            self.traverse(self.nav.index + 1, NavStart { outside: true, user: true, ..NavStart::default() });
-        }
+        self.go_by(1, None);
     }
 
-    /// `history.go(delta)`: goes to an entry of the session history. A delta of zero loads the document again.
+    /// `history.go(delta)`: goes to a step of the joint session history. A delta of zero loads the document again.
     pub(crate) fn traverse_by(&mut self, delta: i32) {
-        let to = self.nav.index as i64 + delta as i64;
         if delta == 0 {
             self.reload_with(NavStart::default());
-        } else if to >= 0 && (to as usize) < self.nav.entries.len() {
-            self.traverse(to as usize, NavStart::default());
+        } else {
+            self.go_by(delta, Some(self.frame));
+        }
+    }
+
+    /// Goes `delta` steps from the current step. `initiator` is the frame of the script, or `None` for the host.
+    fn go_by(&mut self, delta: i32, initiator: Option<u32>) {
+        let steps = self.joint_steps();
+        let current = self.current_step();
+        let place = steps.iter().rposition(|s| *s <= current).unwrap_or(0) as i64 + delta as i64;
+        if let Some(&step) = usize::try_from(place).ok().and_then(|p| steps.get(p)) {
+            let start = if initiator.is_none() { NavStart { outside: true, user: true, ..NavStart::default() } } else { NavStart::default() };
+            self.apply_step(step, start, initiator);
         }
     }
 
@@ -1002,7 +1144,8 @@ impl Page {
         }
     }
 
-    /// The URLs of the session history, and the index of the current entry.
+    /// The URLs of the session history of the top frame, and the index of its current entry. The joint session history
+    /// of the page has the steps of the frames too (`can_go_back`, `go_back`).
     pub fn history(&self) -> (Vec<&str>, usize) {
         (self.nav.entries.iter().map(|e| e.url.as_str()).collect(), self.nav.index)
     }
@@ -1031,7 +1174,7 @@ impl Page {
             self.nav.index = index;
             self.nav.changed = true;
             self.set_url(&entry.url);
-            self.set_target(fragment_of(&entry.url).map(str::to_string));
+            self.c.set_target(&mut self.dom, fragment_of(&entry.url));
             self.nav.scroll_to_target = false;
             // A listener that took the navigation says when the page scrolls (`Page::nav_settled`).
             self.nav.restore_scroll = (!entry.manual_scroll && !held).then_some(entry.scroll);
@@ -1061,10 +1204,14 @@ impl Page {
         entry.document == self.nav.document && self.nav.entries.get(self.nav.index).is_some_and(|e| e.document == entry.document) && self.c.url_has_own_origin(&entry.url)
     }
 
-    /// Goes to the place in the session history that the Navigation API named (`navigation.traverseTo(key)`).
+    /// Goes to the place in the session history that the Navigation API named (`navigation.traverseTo(key)`): to the
+    /// step of the entry, which can change other frames too.
     pub(crate) fn traverse_to(&mut self, key: u128, announced: bool) {
         match self.nav.entries.iter().position(|e| e.facts.key.get() == key) {
-            Some(index) if index != self.nav.index => self.traverse(index, NavStart { announced, ..NavStart::default() }),
+            Some(index) if index != self.nav.index => {
+                let step = self.nav.entries[index].step;
+                self.apply_step(step, NavStart { announced, ..NavStart::default() }, Some(self.frame));
+            }
             _ => {
                 self.state_event(&["lost", &crate::js::navigation::uuid_text(key)]);
             }
@@ -1120,13 +1267,14 @@ impl Page {
         match scroll {
             Some(true) => self.nav.restore_scroll = self.nav.entries.get(self.nav.index).map(|e| e.scroll),
             Some(false) => {
-                self.set_target(fragment_of(&self.c.url.clone()).map(str::to_string));
-                if self.nav.target.is_none() && !fragment_of(&self.c.url).is_some_and(|f| !f.is_empty()) {
+                let url = self.c.url.clone();
+                self.c.set_target(&mut self.dom, fragment_of(&url));
+                if self.c.target.is_none() && !fragment_of(&self.c.url).is_some_and(|f| !f.is_empty()) {
                     self.nav.restore_scroll = Some(Point::default());
                 } else {
                     self.nav.scroll_to_target = true;
                     // The target of a fragment takes the focus away.
-                    if self.nav.target.is_some() {
+                    if self.c.target.is_some() {
                         self.focus_element(None, false);
                         self.input.autofocus = false;
                     }
@@ -1169,20 +1317,26 @@ impl Page {
         .unwrap_or(false)
     }
 
-    /// `history.pushState`, `history.replaceState`, and the navigations in the document of the Navigation API: the
-    /// native function changed the URL of the document already. `fragment`: the page scrolls to the fragment.
-    pub(crate) fn push_state(&mut self, entry: Rc<HistoryEntry>, replace: bool, fragment: bool) {
+    /// `history.pushState`, `history.replaceState`, and the navigations to a fragment: the native function changed the
+    /// URL of the document, the target, and the scroll offset already. `fragment`: a navigation to a fragment, which
+    /// does not end the navigation to another document (Chrome). `scroll`: the page scrolls to the target after the
+    /// layout, because the target was in an element that hides its content.
+    pub(crate) fn push_state(&mut self, entry: Rc<HistoryEntry>, replace: bool, fragment: bool, scroll: bool) {
         if self.nav.entries.is_empty() {
             return;
         }
         if fragment {
-            self.cancel_navigation();
+            // The document scrolled to the target in the call: the old entry gets the offset from before.
+            if let Some(old) = self.nav.entries.get_mut(self.nav.index).map(Rc::make_mut) {
+                (old.scroll, old.manual_scroll) = (entry.scroll, entry.manual_scroll);
+            }
+        } else {
+            self.save_scroll();
         }
-        self.save_scroll();
         let (url, state) = (entry.url.clone(), entry.facts.state.borrow().clone());
         let current = &self.nav.entries[self.nav.index];
         let changed = current.url != url;
-        let mut entry = HistoryEntry { document: self.nav.document, referrer: self.c.referrer.clone(), about_origin: current.about_origin.clone(), ..(*entry).clone() };
+        let mut entry = HistoryEntry { document: self.nav.document, referrer: self.c.referrer.clone(), about_origin: current.about_origin.clone(), step: current.step, saved: current.saved, ..(*entry).clone() };
         if replace {
             // An action of the page before this one made a new entry (a navigation to a fragment, or an entry of a listener
             // of the Navigation API). The script knew only the old one. Two entries never have one key, and the copy of the
@@ -1200,8 +1354,7 @@ impl Page {
         self.c.nav_state = state;
         self.limit_history_text();
         if fragment {
-            self.set_target(fragment_of(&url).map(str::to_string));
-            self.nav.scroll_to_target = true;
+            self.nav.scroll_to_target = scroll;
             self.nav.restore_scroll = None;
         }
         if changed {
@@ -1209,21 +1362,23 @@ impl Page {
         }
     }
 
-    /// Adds an entry after the current entry, and the entries after the current entry go away. Above
-    /// `MAX_HISTORY_ENTRIES` the oldest entries go away. A traversal that waits for an entry that went away
-    /// makes a new entry (`remove_entries`).
-    fn add_entry(&mut self, entry: HistoryEntry) {
-        let current = self.nav.index;
-        if self.nav.entries.len() > current + 1 {
-            self.remove_entries(|i, _| i > current);
+    /// Adds an entry after the current entry. The first entry of a frame gets the current step of the joint session
+    /// history. Each other entry gets a new step, and the entries of all frames after the current step go away
+    /// (`Page::clear_forward`). Above `MAX_HISTORY_ENTRIES` steps the oldest step goes away. A traversal that waits
+    /// for an entry that went away makes a new entry (`remove_from`).
+    fn add_entry(&mut self, mut entry: HistoryEntry) {
+        let current = self.current_step();
+        if self.nav.entries.is_empty() {
+            entry.step = current;
+        } else {
+            self.clear_forward(current);
+            entry.step = current + 1;
         }
+        entry.saved = 0;
         self.nav.entries.push(Rc::new(entry));
         self.nav.changed = true;
         self.nav.index = self.nav.entries.len() - 1;
-        let extra = self.nav.entries.len().saturating_sub(MAX_HISTORY_ENTRIES);
-        if extra > 0 {
-            self.remove_entries(|i, _| i < extra);
-        }
+        self.limit_steps();
         self.limit_history_text();
     }
 
@@ -1258,35 +1413,10 @@ impl Page {
         }
     }
 
-    /// Removes the entries for which `gone` is true. The current entry and a traversal that waits get the new
-    /// index of their entry; a traversal whose entry went away makes a new entry.
+    /// Removes the entries of the current frame for which `gone` is true (`remove_from`).
     fn remove_entries(&mut self, gone: impl Fn(usize, &HistoryEntry) -> bool) {
-        let mut moved = Vec::with_capacity(self.nav.entries.len());
-        let mut next = 0;
-        for (i, e) in self.nav.entries.iter().enumerate() {
-            moved.push((!gone(i, e)).then(|| {
-                next += 1;
-                next - 1
-            }));
-        }
-        self.nav.changed = true;
-        let mut i = 0;
-        self.nav.entries.retain(|_| {
-            i += 1;
-            moved[i - 1].is_some()
-        });
-        // The current entry is not removed: it is the new entry, or an entry of the current document.
-        self.nav.index = moved[..=self.nav.index.min(moved.len() - 1)].iter().rev().flatten().next().copied().unwrap_or(0);
-        let shift = |kind: &mut NavKind| {
-            if let NavKind::Traverse(index) = kind {
-                *index = moved.get(*index).copied().flatten().unwrap_or(usize::MAX);
-            }
-        };
-        if let Some(pending) = self.nav.pending.as_mut() {
-            shift(&mut pending.kind);
-        }
-        let frame = self.frame;
-        self.later.iter_mut().filter(|l| l.frame == frame).for_each(|l| shift(&mut l.kind));
+        remove_from(&mut self.nav, &mut self.later, self.frame, gone);
+        self.collect_saved();
     }
 
     fn save_scroll(&mut self) {
@@ -1305,25 +1435,6 @@ impl Page {
             }
             self.c.url = url.to_string();
             self.events.push(PageEvent::UrlChanged { url: url.to_string() });
-        }
-    }
-
-    /// Makes the element that a fragment names the target (`:target`): the element with that `id`, or the `a`
-    /// element with that `name`.
-    fn set_target(&mut self, fragment: Option<String>) {
-        if let Some(old) = self.nav.target.take() {
-            self.dom.set_state(old, ElementState::TARGET, false);
-        }
-        let Some(fragment) = fragment.filter(|f| !f.is_empty()) else { return };
-        let decoded = percent_decode_to_string(&fragment);
-        let dom = &self.dom;
-        let nodes = dom.descendants(dom.document());
-        let by_id = |text: &str| nodes.iter().copied().find(|n| dom.element(*n).is_some_and(|e| e.id() == Some(text)));
-        let by_name = |text: &str| nodes.iter().copied().find(|n| dom.is_html(*n, "a") && dom.attr(*n, "name") == Some(text));
-        let target = by_id(&fragment).or_else(|| by_id(&decoded)).or_else(|| by_name(&fragment)).or_else(|| by_name(&decoded));
-        if let Some(n) = target {
-            self.dom.set_state(n, ElementState::TARGET, true);
-            self.nav.target = Some(n);
         }
     }
 
@@ -1409,45 +1520,29 @@ impl Page {
         }
         let same = matches!(kind, NavKind::New | NavKind::Replace) && is_get && !self.nav.entries.is_empty() && fragment_of(&url).is_some() && without_fragment(&url) == without_fragment(&self.c.url);
         let start = std::mem::take(&mut request.start);
-        // A document that read `window.navigation` learns of the navigation, and it can take it (the Navigation API).
-        let asks = self.c.navigation.api && !start.announced && (same || !start.outside || matches!(kind, NavKind::Traverse(_)));
-        if asks && !matches!(kind, NavKind::Traverse(_)) {
-            let how = if same && url == self.c.url { NavKind::Replace } else { kind };
-            if self.navigate_event(&url, how, &start, same) != Verdict::Go {
+        // A navigation to a fragment does not end the navigation to another document. The bindings do it, as for
+        // `location.hash` (`fragmentNavigation` in `navigation.js`): the URL, the entry, `:target`, the scroll offset,
+        // the `navigate` event, and `popstate` change in one task, and `hashchange` comes in a task of its own.
+        if same {
+            if !self.c.is_here() {
                 return;
             }
+            let replace = kind == NavKind::Replace;
+            let source = start.source.filter(|n| self.dom.is_connected(*n) && self.dom.document_of(*n) == self.dom.document());
+            let (user, ask) = (start.user, !start.announced);
+            let held: Vec<NodeId> = source.into_iter().collect();
+            self.holding(&held, |page| {
+                page.task(move |vm| {
+                    let args = [vm.str(&url), Value::bool(replace), Value::bool(user), crate::js::nv(source), Value::bool(ask)];
+                    crate::js::hook(vm, "fragmentNavigation", &args)?;
+                    Ok(())
+                })
+            });
+            return;
         }
-        // A navigation to a fragment does not end the navigation to another document.
-        if same {
-            self.save_scroll();
-            let document = self.nav.document;
-            let old_url = self.c.url.clone();
-            let referrer = self.c.referrer.clone();
-            let about_origin = self.nav.entries[self.nav.index].about_origin.clone();
-            // A navigation to the URL of the document makes no new entry.
-            let replace = kind == NavKind::Replace || old_url == url;
-            let mut facts = EntryFacts::new(None, start.state);
-            if replace {
-                facts.key = self.nav.entries[self.nav.index].facts.key.clone();
-            }
-            let entry = HistoryEntry { facts: Rc::new(facts), url: url.clone(), scroll: Point::default(), manual_scroll: self.c.manual_scroll, document, referrer, about_origin };
-            if replace {
-                *self.nav.entry_mut(self.nav.index) = entry;
-                self.limit_history_text();
-            } else {
-                self.add_entry(entry);
-            }
-            self.set_url(&url);
-            self.set_target(fragment_of(&url).map(str::to_string));
-            self.nav.scroll_to_target = true;
-            self.nav.restore_scroll = None;
-            self.c.nav_state = None;
-            // The new entry has no state. A navigation to a fragment gives `popstate` too (HTML Standard, "update
-            // document for history step application").
-            self.state_event(&["popstate", "", if replace { "replace" } else { "push" }]);
-            if old_url != url {
-                self.state_event(&["hashchange", &old_url, &url]);
-            }
+        // A document that read `window.navigation` learns of the navigation, and it can take it (the Navigation API).
+        let asks = self.c.navigation.api && !start.announced && (!start.outside || matches!(kind, NavKind::Traverse(_)));
+        if asks && !matches!(kind, NavKind::Traverse(_)) && self.navigate_event(&url, kind, &start, false) != Verdict::Go {
             return;
         }
         // `beforeunload`: a listener can ask to keep the document. The host shows the question (`Dialogs::confirm`).
@@ -2163,6 +2258,14 @@ impl Page {
         let document = self.nav.document;
         self.nav.restore_scroll = None;
         self.c.manual_scroll = false;
+        // The frames of the old document go away with it. Their session histories stay in the entry of the old document
+        // for a traversal back to it. A reload and a replacement show the frames of the new document from the start.
+        if matches!(kind, NavKind::New | NavKind::Traverse(_)) {
+            self.save_children();
+        }
+        if !matches!(kind, NavKind::Traverse(_)) {
+            self.nav.restore_step = None;
+        }
         match kind {
             NavKind::Traverse(index) if index < self.nav.entries.len() => {
                 self.nav.index = index;
@@ -2175,6 +2278,7 @@ impl Page {
             NavKind::Reload if !self.nav.entries.is_empty() => {
                 let entry = self.nav.entry_mut(self.nav.index);
                 entry.enter(document, url);
+                entry.saved = 0;
                 let entry = entry.clone();
                 self.nav.restore_scroll = (!entry.manual_scroll).then_some(old_scroll);
                 self.c.manual_scroll = entry.manual_scroll;
@@ -2183,9 +2287,9 @@ impl Page {
                 let old = self.nav.entry_mut(self.nav.index);
                 let key = if same_origin { old.facts.key.clone() } else { Rc::default() };
                 let facts = EntryFacts { key, ..EntryFacts::new(state, api_state) };
-                *old = HistoryEntry { facts: Rc::new(facts), url: url.to_string(), scroll: Point::default(), manual_scroll: false, document, referrer, about_origin: None };
+                *old = HistoryEntry { facts: Rc::new(facts), url: url.to_string(), scroll: Point::default(), manual_scroll: false, document, referrer, about_origin: None, step: old.step, saved: 0 };
             }
-            _ => self.add_entry(HistoryEntry { facts: Rc::new(EntryFacts::new(state, api_state)), url: url.to_string(), scroll: Point::default(), manual_scroll: false, document, referrer, about_origin: None }),
+            _ => self.add_entry(HistoryEntry { facts: Rc::new(EntryFacts::new(state, api_state)), url: url.to_string(), scroll: Point::default(), manual_scroll: false, document, referrer, about_origin: None, step: 0, saved: 0 }),
         }
         self.limit_history_text();
         self.nav.reload_commit = matches!(kind, NavKind::Reload);
@@ -2213,7 +2317,7 @@ impl Page {
         }
         self.nav.finish = true;
         if let Some(fragment) = fragment_of(url) {
-            self.set_target(Some(fragment.to_string()));
+            self.c.set_target(&mut self.dom, Some(fragment));
             self.nav.scroll_to_target = self.nav.restore_scroll.is_none();
         }
         // `<meta http-equiv="refresh">`: the first one in the document.
@@ -2248,23 +2352,10 @@ impl Page {
         }
         if std::mem::take(&mut self.nav.scroll_to_target) {
             // The target of a fragment shows, also in an element that hides its content (`Page::reveal`).
-            if self.nav.target.is_some_and(|n| self.reveal(n)) {
+            if self.c.target.is_some_and(|n| self.reveal(n)) {
                 self.update_layout();
             }
-            use crate::scroll::{aligned, Around, Behavior, Intent};
-            match self.nav.target {
-                Some(n) => {
-                    let how = aligned(&self.dom, n, 0, 3);
-                    self.c.show_element(&mut self.dom, n, how, Behavior::Auto, Intent::End, Around::SameOrigin);
-                }
-                // An empty fragment and `#top` name the top of the document.
-                None => {
-                    if matches!(fragment_of(&self.c.url), Some("" | "top")) {
-                        let to = Point::new(self.c.view_scroll().x, 0.0);
-                        self.c.move_view(&mut self.dom, to, Behavior::Auto, Intent::End);
-                    }
-                }
-            }
+            self.c.scroll_to_fragment(&mut self.dom);
         }
         if let Some(to) = self.nav.restore_scroll {
             self.c.scroll_to(to.x, to.y);
