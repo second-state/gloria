@@ -1106,10 +1106,11 @@ pub(crate) fn dispatch(vm: &mut Vm, target: Value, event: Value, checkpoint: boo
                     vm.document_data_mut().pinned.push(a);
                     // A script often revokes a `blob:` URL after `click()`: the page reads the file now.
                     // A longer URL is not a `blob:` URL of the page, or it has a long fragment.
+                    let user = with_event(vm, event, |e| e.trusted);
                     let file = crate::navigate::link_download(vm, a).filter(|l| l.0.len() <= 4096).map(|(href, name)| (href.to_string(), crate::download::short_name(name)));
                     if let Some(c) = core(vm) {
                         let file = file.filter(|_| c.actions.len() < crate::download::MAX_WAITING).and_then(|(href, name)| c.blob_file(&href, &name));
-                        c.actions.push_back(file.map_or(crate::page::Action::Activate(a), |f| crate::page::Action::SaveBlob(Box::new(f))));
+                        c.actions.push_back(file.map_or(crate::page::Action::Activate(a, user), |f| crate::page::Action::SaveBlob(Box::new(f))));
                     }
                 }
             }

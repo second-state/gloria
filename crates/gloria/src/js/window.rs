@@ -858,8 +858,8 @@ fn page(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
             vm.document_data_mut().pinned.push(el);
             Action::ReportValidity(el, None, string(vm, arg(args, 2))?)
         }
-        "navigate" => Action::Navigate { url: string(vm, arg(args, 1))?, replace: vm.to_boolean(arg(args, 2)), hash: vm.to_boolean(arg(args, 3)) },
-        "reload" => Action::Reload,
+        "navigate" => Action::Navigate { url: string(vm, arg(args, 1))?, replace: vm.to_boolean(arg(args, 2)), hash: vm.to_boolean(arg(args, 3)), start: Default::default() },
+        "reload" => Action::Reload(false),
         "go" => {
             let delta = vm.to_number(arg(args, 1))?;
             Action::Traverse(if delta.is_finite() { delta as i32 } else { 0 })

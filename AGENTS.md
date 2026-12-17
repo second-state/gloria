@@ -357,6 +357,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `tests/page_metrics.rs`). The time of a paint is the call of `Page::display_list`: a test that waits for an entry must call it. A new kind of
   `BoxContent` that shows something goes into `Search::replaced`. An event of the user goes through `events::fire_with`, `events::fire_made`, or
   `Page::tell`, which record it. A new field of `Metrics` that holds a node must be in `Metrics::nodes` and `Metrics::forget`.
+- The Navigation API is done (`js/navigation.js`, `js/navigation.rs`, `navigate.rs`; `docs/browser-design.md`, section 9, "The Navigation
+  API"; tests: `tests/navigation_api.rs`, `navigation.html` of `crates/gloria-ref/tests/chrome`). There is one session history: the page has it
+  (`NavState`), and scripts read the copy `Core::history`. A script sees only the entries of `navigation::visible`. A new kind of
+  navigation fills `NavRequest::start` (`NavStart`: the element, the user, `outside` for another origin) and goes through
+  `Page::navigate_with` or `Page::traverse`, which dispatch the event `navigate`. A navigation that ends without a document calls
+  `Page::aborted`. A change of the current entry calls `S.navigated` or `S.classicEntry` in the bindings.
 - `WebSocket` and `EventSource` are done for documents and workers (`crates/gloria/src/sockets.rs`, `js/sockets.js`,
   `js/sockets.rs`, `net/websocket.rs`, `net/event_stream.rs`; `docs/browser-design.md`, section 9, "WebSocket and
   EventSource"; tests: `tests/websocket.rs`, `tests/event_source.rs`, `tests/sockets_security.rs`, `tests/sockets_review.rs`). The host gives a network

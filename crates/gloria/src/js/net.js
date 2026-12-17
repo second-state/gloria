@@ -569,6 +569,8 @@
     // For the submission (`Page::submit_now`). Rust reads the bytes of a File from the heap.
     hooks.formEntries = (form, submitter, x, y) => {
       const data = constructList(form, submitter, x, y);
+      // For `NavigateEvent.formData` (`navigation.js`).
+      S.sentForm = data;
       return data === null ? null : nativeEntries(data).map((e, i) => (e.length === 2 ? e : [...e, formList(data)[i][1]]));
     };
   }

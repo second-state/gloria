@@ -55,9 +55,9 @@ missing RTC* MediaDevices MediaDeviceInfo MediaStream MediaStreamEvent MediaStre
 - Navigator mediaDevices getUserMedia webkitGetUserMedia
 - HTMLCanvasElement captureStream
 
-# The Navigation API and view transitions are not implemented. `history` and `location` are there.
-missing Navigation NavigateEvent NavigationActivation NavigationCurrentEntryChangeEvent NavigationDestination NavigationHistoryEntry NavigationPrecommitController NavigationTransition ViewTransition* PageRevealEvent PageSwapEvent CSSViewTransitionRule
-- (global) navigation onpagereveal onpageswap
+# View transitions are not implemented.
+missing ViewTransition* PageRevealEvent PageSwapEvent CSSViewTransitionRule
+- (global) onpagereveal onpageswap
 - Document activeViewTransition startViewTransition
 - Element activeViewTransition startViewTransition
 - html.b activeViewTransition

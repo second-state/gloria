@@ -1970,6 +1970,46 @@ var out = [];
 var say = (line) => { out[out.length] = line; };
 var D = (o) => { o.__proto__ = null; return o; };
 var L = (...a) => { a[Symbol.iterator] = () => { let i = 0; return D({ next: () => D({ done: i >= a.length, value: a[i++] }) }); }; return a; };
+// The Navigation API: it needs no secure context, but its operations move the page.
+const moves = async () => {
+  const nav = own(navigation), start = own(nav.currentEntry);
+  const wait = () => new Promise((done) => setTimeout(done, 1));
+  const what = (e) => e.navigationType + ' ' + e.destination.url + ' ' + e.destination.index + e.destination.key.length + e.destination.id.length + e.destination.sameDocument + e.destination.getState() +
+    e.canIntercept + e.cancelable + e.userInitiated + e.hashChange + e.info + e.sourceElement + e.formData + e.downloadRequest + e.hasUAVisualTransition + e.signal.aborted;
+  nav.oncurrententrychange = (e) => { own(e); say('nav change ' + e.navigationType + ' ' + e.from.url); };
+  nav.onnavigatesuccess = (e) => { own(e); say('nav success'); };
+  nav.onnavigateerror = (e) => { own(e); say('nav error ' + e.error + ' ' + e.message); };
+  nav.onnavigate = (e) => { own(e); own(e.destination); own(e.signal); say('nav ' + what(e)); };
+  nav.updateCurrentEntry(D({ state: 'one' }));
+  say('nav start ' + start.url + start.index + start.sameDocument + start.getState() + nav.entries().length + nav.canGoBack + nav.canGoForward + nav.activation.navigationType + nav.activation.from + (nav.activation.entry === start));
+  const first = own(nav.navigate('#1', D({ state: 2, info: 'i' })));
+  say('nav first ' + own(await first.committed).index + (await first.finished).getState());
+  own(nav.currentEntry).ondispose = (e) => { own(e); say('nav dispose ' + e.target.getState()); };
+  nav.onnavigate = (e) => {
+    own(e);
+    e.intercept(D({
+      async precommitHandler(c) { own(c); c.redirect('/two', D({ state: 'r' })); c.addHandler(() => say('nav added')); },
+      async handler() { const t = own(nav.transition); say('nav handler ' + t.navigationType + t.from.index + t.to.url + typeof t.committed + typeof t.finished); await wait(); },
+      focusReset: 'manual', scroll: 'manual',
+    }));
+  };
+  say('nav two ' + (await nav.navigate('#2', D({ history: 'replace' })).finished).url);
+  nav.onnavigate = (e) => { e.intercept(D({ async handler() { own(e); e.scroll(); throw 'bad'; } })); };
+  try { await own(nav.reload(D({ state: 5 }))).finished; } catch (e) { say('nav reload ' + e + nav.currentEntry.getState()); }
+  nav.onnavigate = (e) => e.preventDefault();
+  try { await nav.navigate('/three').committed; } catch (e) { say('nav canceled ' + e.name); }
+  nav.onnavigate = null;
+  await nav.back().finished;
+  await nav.forward().finished;
+  await nav.traverseTo(start.key).finished;
+  try { await nav.traverseTo('none').finished; } catch (e) { say('nav none ' + e.name); }
+  let seen;
+  nav.onnavigate = (e) => { seen = e; e.preventDefault(); };
+  history.pushState(1, '', '#x');
+  const made = own(new NavigateEvent('n', D({ destination: own(seen).destination, signal: own(new AbortController()).signal, canIntercept: true, sourceElement: document.body, navigationType: 'reload' })));
+  try { made.intercept(D({})); } catch (e) { say('nav made ' + e.name + what(made)); }
+  say('nav change ' + own(new NavigationCurrentEntryChangeEvent('c', D({ from: start, navigationType: 'push' }))).from.index);
+};
 onclick = async () => {
   try {
     const board = own(navigator.clipboard);
@@ -2001,6 +2041,7 @@ onclick = async () => {
     const lost = locks.request('b', () => new Promise(() => {}));
     say('steal ' + (await locks.request('b', D({ steal: true }), () => 'mine')));
     try { await lost; } catch (e) { say('stolen ' + e.name); }
+    await moves();
   } catch (e) {
     say('ERROR ' + e + ' ' + e.stack);
   }
@@ -2018,7 +2059,7 @@ onclick = async () => {
         settle(&mut h);
         settle(&mut h);
         let out = eval(&mut h, "var text = ''; for (var i = 0; i < out.length; i++) text += out[i] + '\\n'; text");
-        assert_eq!(out, "text one\nitem 2 text/html <b>two</b> inline true\ntwo NotAllowedError\ntype NotFoundError\ncoalesced 1\nstorage 0falsefalse\nlocks ashared1exclusive\nlock why\nlock busy null\nsteal mine\nstolen AbortError\n", "sweep: {sweep}");
+        assert_eq!(out, "text one\nitem 2 text/html <b>two</b> inline true\ntwo NotAllowedError\ntype NotFoundError\ncoalesced 1\nstorage 0falsefalse\nlocks ashared1exclusive\nlock why\nlock busy null\nsteal mine\nstolen AbortError\nnav change null https://a.test/\nnav start https://a.test/0trueone1falsefalsepushnulltrue\nnav push https://a.test/#1 -100true2truetruefalsetrueinullnullnullfalsefalse\nnav change push https://a.test/\nnav success\nnav first 12\nnav change replace https://a.test/#1\nnav dispose 2\nnav handler replace-1https://a.test/twoobjectobject\nnav added\nnav success\nnav two https://a.test/two\nnav change reload https://a.test/two\nnav error bad Uncaught bad\nnav reload bad5\nnav error AbortError: The navigation was aborted Uncaught AbortError: The navigation was aborted\nnav canceled AbortError\nnav change traverse https://a.test/two\nnav success\nnav change traverse https://a.test/\nnav success\nnav change traverse https://a.test/two\nnav success\nnav none InvalidStateError\nnav error AbortError: The navigation was aborted Uncaught AbortError: The navigation was aborted\nnav made SecurityErrorreload https://a.test/#x -100trueundefinedtruefalsefalsefalseundefined[object HTMLBodyElement]nullnullfalsefalse\nnav change 0\n", "sweep: {sweep}");
         assert_eq!(eval(&mut h, "hits"), "");
     }
 }

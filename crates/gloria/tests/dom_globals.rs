@@ -120,7 +120,9 @@ const FUNCTIONS: &str = "
    
     localStorage.getItem sessionStorage.setItem
     webkitRequestAnimationFrame webkitCancelAnimationFrame moveTo moveBy resizeTo resizeBy captureEvents releaseEvents
-    location.ancestorOrigins.contains Screen ScreenOrientation History Location Crypto Performance PerformanceTiming PerformanceNavigation
+    location.ancestorOrigins.contains Screen ScreenOrientation History Location
+    Navigation NavigateEvent NavigationActivation NavigationCurrentEntryChangeEvent NavigationDestination NavigationHistoryEntry NavigationPrecommitController NavigationTransition
+    navigation.navigate navigation.entries navigation.updateCurrentEntry Crypto Performance PerformanceTiming PerformanceNavigation
     IdleDeadline BarProp External MimeTypeArray PluginArray UserActivation HTMLDocument MathMLElement RadioNodeList
     HTMLFormControlsCollection HTMLOptionsCollection ValidityState DOMRectList StyleSheetList
     document.getElementsByTagNameNS document.clear document.captureEvents document.releaseEvents getSelection().getComposedRanges
@@ -131,7 +133,7 @@ const FUNCTIONS: &str = "
 
 /// Expressions that must have the type `object` and not be null.
 const OBJECTS: &str = "
-    window self globalThis top parent frames document navigator screen location history performance console
+    window self globalThis top parent frames document navigator screen location history navigation navigation.currentEntry navigation.activation performance console
     localStorage sessionStorage crypto crypto.subtle CSS customElements
     document.documentElement document.head document.body document.defaultView
     document.styleSheets document.adoptedStyleSheets document.forms document.images document.links document.scripts document.documentElement.style document.body.dataset

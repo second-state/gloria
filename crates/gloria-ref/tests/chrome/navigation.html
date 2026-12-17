@@ -1,0 +1,117 @@
+<!DOCTYPE html><link rel=stylesheet href=base.css>
+<body><div id=root></div></body>
+<script src=lib.js></script><script>
+// The Navigation API in one document: the entries, the states, the events, their order, and the promises.
+const nap=(ms=60)=>new Promise((r)=>setTimeout(r,ms));
+const short=(u)=>u===null?'null':u.replace(/^[^?#]*/,'')||'/';
+const entry=(e)=>e===null?'null':e===undefined?'undefined':[short(e.url),e.index,e.sameDocument,JSON.stringify(e.getState())].join(',');
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const N=navigation;
+let log=[];
+const note=(...v)=>log.push(v.join(' '));
+const flush=(name)=>{out(name+': '+log.join(' | '));log=[];};
+let decide=()=>{};
+const onnavigate=(e)=>{note('navigate',e.navigationType,short(e.destination.url),e.destination.sameDocument,e.destination.index,e.destination.key.length,e.destination.id.length,JSON.stringify(e.destination.getState()),e.canIntercept,e.cancelable,e.hashChange,e.userInitiated,e.downloadRequest,e.formData,JSON.stringify(e.info),e.signal.aborted,e.hasUAVisualTransition,e.sourceElement&&e.sourceElement.id);decide(e);};
+const listen=()=>{
+N.addEventListener('navigate',onnavigate);
+N.addEventListener('currententrychange',(e)=>note('change',e.navigationType,entry(e.from),'now',entry(N.currentEntry)));
+N.addEventListener('navigatesuccess',(e)=>note('success',e.constructor.name,N.transition===null));
+N.addEventListener('navigateerror',(e)=>note('error',e.constructor.name,e.message.startsWith('Uncaught '),e.error&&e.error.name,N.transition===null));
+addEventListener('popstate',(e)=>note('popstate',JSON.stringify(e.state)));
+addEventListener('hashchange',(e)=>note('hashchange',short(e.oldURL),short(e.newURL)));
+};
+const watch=(name,r)=>{
+r.committed.then((e)=>note(name,'committed',entry(e),e===N.currentEntry),(e)=>note(name,'not committed',e.name));
+r.finished.then((e)=>note(name,'finished',entry(e)),(e)=>note(name,'not finished',e.name));
+return r;};
+const list=()=>N.entries().map(entry).join(' ; ');
+test(async()=>{
+const start=N.entries().length;
+out('start',entry(N.currentEntry).replace(/^[^,]*/,''),uuid.test(N.currentEntry.key),uuid.test(N.currentEntry.id),N.currentEntry===N.entries()[N.currentEntry.index],N.canGoForward,N.transition,N.activation.navigationType,N.activation.entry===N.currentEntry,N.activation.from);
+listen();
+const first=N.currentEntry;
+history.pushState({a:1},'','?push');note('after',entry(N.currentEntry),first.index-N.currentEntry.index);await nap();flush('pushState');
+const pushed=N.currentEntry;pushed.ondispose=(e)=>note('dispose',e.type,short(pushed.url),pushed.index);
+history.replaceState({a:2},'','?replace');note('after',entry(N.currentEntry),pushed.key===N.currentEntry.key,pushed.id===N.currentEntry.id,pushed.index);await nap();flush('replaceState');
+location.hash='one';await nap();flush('hash');
+N.updateCurrentEntry({state:{s:1}});note('after',entry(N.currentEntry));await nap();flush('update');
+history.replaceState(null,'');note('after',entry(N.currentEntry));await nap();flush('replace keeps');
+watch('a',N.navigate('#two',{state:{s:2},info:'i'}));note('sync',short(location.href));await nap();flush('navigate fragment');
+watch('same',N.navigate('#two',{state:3}));await nap();flush('navigate same');
+watch('b',N.back({info:[1]}));note('sync',short(location.href),N.currentEntry.index-first.index);await nap();flush('back');
+history.forward();await nap();flush('history.forward');
+decide=(e)=>e.preventDefault();
+watch('c',N.navigate('#three'));await nap();flush('canceled');
+history.pushState(1,'','?no');note('after',short(location.href));await nap();flush('canceled push');
+watch('d',N.traverseTo(first.key));await nap();flush('canceled traverse');
+history.go(-1);await nap();flush('canceled go');
+decide=(e)=>e.intercept({async handler(){note('handler',short(location.href),N.transition.navigationType,entry(N.transition.from),N.transition.finished instanceof Promise);await nap(10);note('handler end');}});
+watch('e',N.navigate('?page',{state:'page'}));note('sync',short(location.href),N.transition&&N.transition.navigationType);await nap();flush('intercept');
+watch('f',N.reload({info:'r',state:'new'}));note('sync',entry(N.currentEntry));await nap();flush('intercept reload');
+watch('g',N.navigate(location.href,{history:'replace'}));await nap();flush('intercept replace');
+watch('h',N.back());await nap();flush('intercept back');
+history.pushState(5,'','?classic');note('sync',short(location.href),history.state);await nap();flush('intercept pushState');
+decide=(e)=>{e.intercept({handler(){note('one');throw new TypeError('bad');}});e.intercept({handler(){note('two');}});};
+watch('i',N.navigate('?fail'));await nap();flush('handler throws');
+decide=(e)=>{e.signal.addEventListener('abort',()=>note('abort',e.signal.reason.name));e.intercept({handler:()=>nap(30)});};
+watch('j',N.navigate('?slow'));await nap(5);watch('k',N.navigate('?slower'));await nap(100);flush('a second navigation');
+decide=(e)=>{if(e.signal){e.signal.addEventListener('abort',()=>note('abort',e.signal.reason.name));}e.intercept({handler:()=>nap(30)});};
+watch('s',N.navigate('?stopped'));await nap(5);stop();await nap(60);flush('stop');
+decide=()=>{};
+const errors=async(name,r)=>{const t=[];for(const p of [r.committed,r.finished])await p.then(()=>t.push('ok'),(e)=>t.push(e.name));out(name,t.join(' '));};
+await errors('bad url',N.navigate('http://['));
+await errors('bad state',N.navigate('#x',{state:()=>{}}));
+await errors('no key',N.traverseTo('none'));
+await errors('here',N.traverseTo(N.currentEntry.key));
+for(const [name,f] of Object.entries({reload:()=>N.reload({state:()=>{}})}))await errors(name,f());
+attempt('bad history',()=>N.navigate('#x',{history:'other'}));
+attempt('update without',()=>N.updateCurrentEntry());
+attempt('update without state',()=>N.updateCurrentEntry({}));
+attempt('update bad',()=>N.updateCurrentEntry({state:Symbol()}));
+attempt('navigate without',()=>N.navigate());
+for(const C of [Navigation,NavigationHistoryEntry,NavigationDestination,NavigationTransition,NavigationActivation])attempt(C.name,()=>new C());
+attempt('NavigateEvent',()=>new NavigateEvent('navigate'));
+attempt('NavigateEvent members',()=>new NavigateEvent('navigate',{destination:N.currentEntry}));
+attempt('change event',()=>{const e=new NavigationCurrentEntryChangeEvent('x',{from:first,navigationType:'push'});return e.navigationType+(e.from===first)+e.type;});
+attempt('change event without',()=>new NavigationCurrentEntryChangeEvent('x',{}));
+decide=(e)=>{attempt('late event',()=>e.navigationType);e.preventDefault();attempt('intercept canceled',()=>e.intercept());attempt('scroll early',()=>e.scroll());kept=e;};
+let kept;N.navigate('#z').finished.catch(()=>{});await nap();flush('late');
+attempt('intercept late',()=>kept.intercept());
+decide=()=>{};
+// The entries after the current one go away.
+const gone=[];for(const e of N.entries())e.addEventListener('dispose',()=>gone.push(short(e.url)));
+out('entries',list());
+await N.traverseTo(first.key).finished;await nap();log=[];
+out('first',entry(N.currentEntry),N.canGoBack===first.index>0,N.canGoForward);
+history.pushState(null,'','?last');out('gone',gone.join(' '),N.entries().length-start,N.canGoForward);
+attempt('forward',()=>{N.forward().committed.catch(()=>{});return 'ok';});
+await errors('forward fails',N.forward());
+await nap();log=[];
+// A press of a link, and a fragment that has the element.
+decide=(e)=>{note('source',e.sourceElement&&e.sourceElement.id);};
+document.getElementById('root').innerHTML='<a id=link href="#root">l</a><a id=file href="#f" download=name>f</a>';
+document.getElementById('link').click();await nap();flush('link');
+decide=(e)=>{note('file',e.downloadRequest);e.preventDefault();};
+document.getElementById('file').click();await nap();flush('file');
+// The focus and the scroll offset after a navigation that a listener took.
+document.getElementById('root').innerHTML='<div style="height:3000px"><input id=a><input id=b autofocus><p id=far style="margin-top:2000px">far</p></div>';
+const place=()=>[document.activeElement.id||document.activeElement.localName,Math.round(scrollY)>1000?'far':Math.round(scrollY)].join(' ');
+const a=document.getElementById('a');
+for(const options of [{},{focusReset:'manual'},{scroll:'manual'},{focusReset:'after-transition',scroll:'after-transition'}]){
+a.focus();scrollTo(0,300);
+decide=(e)=>e.intercept({...options,handler:async()=>{await nap(5);note('in',place());}});
+await N.navigate('?place'+JSON.stringify(options).length).finished;await nap();note(place());flush('settle '+JSON.stringify(options));
+await N.navigate(location.pathname+location.search+'#far').finished;await nap();note(place());flush('settle to a fragment '+JSON.stringify(options));
+}
+a.focus();scrollTo(0,300);
+decide=(e)=>e.intercept({handler:async()=>{e.scroll();await nap(40);note('in',place());attempt('scroll again',()=>e.scroll());document.getElementById('b').blur();document.activeElement.blur();}});
+await N.navigate('?scroll').finished;await nap();note(place());flush('scroll()');
+// A handler before the commit.
+decide=(e)=>e.intercept({async precommitHandler(c){note('pre',c.constructor.name,short(location.href),N.transition.navigationType,N.transition.to.url===e.destination.url);await nap(5);c.redirect('?redirected',{state:'r'});c.addHandler(()=>note('added'));note('url',short(location.href),short(e.destination.url));},handler(){note('handler',short(location.href),entry(N.currentEntry));}});
+{const r=watch('pre',N.navigate('?before',{state:1}));const t=N.transition;note('sync',short(location.href));await r.finished;await t.committed;await t.finished;await nap();flush('precommit');}
+decide=(e)=>e.intercept({async precommitHandler(){throw new RangeError('no');},handler(){note('never');}});
+watch('pre',N.navigate('?thrown'));await nap();note(short(location.href));flush('precommit throws');
+decide=(e)=>{if(e.cancelable)e.intercept({async precommitHandler(){note('pre',short(location.href));await nap(5);},handler(){note('handler',short(location.href));}});};
+watch('pre',N.back());await nap(100);note(short(location.href));flush('precommit back');
+});
+</script>

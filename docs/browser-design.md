@@ -6207,7 +6207,7 @@ the page does the action after the task. Usual pages keep states of a few KiB.
 
 | | The states of the session history |
 |---|---|
-| What counts | The JSON text of the state of each entry of the session history of each frame, and of each `pushState` or `replaceState` that waits for the end of its task (`navigate::HistoryState`) |
+| What counts | The JSON text of the two states of each entry of the session history of each frame (`history.state`, and the state of the Navigation API), and of each state that waits for the end of its task (`navigate::HistoryState`) |
 | When the bytes go back | The entry goes away: a push removes the entries after the current entry, the oldest entry above 50 entries, an entry whose state a push discarded (below), the frame goes away |
 | Above the limit | The push first removes the oldest entries of other documents of its frame that have a state. `pushState` and `replaceState` throw a `DataCloneError` only if the states of the current document and the new state do not fit |
 | The side that pays | The document whose script called the function |
@@ -6260,6 +6260,8 @@ The rules:
   `DataCloneError`; a loop with states of 100 KiB keeps 50 entries and stays below 6 MiB (`tests/memory_review.rs`).
 - The entries, the action, and the document (`Core::nav_state`) share one copy of a state (`Rc<HistoryState>`).
 - The session history of a frame goes away with the frame (`Page::destroy_frame`).
+- `navigation.updateCurrentEntry()`, `navigate()`, and `reload()` have the same rules: a state without room is a
+  `DataCloneError`, and the old state stays. The old state goes away before the budget looks for room.
 
 What the two budgets do not count:
 
@@ -6725,6 +6727,57 @@ for an observer with `buffered: true`. The places of the boxes count in the layo
 - `longtask` and `long-animation-frame` are not there. A task of the page is one part of the work of the thread of the host, so the page
   cannot measure the time in which that thread is busy. `PerformanceObserver.supportedEntryTypes` does not name them.
 - `element`, `visibility-state`, and `navigationId` are not there.
+
+### The Navigation API
+
+`window.navigation` (HTML Standard, "The navigation API") is done for documents. The interfaces and the algorithm of the event
+`navigate` are in `js/navigation.js`, and the native functions are in `js/navigation.rs` (`$.nav`). The tests are
+`crates/gloria/tests/navigation_api.rs` (documents, the user, and the attacks) and `navigation.html` of
+`crates/gloria-ref/tests/chrome` (one document, 66 lines of Chrome).
+
+**One session history.** The entries are in Rust (`navigate::NavState`). Each entry has `EntryFacts`: the key, the id, the state
+of `history.pushState`, and the state of the Navigation API. `Core::history` (`HistoryView`) is the copy for scripts. It
+shares the `EntryFacts`, and a `pushState` changes it at once, before the page does the action after the task. The page
+writes the copy again before each task of the frame and after the actions (`NavState::show`). The bindings keep one
+`NavigationHistoryEntry` object for each visible entry, and they read the list again only if its version changed.
+
+**What a script sees.** `navigation::visible` selects the entries next to the current entry whose origin is the origin of
+the document (`page::DocOrigin`). It stops at the first entry of another origin, in each direction, as the standard says. A document
+with an opaque origin, and the first `about:blank` document of a frame, have no entries, no activation, and no events. The key and the id are random
+(UUID), and the page makes them at the first read. `traverseTo` finds a key only in the visible list.
+
+**The event.** A document that did not read `window.navigation` gets no event and costs nothing (`c.navigation.api`).
+Each navigation asks one time:
+
+| The navigation | Who asks |
+|---|---|
+| `navigation.navigate()`, `navigation.reload()`, `history.pushState()`, `history.replaceState()` | `fire` in `navigation.js`, in the call |
+| A link, a form, `location`, a download, a reload of the host | `Page::navigate_event`, before `beforeunload` |
+| A step in the session history | `Page::navigate_event`, when the page does the step: after `beforeunload` if the document changes |
+
+The hook gives one of four numbers (`navigate::Verdict`): go on, stop, a listener took the navigation (`intercept()`), or a
+`precommitHandler` runs first. After a `precommitHandler` the bindings start the navigation again with `announced`, and it gets
+no second event. If a listener took the navigation, the page makes an entry for the document that stays.
+`Page::nav_settled` does the scroll and the focus at the end.
+
+**The rules of security.**
+
+- A navigation that a document of another origin asks for gives no event, but the change of a fragment does
+  (`NavStart::outside`). The navigations of the host with a URL (`Page::navigate`) are such navigations too.
+- `canIntercept` uses the rule of `history.pushState` for the URL (`Core::url_has_own_origin`). The native function checks it again.
+- `userInitiated` comes from the event of the page, not from a script: a `click()` gives `false`.
+- The user can always leave. A listener can cancel a traversal only in the document of the page, and only one time for each action of the user
+  (`Core::navigation_spent`). A traversal of a script in one document is always cancelable.
+- An event that a script made cannot take a navigation (`recordOf`).
+- `sourceElement` does not show a node of a shadow tree.
+
+**The differences from Chrome:**
+
+- The state of `navigate(url, { state })` and `reload({ state })` goes to the next document, as the standard says. Chrome 159 loses it.
+- `location.hash = x` and a link to a fragment do their work after the task, as all navigations of `location` in Gloria. `navigation.navigate('#x')` does it in the call.
+- The text of `navigateerror.message` has the text of the error. Chrome has only `Uncaught`.
+- `hasUAVisualTransition` is always `false`.
+- The joint session history of the frames is not there (see "Frames"): each frame has its own `navigation` list.
 
 ### WebSocket and EventSource
 
@@ -7342,7 +7395,8 @@ Implemented:
   submission, and the `inputType` of deletions, of a paste, and of a cut.
 - `isTrusted` is true for each event that the page makes, also when a function of the bindings dispatches it: such a
   function uses `S.dispatch`, never `dispatchEvent`. The event of `element.click()` is not trusted. A navigation to a
-  fragment gives `popstate` (the state is `null`) and then `hashchange`; `location.hash = text` does nothing if the
+  fragment gives `popstate` (the state is `null`) and then `hashchange`; a step in the session history gives
+  `hashchange` only if the two URLs differ only in the fragment, as in Chrome; `location.hash = text` does nothing if the
   document has the fragment already (tests: `crates/gloria/tests/event_trusted.rs`). A navigation that a listener
   of these events asks for runs after both events, not in them (`Core::acting`). The page does at most 100 actions
   (`MAX_ACTIONS`) after one task, and the others wait for the next `pump`. The actions of a listener of `beforeunload`,
@@ -7522,7 +7576,7 @@ members: the results, the errors, and the order of the events.
 | Streams | `ReadableStream`, `ReadableStreamDefaultReader`, `ReadableStreamDefaultController`, `ReadableStreamBYOBReader`, `ReadableByteStreamController`, `ReadableStreamBYOBRequest`, `WritableStream`, `WritableStreamDefaultWriter`, `WritableStreamDefaultController`, `TransformStream`, `TransformStreamDefaultController`, `ByteLengthQueuingStrategy`, `CountQueuingStrategy`, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream`, `DecompressionStream`, `Blob.stream()`, `Response.body` | `WebSocketStream` |
 | Workers | `Worker` (a dedicated worker, classic or module; section 9, "Workers"). The names of the global scope of a worker are in `tests/worker_scope.rs` | `SharedWorker`, `ServiceWorker`, `Worklet`, `CSS.paintWorklet` |
 | State | `localStorage`, `sessionStorage`, `history`, `location`, `document.cookie`, `indexedDB` with the `IDB` interfaces and `DOMStringList` (section 9, "IndexedDB"), `navigator.storage` and `navigator.locks` with `StorageManager`, `LockManager`, and `Lock` (only in a secure context), `navigator.permissions` with `Permissions` and `PermissionStatus` (section 9, "Web Locks, the storage manager, and the permissions") | `caches`, `openDatabase` |
-| Window | `Window`, `Location` with `ancestorOrigins`, `History`, `Screen`, `ScreenOrientation`, `BarProp`, `External`, `UserActivation`, `PluginArray` and `MimeTypeArray` (empty lists), `PerformanceTiming`, `PerformanceNavigation`, the timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `print` ("Printing" below), `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance` and its interface `Performance` (`now`, `mark`, `measure`, `getEntries`, `timing`, `setResourceTimingBufferSize`, `clearResourceTimings`), `PerformanceObserver`, `PerformanceNavigationTiming`, `PerformanceResourceTiming` (section 9, "Resource timing"), `PerformancePaintTiming`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `PerformanceEventTiming`, `EventCounts` (section 9, "The metrics of a page"), `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `navigator.geolocation`, `navigator.connection`, `navigator.userAgentData`, `navigator.vibrate`, `navigator.wakeLock`, `navigator.getBattery`, `navigation`, `mediaDevices`, `credentials`, `share`, `PerformanceLongTaskTiming` |
+| Window | `Window`, `Location` with `ancestorOrigins`, `History`, `navigation` with `Navigation`, `NavigateEvent`, and the other six interfaces (section 9, "The Navigation API"), `Screen`, `ScreenOrientation`, `BarProp`, `External`, `UserActivation`, `PluginArray` and `MimeTypeArray` (empty lists), `PerformanceTiming`, `PerformanceNavigation`, the timers, `requestAnimationFrame`, `requestIdleCallback`, `postMessage` (to the same window and to the window of a frame), `open`, `close`, `print` ("Printing" below), `scrollTo`, `scrollIntoView`, `getClientRects`, `window.self`, `top`, `parent`, `frames`, `length`, `frameElement`, `visualViewport` and `VisualViewport` (the notes below), `navigator.clipboard`, `Clipboard`, and `ClipboardItem` (only in a secure context: section 7, "The clipboard for scripts"), `iframe.contentWindow`, `iframe.contentDocument`, `iframe.sandbox`, the cross-origin window and its `location` for a frame of another origin (section 9), `name`, `status`, `navigator` and its interface `Navigator`, `performance` and its interface `Performance` (`now`, `mark`, `measure`, `getEntries`, `timing`, `setResourceTimingBufferSize`, `clearResourceTimings`), `PerformanceObserver`, `PerformanceNavigationTiming`, `PerformanceResourceTiming` (section 9, "Resource timing"), `PerformancePaintTiming`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `PerformanceEventTiming`, `EventCounts` (section 9, "The metrics of a page"), `scheduler` with `Scheduler`, `TaskController`, `TaskSignal`, and `TaskPriorityChangeEvent` (section 9, "The scheduler and the navigation entry"), `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle`, `SubtleCrypto`, and `CryptoKey` ("`crypto.subtle`" below), `console`, `reportError` | `Worker`, `SharedWorker`, `Notification`, `navigator.geolocation`, `navigator.connection`, `navigator.userAgentData`, `navigator.vibrate`, `navigator.wakeLock`, `navigator.getBattery`, `mediaDevices`, `credentials`, `share`, `PerformanceLongTaskTiming` |
 | Media | `Image`, `Option` | `Audio`, `HTMLVideoElement`, `HTMLAudioElement`, `AudioContext`, `MediaSource` |
 | Canvas | `HTMLCanvasElement` (`getContext`, `toDataURL`, `toBlob`), `CanvasRenderingContext2D`, `CanvasGradient`, `CanvasPattern`, `Path2D`, `ImageData`, `TextMetrics`, `DOMMatrix` (in a document also `WebKitCSSMatrix`), `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `DOMRect`, `DOMRectReadOnly`, `DOMQuad`, `OffscreenCanvas` (`getContext`, `convertToBlob`, `transferToImageBitmap`), `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`, `ImageBitmapRenderingContext`, `canvas.transferControlToOffscreen`; in a document and in a worker (section 6, "Canvas") | `WebGLRenderingContext`, `WebGL2RenderingContext`, `canvas.captureStream`, `drawFocusIfNeeded`, the events `contextlost` and `contextrestored` |
 | Old browsers | `document.compatMode`, `document.characterSet`, `document.defaultView`, `navigator.javaEnabled()` (false), `document.execCommand()` and the `queryCommand` functions (section 7, "Editing hosts", has the list of the commands; each other command gives false) | `document.all`, `attachEvent`, `ActiveXObject`, `XDomainRequest`, `window.event` |

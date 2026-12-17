@@ -4,17 +4,51 @@
 //!
 //! The text has the font "Gloria Blocks": `A` and `B` are 1 em wide, a space is 0.5 em wide, and a line is 1 em high.
 
-use gloria::host::{ManualClock, TestEntropy};
+use gloria::host::{ManualClock, Network, NetworkEvent, Request, RequestId, TestEntropy};
 use gloria::page::{Hosts, Page, Viewport};
 use gloria_ref::{load_page, CosmicText, FileNetwork, SharedText};
 use std::path::{Path, PathBuf};
 
+/// The pages that need an HTTP URL: they change the URL of the document, or they use a feature of a secure context.
+/// `HTTP` of `chrome.py` has the same names.
+const HTTP: &[&str] = &["navigation"];
+
+/// The files of this crate under `http://localhost/`.
+struct Files {
+    files: FileNetwork,
+    dir: String,
+}
+
+impl Network for Files {
+    fn start(&mut self, id: RequestId, mut request: Request) {
+        request.url = request.url.replace("http://localhost/", &self.dir);
+        self.files.start(id, request);
+    }
+
+    fn cancel(&mut self, id: RequestId) {
+        self.files.cancel(id);
+    }
+
+    fn poll(&mut self) -> Option<(RequestId, NetworkEvent)> {
+        let (id, mut event) = self.files.poll()?;
+        if let NetworkEvent::Response { url, .. } = &mut event {
+            *url = url.replace(&self.dir, "http://localhost/");
+        }
+        Some((id, event))
+    }
+}
+
 fn lines_of(path: &Path) -> String {
     let text = SharedText::new(CosmicText::new());
     let clock = ManualClock::new();
-    let hosts = Hosts::new(Box::new(text.clone()), Box::new(FileNetwork::new()), Box::new(clock.clone()), Box::new(TestEntropy::new()));
+    let dir = format!("file://{}/", env!("CARGO_MANIFEST_DIR"));
+    let name = path.file_name().unwrap().to_string_lossy();
+    let http = HTTP.contains(&name.trim_end_matches(".html"));
+    let url = if http { format!("http://localhost/tests/chrome/{name}") } else { format!("file://{}", path.display()) };
+    let network: Box<dyn Network> = if http { Box::new(Files { files: FileNetwork::new(), dir }) } else { Box::new(FileNetwork::new()) };
+    let hosts = Hosts::new(Box::new(text.clone()), network, Box::new(clock.clone()), Box::new(TestEntropy::new()));
     let mut page = Page::new(hosts, Viewport { width: 800.0, height: 600.0, device_pixel_ratio: 1.0 });
-    load_page(&mut page, &std::fs::read_to_string(path).unwrap(), &format!("file://{}", path.display()));
+    load_page(&mut page, &std::fs::read_to_string(path).unwrap(), &url);
     // The frames of a page that waits for them.
     for _ in 0..400 {
         if page.eval("document.getElementById('out') ? 'yes' : ''").is_ok_and(|v| v == "yes") {

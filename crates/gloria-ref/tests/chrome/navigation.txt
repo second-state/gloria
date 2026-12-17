@@ -1,0 +1,66 @@
+start ,0,true, true true true false  push true 
+pushState: navigate push ?push true -1 0 0  true true false false    false false  | change push /,0,true, now ?push,1,true, | after ?push,1,true, -1 | success Event true
+replaceState: navigate replace ?replace true -1 0 0  true true false false    false false  | change replace ?push,-1,true, now ?replace,1,true, | dispose dispose ?push -1 | after ?replace,1,true, true false -1 | success Event true
+hash: navigate push ?replace#one true -1 0 0  true true true false    false false  | change push ?replace,1,true, now ?replace#one,2,true, | popstate null | success Event true | hashchange ?replace ?replace#one
+update: change  ?replace#one,2,true,{"s":1} now ?replace#one,2,true,{"s":1} | after ?replace#one,2,true,{"s":1}
+replace keeps: navigate replace ?replace#one true -1 0 0  true true false false    false false  | change replace ?replace#one,-1,true,{"s":1} now ?replace#one,2,true, | after ?replace#one,2,true, | success Event true
+navigate fragment: navigate push ?replace#two true -1 0 0 {"s":2} true true true false   "i" false false  | change push ?replace#one,2,true, now ?replace#two,3,true,{"s":2} | popstate null | sync ?replace#two | success Event true | a committed ?replace#two,3,true,{"s":2} true | a finished ?replace#two,3,true,{"s":2} | hashchange ?replace#one ?replace#two
+navigate same: navigate replace ?replace#two true -1 0 0 3 true true false false    false false  | change replace ?replace#two,-1,true,{"s":2} now ?replace#two,3,true,3 | popstate null | success Event true | same committed ?replace#two,3,true,3 true | same finished ?replace#two,3,true,3
+back: sync ?replace#two 3 | navigate traverse ?replace#one true 2 36 36  true true true false   [1] false false  | change traverse ?replace#two,3,true,3 now ?replace#one,2,true, | b committed ?replace#one,2,true, true | success Event true | b finished ?replace#one,2,true, | popstate null | hashchange ?replace#two ?replace#one
+history.forward: navigate traverse ?replace#two true 3 36 36 3 true true true false    false false  | change traverse ?replace#one,2,true, now ?replace#two,3,true,3 | success Event true | popstate null | hashchange ?replace#one ?replace#two
+canceled: navigate push ?replace#three true -1 0 0  true true true false    false false  | error ErrorEvent true AbortError true | c not committed AbortError | c not finished AbortError
+canceled push: navigate push ?no true -1 0 0  true true false false    false false  | error ErrorEvent true AbortError true | after ?replace#two
+canceled traverse: navigate traverse / true 0 36 36  true true false false    false false  | error ErrorEvent true AbortError true | d not committed AbortError | d not finished AbortError
+canceled go: navigate traverse ?replace#one true 2 36 36  true true true false    false false  | error ErrorEvent true AbortError true
+intercept: navigate push ?page false -1 0 0 "page" true true false false    false false  | change push ?replace#two,3,true,3 now ?page,4,true,"page" | handler ?page push ?replace#two,3,true,3 true | sync ?page push | e committed ?page,4,true,"page" true | handler end | success Event false | e finished ?page,4,true,"page"
+intercept reload: navigate reload ?page false -1 0 0 "new" true true false false   "r" false false  | change reload ?page,4,true,"new" now ?page,4,true,"new" | handler ?page reload ?page,4,true,"new" true | sync ?page,4,true,"new" | f committed ?page,4,true,"new" true | handler end | success Event false | f finished ?page,4,true,"new"
+intercept replace: navigate replace ?page false -1 0 0  true true false false    false false  | change replace ?page,-1,true,"new" now ?page,4,true, | handler ?page replace ?page,-1,true,"new" true | g committed ?page,4,true, true | handler end | success Event false | g finished ?page,4,true,
+intercept back: navigate traverse ?replace#two true 3 36 36 3 true true false false    false false  | change traverse ?page,4,true, now ?replace#two,3,true,3 | handler ?replace#two traverse ?page,4,true, true | h committed ?replace#two,3,true,3 true | popstate null | handler end | success Event false | h finished ?replace#two,3,true,3
+intercept pushState: navigate push ?classic true -1 0 0  true true false false    false false  | change push ?replace#two,3,true,3 now ?classic,4,true, | handler ?classic push ?replace#two,3,true,3 true | sync ?classic 5 | handler end | success Event false
+handler throws: navigate push ?fail false -1 0 0  true true false false    false false  | change push ?classic,4,true, now ?fail,5,true, | one | two | error ErrorEvent true TypeError false | i committed ?fail,5,true, true | i not finished TypeError
+a second navigation: navigate push ?slow false -1 0 0  true true false false    false false  | change push ?fail,5,true, now ?slow,6,true, | j committed ?slow,6,true, true | abort AbortError | error ErrorEvent true AbortError false | navigate push ?slower false -1 0 0  true true false false    false false  | change push ?slow,6,true, now ?slower,7,true, | j not finished AbortError | k committed ?slower,7,true, true | success Event false | k finished ?slower,7,true,
+stop: navigate push ?stopped false -1 0 0  true true false false    false false  | change push ?slower,7,true, now ?stopped,8,true, | s committed ?stopped,8,true, true | abort AbortError | error ErrorEvent true AbortError false | s not finished AbortError
+bad url SyntaxError SyntaxError
+bad state DataCloneError DataCloneError
+no key InvalidStateError InvalidStateError
+here ok ok
+reload DataCloneError DataCloneError
+bad history TypeError
+update without TypeError
+update without state TypeError
+update bad DataCloneError
+navigate without TypeError
+Navigation TypeError
+NavigationHistoryEntry TypeError
+NavigationDestination TypeError
+NavigationTransition TypeError
+NavigationActivation TypeError
+NavigateEvent TypeError
+NavigateEvent members TypeError
+change event pushtruex
+change event without TypeError
+late event push
+intercept canceled InvalidStateError
+scroll early InvalidStateError
+late: navigate push ?stopped#z true -1 0 0  true true true false    false false  | error ErrorEvent true AbortError true
+intercept late InvalidStateError
+entries /,0,true, ; ?replace,1,true, ; ?replace#one,2,true, ; ?replace#two,3,true,3 ; ?classic,4,true, ; ?fail,5,true, ; ?slow,6,true, ; ?slower,7,true, ; ?stopped,8,true,
+first /,0,true, true true
+gone ?replace ?replace#one ?replace#two ?classic ?fail ?slow ?slower ?stopped 1 false
+forward ok
+forward fails InvalidStateError InvalidStateError
+link: navigate push ?last#root true -1 0 0  true true true false    false false link | source link | change push ?last,1,true, now ?last#root,2,true, | popstate null | success Event true | hashchange ?last ?last#root
+file: navigate push ?last#f false -1 0 0  true true false false name   false false file | file name | error ErrorEvent true AbortError true
+settle {}: navigate push ?place2 false -1 0 0  true true false false    false false  | change push ?last#root,2,true, now ?place2,3,true, | in a 300 | success Event false | b 0
+settle to a fragment {}: navigate push ?place2#far true -1 0 0  true true true false    false false  | change push ?place2,3,true, now ?place2#far,4,true, | in b 0 | success Event false | body far
+settle {"focusReset":"manual"}: navigate push ?place23 false -1 0 0  true true false false    false false  | change push ?place2#far,4,true, now ?place23,5,true, | in a 300 | success Event false | a 0
+settle to a fragment {"focusReset":"manual"}: navigate push ?place23#far true -1 0 0  true true true false    false false  | change push ?place23,5,true, now ?place23#far,6,true, | in a 0 | success Event false | body far
+settle {"scroll":"manual"}: navigate push ?place19 false -1 0 0  true true false false    false false  | change push ?place23#far,6,true, now ?place19,7,true, | in a 300 | success Event false | b 0
+settle to a fragment {"scroll":"manual"}: navigate push ?place19#far true -1 0 0  true true true false    false false  | change push ?place19,7,true, now ?place19#far,8,true, | in b 0 | success Event false | b 0
+settle {"focusReset":"after-transition","scroll":"after-transition"}: navigate push ?place61 false -1 0 0  true true false false    false false  | change push ?place19#far,8,true, now ?place61,9,true, | in a 300 | success Event false | b 0
+settle to a fragment {"focusReset":"after-transition","scroll":"after-transition"}: navigate push ?place61#far true -1 0 0  true true true false    false false  | change push ?place61,9,true, now ?place61#far,10,true, | in b 0 | success Event false | body far
+scroll again InvalidStateError
+scroll(): navigate push ?scroll false -1 0 0  true true false false    false false  | change push ?place61#far,10,true, now ?scroll,11,true, | in a 0 | success Event false | b 0
+precommit: navigate push ?before false -1 0 0 1 true true false false    false false  | pre NavigationPrecommitController ?scroll push true | sync ?scroll | url ?scroll ?redirected | change push ?scroll,11,true, now ?redirected,12,true,"r" | handler ?redirected ?redirected,12,true,"r" | added | pre committed ?redirected,12,true,"r" true | success Event false | pre finished ?redirected,12,true,"r"
+precommit throws: navigate push ?thrown false -1 0 0  true true false false    false false  | error ErrorEvent true RangeError false | pre not committed RangeError | pre not finished RangeError | ?redirected
+precommit back: navigate traverse ?scroll true 11 36 36  true true false false    false false  | pre ?redirected | change traverse ?redirected,12,true,"r" now ?scroll,11,true, | handler ?scroll | popstate null | pre committed ?scroll,11,true, true | success Event false | pre finished ?scroll,11,true, | ?scroll

@@ -2028,7 +2028,7 @@
     scrollBy(x = undefined, y = undefined) { scrollTarget(null, scrollPoint(x, y), true); },
     focus() {},
     blur() {},
-    stop() {},
+    stop() { $.nav('stop'); },
     // The page has one view, which is not a popup: a script cannot move it or change its size (CSSOM View, 4).
     moveTo(x, y) { num(x); num(y); },
     moveBy(x, y) { num(x); num(y); },

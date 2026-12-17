@@ -659,8 +659,8 @@ pub(crate) struct Timer {
 
 /// A thing that a script asked for and that the page does after the current task.
 pub(crate) enum Action {
-    /// The activation behavior of an element that got a `click` event that no listener canceled.
-    Activate(NodeId),
+    /// The activation behavior of an element that got a `click` event that no listener canceled. True: the user clicked.
+    Activate(NodeId, bool),
     /// The activation behavior of a link with a `download` attribute and a `blob:` URL: the file is here already.
     SaveBlob(Box<crate::download::BlobFile>),
     /// `showPicker()` of a control. The call used the action of the user.
@@ -670,14 +670,21 @@ pub(crate) enum Action {
     Send { form: NodeId, target: Option<u32>, request: Box<NavRequest> },
     /// `location.href = url`, `location.assign(url)`, and `location.replace(url)`. `hash`: `location.hash = text`,
     /// which does nothing if the document has the fragment already.
-    Navigate { url: String, replace: bool, hash: bool },
-    Reload,
+    Navigate { url: String, replace: bool, hash: bool, start: crate::navigate::NavStart },
+    /// `location.reload()`. True: the document had its `navigate` event already (`navigation.reload()`).
+    Reload(bool),
     /// `history.go(delta)`.
     Traverse(i32),
     /// The `content` of a `meta` element with `http-equiv="refresh"` that a script put into the document.
     Refresh(String),
-    /// `history.pushState` and `history.replaceState`.
-    PushState { url: String, state: Option<Rc<crate::navigate::HistoryState>>, replace: bool },
+    /// A traversal of the Navigation API to the place with this name (`EntryFacts::key`). True as for `Reload`.
+    TraverseTo(u128, bool),
+    /// The end of a navigation that a listener of `navigate` took (`Page::nav_settled`).
+    NavSettled { scroll: Option<bool>, focus: bool },
+    /// `window.stop()`.
+    Stop,
+    /// `history.pushState`, `history.replaceState`, and the navigations in the document of the Navigation API.
+    PushState { entry: Rc<crate::navigate::HistoryEntry>, replace: bool, fragment: bool },
     /// `window.open(url, name)`. The sandbox is the sandbox of the entry document if a script of another frame
     /// called the function (`parent.open()`).
     Open(String, String, Option<Sandbox>),
@@ -1040,6 +1047,8 @@ frame_core! {
     encoding: &'static str = "UTF-8",
     next_encoding: Option<&'static str> = None,
     nav_state: Option<Rc<crate::navigate::HistoryState>> = None,
+    history: crate::navigate::HistoryView = Default::default(),
+    navigation_spent: f64 = f64::NEG_INFINITY,
     navigation: crate::navigate::Navigation = Default::default(),
     history_old: Vec<std::rc::Weak<crate::navigate::HistoryState>> = Vec::new(),
     image_waiters: Vec<(NodeId, String)> = Vec::new(),
@@ -1591,6 +1600,10 @@ pub(crate) struct Core {
     pub(crate) next_encoding: Option<&'static str>,
     /// The state of the history entry of the document: `history.state` of a document that comes back.
     pub(crate) nav_state: Option<Rc<crate::navigate::HistoryState>>,
+    /// The session history of the frame for the scripts of the document (`js::state`, `js::navigation`).
+    pub(crate) history: crate::navigate::HistoryView,
+    /// `activated` at the last traversal that a listener of `navigate` canceled (`Page::navigate_event`).
+    pub(crate) navigation_spent: f64,
     /// The navigation that made the document, for `PerformanceNavigationTiming`.
     pub(crate) navigation: crate::navigate::Navigation,
     /// The states of the entries of the other documents of the frame, the oldest first (`NavState::old_states`).
@@ -3680,6 +3693,8 @@ pub struct Page {
     /// The referrer policy of the element that asks for the navigation that starts now (`referrerpolicy`,
     /// `rel=noreferrer`). `None`: the policy of the document.
     pub(crate) nav_policy: Option<crate::navigate::ReferrerPolicy>,
+    /// True while the page does the activation behavior of a click of the user.
+    pub(crate) nav_user: bool,
     /// The id of the frame whose state is in `input` and `nav` now, and whose document is `dom.document()`.
     pub(crate) frame: u32,
     /// The frames that the page left with `enter_frame`: the id, the realm, and the number of events at that time.
@@ -3906,6 +3921,8 @@ impl Page {
             encoding: "UTF-8",
             next_encoding: None,
             nav_state: None,
+            history: Default::default(),
+            navigation_spent: f64::NEG_INFINITY,
             navigation: Default::default(),
             history_old: Vec::new(),
             visible: true,
@@ -3955,6 +3972,7 @@ impl Page {
             frame_timing: None,
             frame_timings: Vec::new(),
             nav_policy: None,
+            nav_user: false,
             frame: 0,
             frame_stack: Vec::new(),
             file_requests: Vec::new(),
@@ -4113,6 +4131,7 @@ impl Page {
 
     pub(crate) fn lend(&mut self) {
         self.pin_held_nodes();
+        self.nav.show(&mut self.c.history);
         self.c.history_length = self.nav.entries.len();
         self.c.history_old = self.nav.old_states();
         self.c.enter_modules();
@@ -4319,25 +4338,32 @@ impl Page {
             self.c.acting = level;
             match action {
                 action @ Action::PushState { .. } if unloading => kept.push_back(action),
-                Action::PushState { url, state, replace } => self.push_state(url, state, replace),
+                Action::PushState { entry, replace, fragment } => self.push_state(entry, replace, fragment),
+                Action::TraverseTo(key, announced) => self.traverse_to(key, announced),
+                Action::NavSettled { scroll, focus } => self.nav_settled(scroll, focus),
+                Action::Stop => self.stop(),
                 Action::Open(url, name, entry) => self.open_window(url, &name, entry),
                 Action::NavigateFrame { frame, url, replace } => self.navigate_frame(frame, &url, replace),
                 Action::Close => self.events.push(PageEvent::CloseRequest),
                 Action::Print => self.ask_print(),
                 // ==== default action ====
                 // The element got a `click` event that no listener canceled: its activation behavior runs.
-                Action::Activate(n) => self.activate(n),
+                Action::Activate(n, user) => {
+                    self.nav_user = user;
+                    self.activate(n);
+                    self.nav_user = false;
+                }
                 Action::SaveBlob(file) => self.save_blob(*file),
                 Action::ShowPicker(n) => self.show_picker(n),
                 Action::Send { target, request, .. } => self.navigate_to(target, *request),
-                Action::Navigate { url, replace, hash } => {
+                Action::Navigate { url, replace, hash, start } => {
                     let url = resolve(&self.c.base_url, &url);
                     if hash && crate::navigate::fragment_of(&url).unwrap_or("") == crate::navigate::fragment_of(&self.c.url).unwrap_or("") {
                         continue;
                     }
-                    self.navigate_with(self.nav_request(&url), if replace { NavKind::Replace } else { NavKind::New });
+                    self.navigate_with(NavRequest { start, ..self.nav_request(&url) }, if replace { NavKind::Replace } else { NavKind::New });
                 }
-                Action::Reload => self.reload(),
+                Action::Reload(announced) => self.reload_with(crate::navigate::NavStart { announced, ..Default::default() }),
                 Action::Traverse(delta) => self.traverse_by(delta),
                 Action::Refresh(content) => {
                     if let Some(refresh) = crate::net::http::parse_refresh(&content) {
@@ -4355,6 +4381,8 @@ impl Page {
             }
         }
         self.c.acting = outer;
+        // The copy for the scripts does not keep the states of the entries that went away.
+        self.nav.show(&mut self.c.history);
         for action in kept.into_iter().rev() {
             let older = self.c.older_actions;
             self.c.actions.insert(older, action);
@@ -4401,7 +4429,7 @@ impl Page {
         let (mut at, mut older) = (0, waiting);
         self.c.actions.retain(|a| {
             let keep = match a {
-                Action::Activate(n) | Action::ShowPicker(n) => !gone(n) || loose(n),
+                Action::Activate(n, _) | Action::ShowPicker(n) => !gone(n) || loose(n),
                 Action::ReportValidity(n, ..) => !gone(n),
                 _ => true,
             };
@@ -4575,7 +4603,8 @@ impl Page {
         // The user of the host asked.
         self.downloads = 0;
         self.print_spent = false;
-        self.start_navigation(NavRequest::get(url));
+        let start = crate::navigate::NavStart { outside: true, user: true, ..Default::default() };
+        self.start_navigation(NavRequest { start, ..NavRequest::get(url) });
     }
 
     /// Parses a document now. The parser stops at a script that must load. The style sheets, the images, and the
@@ -4595,7 +4624,10 @@ impl Page {
             (Some(Creator { origin, origin_url, csp }), Some(i)) => (Asker { doc: 0, origin, origin_url, url: i.url, policy: i.policy, csp, no_downloads: i.no_downloads, active: i.active }, false),
             _ => (self.asker(), true),
         };
-        self.later.push(Later { frame: self.frame, request: request.clone(), kind, asker, own });
+        let mut request = request.clone();
+        // The list does not hold a node.
+        request.start.source = None;
+        self.later.push(Later { frame: self.frame, request, kind, asker, own });
         true
     }
 
@@ -4609,7 +4641,7 @@ impl Page {
 
     pub(crate) fn run_later(&mut self) {
         if self.busy == 0 && self.frame_stack.is_empty() && self.worker.is_none() {
-            for Later { frame, request, kind, asker, own } in std::mem::take(&mut self.later) {
+            for Later { frame, mut request, kind, asker, own } in std::mem::take(&mut self.later) {
                 // The frame can have a new document since the request: an earlier navigation of this list, or a
                 // navigation that ended in the same `pump`. A document that went away navigates nothing.
                 if own && self.shown_document(frame).map(|d| d.0) != Some(asker.doc) {
@@ -4621,6 +4653,7 @@ impl Page {
                     self.c.log(LogLevel::Warn, "The page does not run a javascript: URL in a document of another origin.".to_string());
                     continue;
                 }
+                request.start.outside |= !self.shown_document(frame).is_some_and(|d| d.1.same(&asker.origin));
                 // The document of an `about:` URL gets the origin of the document that asked.
                 self.about_asker = Some(asker.creator());
                 // The request has the `Referer`, the `Origin`, and the `SameSite` context of the document that asked.
@@ -4712,6 +4745,7 @@ impl Page {
         core.base_checked = None;
         core.violations.clear();
         core.activated = f64::NEG_INFINITY;
+        core.navigation_spent = f64::NEG_INFINITY;
         core.clipboard_writes = 0;
         core.print_asked = false;
         core.realm = 0;
@@ -6695,10 +6729,10 @@ pub(crate) fn held_nodes(
     held.extend(resource_events.iter().map(|(n, _)| *n));
     for action in actions {
         match action {
-            Action::Activate(n) | Action::ShowPicker(n) | Action::ReportValidity(n, ..) => held.push(*n),
+            Action::Activate(n, _) | Action::ShowPicker(n) | Action::ReportValidity(n, ..) => held.push(*n),
             // A new node must not get the identity of the form while the request waits.
-            Action::Send { form, .. } => held.push(*form),
-            Action::SaveBlob(_) | Action::Navigate { .. } | Action::Reload | Action::Traverse(_) | Action::Refresh(_) | Action::PushState { .. } | Action::Open(..) | Action::NavigateFrame { .. } | Action::Close | Action::Print => {}
+            Action::Send { form, request, .. } => held.extend([*form].into_iter().chain(request.start.source)),
+            Action::SaveBlob(_) | Action::Navigate { .. } | Action::Reload(_) | Action::Traverse(_) | Action::TraverseTo(..) | Action::NavSettled { .. } | Action::Stop | Action::Refresh(_) | Action::PushState { .. } | Action::Open(..) | Action::NavigateFrame { .. } | Action::Close | Action::Print => {}
         }
     }
     held.extend(dynamic_scripts.iter().copied());
