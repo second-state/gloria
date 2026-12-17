@@ -772,7 +772,7 @@ pub trait MediaHost {
 
 impl MediaFile {
     pub fn size(&self) -> Option<u64>;
-    pub fn read(&mut self, offset: u64, to: &mut [u8]) -> MediaRead;   // Bytes(n), Wait, or End
+    pub fn read(&mut self, offset: u64, to: &mut [u8]) -> MediaRead;   // Bytes(n), Wait, or End (also at 2^53 and after)
     pub fn from_bytes(bytes: Vec<u8>) -> MediaFile;                    // for the tests of a host
 }
 ```

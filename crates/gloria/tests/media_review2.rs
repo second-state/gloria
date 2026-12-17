@@ -463,3 +463,34 @@ fn a_random_host_and_random_scripts() {
         });
     }
 }
+
+#[test]
+fn the_bar_of_an_element_that_the_user_cannot_reach() {
+    for (setup, plays) in [
+        ("", true),
+        ("v.inert = true", false),
+        ("d.showModal()", false),
+        ("v.style.pointerEvents = 'none'", false),
+        ("document.body.insertAdjacentHTML('beforeend', '<div style=\"position:fixed;left:0;top:0;width:400px;height:300px\"></div>')", false),
+    ] {
+        let mut h = Harness::new("<audio id=v src=a.gm controls style='display:block'></audio><dialog id=d>x</dialog>");
+        h.eval(setup);
+        // The play button, the key, and the mute button.
+        h.click(30.0, 27.0);
+        h.key(Key::Space);
+        h.click(270.0, 27.0);
+        assert_eq!(h.eval("return [!v.paused, v.muted]"), if plays { "[false,true]".to_string() } else { "[false,false]".to_string() }, "{setup}");
+        if plays {
+            assert_eq!(h.eval("return document.activeElement === v"), "true");
+        }
+    }
+    // A click on the bar of a frame of another origin plays the element of that frame: the frame has the activation.
+    let frame = format!("<audio id=v src='{B}/a.gm' controls style='display:block'></audio><script>onmessage = () => parent.postMessage(v.paused + ' ' + v.muted, '*')</script>");
+    let files = [(&*format!("{B}/f"), File::new("text/html", media_host::doc(&frame).into_bytes())), (&*format!("{B}/a.gm"), File::new("audio/gmed", gmed("1", 0, 0, 1000)))];
+    let mut h = Harness::with("<iframe id=f src='http://b.test/f' style='border:0;width:400px;height:100px'></iframe>", &files);
+    h.eval("onmessage = (e) => log.push(e.data)");
+    h.click(38.0, 35.0);
+    h.eval("f.contentWindow.postMessage('', '*')");
+    h.wait(10.0);
+    assert_eq!(h.log(), "false false");
+}

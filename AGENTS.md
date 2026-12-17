@@ -994,7 +994,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`media::noted`), and `media::flush` does its work: a new native function that reads the state calls `flush` first. An event goes
   into the queue of the element (`media::Task`), never directly to a listener. An element must be in `DocMedia.active` while
   something can happen to it, and it must not be there while it rests. A number of the host goes through the checks of
-  `media/stage.rs`. `tests/media_review.rs` has the attack tests: each event with each change of the document. The test host is
+  `media/stage.rs`. `tests/media_review.rs` has the attack tests: each event with each change of the document.
+  `tests/media_review2.rs` has the attack tests of a second review; its random test has a host that gives random values: add a new
+  action of a script to `STEPS`. The loop that makes room for new bytes must not forget the part that it puts (`spare`). The test host is
   `tests/media_host/mod.rs`, and `gloria-ref` has `media::RawMedia`.
 - Streams and compression: `js/streams.js` has the Streams Standard (`ReadableStream`, `WritableStream`,
   `TransformStream`, pipes, tee, the queuing strategies, `TextEncoderStream`, `TextDecoderStream`) and the readable

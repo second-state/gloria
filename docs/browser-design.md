@@ -4138,7 +4138,8 @@ server could else mix its bytes with the file of another server. A file whose co
 the tree or of an attribute leaves a note in the record (`media::noted`) and in the list of the document. `media::flush`
 does the work of the notes. Each native function of the bindings calls it first, so a script sees the new state in the
 same task. The events are in a queue for each element, and `Page::media_task` dispatches them. A new load
-removes the queue of the old one. An element is in the list of the active elements only while something can happen to it:
+removes the queue of the old one. An element that goes to a document that no page shows (the content of a `template`, a document of
+`DOMParser`) stops at once, and its player closes: no stage looks at such a document. An element is in the list of the active elements only while something can happen to it:
 
 - an element that plays wakes the page at its next frame (if it shows), its next cue, its next `timeupdate` (250 ms),
   and the end of the file;
@@ -4167,11 +4168,14 @@ are Space and Enter (play and pause), the left and right arrows (5 seconds), the
 End, and M (mute). The element is focusable. `controlsList` is reflected and has no effect: the bar has no button for a download or for the full screen.
 
 **The text tracks.** A `track` element loads its file when its mode is not `disabled`. `default` gives the mode `showing`.
-The request has the mode `same-origin`, or `cors` with the `crossorigin` attribute of the media element. The parser of WebVTT reads
-the cues with their settings, at most 20,000 cues and 4 MiB. `getCueAsHTML` makes the tree of the tags. The events are
+The request has the mode `same-origin`, or `cors` with the `crossorigin` attribute of the media element. A host can follow a
+redirect itself: the page then checks the origin of the response too. The parser of WebVTT reads
+the cues with their settings, at most 20,000 cues and 4 MiB. A file of a `data:` URL or of a `blob:` URL has the same limit, and its
+bytes are in the Blob budget until the parser reads them. `getCueAsHTML` makes the tree of the tags. The events are
 `enter` and `exit` at the cues, then `cuechange` at the track and at its element. The page
 paints the cues of the tracks with the mode `showing` and the kind `captions` or `subtitles` over a `video` (at most 32), above the bar, with `line`,
-`position`, `size`, and `align`. It paints them as plain text on a dark background.
+`position`, `size`, and `align`. It paints them as plain text on a dark background: at most 64 lines of 1000 characters, from the
+first 256 KiB of the text of each cue.
 
 **The limits.**
 
@@ -4181,7 +4185,8 @@ paints the cues of the tracks with the mode `showing` and the kind `captions` or
 | The bytes of the files | 64 MiB (`Page::set_media_limit`, `Page::media_memory`); the foreign documents have at most one half. A file without room first forgets the parts before the places that the last poll of the host read. Then a server with ranges gets a new request when the host read a half of the bytes ahead; with another server the file forgets the parts that it needs last. Without room for one part, it fails with `error.code` 2. A file above 16 MiB forgets the parts before its position. |
 | The frames | The image budget |
 | The size of a frame | 16384 pixels for each side. The number of the bytes must be `width * height * 4`, or the page drops the frame. |
-| A time of the host | A position that is not finite or that is negative does not count. A duration that is NaN or negative is infinite: a stream without an end. |
+| A time of the host | A position that is not finite or that is negative does not count. A duration that is NaN or negative is infinite: a stream without an end. The page wakes at most every 4 ms for a frame, a cue, or the end. |
+| A place in a file | Less than 2^53. A read at a later place gives `MediaRead::End`. |
 | `played` | 1024 parts |
 
 **Not implemented.**
