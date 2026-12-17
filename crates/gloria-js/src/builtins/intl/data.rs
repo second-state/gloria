@@ -14,6 +14,8 @@
 //!
 //! Some strings are patterns. The syntax of each pattern is given at its field.
 
+pub use super::collator::comparer;
+
 /// The plural categories of CLDR.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum PluralCategory {
@@ -148,7 +150,21 @@ pub trait LocaleData {
 
     // ---- Collation ----
 
-    fn collation(&self, _locale: &str) -> Option<CollationData> {
+    /// The collation types that a locale has, for the `co` key, without `standard` and `search`. The host lists a type
+    /// only if it gives the data for it. `None` means that the host has no collation data: the engine then uses
+    /// an order that it calculates (see `collator/simple.rs`).
+    fn collation_types(&self, _locale: &str) -> Option<Vec<String>> {
+        None
+    }
+
+    /// The root collation of CLDR. A host that gives no root gets the calculated order for each locale.
+    fn collation_root(&self) -> Option<&'static CollationRoot> {
+        None
+    }
+
+    /// The changes of one collation type to the root collation. `collation` is a type of `collation_types`,
+    /// `standard` for the default of the locale, or `search`. `None` means that the order is the root collation.
+    fn collation_table(&self, _locale: &str, _collation: &str) -> Option<&'static CollationTable> {
         None
     }
 
@@ -415,30 +431,74 @@ pub struct DisplayPatterns {
 
 // ---- Collation (owner: collator.rs) ----
 
-/// The collation of one locale. The engine compares strings with a root order that it calculates (see `collator.rs`).
-/// The host gives the defaults of the locale and the tailorings that the engine can use.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct CollationData {
-    /// The collation types that the locale has, for the `co` key, without `standard` and `search`.
-    /// The host lists a type only if it gives a tailoring for it.
-    pub types: Vec<String>,
-    /// The default of the `caseFirst` option: `upper`, `lower`, or `false`.
-    pub case_first: Option<String>,
-    /// The default of the `numeric` option.
-    pub numeric: bool,
-    /// The default of the `ignorePunctuation` option.
-    pub ignore_punctuation: bool,
-    pub tailorings: Vec<CollationTailoring>,
+/// The root collation of CLDR (UTS 35, part 5, section 2): the collation elements of each character, and the ranks of the
+/// parts of the order. The engine reads the table in its place: it makes no copy.
+///
+/// A collation element has a primary weight of 32 bits, a secondary weight of 16 bits, and a tertiary weight of 16 bits.
+/// - Primary: the high 16 bits are the rank of a root weight. The low 16 bits are for the weights that a tailoring puts
+///   after the root weight.
+/// - Secondary: the high 9 bits are the code of a root weight. The code of a letter is below 16, and 2 is the usual
+///   code. The code of an accent is above 16. The low 7 bits are for a tailoring.
+/// - Tertiary: the high 2 bits are the case (0 lower, 1 mixed, 2 upper), the next 6 bits are the root weight (5 is the
+///   usual weight), and the low 8 bits are for a tailoring.
+#[derive(Debug)]
+pub struct CollationRoot {
+    pub table: &'static CollationTable,
+    /// The ranges of the unified ideographs. Their order is the order of the ranges, then of the code points.
+    pub han: &'static [(u32, u32)],
+    /// The rank of the first ideograph. 65536 ideographs have one rank.
+    pub han_rank: u16,
+    /// The rank of the first code point without data. 65536 code points have one rank.
+    pub unassigned_rank: u16,
+    /// The first rank of the digits. No character has this rank: the numeric order uses it.
+    pub digit_rank: u16,
+    /// The last rank of the punctuation. The ranks from 2 to this one are the variable elements (`ignorePunctuation`).
+    pub last_variable_rank: u16,
 }
 
-/// The changes of one collation type to the root order.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct CollationTailoring {
-    /// The collation type: `standard`, `search`, or a type of `CollationData::types`.
-    pub collation: String,
-    /// Expansions: the first string sorts as the second string, and after it when all other characters are equal.
-    /// For example (`ä`, `ae`) in the German phonebook order.
-    pub expansions: Vec<(String, String)>,
+/// The collation elements of the characters of the root, or of the characters that a tailoring changes.
+/// `scripts/locale_data/collation.py` writes these tables. Data that is not correct gives a wrong order, not a panic.
+///
+/// A value is a number of 16 bits for one or more collation elements:
+/// - 0: the table has no data for the character.
+/// - 1 to 0x9FFF: one element with the primary weight `base + value * unit` and the usual other weights.
+/// - From 0xA000: an index. The first indexes are the elements of `ces32`, the next are the elements of `ces64`, and the
+///   next are the entries of `offsets`. Such an entry is the start of a record in `strings`.
+///
+/// The first unit of a record has the kind in the high 4 bits and a count `n` in the low 12 bits:
+/// - 0: `n` values follow. The element list of the character is the lists of these values.
+/// - 1: the value of the character alone, then `n` contexts. The first context that matches is the correct one. A
+///   context has a unit with the number of characters before (4 bits), the number of characters after (6 bits), and the
+///   number of the UTF-16 units of the two (6 bits); then its value; then the units.
+/// - 2: the value of the character alone, then `n` ranges of characters (first, last). The character changes its place
+///   with a character of these ranges that follows it (the vowels that Thai writes before the consonant).
+#[derive(Debug)]
+pub struct CollationTable {
+    /// The first code point of each range, sorted.
+    pub starts: &'static [u32],
+    /// The number of code points of each range.
+    pub lengths: &'static [u16],
+    /// For each range: the index in `values` of its first code point. If the high bit is set, the low bits are the
+    /// value of the first code point, and each next code point has the next value.
+    pub data: &'static [u32],
+    pub values: &'static [u16],
+    /// Elements with weights of the root only: the rank (16 bits), the secondary code (8 bits; 16 less for an accent),
+    /// and the case with the tertiary weight (8 bits).
+    pub ces32: &'static [u32],
+    /// Elements with all weights: primary, secondary, tertiary.
+    pub ces64: &'static [u64],
+    pub offsets: &'static [u32],
+    pub strings: &'static [u16],
+    pub base: u32,
+    pub unit: u32,
+    /// The default of the `caseFirst` option: `upper`, `lower`, or `false`.
+    pub case_first: Option<&'static str>,
+    /// The accents compare from the end of the string (French of Canada).
+    pub backwards: bool,
+    /// The default of the `ignorePunctuation` option.
+    pub shifted: bool,
+    /// The order of the scripts: the last rank of each part, and the distance that its ranks move.
+    pub reorder: &'static [(u16, i32)],
 }
 
 // ---- Dates and times (owner: datetimeformat.rs) ----

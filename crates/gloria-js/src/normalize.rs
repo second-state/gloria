@@ -68,7 +68,7 @@ fn push_utf16(out: &mut Vec<u16>, c: u32) {
 }
 
 /// Add the full decomposition of `c` to `out`. `compat` also uses the compatibility mappings.
-fn decompose(c: u32, compat: bool, out: &mut Vec<u32>) {
+pub(crate) fn decompose(c: u32, compat: bool, out: &mut Vec<u32>) {
     if c < 0xA0 {
         out.push(c);
         return;
@@ -98,7 +98,7 @@ fn decompose(c: u32, compat: bool, out: &mut Vec<u32>) {
 }
 
 /// Put each sequence of code points that have a combining class into the order of the classes. The sort is stable.
-fn reorder(cps: &mut [u32]) {
+pub(crate) fn reorder(cps: &mut [u32]) {
     let mut i = 0;
     while i < cps.len() {
         if ccc(cps[i]) == 0 {

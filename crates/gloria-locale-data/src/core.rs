@@ -82,13 +82,10 @@ fn maximize(locale: &str) -> (String, Option<String>, Option<String>) {
     }
 }
 
-/// The collation types of a locale: `emoji` and `eor`, which each locale has, and the types of the collation table.
+/// The collation types of a locale. A locale that is not in the tables has the types of its language.
 fn collations(locale: &str) -> Vec<String> {
     let (language, _, _) = split(locale);
-    let mut all = vec!["emoji".to_string(), "eor".to_string()];
-    let data = crate::collation::collation(locale).or_else(|| crate::collation::collation(language));
-    all.extend(data.map(|d| d.types).unwrap_or_default().into_iter().filter(|t| t != "eor" && t != "emoji"));
-    all
+    crate::collation::types(if chain(locale).is_empty() { language } else { locale })
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -170,11 +167,7 @@ pub fn supported_values(key: &str) -> Option<Vec<String>> {
         "calendar" => {
             Some(ALL_CALENDARS.iter().map(|s| s.to_string()).collect())
         }
-        "collation" => {
-            let mut all = crate::collation::types();
-            all.extend(["emoji".to_string(), "eor".to_string()]);
-            Some(all)
-        }
+        "collation" => Some(crate::collation::all_types()),
         "timeZone" => {
             let mut all: Vec<String> = TIME_ZONES.iter().flat_map(|(_, list)| words(list)).collect();
             all.extend(FIXED_ZONES.iter().map(|s| s.to_string()));

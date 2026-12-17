@@ -75,8 +75,16 @@ impl LocaleData for Cldr {
         display::display_patterns(locale)
     }
 
-    fn collation(&self, locale: &str) -> Option<CollationData> {
-        collation::collation(locale)
+    fn collation_types(&self, locale: &str) -> Option<Vec<String>> {
+        Some(collation::types(locale))
+    }
+
+    fn collation_root(&self) -> Option<&'static CollationRoot> {
+        Some(&collation::ROOT)
+    }
+
+    fn collation_table(&self, locale: &str, collation: &str) -> Option<&'static CollationTable> {
+        collation::table(locale, collation)
     }
 
     fn date_time(&self, locale: &str, calendar: &str) -> Option<DateTimeData> {

@@ -140,6 +140,6 @@ pub(crate) fn to_locale_lower_case(vm: &mut Vm, this: Value, args: &[Value]) -> 
 
 /// `String.prototype.localeCompare`: compare with a new %Intl.Collator% for the locales and the options.
 pub(crate) fn locale_compare(vm: &mut Vm, s: &[u16], that: &[u16], locales: Value, options: Value) -> JsResult<Value> {
-    let c = super::collator::new_collator(vm, locales, options)?;
-    Ok(Value::int(c.compare(s, that)))
+    let c = super::collator::locale_collator(vm, locales, options)?;
+    Ok(Value::int(c.compare(vm, s, that)?))
 }
