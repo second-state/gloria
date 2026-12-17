@@ -3116,6 +3116,15 @@ impl ComputedStyle {
         if self.inherited.text.emphasis_style != TextEmphasisStyle::None && self != new {
             return false;
         }
+        // The layout gives the colors of the collapsed borders to the table (`layout::table::Line`).
+        let table_part = |s: &ComputedStyle| s.display.is_table_row_or_group() || matches!(s.display, Display::Table | Display::InlineTable | Display::TableCell | Display::TableColumn | Display::TableColumnGroup);
+        let colors = |s: &ComputedStyle| {
+            let sides = [(s.border_top_style, &s.border_top_color), (s.border_right_style, &s.border_right_color), (s.border_bottom_style, &s.border_bottom_color), (s.border_left_style, &s.border_left_color)];
+            sides.map(|(style, color)| style.is_visible().then(|| color.resolve(s.color)))
+        };
+        if self.border_collapse == BorderCollapse::Collapse && table_part(self) && colors(self) != colors(new) {
+            return false;
+        }
         // The fragments of an inline box with an image have their place in the full box (`Slice`).
         let image = |s: &ComputedStyle| {
             let images = s.background_image.0.iter().chain(s.mask_image.0.iter()).chain([&s.border_image_source]);
@@ -3126,6 +3135,10 @@ impl ComputedStyle {
         }
         // The fragments have the insets of the decorations (`layout::inline::insets`).
         if self.decorations != new.decorations && self.decorations.iter().chain(&*new.decorations).any(Decoration::has_inset) {
+            return false;
+        }
+        // A collapsed row or column takes no space.
+        if table_part(self) && (self.visibility == Visibility::Collapse) != (new.visibility == Visibility::Collapse) {
             return false;
         }
         let mut s = self.clone();
