@@ -6201,7 +6201,8 @@ The frame can show another document when the navigation runs. Thus:
 - A document that went away navigates nothing: a navigation that a document asked for in its own frame runs
   only if the frame still shows that document.
 - The script of a `javascript:` URL runs only if the document of the frame has the origin of the document that
-  asked.
+  asked. If a script gives the URL to the `Location` object or to the `open` function of another window, the policies of the
+  document of that script must permit it too (`policy::caller_permits_url`).
 - The request of the navigation is a request of the document that asked (`Page::nav_initiator`): the `Referer`
   header, the `Origin` header, and the `SameSite` rule for the cookies use the URL of that document. A frame of
   another site that navigates the top frame sends a cross-site request. The URL of an `about:` document for
@@ -6615,7 +6616,8 @@ The rules:
   (`NavState::unloading`). If the document goes away, its actions go away with it.
 - The native function takes the `Charge` of a state before the action goes into the queue of the task, so a
   loop of `pushState` in one task is in the budget. The queue keeps only the actions that have an effect
-  (`queue_state` in `js/state.rs`): a `replaceState` directly after a `replaceState` changes that action, a
+  (`queue_state` in `js/state.rs`). An action goes before the traversals that the task started, as in the HTML Standard: the
+  document has its new entry at once, and the traversal goes from there. A `replaceState` directly after a `replaceState` changes that action, a
   `replaceState` directly after a `pushState` drops the state of the push, and of a run of `pushState` actions
   only the last 50 stay. The host gets one `UrlChanged` event for a run of `replaceState` calls in one task.
   The `replaceState` drops the state of that action before it takes its `Charge`, so a second `replaceState` in
@@ -7038,7 +7040,8 @@ The tests are `crates/gloria/tests/platform.rs` and `tests/platform_review.rs` (
 - A document with an opaque origin gets a `SecurityError`, and a document whose frame left gets an `InvalidStateError`.
 - The first read of `cookieStore` makes a watcher (`cookies::Watcher`) with the cookies that the document sees. Each function that
   changes the jar calls `Core::cookies_changed`, which compares the two lists. `pump` looks too: a cookie expires, and the host
-  can change the jar. At most 1000 changes wait, and each change is one `change` event in a task of its own.
+  can change the jar. At most 1000 changes wait, and each change is one `change` event in a task of its own. The changes that
+  wait for documents of another origin than the page are at most one half, so a frame cannot hide the changes from the page.
 - The result of an operation comes in a task after the events of the operation (`Note::Done`).
 
 Differences from Chrome: the URL of an operation is the URL of the document now, not the URL at its start
@@ -7182,7 +7185,11 @@ no second event. If a listener took the navigation, the page makes an entry for 
 - `canIntercept` uses the rule of `history.pushState` for the URL (`Core::url_has_own_origin`). The native function checks it again.
 - `userInitiated` comes from the event of the page, not from a script: a `click()` gives `false`.
 - The user can always leave. A listener can cancel a traversal only in the document of the page, and only one time for each action of the user
-  (`Core::navigation_spent`). A traversal of a script in one document is always cancelable.
+  (`Core::navigation_spent`). A traversal that a `precommitHandler` holds counts as canceled. A traversal of a script in one document
+  is always cancelable.
+- The state of `navigate()` goes to the next document only if that document has the origin of the document that asked, also after a
+  redirect. It goes away if no document comes (status 204). A replacement keeps the key of the entry only in one origin.
+- `navigation.navigate()` with a `javascript:` URL fails with a `NotSupportedError`, as in Chrome.
 - An event that a script made cannot take a navigation (`recordOf`).
 - `sourceElement` does not show a node of a shadow tree.
 
@@ -7190,6 +7197,7 @@ no second event. If a listener took the navigation, the page makes an entry for 
 
 - The state of `navigate(url, { state })` and `reload({ state })` goes to the next document, as the standard says. Chrome 159 loses it.
 - `location.hash = x` and a link to a fragment do their work after the task, as all navigations of `location` in Gloria. `navigation.navigate('#x')` does it in the call.
+  Thus a `history.replaceState` after `location.hash = x` in one task does not see the new entry.
 - The text of `navigateerror.message` has the text of the error. Chrome has only `Uncaught`.
 - `hasUAVisualTransition` is always `false`.
 - The joint session history of the frames is not there (see "Frames"): each frame has its own `navigation` list.
