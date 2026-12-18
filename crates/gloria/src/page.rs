@@ -1114,7 +1114,7 @@ frame_core! {
     layout_count: u64 = 0,
     find: Option<Box<crate::find::FrameFind>> = None,
     highlight_edits: u64 = 0,
-    hidden_styles: ((u64, u64), HashMap<NodeId, Rc<crate::style::ComputedStyle>>) = Default::default(),
+    hidden_styles: ((u64, u64, u64), HashMap<NodeId, Rc<crate::style::ComputedStyle>>) = Default::default(),
     style_work: u64 = 0,
 }
 
@@ -1645,8 +1645,8 @@ pub(crate) struct Core {
     /// The number of changes of the ranges that the last update saw.
     pub(crate) highlight_edits: u64,
     /// The styles that scripts read of elements without a style slot (`style_of`), for a version of the tree and of the
-    /// styles, and the steps for them that no task counted.
-    hidden_styles: ((u64, u64), HashMap<NodeId, Rc<crate::style::ComputedStyle>>),
+    /// styles and of the time of the animations, and the steps for them that no task counted.
+    hidden_styles: ((u64, u64, u64), HashMap<NodeId, Rc<crate::style::ComputedStyle>>),
     pub(crate) style_work: u64,
     /// True while `Page::update` runs: a layout pass that the page refused can run again. A native function
     /// that reads the layout in the same task does not start the pass again.
@@ -3682,19 +3682,23 @@ impl Core {
     }
 
     /// The style of an element for a script. An element in an element with `display: none` has no style slot: the page
-    /// makes its style now, and keeps it until something changes.
+    /// makes its style now, and keeps it until something changes. The style in the slot of an element with
+    /// `display: none` has no effects, so the page adds the effects of the animations of scripts in the same way.
     pub(crate) fn style_of(&mut self, dom: &Dom, node: NodeId) -> Option<Rc<crate::style::ComputedStyle>> {
         /// A script can read the styles of many elements, and the meter of the layout does not count these styles.
         const MAX_KEPT: usize = 1000;
         if let Some(style) = dom.style(node) {
-            return Some(style.clone());
+            if style.display != crate::style::Display::None || !self.animator.has_script_effects(crate::animate::Who::element(node)) {
+                return Some(style.clone());
+            }
         }
         let rules = self.rules.clone().filter(|_| dom.is_connected(node))?;
-        let version = (dom.tree_version(), self.style_version);
+        // The effects change with the time of the animations.
+        let version = (dom.tree_version(), self.style_version, self.animator.time().to_bits());
         if self.hidden_styles.0 != version || self.hidden_styles.1.len() > MAX_KEPT {
             self.hidden_styles = (version, HashMap::new());
         }
-        let (style, walk) = rules.hidden_style(dom, &self.scope_rules, Some(&self.hosts.text), node, &mut self.hidden_styles.1);
+        let (style, walk) = rules.hidden_style(dom, &self.scope_rules, Some(&self.hosts.text), Some(&self.animator), node, &mut self.hidden_styles.1);
         self.style_work += walk as u64 * STEPS_PER_STYLE;
         style
     }

@@ -836,8 +836,89 @@ done; each one needs its own change:
 
 - The 4819 elements in a subtree with `display: none` get a style in each full pass. A style that a script reads
   could come at its read. This is about 30 % of the elements, and it touches each reader of `DomTree::style`.
+  (Section 13: this item is not correct. The cascade computes no style for these elements.)
 - The table of the browser support is a grid with about 960 items, and each item is a subgrid on the columns. The
   layout still has 1450 layouts of a grid for the 956 grids of the page, and grid layout is 24 % of a full update.
 - `Core::collect` finds the shadow root of each of the 16331 nodes with a walk to the root, and it compares the key of
   each sheet with the list of the old sheets (5 %).
 - The 27 frames of the live examples have their own updates (6 %).
+
+## 13. Styles under `display: none`
+
+2026-12-18. Commits a592c8c9 and the commits after it.
+
+**The result.** The cascade did not compute the styles of the descendants of an element with `display: none` before
+this work. The last item of section 12 is not correct. Since the first cascade (commit dea62f63), `style_self` stops at
+an element whose style has `display: none`, and `Cx::clear` empties the style slots of its descendants. A script gets
+the style of such an element on demand (`Core::style_of`, `RuleSet::hidden_style`), and the page keeps these styles until
+the tree, the styles, or the time of the animations changes. This is the model of Blink and WebKit. Thus there is no
+time to save on `mdn-article`.
+
+**The counts of `mdn-article`.** A diagnostic that was in the code only for the measurement (not committed) read the
+style slots of the composed tree after a full pass at width 480.
+
+| Count | Elements |
+|---|---:|
+| Elements of the composed tree | 16333 |
+| Elements whose own style has `display: none` | 2722 |
+| Elements in the flat tree below such an element | 2135 |
+| Elements below such an element that have a style | 0 |
+| Other elements of the composed tree without a style | 50 |
+
+The 4819 of section 12 is 2722 plus 2135 (the counts change a little with the state of the page). The 2722 elements
+must keep a style: their own style says `display: none`. The 50 elements without a style are outside of the flat tree:
+the children of a shadow host that no slot takes, and their descendants.
+The full pass computes 14310 styles (`work::styles`): the elements of the document with a style, and the styles of
+the documents of the frames.
+
+**The readers of a style.** About 175 places read the style slot outside the cascade. None of them fails on an element
+without a style. Three readers for scripts were not correct for such an element, and they are correct now:
+
+1. `focus()` gave the focus to a control in a subtree with `display: none`, with its events; the next update took it
+   away. Now the binding updates the styles, and an element without a box does not get the focus, as in Chrome.
+2. `ctx.font` of a canvas in such a subtree used the default font of a context. Now it uses the style that the page
+   makes on demand (`2em` of a canvas below an element with `font-size: 40px` is `80px`, as in Chrome).
+3. `getComputedStyle` did not give the effects of the animations of scripts to such an element, or to an element with
+   `display: none`. Now `Animator::sample` adds them. Chrome does this too.
+
+Each other reader for scripts already used `Core::style_of`, or it takes the element as an element without a box. The
+readers of the layout, the box tree, and the paint read only elements with a box. `innerText` of an element without a
+box is its `textContent`. The text search skips it. A CSS animation and a transition do not run on it, and an element
+that gets a box starts its transitions from its starting style. The content of a closed `details` element has styles:
+the box tree hides it, not the cascade.
+
+Differences from Chrome that stay:
+
+- `getComputedStyle` of an element with a CSS animation in a subtree with `display: none` gives the value of the
+  cascade. Chrome gives the value of the animation at its start, but `getAnimations()` is empty. CSS Animations 1 says
+  that `display: none` ends the animation; Gloria follows the standard.
+- `currentColor` in `fillStyle` of a canvas in such a subtree is black in Chrome and in Gloria.
+- The on-demand style has no custom properties of the animations of scripts, and the style of `::highlight()` of
+  such an element has no rules (`RuleSet::highlight` reads the slots).
+- `queryCommandValue` and `queryCommandState` read the slots: a selection in such a subtree gives empty values.
+
+**`layout_measure`, width 480, median microseconds.** Two builds (af6341cb and this change), three runs of each, in
+the order before, after, before, after, before, after. The table shows the median of the three medians. Load average:
+21.4 at the first run, 8.3 at the last. The change adds no work to the cascade, the layout, or the paint, and the
+counts of `work::styles` (14310 and 3557 for `full`) and `work::boxes` are the same. The differences are the fall of the
+load during the runs: each run after the change came after a run before it. They are not a result.
+
+| Page | Change | Before | After | Difference |
+|---|---|---:|---:|---:|
+| `mdn-article` | `full` | 287325 | 270039 | -6 % |
+| `mdn-article` | `color` | 42586 | 35530 | -17 % |
+| `mdn-article` | `height` | 137965 | 125569 | -9 % |
+| `mdn-article` | `append` | 159975 | 149083 | -7 % |
+| `mdn-article` | `hover` | 27140 | 24562 | -9 % |
+| `mdn-article` | `scroll` | 45081 | 39854 | -12 % |
+| `mdn-article` | `clock` | 148068 | 139315 | -6 % |
+| `wikipedia-article` | `full` | 33655 | 32114 | -5 % |
+| `wikipedia-article` | `height` | 8871 | 8231 | -7 % |
+| `wikipedia-article` | `append` | 13810 | 13011 | -6 % |
+| `wikipedia-article` | `clock` | 8964 | 8951 | 0 % |
+
+**Tests.** `crates/gloria/tests/display_none_styles.rs` (8 tests; the tests of the three readers failed before the
+change). The random test of `crates/gloria/tests/incremental.rs` has a new change: it hides an element around a
+random element, reads the styles of the element and of a descendant, shows the element again, and compares the two
+reads when no animation runs.
+

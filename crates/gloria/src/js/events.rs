@@ -1322,9 +1322,15 @@ pub(crate) fn set_focus(vm: &mut Vm, to: Option<NodeId>, checkpoint: bool, show:
     Ok(())
 }
 
+/// True if the element has a box (HTML Standard, "being rendered"). The descendants of an element with `display: none`
+/// have no style. An `area` element has no box, and it can have the focus.
+fn rendered(vm: &Vm, n: NodeId) -> bool {
+    vm.is_html(n, "area") || vm.style(n).is_some_and(|s| s.display != crate::style::Display::None)
+}
+
 /// True if the element can have the focus.
 pub(crate) fn focusable(vm: &Vm, n: NodeId) -> bool {
-    if vm.state(n).contains(ElementState::DISABLED) || !vm.is_connected(n) || crate::toplayer::is_inert(vm, n) {
+    if vm.state(n).contains(ElementState::DISABLED) || !vm.is_connected(n) || crate::toplayer::is_inert(vm, n) || !rendered(vm, n) {
         return false;
     }
     vm.has_attr(n, "tabindex")
@@ -1346,6 +1352,11 @@ fn internal_focus(vm: &mut Vm, _this: Value, args: &[Value]) -> R {
         if vm.is_skipped(el) {
             return Ok(Value::UNDEFINED);
         }
+    }
+    // An element that is not rendered does not get the focus. The style of an element in an element with
+    // `display: none` is not in its slot, and the styles can be old.
+    if !rendered(vm, el) {
+        super::with_core(vm, |vm, c| c.update_layout(vm));
     }
     if let Some(el) = focus_target(vm, el) {
         let still = vm.to_boolean(arg(args, 1));

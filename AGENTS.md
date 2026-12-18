@@ -998,6 +998,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `RarerStyle` in `style.rs`; `docs/browser-design.md`, section 5, "The groups of a style"), not into `ComputedStyle`:
   each element, text box, and anonymous box makes a style, and the test `a_style_is_small` has a limit for the size.
   A new place that changes the tree calls `note` in `dom.rs` with a `Change`; `touch` asks for all styles.
+  The descendants of an element with `display: none` have no style: a new reader of a style must handle an element
+  without a style (a reader for a script calls `Core::style_of`; `docs/browser-design.md`, section 5).
   A change that an argument of `:has()` reads gives new styles only to the anchors that it reaches: the matcher marks
   each element on which it evaluates `:has()` (`ElementData::has_anchor`), and `HasFeatures` walks from the change
   to the marked ancestors and siblings (tests: `crates/gloria/tests/has_invalidation.rs`).
