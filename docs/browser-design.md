@@ -1856,9 +1856,10 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   (`layout/inline/intrinsic.rs`): the function breaks the lines at the width 0 and at an infinite width as the
   loop of `layout_inline` does, and it adds the widths of each line as `build_line` does. An atomic inline gets a
   second layout only if its max-content width is not its min-content width. Floats, tabs, soft hyphens, ruby,
-  `::first-line`, cloned inline boxes, hanging punctuation, `text-autospace`, `overflow-wrap: anywhere`, and the
-  spaces of `break-spaces` need more rules: such content gets a layout of its lines at the width 0 and one at an
-  infinite width. A change of the line breaking changes the three functions together.
+  `::first-line`, cloned inline boxes, hanging punctuation, `text-autospace`, and the spaces of `break-spaces` need
+  more rules: such content gets a layout of its lines at the width 0 and one at an infinite width. Content with the
+  breaks of `overflow-wrap: anywhere` gets only the layout at the width 0. A change of the line breaking changes the
+  three functions together.
 
 ### Inline layout
 

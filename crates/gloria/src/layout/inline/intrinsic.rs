@@ -5,8 +5,9 @@
 //!
 //! `lines` breaks the lines as the loop of `layout_inline` does, and `line_width` adds the widths of a line as
 //! `build_line` does: change the three together. Content that needs more rules (floats, tabs, soft hyphens, ruby,
-//! `::first-line`, cloned inline boxes, hanging punctuation, `text-autospace`, `overflow-wrap: anywhere`, the spaces
-//! of `break-spaces`) gets the two layouts. The test `the_intrinsic_widths_of_inline_content_are_the_widths_of_the_lines`
+//! `::first-line`, cloned inline boxes, hanging punctuation, `text-autospace`, the spaces of `break-spaces`) gets the
+//! two layouts. Content with the breaks of `overflow-wrap: anywhere` gets the layout at the width 0 only: these breaks
+//! cut words, but only on a line that is too narrow. The test `the_intrinsic_widths_of_inline_content_are_the_widths_of_the_lines`
 //! in `tests/layout_time.rs` compares the two ways.
 
 use super::first::{self, Prepared};
@@ -27,12 +28,18 @@ pub(in crate::layout) fn widths<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, hei
         // The units of the layout at the width 0: an atomic inline has its min-content layout in them.
         let abs_mark = cx.abs.len();
         let prepared = first::prepare(cx, b, 0.0, Cb { width: 0.0, height }, false, None);
-        if let Some(widths) = from_units(cx, b, height, &prepared) {
-            // The units go away with this function.
-            super::super::meter::sub(prepared.bytes);
-            return widths;
+        match from_units(cx, b, height, &prepared) {
+            Some((Some(min), max)) => {
+                // The units go away with this function.
+                super::super::meter::sub(prepared.bytes);
+                return (min, max);
+            }
+            Some((None, max)) => {
+                let min = layout_prepared(cx, b, 0.0, height, &mut floats, Point::default(), (prepared, abs_mark));
+                return (min.max_line_width, max);
+            }
+            None => layout_prepared(cx, b, 0.0, height, &mut floats, Point::default(), (prepared, abs_mark)),
         }
-        layout_prepared(cx, b, 0.0, height, &mut floats, Point::default(), (prepared, abs_mark))
     };
     // The content needs the two layouts of its lines.
     let mut floats = FloatCtx::new();
@@ -40,9 +47,9 @@ pub(in crate::layout) fn widths<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, hei
     (min.max_line_width, max.max_line_width)
 }
 
-/// The widths from the units of the layout at the width 0, without lines. `None`: the content needs the layouts of its
-/// lines.
-fn from_units<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, height: Option<f32>, prepared: &Prepared<'a>) -> Option<(f32, f32)> {
+/// The min-content and the max-content widths from the units of the layout at the width 0, without lines. `None`: the
+/// content needs the layouts of its lines. A min-content width of `None`: the content needs the layout at the width 0.
+fn from_units<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, height: Option<f32>, prepared: &Prepared<'a>) -> Option<(Option<f32>, f32)> {
     let Prepared { units, runs, boxes, pairs, .. } = prepared;
     if !pairs.is_empty() || boxes.iter().any(IBox::clones) || !runs.iter().all(plain_run) || !units.iter().all(plain_unit) {
         return None;
@@ -59,12 +66,14 @@ fn from_units<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, height: Option<f32>, 
         narrow.push(width + dims.margin.horizontal());
         wide.push(wide_width + dims.margin.horizontal());
     }
-    Some((lines(units, runs, boxes, &b.style, 0.0, &narrow), lines(units, runs, boxes, &b.style, f32::INFINITY, &wide)))
+    let anywhere = runs.iter().any(|r| r.break_anywhere && r.anywhere_min);
+    let min = (!anywhere).then(|| lines(units, runs, boxes, &b.style, 0.0, &narrow));
+    Some((min, lines(units, runs, boxes, &b.style, f32::INFINITY, &wide)))
 }
 
 /// True if the text of a run needs no rule that `lines` does not have.
 fn plain_run(r: &Run) -> bool {
-    r.style.inherited.text.hanging == HangingPunctuation::NONE && !(r.break_anywhere && r.anywhere_min)
+    r.style.inherited.text.hanging == HangingPunctuation::NONE
 }
 
 /// True if `lines` and `line_width` handle the unit.
