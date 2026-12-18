@@ -960,16 +960,20 @@ impl RuleSet {
                 continue;
             }
             cx.matcher.set_ancestors(dom, node);
-            cx.hidden_style(dom, node, out);
+            cx.hidden_style(dom, node, out, None);
         }
     }
 
     /// The style of one element without a style slot, for a script: an element around it has `display: none`. `known`
     /// has the styles of such elements, and this function adds the ones that it makes. An element that is not in the
     /// flat tree of the document has no style. The second value is the number of elements of the walk.
-    pub(crate) fn hidden_style(&self, dom: &Dom, scopes: &Scopes, fonts: Fonts, target: NodeId, known: &mut HashMap<NodeId, Rc<ComputedStyle>>) -> (Option<Rc<ComputedStyle>>, usize) {
+    /// The function computes the style of the target also if it has a slot: an element with `display: none` has no
+    /// effects in its slot, and `animator` gives the effects of the animations of scripts (`Animator::sample`).
+    pub(crate) fn hidden_style(&self, dom: &Dom, scopes: &Scopes, fonts: Fonts, animator: Option<&Animator>, target: NodeId, known: &mut HashMap<NodeId, Rc<ComputedStyle>>) -> (Option<Rc<ComputedStyle>>, usize) {
         let around = std::iter::successors(Some(target), |n| dom.flat_parent_element(*n));
-        let todo: Vec<NodeId> = around.take_while(|n| dom.style(*n).is_none() && !known.contains_key(n)).collect();
+        // An element with `display: none` and an animation of a script needs its effects too: its descendants inherit them.
+        let animated = |n: NodeId| animator.is_some_and(|a| dom.style(n).is_some_and(|s| s.display == Display::None) && a.has_script_effects(Who::element(n)));
+        let todo: Vec<NodeId> = around.take_while(|n| (*n == target || dom.style(*n).is_none() || animated(*n)) && !known.contains_key(n)).collect();
         if let Some(root) = dom.root_element() {
             let mut containers = Containers::default();
             let mut cx = self.context(dom, scopes, fonts, None, &mut containers, None);
@@ -979,7 +983,7 @@ impl RuleSet {
                 cx.matcher.set_ancestors(dom, *top);
             }
             for node in todo.iter().rev() {
-                if !cx.hidden_style(dom, *node, known) {
+                if !cx.hidden_style(dom, *node, known, animator) {
                     break;
                 }
                 cx.matcher.enter(dom, *node);
@@ -1548,15 +1552,25 @@ impl<'a> Cx<'a> {
 
     /// Adds the style of an element whose parent has a style in `known` or in its slot. The matcher has the
     /// ancestors. False: the parent has no style.
-    fn hidden_style(&mut self, dom: &Dom, node: NodeId, known: &mut HashMap<NodeId, Rc<ComputedStyle>>) -> bool {
+    fn hidden_style(&mut self, dom: &Dom, node: NodeId, known: &mut HashMap<NodeId, Rc<ComputedStyle>>, animator: Option<&Animator>) -> bool {
         let parent = dom.flat_parent_element(node).and_then(|p| known.get(&p).or_else(|| dom.details_content(node)).or_else(|| dom.style(p)).cloned());
         let Some(parent) = parent else { return false };
         let decls = self.collect(dom, node, None);
-        let mut style = self.compute(&decls, &parent, false);
-        self.note_declared(dom, node, &mut style, &parent);
+        let mut style = match dom.style(node) {
+            // An element with `display: none` has the style of the cascade in its slot, without effects.
+            Some(slot) => (**slot).clone(),
+            None => {
+                let mut style = self.compute(&decls, &parent, false);
+                self.note_declared(dom, node, &mut style, &parent);
+                style.note_parent(&parent);
+                style.fix_overflow();
+                style
+            }
+        };
+        if let Some(animated) = animator.and_then(|a| a.sample(Who::element(node), &style, &parent, &*self, important(&decls, &style).as_deref())) {
+            style = animated;
+        }
         self.recycle(decls);
-        style.note_parent(&parent);
-        style.fix_overflow();
         crate::layout::meter::add(crate::layout::meter::STYLE + style.list_bytes());
         known.insert(node, Rc::new(style));
         true

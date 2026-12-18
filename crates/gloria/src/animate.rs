@@ -2212,8 +2212,49 @@ fn apply_custom(e: &Effect, values: &mut [(Rc<str>, CustomValue)], p: f64) {
 /// the current iteration: with `iterationComposite: accumulate`, each iteration before it adds the value of the
 /// last keyframe (Web Animations Level 2, section 5.3.4).
 /// A property of `important` gets its value of the style `base` again, also after a transition, as in Chrome.
-fn apply_frames(e: &Effect, s: &mut ComputedStyle, p: f64, iteration: f64, important: Option<&Important>, base: &ComputedStyle) {
-    for &prop in &e.props {
+/// The values of the keyframes of an effect for a target with the style `base`, and the properties that they set.
+/// `file`: the effect is in an SVG file, whose keyframes are in the limit for its styles.
+fn frames_of(e: &Effect, owner: &Owner, base: &ComputedStyle, parent: &ComputedStyle, source: &dyn KeyframeSource, file: bool) -> (Vec<Frame>, Vec<Prop>) {
+    let (mut frames, mut all) = (Vec::new(), Vec::new());
+    let mut add = |offset: f64, easing: Option<Easing>, composite: Option<Composite>, decls: &[Declaration]| {
+        // An SVG file has a limit for this work: an animation without keyframes has no effect.
+        if !crate::css::select::use_steps(STEPS_PER_KEYFRAME + 64 * decls.len() as u64) || (file && meter::over()) {
+            return;
+        }
+        let (style, props) = source.keyframe_style(decls, base, parent);
+        crate::css::select::use_steps(2 * style.list_bytes() as u64);
+        if file {
+            meter::add(meter::STYLE + style.list_bytes());
+        }
+        let props: Vec<Prop> = props.into_iter().filter(|p| animated(*p)).collect();
+        for p in &props {
+            if !all.contains(p) {
+                all.push(*p);
+            }
+        }
+        frames.push(Frame { offset, easing, composite, style, props });
+    };
+    match (&e.body, owner) {
+        (Body::Transition, Owner::Transition { prop: Name::Prop(prop), .. }) => return (frames, vec![*prop]),
+        (Body::Rule, Owner::Css { name, .. }) => {
+            if let Some(rule) = source.keyframes(name) {
+                for k in &rule.frames {
+                    add(k.offset as f64, k.easing.clone(), k.composition.map(Composite::from), &k.declarations);
+                }
+            }
+        }
+        (Body::Script(list), _) => {
+            for f in list {
+                add(f.offset, Some(f.easing.clone()), f.composite, &f.decls);
+            }
+        }
+        _ => {}
+    }
+    (frames, all)
+}
+
+fn apply_frames(e: &Effect, frames: &[Frame], props: &[Prop], s: &mut ComputedStyle, p: f64, iteration: f64, important: Option<&Important>, base: &ComputedStyle) {
+    for &prop in props {
         if important.is_some_and(|i| i.has(prop)) {
             prop.copy(s, base);
             if prop == Prop::Color && s.inherited.color_wide != base.inherited.color_wide {
@@ -2223,7 +2264,7 @@ fn apply_frames(e: &Effect, s: &mut ComputedStyle, p: f64, iteration: f64, impor
         }
         // The keyframes of the property. `None` is a neutral keyframe: the underlying value.
         let mut points: Vec<(f64, Option<&Frame>)> = Vec::new();
-        let own = || e.frames.iter().filter(|f| f.props.contains(&prop));
+        let own = || frames.iter().filter(|f| f.props.contains(&prop));
         if own().next().is_none_or(|f| f.offset != 0.0) {
             points.push((0.0, None));
         }
@@ -2650,42 +2691,10 @@ impl Animator {
         // The keyframes of an SVG file are in the limit for its styles.
         let file = self.budget.is_none();
         let Some(a) = self.anims.get_mut(&id) else { return };
-        let Some(e) = &mut a.effect else { return };
-        e.frames.clear();
-        e.props.clear();
-        let add = |offset: f64, easing: Option<Easing>, composite: Option<Composite>, decls: &[Declaration], frames: &mut Vec<Frame>, all: &mut Vec<Prop>| {
-            // An SVG file has a limit for this work: an animation without keyframes has no effect.
-            if !crate::css::select::use_steps(STEPS_PER_KEYFRAME + 64 * decls.len() as u64) || (file && meter::over()) {
-                return;
-            }
-            let (style, props) = source.keyframe_style(decls, base, parent);
-            crate::css::select::use_steps(2 * style.list_bytes() as u64);
-            if file {
-                meter::add(meter::STYLE + style.list_bytes());
-            }
-            let props: Vec<Prop> = props.into_iter().filter(|p| animated(*p)).collect();
-            for p in &props {
-                if !all.contains(p) {
-                    all.push(*p);
-                }
-            }
-            frames.push(Frame { offset, easing, composite, style, props });
-        };
-        match (&e.body, &a.owner) {
-            (Body::Transition, Owner::Transition { prop: Name::Prop(prop), .. }) => e.props.push(*prop),
-            (Body::Rule, Owner::Css { name, .. }) => {
-                if let Some(rule) = source.keyframes(name) {
-                    for k in &rule.frames {
-                        add(k.offset as f64, k.easing.clone(), k.composition.map(Composite::from), &k.declarations, &mut e.frames, &mut e.props);
-                    }
-                }
-            }
-            (Body::Script(list), _) => {
-                for f in list {
-                    add(f.offset, Some(f.easing.clone()), f.composite, &f.decls, &mut e.frames, &mut e.props);
-                }
-            }
-            _ => {}
+        let Some(e) = &a.effect else { return };
+        let (frames, props) = frames_of(e, &a.owner, base, parent, source, file);
+        if let Some(e) = &mut a.effect {
+            (e.frames, e.props) = (frames, props);
         }
     }
 
@@ -2812,7 +2821,7 @@ impl Animator {
                     match (&e.body, &a.owner) {
                         (Body::Transition, Owner::Transition { prop: Name::Prop(prop), from, to, .. }) => set(*prop, &mut s, &mix(from, to, p as f32)),
                         (Body::Transition, _) => {}
-                        _ => apply_frames(e, &mut s, p, c.iteration.unwrap_or(0.0), el.important.as_deref(), el.under()),
+                        _ => apply_frames(e, &e.frames, &e.props, &mut s, p, c.iteration.unwrap_or(0.0), el.important.as_deref(), el.under()),
                     }
                 }
             }
@@ -2821,6 +2830,36 @@ impl Animator {
             }
         }
         // The values that depend on other properties, as the cascade computes them.
+        s.opacity = s.opacity.clamp(0.0, 1.0);
+        s.snap_lines(self.pixel_ratio);
+        s.decorate_again();
+        Some(s)
+    }
+
+    /// True if an animation of a script has the element or the pseudo-element as its target.
+    pub(crate) fn has_script_effects(&self, node: Who) -> bool {
+        self.targets.get(&node).is_some_and(|ids| ids.iter().any(|id| self.anims.get(id).and_then(|a| a.effect.as_ref()).is_some_and(|e| matches!(e.body, Body::Script(_)))))
+    }
+
+    /// The style of an element without a box with the effects of the animations of scripts now, for a script
+    /// (`page::Core::style_of`). The cascade gives no effects to an element without a box, but the animations of
+    /// scripts keep their target (Web Animations, section 5.3; Chrome does the same). The element has no transitions
+    /// and no animations of CSS. The custom properties do not change. `base` is the style of the cascade. `None`: no
+    /// animation of a script has the element as its target.
+    pub(crate) fn sample(&self, node: Who, base: &ComputedStyle, parent: &ComputedStyle, source: &dyn KeyframeSource, important: Option<&Important>) -> Option<ComputedStyle> {
+        if !self.has_script_effects(node) {
+            return None;
+        }
+        let t = self.time();
+        let mut s = base.clone();
+        for id in self.stack(node) {
+            let Some(a) = self.anims.get(&id).filter(|a| a.replace != Replace::Removed) else { continue };
+            let Some(e) = a.effect.as_ref().filter(|e| matches!(e.body, Body::Script(_))) else { continue };
+            let c = e.timing.compute(a.local(t), a.play.rate);
+            let Some(p) = c.progress else { continue };
+            let (frames, props) = frames_of(e, &a.owner, base, parent, source, false);
+            apply_frames(e, &frames, &props, &mut s, p, c.iteration.unwrap_or(0.0), important, base);
+        }
         s.opacity = s.opacity.clamp(0.0, 1.0);
         s.snap_lines(self.pixel_ratio);
         s.decorate_again();

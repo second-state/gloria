@@ -751,10 +751,17 @@ fn length_context(vm: &mut Vm, this: Value) -> (crate::css::values::Ctx, Rc<crat
     if canvas.is_none() {
         return (crate::css::values::Ctx::new(10.0, 10.0, 0.0, 0.0), Rc::new(detached_style(10.0, 400)));
     }
-    // The style must be current.
-    with_core(vm, |vm, core| core.update_layout(vm));
-    // An element that is not in a document that the page shows has no computed style.
-    let style = canvas.filter(|n| vm.is_connected(*n)).and_then(|n| vm.style(n)).cloned().unwrap_or_else(|| Rc::new(detached_style(10.0, 400)));
+    // The style must be current. An element in an element with `display: none` has no style slot: the page makes
+    // its style, as in Chrome. An element that is not in a document that the page shows has no computed style.
+    let style = canvas
+        .and_then(|n| {
+            with_core(vm, |vm, core| {
+                core.update_layout(vm);
+                core.style_of(vm, n)
+            })
+        })
+        .flatten()
+        .unwrap_or_else(|| Rc::new(detached_style(10.0, 400)));
     // The bitmap has no zoom.
     let style = if style.used_zoom() == 1.0 { style } else { Rc::new(style.without_zoom()) };
     let rem = vm.root_element().and_then(|r| vm.style(r)).map_or(16.0, |s| s.rem());
