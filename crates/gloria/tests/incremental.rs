@@ -88,7 +88,10 @@ if (!window.__ready) {
         break;
     case 9: document.documentElement.setAttribute('style', pick(['', 'font-size:20px', 'font-size:12px', 'color:navy'], c)); break;
     case 10: if (e.querySelectorAll('*').length < 8) f.parentNode.insertBefore(e.cloneNode(true), f); break;
-    case 11: if (c % 2) e.value = pick(['', 'abc'], c >> 1); else e.checked = !e.checked; break;
+    case 11:
+        // The value of a `progress` or of a `meter` element is a number.
+        try { if (c % 2) e.value = pick(['', 'abc'], c >> 1); else e.checked = !e.checked; } catch (error) { if (!(error instanceof TypeError)) throw error; }
+        break;
     case 12:
         var spaces = ['urn:x', 'http://www.w3.org/1999/xlink'];
         if (c % 3) e.setAttributeNS(pick(spaces, c), pick(['x:', 'xlink:'], c) + pick(attrs, c >> 2), pick(values, c >> 5));

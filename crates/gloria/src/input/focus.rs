@@ -372,6 +372,8 @@ impl Page {
         if text_control_kind(&self.dom, target).is_some_and(|k| k != TextInputKind::Multiline) {
             let length = self.dom.control_value(target).len();
             self.dom.set_selection(target, 0, length);
+            // The element can have the focus already: then the focus did not ask for the paint.
+            self.c.paint_dirty = true;
         }
         true
     }
