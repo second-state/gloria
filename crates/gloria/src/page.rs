@@ -5946,6 +5946,14 @@ impl Page {
         if self.forget_images() {
             needs_paint |= self.update();
         }
+        // The next frames of the animated images that show. A new frame changes only the ids of the display list: it needs
+        // no style, no layout, and no paint.
+        if self.c.visible {
+            let core = &mut *self.c;
+            if core.pictures.tick(core.clock_now(), &mut core.list) {
+                (needs_paint, core.dirty) = (true, true);
+            }
+        }
         for url in std::mem::take(&mut self.c.pictures.ends) {
             self.c.log(LogLevel::Error, format!("The images of the document {url} needed more memory than the image limit of the page. The page does not show each image."));
             self.events.push(PageEvent::OutOfMemory { url });
@@ -5972,7 +5980,9 @@ impl Page {
         // A message to a window of another origin or to a `BroadcastChannel`, the event of a violation of a policy, the event of a cookie, the
         // rest of a text search, and a navigation to a `javascript:` URL that such a URL started wait for the next call.
         let next_timer = if self.later.is_empty() && self.c.messages.is_empty() && !self.c.channels.has_work() && !self.has_database_events() && !self.c.locks.has_work() && self.c.violations.is_empty() && self.c.cookie_notes.is_empty() && !self.c.fullscreen.waits() && !self.find_waits() && !wants_paint { next_timer } else { Some(self.c.clock_now()) };
-        let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer(), self.dnd.as_ref().map(|d| d.next), self.touch_next()].into_iter().flatten().reduce(f64::min);
+        // An animated image wakes the host only while it shows.
+        let frames = if self.c.visible { self.c.pictures.next_wake() } else { None };
+        let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer(), self.dnd.as_ref().map(|d| d.next), self.touch_next(), frames].into_iter().flatten().reduce(f64::min);
         self.actions_left = usize::MAX;
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
@@ -6606,7 +6616,8 @@ impl Page {
             let viewport = Size::new(core.viewport.width, core.viewport.height);
             core.svgs.get_mut().sweep(&core.list, viewport, &mut core.pictures);
             let ratio = core.viewport.device_pixel_ratio * core.view().detail();
-            core.pictures.show(&mut core.list, viewport, ratio);
+            let now = core.clock_now();
+            core.pictures.show(&mut core.list, viewport, ratio, now);
             // The scale of the page is one transform around all items: the host draws sharp glyphs with its scale.
             if let Some(matrix) = core.view().matrix() {
                 core.list.items.insert(0, DisplayItem::PushTransform { matrix });

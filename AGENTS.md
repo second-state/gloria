@@ -1012,10 +1012,13 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   scripts for the text of its canvases, and `Page::worker_fonts` calls `hooks.fontsUpdate` in a task of the worker. `crates/gloria-ref/pages/blocks.ttf` is a font of this
   repository; `crates/gloria-ref/tests/web_fonts.rs` makes its bytes. The tests are that file, `crates/gloria/tests/fonts.rs`, and `crates/gloria/tests/font_loading.rs`.
 - Images: `crates/gloria/src/image.rs` decodes PNG, JPEG, and BMP with `zune-png`, `zune-jpeg`, and `zune-bmp`, and
-  the first frame of a GIF with its own decoder. AVIF is not decoded: no `zune-*` crate does it.
+  GIF with its own decoder. AVIF is not decoded: no `zune-*` crate does it.
   ICO has a decoder of this repository (`ico.rs`).
-  WebP has a decoder of this repository (`webp.rs` and `webp/`: lossy, lossless, the alpha plane, and the first
-  frame of an animation; `docs/browser-design.md`, section 6, "Images", has the limits for input that is not
+  Animated GIF, WebP, and APNG images show their frames: `Pictures` keeps the file and the frame that shows, and
+  `Pictures::tick` decodes the next frame (`animated.rs`; `docs/browser-design.md`, section 6, "Animated images"; tests:
+  `crates/gloria/tests/animated_images.rs`).
+  WebP has a decoder of this repository (`webp.rs` and `webp/`: lossy, lossless, the alpha plane, and the frames
+  of an animation; `docs/browser-design.md`, section 6, "Images", has the limits for input that is not
   trusted). A lossy picture has the same pixels as `dwebp -nodither` gives. The test files of
   `crates/gloria/tests/webp/` come from `make.py` of that directory (it needs `cwebp`, `dwebp`, and `webpmux`);
   the tests are `crates/gloria/tests/webp.rs`. The requests of the page name `image/webp` in `Accept`.
