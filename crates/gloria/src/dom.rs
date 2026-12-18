@@ -3688,7 +3688,7 @@ pub trait DomTree {
             ranges::after_remove(vm, n, parent, prev);
             crate::toplayer::after_remove(vm, document, top);
         }
-        let controls = element && document.is_some_and(|d| has_form_refs(vm, d)) && may_hold_controls(vm, n);
+        let controls = element && vm.is_connected(parent) && document.is_some_and(|d| has_form_refs(vm, d)) && may_hold_controls(vm, n);
         note(vm, Change::Remove { parent, element, controls });
         state_mut(vm).structure_version += 1;
         names_after_move(vm, n);
