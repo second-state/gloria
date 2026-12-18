@@ -330,8 +330,9 @@ them and to their descendants. Chrome and WebKit do this.
 
 Keep the results of `LayoutCx::intrinsic` in `Core` after the pass. The key is the element (and its pseudo-element),
 not the address of the box. A change marks its node and the ancestors of the node: their entries go away. A new
-style of an element (from the cascade or from a container query) marks the element. A new font, a new viewport, and
-a full style pass clear the table. An anonymous box has no entry.
+style of an element (from the cascade or from a container query) marks the element. A new font and a new viewport
+clear the table. A full style pass marks only the elements whose style changed (the comparison of O2). An anonymous
+box has no entry.
 
 - Saving: most of the intrinsic-width part of a change: up to 69 % on `hn`, 27 % on `sina-news`, 21 % on
   `bbc-news`, 23 % on `login.html`. A table, a flex container, and a grid ask for the intrinsic widths of their
@@ -388,7 +389,7 @@ siblings after them. Update `store_rects`, the display list, and the dirty regio
 | `Page::check_incremental` | Nothing: it is the oracle. It lays out from nothing and compares the dump, the styles of the fragments, and the display list. | Call it after each round in `tests/incremental.rs`; add changes that move text, lists, and fields. |
 | Floats | A float in a block formatting context moves the lines of the blocks after it. | Blocks in the flow do not go through `layout_box` (they run again). A kept result is only for a formatting context root, whose content does not see outer floats. Its own position can change: the parent places it again. |
 | Margin collapse | A change can make an empty block not empty, and margins collapse through it. | The parent runs again. `through` and `top_margins` stay tables of one pass. |
-| Multi-column layout | The container lays out a strip, then cuts it into columns (`Cutter`). A spanner records itself in `LayoutCx::spanners`. | Keep the strip, not the cut fragments. A box with `column-span: all` is not a hit of the table; its container runs again. |
+| Multi-column layout | The container lays out a strip, then cuts it into columns (`Cutter`). A spanner records itself in `LayoutCx::spanners`. | A multi-column container and a box with `column-span: all` are not hits of the table: they run again. The formatting context roots in their content can be hits. |
 | Anchor positioning | `anchor()` reads the place of another box. A box moves with its anchor (`sticky::update`). | A box with an anchor function never comes from the table. A change of an anchor marks the boxes that name it (`AnchorInput`). |
 | Container queries | A new size of a container gives new styles; the pass runs again (`MAX_PASSES`). | A new style marks its element. The sizes are read after each pass as now. |
 | `::first-line` | The style of the first line of a block reaches into its first child (`mark_first_line`, `first::resume`). | A change in the first line of a block marks the block. A box with `LayoutBox::line` is not a hit. |
@@ -405,7 +406,7 @@ siblings after them. Update `store_rects`, the display list, and the dirty regio
 
 1. **O1 now.** It is small, and it removes the full layout from each key press: the first use (the login page) types
    text. Expected: `hn` `type` 4717 µs to about 600 µs; `login.html` 327 µs to about 100 µs.
-2. **O2 now.** It is small. Expected: 18 % to 42 % less for `color` and `hover` on the pages with `:has()`.
+2. **O2 now.** It is small. Expected: 19 % to 42 % less for `color` and `hover` on the pages with `:has()`.
 3. **O3 next, as a plan of the cascade.** On 5 of 8 real pages it is the largest part of each change.
 4. **O4 after O1 and O2.** It needs no box tree that stays, and it removes the largest part of the layout on pages
    with tables, flex, or grid. Expected: `hn` `height` 4672 µs to about 1800 µs (69 % of the time is intrinsic
@@ -428,8 +429,9 @@ measurements of an implementation):
 | `github-login` `color` | 2398 | about 1900 | about 1900 (O3 removes most of the rest) |
 | `wikipedia-article` `color` | 43398 | about 35000 | about 35000 (O3 removes most of the rest) |
 
-On the device these times are 5 to 10 times longer. A frame has 16 ms. After O1, O2, and O4, a key press and a
-change of a class on `hn` fit in a frame on the device. `sina-news`, `wikipedia-article`, and `mdn-article` do not
+On the device these times are 5 to 10 times longer. A frame has 16 ms. After O1 a key press on `hn` fits in a frame
+on the device (3 to 6 ms). After O4 a change of a class that needs layout on `hn` is 9 to 18 ms, and after O5 5 to
+9 ms. `sina-news`, `wikipedia-article`, and `mdn-article` do not
 fit with any of these options; there the cascade (O3), the scripts of the page, and the first layout are the costs.
 
 ## 8. Work estimate
