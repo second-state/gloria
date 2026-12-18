@@ -1300,15 +1300,25 @@ fn columns<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &Grid<'a>, content
 }
 
 /// Gives each item its fragment at the width of its columns. The height of the fragment sizes the rows. An item
-/// that is a subgrid on the rows gets no fragment here: its items size the rows (`row_spans`).
-fn first_layouts<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &mut Grid<'a>, cols: &AxisGeom) {
+/// that is a subgrid on the rows gets no fragment here: its items size the rows (`row_spans`). `fills` is true if
+/// the grid has a definite height, or if it can get a second layout with a definite height (`LayoutCx::keeps`): the
+/// rows can grow to fill it.
+fn first_layouts<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &mut Grid<'a>, cols: &AxisGeom, fills: bool) {
     let mut items = std::mem::take(&mut grid.items);
+    // The number of items in each row. A row with more than one item can be higher than an item in it.
+    let mut in_row = vec![0u32; grid.count[ROW]];
+    for item in &items {
+        for n in in_row.iter_mut().take(item.span[ROW].1).skip(item.span[ROW].0) {
+            *n += 1;
+        }
+    }
     for item in items.iter_mut().filter(|i| !i.sub[ROW]) {
         if item.sub[COL] {
             give_tracks(cx, grid, item, cols, None);
         }
         let (_, w) = area(&cols.pos, item.span[COL]);
-        layout_item(cx, &b.style, item, w, None);
+        let taller = fills || in_row.iter().take(item.span[ROW].1).skip(item.span[ROW].0).any(|n| *n > 1);
+        layout_item(cx, &b.style, item, w, None, taller);
     }
     grid.items = items;
 }
@@ -1361,7 +1371,7 @@ fn row_spans<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &Grid<'a>, cols:
         let content_w = item_width(cx, &b.style, item, Cb { width: aw, height: None }, &dims);
         let mut inner = place(child, [Some(content_w), None], [style.column_gap.resolve_positive(content_w), 0.0], &info);
         let inner_cols = columns(cx, child, &inner, content_w, &info);
-        first_layouts(cx, child, &mut inner, &inner_cols);
+        first_layouts(cx, child, &mut inner, &inner_cols, true);
         row_spans(cx, child, &inner, &inner_cols, tracks, map.child(item.span[ROW], top, bottom, &style.row_gap), out);
     }
 }
@@ -1412,8 +1422,9 @@ fn item_width<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, item: &Item<
     }
 }
 
-/// Lays out an item in its area. `area_h` is `None` before the rows have their sizes.
-fn layout_item<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, item: &mut Item<'a>, area_w: f32, area_h: Option<f32>) {
+/// Lays out an item in its area. `area_h` is `None` before the rows have their sizes. `taller` is true if the area
+/// can be higher than the item: the item shares a row with another item, or the rows fill the grid.
+fn layout_item<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, item: &mut Item<'a>, area_w: f32, area_h: Option<f32>, taller: bool) {
     let b = item.b;
     let s = &b.style;
     let cb = Cb { width: area_w, height: area_h };
@@ -1439,16 +1450,20 @@ fn layout_item<'a>(cx: &mut LayoutCx<'a>, container: &ComputedStyle, item: &mut 
         }
         _ => item_width(cx, container, item, cb, &dims),
     };
+    let percent = [&s.height, &s.min_height, &s.max_height].into_iter().any(Size::needs_base);
     if let (Some(_), Some(frag)) = (area_h, &item.frag) {
         // The second layout is necessary only if the height of the area changes the result.
         let same = forced.is_none_or(|h| (frag.rect.height - dims.bp_v() - h).abs() < 0.01);
         let same = same && (frag.rect.width - dims.bp_h() - width).abs() < 0.01;
-        if same && ![&s.height, &s.min_height, &s.max_height].into_iter().any(Size::needs_base) && !(forced.is_some() && cx.reads_height(b)) {
+        if same && !percent && !(forced.is_some() && cx.reads_height(b)) {
             return;
         }
     }
+    // An item that the height of its area can change gets a second layout with that height. The boxes in it keep
+    // the results of this first layout for the second one.
+    let keep = area_h.is_none() && (percent || (taller && stretch));
     let mark = cx.abs.len();
-    let frag = cx.layout_box(b, width, cb, forced);
+    let frag = cx.layout_box_keeping(b, width, cb, forced.into(), keep);
     item.abs = cx.abs.drain(mark..).collect();
     item.frag = Some(frag);
     item.dims = dims;
@@ -1507,7 +1522,8 @@ fn own_rows<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, grid: &mut Grid<'a>, co
     let (min_h, max_h) = height_limits(style, cb, height, &dims);
     let row_gap = style.row_gap.resolve_positive(height.base(definite_h).unwrap_or(0.0));
     // Each item gets its fragment at the width of its columns. The height of the fragment sizes the rows.
-    first_layouts(cx, b, grid, cols);
+    let fills = definite_h.is_some() || cx.keeps();
+    first_layouts(cx, b, grid, cols, fills);
     // The items of one row with `baseline` alignment move down to the baseline that is the lowest. The items with `last
     // baseline` move up from the end of the row to the last baseline that is the highest.
     for align in [Align::Baseline, Align::LastBaseline] {
@@ -1710,7 +1726,7 @@ pub fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: C
         if item.sub[COL] || item.sub[ROW] {
             give_tracks(cx, &grid, &item, &cols, Some(&rows));
         }
-        layout_item(cx, style, &mut item, aw, Some(ah));
+        layout_item(cx, style, &mut item, aw, Some(ah), false);
         let Some(mut f) = item.frag.take() else { continue };
         let cs = &item.b.style;
         let m = item.dims.margin;

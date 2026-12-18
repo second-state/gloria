@@ -203,8 +203,14 @@ pub struct LayoutCx<'a> {
     /// The results of `layout_box`. A container can lay out one child more than one time (a flex item: one time
     /// for its content size and one time for its used size). Without this table, the time for nested containers
     /// grows exponentially with the depth. The value is `None` after the first layout and the result after the
-    /// second layout: thus a box that has one layout, which is the usual case, makes no copy of its fragment.
+    /// second layout: thus a box that has one layout, which is the usual case, makes no copy of its fragment. A box
+    /// at the depth `keep_at` has its result after the first layout.
     boxes: HashMap<BoxKey, Option<BoxResult<'a>>>,
+    /// The number of the calls of `layout_box` in work.
+    depth: u32,
+    /// The calls of `layout_box` at this depth keep their result at the first layout (zero: none). Their parent can
+    /// soon get a second layout in which they have the same input (`layout_box_keeping`).
+    keep_at: u32,
     /// What each subgrid gets from the grid of its parent (`grid::SubInfo`), with a number that is not zero.
     /// The number is a part of the key of `layout_box`: a subgrid with other tracks has another layout.
     subgrids: HashMap<*const LayoutBox, (u32, grid::SubInfo)>,
@@ -300,6 +306,8 @@ impl<'a> LayoutCx<'a> {
             through: Default::default(),
             top_margins: Default::default(),
             boxes: HashMap::new(),
+            depth: 0,
+            keep_at: 0,
             subgrids: HashMap::new(),
             trim: None,
             subgrid_count: 0,
@@ -1201,10 +1209,7 @@ impl<'a> LayoutCx<'a> {
             self.measuring += 1;
             self.sizing += 1;
             let mark = self.abs.len();
-            let mut floats = FloatCtx::new();
-            let min = inline::layout_inline(self, b, 0.0, height, &mut floats, Point::default()).max_line_width;
-            let mut floats = FloatCtx::new();
-            let max = inline::layout_inline(self, b, f32::INFINITY, height, &mut floats, Point::default()).max_line_width;
+            let (min, max) = inline::intrinsic::widths(self, b, height);
             self.abs.truncate(mark);
             self.sizing -= 1;
             self.measuring -= 1;
@@ -1382,10 +1387,22 @@ impl<'a> LayoutCx<'a> {
     /// The fragment is at (0, 0). `height` is the content-box height that the caller decided (the stretch, for
     /// example), or `None` if the style gives it.
     pub fn layout_box(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, height: impl Into<BoxHeight>) -> Fragment {
-        self.layout_box_as(b, content_w, cb, height.into())
+        self.layout_box_keeping(b, content_w, cb, height.into(), false)
     }
 
     fn layout_box_as(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, height: BoxHeight) -> Fragment {
+        self.layout_box_keeping(b, content_w, cb, height, false)
+    }
+
+    /// True if the box in work can get a second layout soon (`layout_box_keeping`).
+    pub(super) fn keeps(&self) -> bool {
+        self.keep_at != 0 && self.keep_at == self.depth
+    }
+
+    /// `layout_box`. If `keep_children` is true, the caller can lay out the box again soon with another input: the
+    /// boxes in it that the box lays out with `layout_box` keep their results at their first layout, so that the
+    /// second layout of the box gets them without a layout.
+    pub(super) fn layout_box_keeping(&mut self, b: &'a LayoutBox, content_w: f32, cb: Cb, height: BoxHeight, keep_children: bool) -> Fragment {
         // The stack is low (`gloria_js::guard`): the box is empty.
         // The same if the pass holds more than its limit (`meter`): the page does not use the result.
         if crate::guard::stack_low() || meter::over() {
@@ -1414,8 +1431,15 @@ impl<'a> LayoutCx<'a> {
             Some(None) => true,
             None => false,
         };
+        let keep = seen || self.keeps();
+        self.depth += 1;
+        let keep_at = self.keep_at;
+        if keep_children {
+            self.keep_at = self.depth;
+        }
         let frag = self.layout_box_now(b, content_w, cb, height);
-        let result = seen.then(|| (frag.clone(), self.abs[mark..].to_vec()));
+        (self.keep_at, self.depth) = (keep_at, self.depth - 1);
+        let result = keep.then(|| (frag.clone(), self.abs[mark..].to_vec()));
         self.boxes.insert(key, result);
         frag
     }
