@@ -1860,13 +1860,13 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   widths, and the line or the box with a BFC after them goes next to them. A float or a box with `clear` starts a
   new row. The min-content width is the widest of the floats and of the words.
 - The min-content and the max-content widths of inline content come from one list of its units, without lines
-  (`layout/inline/intrinsic.rs`): the function breaks the lines at the width 0 and at an infinite width as the
-  loop of `layout_inline` does, and it adds the widths of each line as `build_line` does. An atomic inline gets a
-  second layout only if its max-content width is not its min-content width. Floats, tabs, soft hyphens, ruby,
-  `::first-line`, cloned inline boxes, hanging punctuation, `text-autospace`, and the spaces of `break-spaces` need
-  more rules: such content gets a layout of its lines at the width 0 and one at an infinite width. Content with the
-  breaks of `overflow-wrap: anywhere` gets only the layout at the width 0. A change of the line breaking changes the
-  three functions together.
+  (`layout/inline/intrinsic.rs`): the function breaks the lines at the width 0 and at an infinite width with the
+  line breaker of `layout_inline` ("Inline layout"), and it adds the widths of each line as `build_line` does. An
+  atomic inline gets a second layout only if its max-content width is not its min-content width. Floats, tabs, soft
+  hyphens, ruby, `::first-line`, cloned inline boxes, hanging punctuation, `text-autospace`, and the spaces of
+  `break-spaces` need more rules for the widths of a line: such content gets a layout of its lines at the width 0 and
+  one at an infinite width. Content with the breaks of `overflow-wrap: anywhere` gets only the layout at the width 0.
+  A change of the widths of a line in `build_line` changes `line_width` of the module too.
 
 ### Inline layout
 
@@ -1921,7 +1921,7 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   - The limit is 10 lines: a paragraph with more lines has the lines of `auto`. The specification permits this.
   - The search is a bisection with at most 24 tries and a precision of half a pixel. Each try reads the parts of the
     paragraph one time (`count_lines`), and it stops at the eleventh line. `gloria::work::items_done` counts the
-    parts. `count_lines` breaks the lines as the loop of `layout_inline` does: a change of that loop changes both.
+    parts. `count_lines` breaks the lines with the line breaker of the loop of `layout_inline` (see below).
   - The lines are the lines of `auto` also if a float is next to the paragraph, below its first line, or in it, and
     if a word is wider than the line. The min-content and the max-content widths do not read the property. The
     lines of a text control are not balanced.
@@ -1943,6 +1943,22 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 - `text-wrap-style: stable` is the layout of `auto`: the page does not keep the lines before a caret.
 - The end edges of the inline boxes that close right after a word are on the line of the word, so they must fit there
   (`closing_edges`; tests: `text-wrap-auto.html` of `crates/gloria-ref/tests/chrome`).
+- The line breaker (`layout/inline/breaker.rs`) has the decisions of the line breaks. Three loops use it: the loop of
+  `layout_inline`, `count_lines` (for `balance` and `pretty`), and `intrinsic::lines` (the intrinsic widths).
+  `Breaker::new` starts a line: the indent (`text_indent`, with `hanging` and `each-line`), the room of the cloned
+  inline boxes that are open, and the mark of `hanging-punctuation` at the start of the first line. `Breaker::step`
+  reads one unit. It adds the room of the unit, it records the last place where the line can end, and it says if the
+  line ends before the unit. It has the edges of the inline boxes (`closing_edges`), the tabs (`tab_width`), the
+  spaces of `break-spaces`, the hyphen of a soft hyphen, the marks of `hanging-punctuation` at the end of a line, the
+  space of `text-autospace`, and the ruby pairs. A new rule for a break goes there, not into a loop.
+  - The loops keep their own cases. A forced line break and a float go to the loop before `step`. The loop of
+    `layout_inline` places the floats (`FloatCtx::line_band` gives the room of the line), and it gets a unit that does
+    not fit and has no place to end before it (`Step::Over`): it moves the line below a float or cuts a word for
+    `overflow-wrap`. `count_lines` stops at a float. A `::first-line` style changes the units, not the rules: the loop
+    of `layout_inline` makes new units after the first line, and the other two do not read such content.
+  - `pretty_widths` reads a paragraph in one line with its own rules: it keeps the lines of `auto` for content with a
+    tab, a soft hyphen, a ruby, a cloned inline box, hanging punctuation, `text-autospace`, or `break-spaces`, and its
+    number of lines must be the number of `count_lines`.
 - Break opportunities come from the Unicode Line Breaking Algorithm: `crate::linebreak` is UAX 14 of Unicode 17.0.0
   with the rules LB2 to LB31. The tailorable rules have their default behavior: the rules for numbers (LB25), for
   the clusters of the Brahmic scripts (LB28a), for emoji and regional indicators (LB30a, LB30b), and for quotation
@@ -2000,7 +2016,7 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 **Tabs, alignment, and the indent.**
 
 - A preserved tab is a unit and a text fragment of its own (`linebreak::TAB`). The line that it is on gives it its
-  width (`inline::tab_width`): it ends at the next tab stop. The stops start at the start edge of the content of the
+  width (`breaker::tab_width`): it ends at the next tab stop. The stops start at the start edge of the content of the
   block container, and their distance is `tab-size`: a length, or a number of spaces with their `letter-spacing` and
   `word-spacing`. A tab that would be narrower than one half of a `0` goes to the stop after that. No text item
   has a tab. A tab has the level of its paragraph (UAX 9, rule L1).

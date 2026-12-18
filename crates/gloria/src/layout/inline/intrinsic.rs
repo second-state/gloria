@@ -3,17 +3,19 @@
 //! width. Each layout makes the units again and builds the fragments of each line, but the result is only the
 //! width of the widest line.
 //!
-//! `lines` breaks the lines as the loop of `layout_inline` does, and `line_width` adds the widths of a line as
-//! `build_line` does: change the three together. Content that needs more rules (floats, tabs, soft hyphens, ruby,
-//! `::first-line`, cloned inline boxes, hanging punctuation, `text-autospace`, the spaces of `break-spaces`) gets the
-//! two layouts. Content with the breaks of `overflow-wrap: anywhere` gets the layout at the width 0 only: these breaks
-//! cut words, but only on a line that is too narrow. The test `the_intrinsic_widths_of_inline_content_are_the_widths_of_the_lines`
+//! `lines` breaks the lines with the line breaker of the loop of `layout_inline` (`breaker::Breaker`), and `line_width`
+//! adds the widths of a line as `build_line` does: a change of the widths in `build_line` changes `line_width` too.
+//! Content that needs more rules in `line_width` (floats, tabs, soft hyphens, ruby, `::first-line`, cloned inline boxes,
+//! hanging punctuation, `text-autospace`, the spaces of `break-spaces`) gets the two layouts. Content with the breaks
+//! of `overflow-wrap: anywhere` gets the layout at the width 0 only: these breaks cut words, but only on a line that is
+//! too narrow. The test `the_intrinsic_widths_of_inline_content_are_the_widths_of_the_lines`
 //! in `tests/layout_time.rs` compares the two ways.
 
 use super::first::{self, Prepared};
 use super::super::tree::LayoutBox;
 use super::super::{Cb, LayoutCx};
-use super::{closing_edges, layout_inline, layout_prepared, IBox, Run, Unit, TAB};
+use super::breaker::{forced_end, text_indent, Breaker, Items, Step};
+use super::{layout_inline, layout_prepared, IBox, Run, Unit, TAB};
 use super::super::float::FloatCtx;
 use crate::geom::Point;
 use crate::style::*;
@@ -67,8 +69,8 @@ fn from_units<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, height: Option<f32>, 
         wide.push(wide_width + dims.margin.horizontal());
     }
     let anywhere = runs.iter().any(|r| r.break_anywhere && r.anywhere_min);
-    let min = (!anywhere).then(|| lines(units, runs, boxes, &b.style, 0.0, &narrow));
-    Some((min, lines(units, runs, boxes, &b.style, f32::INFINITY, &wide)))
+    let min = if anywhere { None } else { Some(lines(cx, units, runs, boxes, &b.style, 0.0, &narrow)) };
+    Some((min, lines(cx, units, runs, boxes, &b.style, f32::INFINITY, &wide)))
 }
 
 /// True if the text of a run needs no rule that `lines` does not have.
@@ -88,7 +90,7 @@ fn plain_unit(u: &Unit) -> bool {
 
 /// The width of the widest line of the content in lines with the room `avail`: 0 for the min-content width, infinite for
 /// the max-content width. `atoms` has the width of the margin box of each atomic inline, in the order of the units.
-fn lines(units: &[Unit], runs: &[Run], boxes: &[IBox], style: &ComputedStyle, avail: f32, atoms: &[f32]) -> f32 {
+fn lines(cx: &mut LayoutCx, units: &[Unit], runs: &[Run], boxes: &[IBox], style: &ComputedStyle, avail: f32, atoms: &[f32]) -> f32 {
     // The index of each unit in `atoms`.
     let mut atom_at = Vec::with_capacity(units.len());
     let mut n = 0;
@@ -96,58 +98,34 @@ fn lines(units: &[Unit], runs: &[Run], boxes: &[IBox], style: &ComputedStyle, av
         atom_at.push(n);
         n += usize::from(matches!(u, Unit::Atomic { .. }));
     }
+    let atom_width = |j: usize| atoms.get(atom_at[j]).copied().unwrap_or(0.0);
     let width_of = |j: usize| match &units[j] {
         Unit::Word { width, .. } => *width,
-        Unit::Atomic { .. } => atoms.get(atom_at[j]).copied().unwrap_or(0.0),
+        Unit::Atomic { .. } => atom_width(j),
         _ => 0.0,
     };
-    let indent = &style.inherited.text.indent;
-    // The containing block has the width 0 in the two layouts: a percentage is 0.
-    let indent_of = |named: bool| if named != indent.hanging { indent.length.resolve(0.0) } else { 0.0 };
+    // The content has no ruby pair (`plain_unit`).
+    let items = Items { units, runs, boxes, pairs: &[], atom_width: Some(&atom_width) };
     let (mut i, mut first_line, mut after_forced, mut widest) = (0, true, false, 0.0f32);
     while i < units.len() && !super::super::meter::over() {
-        let indent = indent_of(first_line || (after_forced && indent.each_line));
-        let mut w = indent;
-        let (mut end, mut last_break, mut has_content, mut forced) = (units.len(), None, false, false);
+        // The containing block has the width 0 in the two layouts: a percentage is 0.
+        let indent = text_indent(style, 0.0, first_line, after_forced);
+        let mut breaker = Breaker::new(cx, &items, i, indent, first_line, &[]);
+        let (mut end, mut forced) = (units.len(), false);
         let mut j = i;
         while j < units.len() {
-            match &units[j] {
-                Unit::Newline(..) => {
-                    end = j + 1;
-                    // The inline boxes that end at the break end on its line.
-                    while let Some(Unit::Close(_)) = units.get(end) {
-                        end += 1;
-                    }
-                    forced = true;
+            if let Unit::Newline(..) = units[j] {
+                end = forced_end(units, j);
+                forced = true;
+                break;
+            }
+            match breaker.step(cx, &items, j, avail, 0.0) {
+                Step::On | Step::Tab(_) => {}
+                Step::End(at) => {
+                    end = at;
                     break;
                 }
-                Unit::Open(k) => w += boxes[*k].open_room(),
-                Unit::Close(k) => w += boxes[*k].close_room(),
-                Unit::Space { width, collapsible, .. } => {
-                    if has_content || !*collapsible {
-                        w += *width;
-                    }
-                }
-                Unit::Word { break_before, .. } | Unit::Atomic { break_before, .. } => {
-                    let uw = width_of(j);
-                    if *break_before && has_content {
-                        // The line can end before this unit. The inline boxes that open here go to the next line.
-                        let mut bj = j;
-                        while bj > i && matches!(units[bj - 1], Unit::Open(_)) {
-                            bj -= 1;
-                        }
-                        last_break = Some(bj);
-                    }
-                    if w + uw + closing_edges(units, boxes, j) > avail + 0.01 && has_content {
-                        if let Some(bj) = last_break {
-                            end = bj;
-                            break;
-                        }
-                    }
-                    w += uw;
-                    has_content = true;
-                }
-                _ => {}
+                Step::Over { width, .. } => breaker.put(&units[j], width),
             }
             j += 1;
         }

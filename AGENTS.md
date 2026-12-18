@@ -704,9 +704,14 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   inline formatting context to `layout::linebreak::Finder` in one piece, so a break opportunity follows the text
   across the boundaries of inline boxes; `split_words` of `inline.rs` then makes the words. `word-break`,
   `line-break`, and `hyphens` change the class of a character before the algorithm runs (`Tailor`): a new
-  tailoring goes there, not into the rules of `linebreak`. `count_lines` (for `text-wrap-style: balance` and
-  `pretty`) and `layout/inline/intrinsic.rs` (the min-content and max-content widths) break the lines as the loop of
-  `layout_inline` does: a change of that loop changes all three, or the case goes to the full layout in `intrinsic.rs`. `pretty` has the
+  tailoring goes there, not into the rules of `linebreak`. The line breaker (`layout/inline/breaker.rs`) has the
+  decisions of the line breaks. Three loops use it: the loop of `layout_inline`, `count_lines` (for
+  `text-wrap-style: balance` and `pretty`), and `intrinsic::lines` (the min-content and max-content widths). A new rule
+  for a break opportunity or for the room of a unit goes into `Breaker::step`, not into a loop. Only the loop of
+  `layout_inline` places the floats, moves a line below a float, and cuts a word for `overflow-wrap` (`Step::Over`).
+  `intrinsic::line_width` adds the widths of a line as `build_line` does: a change of these widths changes both, and
+  content that needs more rules there goes to the full layout (`plain_unit`). `pretty_widths` reads a paragraph in one
+  line with its own rules and keeps the lines of `auto` for content that needs more. `pretty` has the
   rules and the search of Chrome (`pretty_widths`); `text-wrap-pretty.html` of `crates/gloria-ref/tests/chrome` compares
   400 paragraphs with Chrome. The end edges of an inline box that closes after a word must fit on the line of the word
   (`closing_edges`). A new kind of item of the inline content that is not
