@@ -20,6 +20,7 @@
 use super::select::{Impl, PseudoClass};
 use crate::dom::{Change, Dom, DomTree, ElementState, NodeId};
 use selectors::parser::{Combinator, Component, RelativeSelector, Selector};
+use html5ever::LocalName;
 use std::collections::{HashMap, HashSet};
 
 /// The elements whose selector matching a change of one element can change.
@@ -79,15 +80,50 @@ pub(crate) struct Features {
     /// While `scan` runs: the key of the subject of the selector. `None` inside a list that can match elements that
     /// are not the subject (`:host-context()`, the parent rules, the prelude of `@scope`).
     subject: Option<Key>,
+    /// While `scan` runs: the selector can have a state or a `:has()` at the left of a combinator (`needs_keys`).
+    keys: bool,
 }
 
-/// A simple selector that an element must match to match a compound selector. The names are without upper case
-/// letters, so the comparison is a necessary condition in each mode of the document.
+/// True if a selector can have a state or a `:has()` at the left of a combinator. The test looks one level into
+/// the lists of `:is()`, `:where()`, and `:not()`, and it is true for a list in such a list.
+fn needs_keys(selector: &Selector<Impl>) -> bool {
+    fn class(c: &Component<Impl>) -> bool {
+        matches!(c, Component::NonTSPseudoClass(_) | Component::Has(_) | Component::Is(_) | Component::Where(_) | Component::Negation(_))
+    }
+    fn combinator(c: &Component<Impl>) -> bool {
+        matches!(c, Component::Combinator(c) if *c != Combinator::PseudoElement)
+    }
+    let mut left = false;
+    for component in selector.iter_raw_match_order() {
+        match component {
+            c if combinator(c) => left = true,
+            Component::NonTSPseudoClass(_) | Component::Has(_) if left => return true,
+            Component::Is(list) | Component::Where(list) | Component::Negation(list) => {
+                for inner in list.slice() {
+                    let (mut classes, mut combinators) = (false, false);
+                    for c in inner.iter_raw_match_order() {
+                        classes |= class(c) || matches!(c, Component::Host(Some(_)) | Component::Slotted(_));
+                        combinators |= combinator(c);
+                    }
+                    if classes && (left || combinators) {
+                        return true;
+                    }
+                }
+            }
+            Component::Host(Some(_)) | Component::Slotted(_) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// A simple selector that an element must match to match a compound selector. The comparison ignores the case of
+/// ASCII letters, so it is a necessary condition in each mode of the document.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Key {
-    Id(String),
-    Class(String),
-    Tag(String),
+    Id(LocalName),
+    Class(LocalName),
+    Tag(LocalName),
     /// `:host`: the element is a shadow host.
     Host,
     /// `:is()` or `:where()` with one compound selector with a key in each item: the element matches one of the
@@ -140,9 +176,9 @@ impl Key {
         let mut best: Option<Key> = None;
         for component in compound {
             let k = match component {
-                Component::ID(id) => return Some(Key::Id(key(&id.0))),
-                Component::Class(class) => Key::Class(key(&class.0)),
-                Component::LocalName(name) if !matches!(best, Some(Key::Class(_))) => Key::Tag(key(&name.lower_name.0)),
+                Component::ID(id) => return Some(Key::Id(id.0.clone())),
+                Component::Class(class) => Key::Class(class.0.clone()),
+                Component::LocalName(name) if !matches!(best, Some(Key::Class(_))) => Key::Tag(name.lower_name.0.clone()),
                 Component::Host(_) if best.is_none() => Key::Host,
                 _ => continue,
             };
@@ -177,7 +213,7 @@ impl Key {
         match self {
             Key::Id(id) => e.attr("id").is_some_and(|v| v.eq_ignore_ascii_case(id)),
             Key::Class(class) => e.attr("class").is_some_and(|v| v.split_ascii_whitespace().any(|c| c.eq_ignore_ascii_case(class))),
-            Key::Tag(name) => (*e.name.local).eq_ignore_ascii_case(name),
+            Key::Tag(name) => e.name.local.eq_ignore_ascii_case(name),
             Key::Host => dom.shadow_root(n).is_some(),
             Key::AnyOf(_) => false,
         }
@@ -255,17 +291,25 @@ fn raise(slot: &mut Reach, reach: Reach) {
 impl Features {
     /// Adds the things that a selector of a rule reads.
     pub(crate) fn add(&mut self, selector: &Selector<Impl>) {
-        self.subject = Key::subject(selector);
+        // Most selectors have no state at the left of a combinator: they need no keys. Without keys, the spread of a
+        // state is `Spread::All`.
+        self.keys = needs_keys(selector);
+        if self.keys {
+            self.subject = Key::subject(selector);
+        }
         self.scan(selector, Reach::Element);
         self.subject = None;
+        self.keys = false;
     }
 
     /// Adds the things that a selector of the prelude of an `@scope` rule reads. It decides for the element that it
     /// matches and for the descendants of the element if the rules of the scope apply.
     pub(crate) fn add_scope(&mut self, selector: &Selector<Impl>) {
+        self.keys = true;
         self.own_list += 1;
         self.scan(selector, Reach::Subtree);
         self.own_list -= 1;
+        self.keys = false;
     }
 
     /// Adds the things that the selectors of another rule set read.
@@ -305,10 +349,12 @@ impl Features {
         let mut carry = outer.clone();
         let mut iter = selector.iter();
         loop {
-            let compound: Vec<&Component<Impl>> = (&mut iter).collect();
-            self.here = Key::of(&compound).or(carry.take());
+            if self.keys {
+                let compound: Vec<&Component<Impl>> = iter.clone().collect();
+                self.here = Key::of(&compound).or(carry.take());
+            }
             let mut bar = false;
-            for component in compound {
+            for component in &mut iter {
                 bar |= matches!(component, Component::PseudoElement(super::select::PseudoElement::Bar(_)));
                 // The states after a part of a scroll bar are not the states of an element (`crate::bars`).
                 if !bar {
