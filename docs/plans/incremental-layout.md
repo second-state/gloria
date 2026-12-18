@@ -447,3 +447,134 @@ fit with any of these options; there the cascade (O3), the scripts of the page, 
 
 After each option: `cargo run --release -p gloria-ref --example layout_measure` with the same pages, and
 `update_time`, and a new table in `docs/performance.md`.
+
+## 9. `:has()` invalidation
+
+2026-12-18. Option O3 is done for the cascade (`css::invalidate`, "The anchors of `:has()`"; `docs/browser-design.md`,
+section 5, "The incremental update"). A change that an argument of `:has()` reads gives new styles only to the
+anchors that it reaches. A change that no argument reads gives no new style for `:has()`.
+
+**Method.** `layout_measure` with the 6 saved pages below, widths 480 and 1280, 2 seconds for each change. Two builds:
+the base (`d6a0c0f5`) and the change. Three runs of each build, one after the other, in the order before, after,
+before, after, before, after. The tables show the median of the three medians, in microseconds. The load average
+was 6 to 30 during the runs (1 minute). `styles` is the count of one round (`work::styles`), the same in each run.
+`hn` has no `:has()`; it is the control.
+
+Width 480:
+
+| Page | Change | Before | After | Difference | Styles before | Styles after |
+|---|---|---:|---:|---:|---:|---:|
+| `github-login` | `full` | 6164 | 6046 | -2 % | 103 | 103 |
+| `github-login` | `type` | 2667 | 971 | -64 % | 103 | 2 |
+| `github-login` | `color` | 2432 | 142 | -94 % | 103 | 2 |
+| `github-login` | `height` | 2448 | 664 | -73 % | 103 | 1 |
+| `github-login` | `append` | 2773 | 2758 | -1 % | 104 | 104 |
+| `github-login` | `hover` | 2389 | 896 | -62 % | 103 | 78 |
+| `github-login` | `clock` | 2617 | 823 | -69 % | 103 | 2 |
+| `discourse-login` | `full` | 14172 | 13837 | -2 % | 251 | 251 |
+| `discourse-login` | `type` | 23323 | 22949 | -2 % | 250 | 250 |
+| `discourse-login` | `color` | 5432 | 337 | -94 % | 250 | 2 |
+| `discourse-login` | `height` | 5483 | 1200 | -78 % | 250 | 2 |
+| `discourse-login` | `append` | 7133 | 6635 | -7 % | 280 | 280 |
+| `discourse-login` | `hover` | 6603 | 6280 | -5 % | 279 | 279 |
+| `discourse-login` | `clock` | 7044 | 7069 | +0 % | 279 | 279 |
+| `wikipedia-article` | `full` | 33336 | 33074 | -1 % | 3557 | 3557 |
+| `wikipedia-article` | `color` | 29633 | 1822 | -94 % | 3557 | 2 |
+| `wikipedia-article` | `height` | 29602 | 8821 | -70 % | 3557 | 1 |
+| `wikipedia-article` | `append` | 30581 | 13716 | -55 % | 3573 | 736 |
+| `wikipedia-article` | `hover` | 32924 | 25469 | -23 % | 3573 | 3568 |
+| `wikipedia-article` | `clock` | 32256 | 9223 | -71 % | 3573 | 1 |
+| `python-docs` | `full` | 9546 | 9588 | +0 % | 1622 | 1622 |
+| `python-docs` | `type` | 9168 | 5364 | -41 % | 1622 | 2 |
+| `python-docs` | `color` | 8953 | 561 | -94 % | 1622 | 3 |
+| `python-docs` | `height` | 8942 | 5130 | -43 % | 1622 | 1 |
+| `python-docs` | `append` | 9101 | 5756 | -37 % | 1623 | 68 |
+| `python-docs` | `hover` | 9271 | 4272 | -54 % | 1623 | 1522 |
+| `python-docs` | `clock` | 9346 | 5181 | -45 % | 1623 | 1 |
+| `mdn-article` | `full` | 366285 | 373953 | +2 % | 14310 | 14310 |
+| `mdn-article` | `color` | 301806 | 70771 | -77 % | 14148 | 5 |
+| `mdn-article` | `height` | 289226 | 202766 | -30 % | 14148 | 1 |
+| `mdn-article` | `append` | 300371 | 328803 | +9 % | 14153 | 14153 |
+| `mdn-article` | `hover` | 296954 | 62633 | -79 % | 14148 | 10 |
+| `mdn-article` | `clock` | 293898 | 214673 | -27 % | 14148 | 1 |
+| `hn` | `full` | 8454 | 8079 | -4 % | 772 | 772 |
+| `hn` | `type` | 5104 | 4892 | -4 % | 1 | 1 |
+| `hn` | `color` | 305 | 301 | -1 % | 3 | 3 |
+| `hn` | `height` | 4980 | 4766 | -4 % | 1 | 1 |
+| `hn` | `append` | 5302 | 5048 | -5 % | 97 | 97 |
+| `hn` | `hover` | 260 | 249 | -4 % | 10 | 9 |
+| `hn` | `clock` | 5202 | 4906 | -6 % | 1 | 1 |
+
+Width 1280:
+
+| Page | Change | Before | After | Difference | Styles before | Styles after |
+|---|---|---:|---:|---:|---:|---:|
+| `github-login` | `full` | 6633 | 6524 | -2 % | 103 | 103 |
+| `github-login` | `type` | 2693 | 984 | -63 % | 103 | 2 |
+| `github-login` | `color` | 2449 | 143 | -94 % | 103 | 2 |
+| `github-login` | `height` | 2488 | 677 | -73 % | 103 | 2 |
+| `github-login` | `append` | 2797 | 2778 | -1 % | 104 | 104 |
+| `github-login` | `hover` | 2429 | 878 | -64 % | 103 | 79 |
+| `github-login` | `clock` | 2627 | 766 | -71 % | 103 | 1 |
+| `discourse-login` | `full` | 12584 | 12283 | -2 % | 239 | 239 |
+| `discourse-login` | `type` | 19732 | 17110 | -13 % | 239 | 23 |
+| `discourse-login` | `color` | 4267 | 289 | -93 % | 239 | 2 |
+| `discourse-login` | `height` | 4283 | 1131 | -74 % | 239 | 2 |
+| `discourse-login` | `append` | 4879 | 4866 | -0 % | 241 | 241 |
+| `discourse-login` | `hover` | 4423 | 2793 | -37 % | 239 | 136 |
+| `discourse-login` | `clock` | 4888 | 2170 | -56 % | 239 | 4 |
+| `wikipedia-article` | `full` | 42811 | 45759 | +7 % | 3530 | 3530 |
+| `wikipedia-article` | `type` | 41865 | 21605 | -48 % | 3530 | 7 |
+| `wikipedia-article` | `color` | 41519 | 1335 | -97 % | 3530 | 2 |
+| `wikipedia-article` | `height` | 41201 | 20771 | -50 % | 3530 | 1 |
+| `wikipedia-article` | `append` | 42855 | 26110 | -39 % | 3546 | 736 |
+| `wikipedia-article` | `hover` | 42463 | 25014 | -41 % | 3546 | 3525 |
+| `wikipedia-article` | `clock` | 41901 | 21849 | -48 % | 3546 | 1 |
+| `python-docs` | `full` | 14177 | 14271 | +1 % | 1676 | 1676 |
+| `python-docs` | `type` | 14052 | 10033 | -29 % | 1676 | 1 |
+| `python-docs` | `color` | 13784 | 589 | -96 % | 1676 | 3 |
+| `python-docs` | `height` | 13754 | 9805 | -29 % | 1676 | 1 |
+| `python-docs` | `append` | 14614 | 10374 | -29 % | 1677 | 68 |
+| `python-docs` | `hover` | 14650 | 4302 | -71 % | 1676 | 1673 |
+| `python-docs` | `clock` | 14199 | 10518 | -26 % | 1676 | 1 |
+| `mdn-article` | `full` | 441173 | 379601 | -14 % | 15220 | 15220 |
+| `mdn-article` | `color` | 343844 | 67151 | -80 % | 15058 | 5 |
+| `mdn-article` | `height` | 331024 | 198178 | -40 % | 15058 | 1 |
+| `mdn-article` | `append` | 345538 | 315587 | -9 % | 15062 | 15062 |
+| `mdn-article` | `hover` | 352350 | 55908 | -84 % | 15058 | 9 |
+| `mdn-article` | `clock` | 340019 | 209852 | -38 % | 15058 | 1 |
+| `hn` | `full` | 8222 | 7861 | -4 % | 772 | 772 |
+| `hn` | `type` | 5047 | 4826 | -4 % | 1 | 1 |
+| `hn` | `color` | 292 | 281 | -4 % | 3 | 3 |
+| `hn` | `height` | 4958 | 4727 | -5 % | 1 | 1 |
+| `hn` | `append` | 5259 | 4992 | -5 % | 97 | 97 |
+| `hn` | `hover` | 224 | 214 | -4 % | 6 | 5 |
+| `hn` | `clock` | 5094 | 4853 | -5 % | 1 | 1 |
+
+`scroll` computes no style on these pages; its numbers are within 8 % before and after.
+
+**What the numbers say.**
+
+1. On the 5 pages with `:has()`, a change of `color` and `height` computes 1 to 5 styles in place of 103 to 15058.
+   `type` and `clock` compute 1 to 23 styles, except on `discourse-login` at 480 (item 6). `color` is 77 % to 97 % faster: without a full style pass, the layout does not run either
+   (`github-login` 2432 µs to 142 µs, `wikipedia-article` 29633 µs to 1822 µs, `mdn-article` 301806 µs to 70771 µs).
+   The rest of a `color` change on `mdn-article` is the scripts of the page (section 3.6).
+2. `height` and `clock` need layout. `height` is 29 % to 78 % faster, and `clock` 26 % to 71 % (not
+   `discourse-login` at 480); the full layout is the rest (O4, O5).
+3. The control `hn` is the same before and after (the differences are below 10 %).
+4. A full pass (`full`) costs the same: the differences are 7 % or less. `mdn-article` at 1280 is 14 % faster after
+   the change, because one run before the change was slow (836201 µs). The marks of the anchors do not cost time that the numbers show.
+5. `append` on `github-login`, `discourse-login`, and `mdn-article` still computes all styles. These pages have
+   `:focus-within`, and a child that comes or goes then computes all styles (`Invalidation::children`). This is not
+   `:has()`.
+6. These changes still compute many styles, and the cause was not examined: `type` on `discourse-login` at 480
+   (250), `hover` and `clock` on `discourse-login` at 480 (279), `hover` on `wikipedia-article` (3568), `python-docs` (1522 and
+   1673), and `github-login` (78), and `append` on `wikipedia-article` (736). They are not full passes for `:has()`,
+   because `color` on the same pages computes 2 to 5 styles.
+
+**The cases that still compute all styles for `:has()`.** `:has()` in the argument of `:has()` (the parser does not
+accept it), `:nth-child(... of S)` anywhere, `:focus-within` in an argument when the focus or the tree changes, a
+child of the document, and the cases of the table of section 5 of the design for the things that the arguments
+read (for example a validity pseudo-class in an argument and a change of `type`). The number of features has no
+limit: each lookup is in a hash table. A universal subject (`:has(.x)` alone) marks each element as an anchor, so
+each ancestor of a change that the argument reads gets a new style, but not its descendants.
