@@ -31,7 +31,8 @@ The modules of `gloria`:
 | `style` | `ComputedStyle` |
 | `layout` | `tree` (box tree), `block`, `inline`, `linebreak`, `flex`, `grid`, `table`, `float`, `fragment` (the result and its dump); positioned boxes and replaced sizes are in `layout/mod.rs` |
 | `paint` | The display list and the function that builds it from the fragment tree |
-| `image` | Image decoding: PNG, JPEG, and BMP with the zune crates; the first frame of a GIF with a decoder in the module |
+| `image` | Image decoding: PNG, JPEG, and BMP with the zune crates; GIF, WebP, and ICO with decoders of this repository |
+| `animated` | The frames of animated GIF, WebP, and APNG images (section 6, "Animated images") |
 | `srcset` | The selection of the image source of an `img`: `srcset`, `sizes`, `picture` |
 | `deflate` | DEFLATE with the containers of zlib and gzip: a compressor and a decompressor for data that arrives in parts (section 6, "DEFLATE and the compression streams") |
 | `page` | The embedding API: `Page` |
@@ -3028,11 +3029,11 @@ patterns of the MIME Sniffing standard say. The URL and the `Content-Type` heade
 
 | Format | Decoder | Notes |
 |---|---|---|
-| PNG | zune-png | All color types and bit depths. A palette becomes colors. 16-bit samples lose their low byte. An animated PNG shows its default image. |
+| PNG | zune-png | All color types and bit depths. A palette becomes colors. 16-bit samples lose their low byte. An animated PNG (APNG) shows its frames ("Animated images" below). |
 | JPEG | zune-jpeg | Baseline and progressive; grayscale, YCbCr, CMYK, and YCCK. The orientation of the Exif data turns the image. |
 | BMP | zune-bmp | |
-| GIF | `image.rs` | The first frame only, on the logical screen, with the transparent color and with interlacing. |
-| WebP | `webp.rs` | Lossy, lossless, and the extended format with an alpha plane. An animation shows its first frame on a transparent canvas. |
+| GIF | `animated.rs` | The frames on the logical screen, with the transparent color and with interlacing ("Animated images" below). |
+| WebP | `webp.rs` | Lossy, lossless, and the extended format with an alpha plane. An animation shows its frames ("Animated images" below). |
 
 | ICO, CUR | `ico.rs` | An `img` element shows the largest image of the file; of two images with one size, the one with more bits. |
 
@@ -3050,9 +3051,9 @@ come from `make.py` of that directory, and the pixels of the test come from Chro
 
 - The container (WebP Container Specification): the simple lossy format (`VP8 `), the simple lossless format
   (`VP8L`), and the extended format (`VP8X`). The decoder does not read the `ICCP`, `EXIF`, and `XMP ` chunks, and
-  it skips each chunk that it does not know. For an animation (`ANMF`) it decodes the first frame only and puts it
-  at its offset on a transparent canvas, as the GIF decoder does. The size of a picture must be the size of the
-  canvas, and a frame must be in the canvas.
+  it skips each chunk that it does not know. For an animation (`ANMF`), `image::decode` gives the first frame at its
+  offset on a transparent canvas, and `animated.rs` reads the other frames ("Animated images" below). The size of a
+  picture must be the size of the canvas, and a frame must be in the canvas.
 - The lossy format is a key frame of VP8 (RFC 6386): the boolean decoder, 1 to 8 token partitions, segments, each
   intra prediction mode, the inverse DCT and the inverse Walsh-Hadamard transform, and the simple and the normal
   loop filter. The decoder makes the Y, U, and V planes without the loop filter, then it filters them (the intra
@@ -3089,6 +3090,57 @@ The data is not trusted:
 `docs/performance.md` has the measured time and memory. The tests are `crates/gloria/tests/webp.rs`; the files
 of `crates/gloria/tests/webp/` come from `make.py` of that directory, and each has the pixels of the reference
 decoder as a PNG file.
+
+**Animated images.** GIF, WebP (`ANMF`), and APNG files with two frames or more show their frames as in Chrome
+(`crates/gloria/src/animated.rs`; tests: `crates/gloria/tests/animated_images.rs`). zune-png gives no frame of an APNG file
+by its number, so `animated.rs` reads the `acTL`, `fcTL`, and `fdAT` chunks. For each frame it makes a PNG file with the
+header of the file, the size of the frame, the `PLTE` and `tRNS` chunks, and the data of the frame, and zune-png decodes that
+file.
+
+- A canvas with the size of the picture gets the frames in order. Each play starts with a transparent canvas, so the first
+  frame has the pixels of `image::decode`. The background color of a GIF file and of the `ANIM` chunk is not used: Chrome
+  does not use it.
+- The disposal of a frame changes its rectangle after the frame shows. GIF: 0 and 1 keep the pixels, 2 clears them, and 3
+  and 4 bring back the pixels from before the frame. WebP: the disposal bit clears the rectangle. APNG: `dispose_op` 0, 1,
+  and 2. A frame that brings back the pixels from before it, without a frame before it, clears its rectangle.
+- The blend: a GIF frame goes over the canvas, and a transparent index keeps the pixel under it. WebP and APNG: the frame
+  goes over the canvas with its alpha (the "OVER" operation of the PNG specification, without premultiplied colors), or it
+  replaces the pixels of its rectangle ("do not blend" of WebP, `blend_op` 0 of APNG). Over a transparent pixel, a frame
+  keeps its own color and alpha.
+- The delay: GIF has hundredths of a second, WebP milliseconds, and APNG a fraction (a denominator of 0 is 100). A delay of
+  10 ms or less is 100 ms, for each format (`DeferredImageDecoder::FrameDurationAtIndex` of Chromium).
+- The number of plays, as in Chromium: a GIF file without the NETSCAPE2.0 extension plays one time, and a loop count of N
+  plays N + 1 times. The loop count of WebP and `num_plays` of APNG are the number of plays. 0 means no end. At the end, the
+  last frame stays.
+- An APNG file whose `IDAT` picture is not a frame (its first `fcTL` chunk comes after the `IDAT` chunk) does not show that
+  picture. A file with an `acTL` chunk after the `IDAT` chunk is a still image.
+- A frame that is not valid, or a frame of WebP or APNG that is not in the canvas, stops the animation at the frame before it.
+  A GIF frame that is larger than the logical screen is cut.
+
+*The time.* The frames advance with the clock of the host. `Pictures::show` starts an animated image when a part of the
+viewport shows it for the first time, and `Page::pump` calls `Pictures::tick`, which makes the next frame of each animated image
+whose time came. `Pump::next_timer` has the time of the next frame only while the image shows: an image outside of the
+viewport, an image without a box, and the images of a page that the host does not show (`Page::set_visible`) do not wake the
+host, and their frames do not advance. After a pause the next frame comes, and its delay starts at that time: the page does not
+make the frames that it did not show. A new frame needs no style, no layout, and no paint: `tick` puts the id of the new frame
+into the items of the display list (`DisplayItem::Image` and the layers of a mask).
+
+*The ids.* The first frame has the id of the file, because each play gives it the same pixels. Each other frame gets a new
+id (`Pictures::new_id`), and the pixels of the frame before it go away. Thus an id never names other pixels.
+
+*The memory.* The page keeps the file and the frame that shows, and the pixels of the rectangle of that frame if its disposal
+brings them back. It does not keep the other frames: it decodes each frame when its time comes. The next frame uses the
+buffer of the frame that shows; a copy is necessary only while a canvas reads the frame. Before the decode of a frame, the
+page takes its work (`animated::Frame::work`) from the budget of the images, as for a first decode (`Pictures::reserve`). A
+frame without room stops the animation, and the host gets `PageEvent::OutOfMemory`. A frame that does not show can lose its
+pixels as other images do; the animation then starts again when the image shows again. The reader of the frames keeps no
+list: it reads one frame from its place in the file, so a file with 10000 frames needs no memory for them.
+
+*What uses the frame that shows.* `img`, the images of CSS (backgrounds, `list-style-image`, masks, `border-image`, and
+generated content), `drawImage`, `createPattern`, and `createImageBitmap` (as in Chrome; the HTML standard says the first
+frame). An animated image shows all its pixels: it gets no smaller form ("The size of the pixels" below). These uses keep the
+frame that shows when the page reads them: the icon of a mask of one color (`build::tints`), `shape-outside`, and the
+pictures in a drawing of SVG. `prefers-reduced-motion` does not stop an animated image, as in Chrome.
 
 **The memory of images.** One picture of 6000 by 4000 pixels has 96 MB of pixels, and a page can show hundreds. So the
 images of a page have a budget (`crates/gloria/src/pictures.rs`): `Page::set_image_limit(bytes)`, with the default
@@ -3131,6 +3183,7 @@ use all pixels:
 - An item that shows less than one half of a side of the picture (a sheet of icons): an average would mix two icons.
 - `image-rendering: pixelated` and `crisp-edges`, and an item in a projection.
 - `drawImage`, `createPattern`, `createImageBitmap`, and `image` and `feImage` of SVG.
+- An animated image: the next frame goes onto the full pixels of the frame that shows.
 
 No decoder makes the small form directly: `zune-jpeg` has no scaled decoding. So the decoder needs the memory of the full picture
 while it works, and the gain is the time after it.
@@ -7864,7 +7917,7 @@ Implemented:
   pages, and `gloria-ref/pages/multicol.html`); vertical writing modes (section 6, "Vertical writing"; the tests are
   `tests/vertical.rs`, the four `vertical-*.html` pages, and `gloria-ref/pages/vertical.html`); ruby, emphasis marks, and
   `text-underline-position` (section 6, "Ruby and emphasis marks"; the tests are `tests/ruby.rs` and `gloria-ref/pages/ruby.html`); tables with automatic and fixed layout,
-  `colspan`, `rowspan`, captions, `col`; `relative`, `absolute`, `fixed`, and `sticky` boxes; `overflow`; `text-overflow: ellipsis`; `img` with PNG, JPEG, BMP, and the first frame of a GIF, with `srcset`, `sizes`, and `picture`
+  `colspan`, `rowspan`, captions, `col`; `relative`, `absolute`, `fixed`, and `sticky` boxes; `overflow`; `text-overflow: ellipsis`; `img` with PNG, JPEG, BMP, GIF, WebP, ICO, and the frames of animated GIF, WebP, and APNG images, with `srcset`, `sizes`, and `picture`
   (section 6, "Images"; the tests are `tests/images.rs` and `gloria-ref/pages/images.html`);
   list markers with counter styles, strings, and images; generated content with counters and quotation marks;
   `aspect-ratio`; `::first-letter`; the form controls `input`, `button`, `select`, `textarea`;
@@ -7909,8 +7962,9 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - `aspect-ratio` does not change the automatic minimum size of a flex item or a grid item, and it does not give a width to a
   block in normal flow.
 - Canvas, not supported: the list of section 6, "Canvas" (WebGL, for example).
-- Images, not supported: the parts of SVG in the list of section 6, "SVG" (`foreignObject`, for example); animated images (a GIF,
-  an animated PNG, and an animated WebP show one frame); AVIF (no published `zune-*` crate decodes it); JPEG XL and HEIC (browsers do
+- Images, not supported: the parts of SVG in the list of section 6, "SVG" (`foreignObject`, for example); the frames of an
+  animated image in a drawing of SVG, in `shape-outside`, and in the icon of a mask of one color (section 6, "Animated
+  images"); AVIF (no published `zune-*` crate decodes it); JPEG XL and HEIC (browsers do
   not show them without a setting). An image of a format that is not supported shows as an image that failed, and a
   `source` with such a `type` is skipped.
 - Images, limits: color profiles are not applied. `loading="lazy"` loads at once. The `width` and `height`

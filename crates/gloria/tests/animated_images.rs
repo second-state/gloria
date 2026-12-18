@@ -590,3 +590,16 @@ fn a_frame_that_is_not_valid_stops_the_animation() {
     assert_eq!(after(&mut h, 100.0), None);
     assert_eq!(shown(&h).1, [RED]);
 }
+
+/// A file of `webpmux` (`tests/webp/make.py`): the first frame is small, and the second one replaces the canvas without
+/// the blend.
+#[test]
+fn the_frames_of_a_file_of_webpmux() {
+    let read = |name: &str| std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/webp").join(name)).unwrap();
+    let file = read("animation-offset-alpha.webp");
+    let pixels = |data: &[u8]| gloria::image::decode(data).expect("a picture").rgba.as_chunks::<4>().0.to_vec();
+    let mut h = img(&file);
+    assert_eq!(shown(&h).1, pixels(&file));
+    after(&mut h, 100.0);
+    assert_eq!(shown(&h).1, pixels(&read("lossy-q50.webp")));
+}

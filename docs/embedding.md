@@ -357,8 +357,10 @@ outlines of the text, and no new kind of item. An underline has gaps where an ou
   the forward, and the text of each canvas is then absent. `gloria_ref::CosmicText::outline` is the example.
 
 **Images.** `Page::image(id) -> Option<&Image>` gives `Image { width, height, rgba }`: 8-bit RGBA, not
-premultiplied, rows from top to bottom. Gloria decodes PNG, JPEG, BMP, ICO, WebP, and the first frame of a GIF or of an animated WebP; the Exif
-orientation of a JPEG is already applied to the pixels. Gloria draws SVG itself: an SVG picture is an `Image` item
+premultiplied, rows from top to bottom. Gloria decodes PNG, JPEG, BMP, ICO, GIF, and WebP; the Exif
+orientation of a JPEG is already applied to the pixels. An animated GIF, WebP, or APNG image that shows gives the
+item another id for each frame (the first frame has the id of the file each time), and `Pump::next_timer` has the time
+of the next frame while the image shows. Gloria draws SVG itself: an SVG picture is an `Image` item
 whose image has the size of its `rect` in device pixels. When the size of the box changes, the item names another
 image, and Gloria frees the old one. A `canvas` is an
 `Image` item too: the image has the size of the bitmap, and each draw of a script gives the item another id, so a

@@ -326,30 +326,37 @@ pub(crate) fn gif_start(data: &[u8]) -> Option<GifStart> {
 }
 
 /// The number of plays of a GIF file: one without the NETSCAPE2.0 extension, and the loop count plus one with it, as
-/// in Chrome. A loop count of 0 means no end. The extension can be at each place in the file.
+/// in Chrome. A loop count of 0 means no end.
 fn gif_plays(data: &[u8], first: usize) -> Option<u32> {
+    gif_loop_count(data, first).map_or(Some(1), |count| (count != 0).then(|| u32::from(count) + 1))
+}
+
+/// The loop count of the NETSCAPE2.0 extension of a GIF file. The extension can be at each place in the file.
+fn gif_loop_count(data: &[u8], first: usize) -> Option<u16> {
     let mut bytes = Bytes { data, at: first };
     loop {
-        match bytes.u8() {
-            Some(0x21) => {
-                let Some(label) = bytes.u8() else { return Some(1) };
-                let name = if label == 0xFF { bytes.u8().and_then(|l| bytes.take(l as usize)) } else { None };
-                if matches!(name, Some(b"NETSCAPE2.0" | b"ANIMEXTS1.0")) {
-                    if let Some(&[1, low, high]) = bytes.u8().and_then(|l| bytes.take(l as usize)) {
-                        let count = u16::from_le_bytes([low, high]);
-                        return (count != 0).then(|| u32::from(count) + 1);
+        match bytes.u8()? {
+            0x21 => {
+                // The first sub-block of an application extension has its name.
+                let (label, mut first, mut netscape) = (bytes.u8()?, true, false);
+                while let Some(length) = bytes.u8().filter(|l| *l > 0) {
+                    let block = bytes.take(length as usize)?;
+                    if label == 0xFF && first {
+                        netscape = matches!(block, b"NETSCAPE2.0" | b"ANIMEXTS1.0");
+                    } else if let (true, &[1, low, high]) = (netscape, block) {
+                        return Some(u16::from_le_bytes([low, high]));
                     }
+                    first = false;
                 }
-                bytes.skip_blocks();
             }
-            Some(0x2C) => {
+            0x2C => {
                 bytes.take(8)?;
                 let packed = bytes.u8()?;
                 bytes.table(packed)?;
                 bytes.u8()?;
                 bytes.skip_blocks();
             }
-            _ => return Some(1),
+            _ => return None,
         }
     }
 }

@@ -507,6 +507,8 @@ impl Pictures {
     /// this.
     pub fn tick(&mut self, now: f64, list: &mut DisplayList) -> bool {
         let mut moved: HashMap<u32, (u32, u8)> = HashMap::new();
+        // The frames are work of the page, not of a script: `take_work` does not give it.
+        let work = self.work;
         for id in self.playing.clone() {
             let due = self.files.get(&id).and_then(|f| f.play.as_ref()).filter(|p| !p.stopped).and_then(|p| p.due);
             if !due.is_some_and(|due| due <= now) {
@@ -518,6 +520,7 @@ impl Pictures {
                 moved.insert(old, (new, 0));
             }
         }
+        self.work = work;
         if moved.is_empty() {
             return false;
         }
@@ -604,9 +607,7 @@ impl Pictures {
             }
         });
         drop(working);
-        let pixels = (frame.width * frame.height) as u64;
-        self.work += pixels;
-        crate::work::items(pixels);
+        crate::work::items((frame.width * frame.height) as u64);
         if drawn.is_none() {
             // The canvas did not change.
             if let Some(charge) = charge {
