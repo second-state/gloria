@@ -940,3 +940,29 @@ fn typing_keeps_the_layout() {
         h.check(&format!("a value of a script in {id}"));
     }
 }
+
+/// A selector with `:has()` makes a pass of the cascade for all elements. If no style changed in a property of the
+/// layout, the fragment tree stays (`Core::update_pass`, `keep`).
+#[test]
+fn a_full_style_pass_keeps_the_layout() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>div:has(.on) p { color: red } div:has(.wide) p { width: 100px } ul:has(.on) li { background: yellow; color: blue }</style>
+         <div><p>first</p><p id=x>second</p><span id=s>text</span></div><ul><li>one</li><li id=i>two</li></ul>",
+    );
+    h.check("the load");
+    for (script, keeps) in [
+        ("document.getElementById('s').className = 'on'", true),
+        ("document.getElementById('i').className = 'on'", true),
+        ("document.getElementById('s').className = ''", true),
+        ("document.getElementById('s').className = 'wide'", false),
+        ("document.getElementById('x').style.color = 'blue'", true),
+        ("document.getElementById('x').append(' more')", false),
+    ] {
+        let before = gloria::work::layouts();
+        h.page.eval(script).unwrap();
+        h.settle();
+        let layouts = gloria::work::layouts() - before;
+        assert_eq!(layouts == 0, keeps, "{script}: {layouts} layouts");
+        h.check(script);
+    }
+}

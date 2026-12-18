@@ -449,11 +449,9 @@ pub(crate) fn changes_resources(change: &Change) -> bool {
 /// Finds the elements that need new styles after the changes, and the stages that must run for the things that
 /// layout and paint read from the tree without a style.
 pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> Invalidation {
-    let mut out = Invalidation::default();
-    if features.unknown {
-        out.full = true;
-        return out;
-    }
+    // With a selector that the analysis does not know, all elements need new styles. The changes still say if
+    // layout must run: a full pass of the cascade can keep the fragment tree (`Core::keep_layout`).
+    let mut out = Invalidation { full: features.unknown, ..Default::default() };
     // The first change of an attribute or of a state has the value at the time of the last styles.
     let mut attrs_seen = HashSet::new();
     let mut states_seen = HashSet::new();
@@ -606,7 +604,7 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
             // document make all styles unknown (`Core::collect`).
             Change::Sheets(_) => {}
         }
-        if out.full {
+        if out.full && out.layout {
             break;
         }
     }

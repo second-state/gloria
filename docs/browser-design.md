@@ -792,7 +792,9 @@ the children that can read such a property get new styles (`Cx::reads_all`): a c
 such a property (`ComputedStyle::reads_parent`), with an effect, or with a `position-try` fallback. A new place that
 gives a child a value of its parent must be in one of these two functions.
 
-A pass for a part of the document keeps the object of a style whose value did not change. The `Animator` drops
+A pass for a part of the document keeps the object of a style whose value did not change. If the changes are known,
+need a pass for all elements, and need no layout, the pass is a partial pass from the root element with all
+descendants: it keeps the fragment tree when no style changed in a layout property. The `Animator` drops
 the effects of an element only when the element has no box or is not in the document.
 
 **Layout or not.** `ComputedStyle::same_layout` compares the old and the new style. The styles have the same layout

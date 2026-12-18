@@ -3224,15 +3224,22 @@ impl Core {
         // The text controls with a new value (`relayout_controls`).
         let values: Vec<NodeId> = changes.iter().flatten().filter_map(|c| if let crate::dom::Change::Value(n) = c { Some(*n) } else { None }).collect();
         let mut roots = Vec::new();
+        // A pass for all elements that keeps the fragment tree: a partial pass from the root element. It keeps the
+        // object of each style that did not change, so layout runs only if a style changed in a layout property.
+        let mut keep = false;
         match &changes {
             None => self.style_dirty = true,
             Some(changes) if !self.style_dirty && !changes.is_empty() => {
                 let features = self.scope_rules.features.as_deref().unwrap_or(&rules.features);
                 let inv = invalidate::invalidate(dom, features, changes);
-                self.style_dirty |= inv.full;
+                keep = inv.full && !inv.layout && !self.layout_dirty && !self.layout_refused && self.fragment.is_some();
+                self.style_dirty |= inv.full && !keep;
                 self.layout_dirty |= inv.layout;
                 self.paint_dirty |= inv.paint;
                 roots = inv.roots;
+                if let Some(root) = dom.root_element().filter(|_| keep) {
+                    roots = vec![(root, true)];
+                }
             }
             Some(_) => {}
         }
@@ -3276,8 +3283,17 @@ impl Core {
             self.layout_dirty = true;
         } else if !roots.is_empty() {
             self.animator.sync(self.script_clock(), self.time_origin);
+            let before = (crate::work::styles(), dom.steps);
+            if keep {
+                // The pass finds the elements that read the sizes of containers again, as a full pass does.
+                self.containers.begin_full();
+            }
             if !self.restyle_roots(dom, &rules, &roots, foreign, &mut styled) {
                 return;
+            }
+            if keep {
+                // The pass computed each style, as a full pass does.
+                dom.steps = before.1.saturating_add(crate::work::styles().wrapping_sub(before.0).saturating_mul(STEPS_PER_STYLE));
             }
             self.highlights_changed(!dom.document_data().highlights.list.is_empty());
         }

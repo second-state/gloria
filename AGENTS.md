@@ -992,6 +992,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   A new property of `ComputedStyle` counts as a layout property until it is in the list of `same_layout`.
   A new value of a text control without `field-sizing: content` lays out only the content of the control
   (`Core::relayout_controls`), so the size and the baselines of such a control must not come from its value.
+  A pass for all elements after known changes (`:has()`, for example) is a partial pass from the root element, so it
+  keeps the fragment tree if no style changed in a layout property (`keep` in `Core::update_pass`).
   A new property that most elements do not set goes into a group of the style (`InheritedStyle`, `RareStyle`,
   `RarerStyle` in `style.rs`; `docs/browser-design.md`, section 5, "The groups of a style"), not into `ComputedStyle`:
   each element, text box, and anonymous box makes a style, and the test `a_style_is_small` has a limit for the size.
