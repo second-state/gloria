@@ -102,6 +102,20 @@ fn a_deep_tree_is_rendered_to_the_depth_that_the_stack_permits() {
     assert_eq!(r, "0");
 }
 
+/// A script that reads the layout starts the cascade and the layout below its own frames, and `pump` starts them
+/// higher on the stack. The depth at which the stack guard stops a deep tree must be the same for the two callers:
+/// the page keeps the result of the script, and an update from nothing must give the same styles and boxes.
+#[test]
+fn the_depth_of_a_rendered_tree_does_not_depend_on_the_caller() {
+    for style in ["", "display:flex", "display:grid", "display:inline-block"] {
+        let r = on_stack(SMALL, "<body>".to_string(), move |h| {
+            eval(h, &format!("{} (function f(n) {{ return n ? f(n - 1) : document.body.offsetWidth }})(20)", deep(5000, "div", style)));
+            h.page.check_incremental()
+        });
+        assert_eq!(r, Ok(()), "{style}");
+    }
+}
+
 #[test]
 fn a_tree_of_usual_depth_is_rendered_on_a_small_stack() {
     let html = format!("{}<style>html,body{{margin:0}}</style><p id=p>text</p>{}", "<div>".repeat(12), "</div>".repeat(12));

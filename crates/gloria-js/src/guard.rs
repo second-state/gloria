@@ -32,6 +32,8 @@ const UNSET: usize = usize::MAX;
 thread_local! {
     /// The lowest address that a check accepts.
     static LIMIT: Cell<usize> = const { Cell::new(UNSET) };
+    /// The bytes between the limit and the caller of `set_stack_budget`.
+    static ROOM: Cell<usize> = const { Cell::new(0) };
 }
 
 /// The address of the top of the stack, approximately.
@@ -45,8 +47,33 @@ pub fn stack_pos() -> usize {
 /// The guard keeps `STACK_RESERVE` of them free. Call it again when the statement changes, for example on
 /// a different thread: each thread has its own limit.
 pub fn set_stack_budget(bytes: usize) {
-    let limit = stack_pos().saturating_sub(bytes.saturating_sub(STACK_RESERVE));
+    let room = bytes.saturating_sub(STACK_RESERVE);
+    let limit = stack_pos().saturating_sub(room);
     LIMIT.with(|l| l.set(limit.clamp(1, UNSET - 1)));
+    ROOM.with(|r| r.set(room));
+}
+
+/// Runs `f` with a limit at a fixed distance below the caller of this function: seven eighths of the room that the
+/// budget gives. Thus a check in `f` becomes true at the same depth in `f` for each caller that has this distance
+/// free, and the result of `f` does not depend on the frames above it. The other eighth is for these frames: a
+/// script that calls `f` through a native function has its frames above `f`, and a host that calls `f` has fewer.
+/// The limit only goes up, so `f` never gets more stack than before. A call in `f` keeps the limit of the outer call.
+pub fn fixed_depth<R>(f: impl FnOnce() -> R) -> R {
+    /// Puts the old limit back, also when `f` panics.
+    struct Restore(usize);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            LIMIT.with(|l| l.set(self.0));
+        }
+    }
+    if LIMIT.with(|l| l.get()) == UNSET {
+        set_stack_budget(DEFAULT_STACK_BUDGET);
+    }
+    let old = LIMIT.with(|l| l.get());
+    let span = ROOM.with(|r| r.get()) / 8 * 7;
+    LIMIT.with(|l| l.set(old.max(stack_pos().saturating_sub(span))));
+    let _restore = Restore(old);
+    f()
 }
 
 /// Less than the reserve is free: the caller must not go deeper.

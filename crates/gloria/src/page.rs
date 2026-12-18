@@ -3181,6 +3181,13 @@ impl Core {
     ///
     /// The work counts as steps of the task: a script can change a style and read the layout in a loop.
     pub(crate) fn update_layout(&mut self, dom: &mut Dom) {
+        // `pump` and a native function of a script call this function at different depths of the stack. The page
+        // keeps the styles and the boxes of each call, so the depth at which the guard stops a deep tree must not
+        // depend on the caller (`crate::guard::fixed_depth`).
+        crate::guard::fixed_depth(|| self.update_layout_now(dom));
+    }
+
+    fn update_layout_now(&mut self, dom: &mut Dom) {
         let boxes = crate::work::boxes();
         // A font that arrives changes the lengths in `ex` and `cap`. A font of a `data:` URL arrives in the pass.
         for _ in 0..3 {
