@@ -447,3 +447,64 @@ fit with any of these options; there the cascade (O3), the scripts of the page, 
 
 After each option: `cargo run --release -p gloria-ref --example layout_measure` with the same pages, and
 `update_time`, and a new table in `docs/performance.md`.
+
+## 9. Results
+
+2026-12-18. O1 and O2 are done: commit a0a040df (O1) and commit 24deb906 (O2). The method is the method of section 2:
+`layout_measure --width 480` with the same pages and `update_time`, release build, on the same machine. Each program
+ran 3 times for each build, and the tables show the median of the 3 medians. The three builds ran one after the
+other, with no other work of this task on the machine. Load average: 5.2 to 8.6 (before), 5.3 to 17.7 (after O1),
+5.7 to 23.4 (after O1 and O2). A difference below 10 % is not a result.
+
+**`layout_measure`, width 480, median microseconds.**
+
+| Page | Change | Before | After O1 | After O1 and O2 |
+|---|---|---:|---:|---:|
+| `portal` | `type` | 108 | 63 | 62 |
+| `login.html` | `type` | 355 | 87 | 87 |
+| `hn` | `type` | 5131 | 404 | 407 |
+| `github-login` | `type` | 2673 | 2688 | 2150 |
+| `github-login` | `color` | 2418 | 2458 | 1870 |
+| `github-login` | `hover` | 2402 | 2385 | 1769 |
+| `discourse-login` | `type` | 23199 | 23211 | 22111 |
+| `discourse-login` | `color` | 5330 | 5318 | 4591 |
+| `discourse-login` | `hover` | 5483 | 5949 | 5704 |
+| `python-docs` | `type` | 9700 | 9735 | 5092 |
+| `python-docs` | `color` | 9550 | 9621 | 4920 |
+| `python-docs` | `hover` | 9913 | 9261 | 4671 |
+| `wikipedia-article` | `color` | 31677 | 28754 | 24175 |
+| `wikipedia-article` | `hover` | 32682 | 30727 | 25041 |
+| `mdn-article` | `color` | 301868 | 325978 | 179225 |
+| `mdn-article` | `hover` | 297767 | 320308 | 147794 |
+| `sina-news` | `type` | 2418 | 2450 | 2238 |
+| `bbc-news` | `type` | 2993 | 3236 | 3128 |
+
+Each other number after O1 and O2 is within 10 % of the number before. After O1 alone, at a load average up to 17.7,
+five numbers were 11 % to 14 % slower (`sina-news` `color` and `append`, `mdn-article` `append`, `scroll`, and
+`clock`); O1 does not run for these changes, and after O1 and O2 the five numbers are within 10 % again.
+
+**`update_time`, median microseconds.** The pages of `update_time` have no text field and no `:has()`: O1 and O2 do
+not change them. Each number after O1 and O2 is within 10 % of the number before (after O1 alone, the hover of
+the generated page was 13 % slower at a high load).
+
+| Page | full | hover | class | class (pad) |
+|---|---:|---:|---:|---:|
+| `login.html` before | 419 | 27 | 260 | |
+| `login.html` after O1 and O2 | 413 | 27 | 258 | |
+| generated before | 28034 | 3601 | 2095 | 12504 |
+| generated after O1 and O2 | 27949 | 3542 | 2126 | 12306 |
+
+**What the numbers say.**
+
+- O1: a key press makes no layout on `portal`, `login.html`, and `hn` (`boxes` is 1 in each round: the layout of the
+  content of the field). `hn` `type` is 12.6 times faster, `login.html` 4.1 times. The estimate of section 7 was
+  about 600 µs and about 100 µs.
+- O2: on the pages with `:has()`, a change of a color, of the hover, and a key press keep the fragment tree
+  (`boxes` is 0 or 1). The cascade for all elements stays (O3). The saving is 20 % to 26 % on `github-login`,
+  48 % to 53 % on `python-docs`, 23 % to 24 % on `wikipedia-article`, 41 % to 50 % on `mdn-article`, and 14 % for
+  `discourse-login` `color`. The estimate of section 7 was 19 % to 42 %.
+- `discourse-login` `type` stays at 22 ms: the layout is gone, so the time is in the scripts of the page and in the
+  cascade. `discourse-login` `hover` still makes a layout (`boxes` 668): the hover changes a layout property.
+- O1 alone did not change `type` on `github-login`, `sina-news`, and `bbc-news`. On `github-login` the key press made
+  a full style pass, and O2 removed its layout. On `sina-news` and `bbc-news` the key did not change the field
+  (section 2, "Limits of the method").
