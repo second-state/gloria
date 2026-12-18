@@ -64,7 +64,7 @@ pub enum QuirksMode {
 
 /// The states of an element that selectors can read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct ElementState(pub u16);
+pub struct ElementState(pub u32);
 
 impl ElementState {
     pub const HOVER: ElementState = ElementState(1);
@@ -95,8 +95,11 @@ impl ElementState {
     /// The modal dialog or the popover closed, and a transition of `overlay` can keep it in the top layer
     /// (`crate::toplayer::leave`). It keeps the state `MODAL` or `POPOVER_OPEN` too.
     pub const LEAVING: ElementState = ElementState(32768);
+    /// The element or an element below it in the composed tree has the focus (`:focus-within`). The tree keeps it
+    /// current: `set_state` of `FOCUS`, and each removal and insertion of a node with it (`focus_within`).
+    pub const FOCUS_WITHIN: ElementState = ElementState(65536);
     /// The number of the states.
-    pub const COUNT: usize = 16;
+    pub const COUNT: usize = 17;
     /// The `indeterminate` property of a check box is true (`:indeterminate`).
     pub const INDETERMINATE: ElementState = ElementState(8192);
     /// The user changed the control, or tried to submit its form (`:user-valid` and `:user-invalid`; HTML Standard,
@@ -567,6 +570,17 @@ pub(crate) fn has_form_refs(vm: &Vm, doc: NodeId) -> bool {
     matches!(&node(vm, doc).data, NodeData::Document(d) if !d.form_refs.is_empty())
 }
 
+/// True if the node or a node below it can change the form of a control: a listed element, a custom element (it can
+/// be form-associated), or an element with an id (it can be the first element with the id of a form).
+pub(crate) fn may_hold_controls(vm: &Vm, n: NodeId) -> bool {
+    std::iter::once(n).chain(vm.descendants(n)).any(|d| {
+        vm.element(d).is_some_and(|e| {
+            let name = &*e.name.local;
+            name.contains('-') || e.attr("id").is_some() || ["input", "select", "textarea", "button", "fieldset", "output", "object", "form"].contains(&name)
+        })
+    })
+}
+
 /// Records a change of the custom states or of the form association of an element: the styles of the element
 /// and of the elements after it can change.
 pub(crate) fn note_custom(vm: &mut Vm, n: NodeId) {
@@ -887,8 +901,9 @@ pub(crate) enum Change {
     State { node: NodeId, old: ElementState },
     /// `child` is a new child of `parent`.
     Insert { parent: NodeId, child: NodeId },
-    /// `parent` lost a child. `element` is true if the child was an element.
-    Remove { parent: NodeId, element: bool },
+    /// `parent` lost a child. `element` is true if the child was an element. `controls` is true if the document has
+    /// an element with a `form` attribute and the child can hold a control (`may_hold_controls`).
+    Remove { parent: NodeId, element: bool, controls: bool },
     /// The text of a text node changed.
     Text(NodeId),
     /// The value or the selectedness of a form control changed.
@@ -1683,6 +1698,34 @@ fn push_change(vm: &mut Vm, change: Change) {
 /// All nodes of one tree have the same flags, so the function does nothing if `n` has the flags already: an
 /// insertion into a tree that is not in a document, and a node without children, need no walk.
 /// The result is the list of the elements of the top layer that are not in the document now.
+/// Sets or clears `ElementState::FOCUS_WITHIN` on `from` and on its ancestors in the composed tree. `from` got or lost
+/// the focus, or a node with the focus in it came or went below `from`. The walk stops at an element that keeps the
+/// state: with `on`, an element that has it; without `on`, an element that has the focus or a child in the composed
+/// tree with the state. A moved node can keep the focus while the old shadow hosts around it keep it too, so the
+/// state can come from more than one element.
+fn focus_within(vm: &mut Vm, from: Option<NodeId>, on: bool) {
+    let mut cur = from;
+    while let Some(x) = cur {
+        if vm.is_element(x) {
+            let s = vm.state(x);
+            let keep = if on {
+                s.contains(ElementState::FOCUS_WITHIN)
+            } else {
+                let within = |c: NodeId| vm.state(c).contains(ElementState::FOCUS_WITHIN);
+                !s.contains(ElementState::FOCUS_WITHIN)
+                    || s.contains(ElementState::FOCUS)
+                    || vm.children(x).any(within)
+                    || vm.shadow_root(x).is_some_and(|r| vm.children(r).any(within))
+            };
+            if keep {
+                return;
+            }
+            vm.set_state(x, ElementState::FOCUS_WITHIN, on);
+        }
+        cur = vm.composed_parent(x);
+    }
+}
+
 fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<NodeId> {
     {
         let node = node(vm, n);
@@ -1984,6 +2027,21 @@ pub(crate) fn check_tree_tables(vm: &Vm) -> Result<(), String> {
             stack.extend(e.shadow_root.map(|s| (s, false)));
         }
         stack.extend(vm.children(n).map(|c| (c, in_doc)));
+    }
+    // `FOCUS_WITHIN` is on each element that has `FOCUS` and on each of their ancestors in the composed tree.
+    let mut within = std::collections::HashSet::new();
+    for n in vm.composed_descendants(document) {
+        if vm.state(n).contains(ElementState::FOCUS) {
+            let mut cur = Some(n);
+            while let Some(x) = cur.filter(|x| within.insert(*x)) {
+                cur = vm.composed_parent(x);
+            }
+        }
+    }
+    for n in vm.composed_descendants(document).into_iter().filter(|n| vm.is_element(*n)) {
+        if vm.state(n).contains(ElementState::FOCUS_WITHIN) != within.contains(&n) {
+            return Err(format!("the element {n:?} has the state FOCUS_WITHIN {}; the tree says {}", !within.contains(&n), within.contains(&n)));
+        }
     }
     for (t, values) in Table::ALL.into_iter().zip(&tables) {
         let table = vm.doc_data(document).table(t);
@@ -3550,6 +3608,10 @@ pub trait DomTree {
             None => node_mut(vm, parent).last_child = Some(child),
         }
         note(vm, Change::Insert { parent, child });
+        // A node that has the focus in it can come back before the focus fixup (`Page::forget_removed_nodes`).
+        if vm.state(child).contains(ElementState::FOCUS_WITHIN) {
+            focus_within(vm, Some(parent), true);
+        }
         state_mut(vm).structure_version += 1;
         let (in_doc, connected) = (node(vm, parent).in_doc, node(vm, parent).connected);
         set_tree_flags(vm, child, in_doc, connected);
@@ -3616,13 +3678,18 @@ pub trait DomTree {
         node.next = None;
         let element = matches!(node.data, NodeData::Element(_));
         let document = node.document;
+        // The focus went out of the ancestors.
+        if vm.state(n).contains(ElementState::FOCUS_WITHIN) {
+            focus_within(vm, Some(parent), false);
+        }
         let top = set_tree_flags(vm, n, false, false);
         if let Some(document) = document {
             selection_after_remove(vm, document, n, parent, prev);
             ranges::after_remove(vm, n, parent, prev);
             crate::toplayer::after_remove(vm, document, top);
         }
-        note(vm, Change::Remove { parent, element });
+        let controls = element && vm.is_connected(parent) && document.is_some_and(|d| has_form_refs(vm, d)) && may_hold_controls(vm, n);
+        note(vm, Change::Remove { parent, element, controls });
         state_mut(vm).structure_version += 1;
         names_after_move(vm, n);
         if state(vm).has_shadow {
@@ -3816,6 +3883,7 @@ pub trait DomTree {
     }
 
     fn set_state(&mut self, n: NodeId, state: ElementState, on: bool) {
+        let mut focus = false;
         if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
             let old = e.state;
             if on {
@@ -3824,9 +3892,13 @@ pub trait DomTree {
                 e.state.0 &= !state.0;
             }
             if old != e.state {
+                focus = (old.0 ^ e.state.0) & ElementState::FOCUS.0 != 0;
                 note(self.vm_mut(), Change::State { node: n, old });
                 state_mut(self.vm_mut()).state_changes += 1;
             }
+        }
+        if focus {
+            focus_within(self.vm_mut(), Some(n), on);
         }
     }
 }

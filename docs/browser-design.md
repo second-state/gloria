@@ -772,12 +772,12 @@ roots of the new pass:
 |---|---|
 | A class, an id, an attribute, or a state that no selector reads (and not `style`, not a presentational attribute) | None |
 | The same, and selectors read it only in the subject | The element; then its descendants, level by level, while a style is different |
-| The same, and a selector reads it at the left of a combinator | The element and all its descendants. With a `+` or `~` in a selector of the rule set, also all later siblings and their descendants |
+| The same, and a selector reads it at the left of a combinator | The element and all its descendants. With a `+` or `~` in a selector of the rule set, also all later siblings and their descendants. For a state, see "The spread of a state" |
 | The `style` attribute | The element; then its descendants while a style is different |
 | A child comes or goes | The new child and its descendants. The parent, if a selector has `:empty`. The other children, if a selector has a structural pseudo-class (`:nth-child()`, `:first-child`, and the others); all of them with their descendants, if a selector has `+` or `~` |
 | A text changes | The parent, if a selector has `:empty`, `:placeholder-shown`, or `:checked` |
 | The value, the checkedness, the custom validity, or a constraint attribute (`required`, `pattern`, `min`, `max`, `step`, and the others) of a form control, and a selector has `:valid`, `:invalid`, `:in-range`, or `:out-of-range` | The control, the buttons of its radio button group, the `fieldset` elements around it, and its form. A child that comes or goes gives new styles to the `fieldset` and `form` elements around it |
-| A thing that an argument of `:has()` reads changes (see below) | The anchors that the change can reach. An anchor of `:has()` in the compound selector of the subject gets a new style; an anchor of `:has()` at the left of a combinator gets new styles for its descendants too (and, with `+` or `~`, for its later siblings) |
+| A thing that an argument of `:has()` reads changes (see below) | The anchors that the change can reach. An anchor of `:has()` in the compound selector of the subject gets a new style; an anchor of `:has()` at the left of a combinator gets new styles for its descendants too (and, with `+` or `~`, for its later siblings), with the keys of "The spread of a state" |
 | An effect changes an inherited property | The descendants of the element |
 | The layout gives a container another size | The elements that read the size ("Container queries") |
 
@@ -798,12 +798,23 @@ matcher reads as a selector of its own (a nested rule, `:host-context()`, the pr
 combinator, gives the subtree of each anchor new styles. Tests: `crates/gloria/tests/has_invalidation.rs` and the
 `:has()` cases of `incremental.rs`.
 
+**The spread of a state.** A state at the left of a combinator (`.card:hover .title`, `.group:focus-within label`)
+and a `:has()` at the left of a combinator record two keys (`invalidate::Key`): an id, a class, a name, `:host`, or
+the items of an `:is()` of its compound selector, and the same of the subject of the selector. A key is a necessary
+condition. A change at an element that does not match the first key of any such selector gives a new style to the
+element only. Else the descendants (and, with `+` or `~`, the later siblings and their descendants) that match a
+second key get new styles. A selector without a second key gives new styles to all of them. `:focus-within` is the
+state `FOCUS_WITHIN`: the tree sets it on the element with the focus and on its ancestors in the composed tree, also
+when a node with the focus in it comes or goes (`dom::focus_within`). Thus a child that comes or goes without the
+focus gives no new style for `:focus-within`. Tests: `crates/gloria/tests/state_invalidation.rs` and `focus_cases`
+of `incremental.rs`.
+
 The pass computes the styles of all elements when: the list of changes is not known; a selector has
-`:nth-child(... of S)`, or a part that the analysis does not know; an argument of `:has()` has `:focus-within` and
-the focus or the tree changed, or another case of the list here applies to the things that the arguments read; a selector has `:focus-within` and the focus
-or the tree changed; a selector has a validity pseudo-class, and an attribute that selects the candidates for
+`:nth-child(... of S)`, or a part that the analysis does not know; another case of the list here applies to the
+things that the arguments of `:has()` read; a selector has a validity pseudo-class, and an attribute that selects the candidates for
 constraint validation or the groups changed (`type`, `name`, `form`, `disabled`, `readonly`), or a child came or went
-in a document that has an element with a `form` attribute, or in a `select`; a child of the document changed; a style sheet, the viewport, or `prefers-reduced-motion`
+in a `select`, or in a document that has an element with a `form` attribute (except a child without a control, a
+custom element, or an id in it); a child of the document changed; a style sheet, the viewport, or `prefers-reduced-motion`
 changed. A change of the font size of the root element computes the styles of all its descendants.
 
 If a style is different only in properties that a child does not inherit (`ComputedStyle::same_for_children`), only
@@ -8059,8 +8070,7 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - Style is incremental, and layout is skipped for a change of paint properties (section 5, "The incremental update").
   Layout is not incremental: when it runs, it runs for the full document. The display list is built for the full
   document, and the dirty region is the full viewport. There is no style sharing.
-- `:focus-within` with a change of the focus computes the styles of all elements after each change. A change that
-  an argument of `:has()` reads gives new styles to all marked anchors that it reaches; a page with a universal
+- A change that an argument of `:has()` reads gives new styles to all marked anchors that it reaches; a page with a universal
   `:has()` subject (`:has(.x)` without another part) marks each element, so the ancestors of the change all get new styles.
 
 ### Scripts and the DOM bindings

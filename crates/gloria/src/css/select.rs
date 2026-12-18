@@ -825,14 +825,7 @@ impl<'a> selectors::Element for El<'a> {
             PseudoClass::Active => state.contains(ElementState::ACTIVE),
             PseudoClass::Focus => state.contains(ElementState::FOCUS),
             PseudoClass::FocusVisible => state.contains(ElementState::FOCUS_VISIBLE),
-            PseudoClass::FocusWithin => {
-                state.contains(ElementState::FOCUS)
-                    || self
-                        .dom
-                        .composed_descendants(self.id)
-                        .iter()
-                        .any(|n| self.dom.state(*n).contains(ElementState::FOCUS))
-            }
+            PseudoClass::FocusWithin => state.contains(ElementState::FOCUS_WITHIN),
             PseudoClass::Checked => {
                 (self.name_is(&["input"]) && state.contains(ElementState::CHECKED))
                     || (self.name_is(&["option"]) && self.dom.option_selected(self.id))

@@ -10,10 +10,17 @@
 //! the elements that the matcher marked as anchors (`SUBJECT_ANCHOR`, `OTHER_ANCHOR`) get new styles. The matcher
 //! marks an element when it evaluates `:has()` on it. If it did not evaluate `:has()` on an element, another part of
 //! the selector did not match, and a change of that part has its own invalidation.
+//!
+//! The spread of a state: a state (`:hover`, `:focus-within`) at the left of a combinator, and a `:has()` at the left
+//! of a combinator, record two keys (`Key`): a simple selector of their compound selector, and a simple selector of the
+//! subject of the selector. A change at an element reaches its subtree only through the selectors whose first key the
+//! element matches, and in the subtree only the elements that match the second key (`Spread`). A key is a necessary
+//! condition: an element without it cannot match the compound selector. Without a key, each element matches.
 
 use super::select::{Impl, PseudoClass};
 use crate::dom::{Change, Dom, DomTree, ElementState, NodeId};
 use selectors::parser::{Combinator, Component, RelativeSelector, Selector};
+use html5ever::LocalName;
 use std::collections::{HashMap, HashSet};
 
 /// The elements whose selector matching a change of one element can change.
@@ -36,14 +43,15 @@ pub(crate) struct Features {
     unknown: bool,
     /// A selector has the combinator `+` or `~`.
     sibling: bool,
-    /// A selector has `:focus-within`: the focus of an element changes the matching of its ancestors.
-    focus_within: bool,
     /// The names of classes, ids, and attributes, without upper case letters.
     classes: HashMap<String, Reach>,
     ids: HashMap<String, Reach>,
     attrs: HashMap<String, Reach>,
     /// One entry for each bit of `ElementState`.
     states: [Reach; ElementState::COUNT],
+    /// For each state at the left of a combinator: the bit, the key of its compound selector, and the key of the
+    /// subject of the selector (the spread of a state).
+    spread: HashSet<(u8, Option<Key>, Option<Key>)>,
     /// The pseudo-classes that read the position of an element in its parent (`:first-child`, `:nth-of-type()`).
     structural: Reach,
     empty: Reach,
@@ -66,6 +74,183 @@ pub(crate) struct Features {
     own_list: u32,
     /// These features are the features of the arguments of `:has()`: a `:has()` in them is not known.
     in_has: bool,
+    /// While `scan` runs: the key of the compound selector of the current component, or of the compound selector
+    /// around it that matches the same element.
+    here: Option<Key>,
+    /// While `scan` runs: the key of the subject of the selector. `None` inside a list that can match elements that
+    /// are not the subject (`:host-context()`, the parent rules, the prelude of `@scope`).
+    subject: Option<Key>,
+    /// While `scan` runs: the selector can have a state or a `:has()` at the left of a combinator (`needs_keys`).
+    keys: bool,
+}
+
+/// True if a selector can have a state or a `:has()` at the left of a combinator. The test looks one level into
+/// the lists of `:is()`, `:where()`, and `:not()`, and it is true for a list in such a list.
+fn needs_keys(selector: &Selector<Impl>) -> bool {
+    fn class(c: &Component<Impl>) -> bool {
+        matches!(c, Component::NonTSPseudoClass(_) | Component::Has(_) | Component::Is(_) | Component::Where(_) | Component::Negation(_))
+    }
+    fn combinator(c: &Component<Impl>) -> bool {
+        matches!(c, Component::Combinator(c) if *c != Combinator::PseudoElement)
+    }
+    let mut left = false;
+    for component in selector.iter_raw_match_order() {
+        match component {
+            c if combinator(c) => left = true,
+            Component::NonTSPseudoClass(_) | Component::Has(_) if left => return true,
+            Component::Is(list) | Component::Where(list) | Component::Negation(list) => {
+                for inner in list.slice() {
+                    let (mut classes, mut combinators) = (false, false);
+                    for c in inner.iter_raw_match_order() {
+                        classes |= class(c) || matches!(c, Component::Host(Some(_)) | Component::Slotted(_));
+                        combinators |= combinator(c);
+                    }
+                    if classes && (left || combinators) {
+                        return true;
+                    }
+                }
+            }
+            Component::Host(Some(_)) | Component::Slotted(_) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// A simple selector that an element must match to match a compound selector. The comparison ignores the case of
+/// ASCII letters, so it is a necessary condition in each mode of the document.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    Id(LocalName),
+    Class(LocalName),
+    Tag(LocalName),
+    /// `:host`: the element is a shadow host.
+    Host,
+    /// `:is()` or `:where()` with one compound selector with a key in each item: the element matches one of the
+    /// keys. The keys are not `AnyOf`.
+    AnyOf(Vec<Key>),
+}
+
+impl Key {
+    /// The most selective key of a compound selector.
+    fn of(compound: &[&Component<Impl>]) -> Option<Key> {
+        let rank = |k: &Key| match k {
+            Key::Id(_) => 4,
+            Key::Class(_) => 3,
+            Key::Tag(_) => 2,
+            Key::AnyOf(_) => 1,
+            Key::Host => 0,
+        };
+        let mut best: Option<Key> = None;
+        for component in compound {
+            let k = match component {
+                Component::Is(list) | Component::Where(list) => {
+                    let mut keys = Vec::new();
+                    for s in list.slice() {
+                        let mut iter = s.iter();
+                        let inner: Vec<&Component<Impl>> = (&mut iter).collect();
+                        match Key::simple(&inner).filter(|_| iter.next_sequence().is_none()) {
+                            Some(k) => keys.push(k),
+                            None => break,
+                        }
+                    }
+                    if keys.len() != list.slice().len() {
+                        continue;
+                    }
+                    Key::AnyOf(keys)
+                }
+                _ => match Key::simple(std::slice::from_ref(component)) {
+                    Some(k) => k,
+                    None => continue,
+                },
+            };
+            if best.as_ref().is_none_or(|b| rank(&k) > rank(b)) {
+                best = Some(k);
+            }
+        }
+        best
+    }
+
+    /// The most selective key of a compound selector from its ids, classes, names, and `:host`.
+    fn simple(compound: &[&Component<Impl>]) -> Option<Key> {
+        let mut best: Option<Key> = None;
+        for component in compound {
+            let k = match component {
+                Component::ID(id) => return Some(Key::Id(id.0.clone())),
+                Component::Class(class) => Key::Class(class.0.clone()),
+                Component::LocalName(name) if !matches!(best, Some(Key::Class(_))) => Key::Tag(name.lower_name.0.clone()),
+                Component::Host(_) if best.is_none() => Key::Host,
+                _ => continue,
+            };
+            best = Some(k);
+        }
+        best
+    }
+
+    /// The key of the subject of a selector: its rightmost compound selector and the compound selectors at the left
+    /// of its pseudo-elements.
+    fn subject(selector: &Selector<Impl>) -> Option<Key> {
+        let mut iter = selector.iter();
+        let mut parts = Vec::new();
+        loop {
+            parts.extend(&mut iter);
+            if iter.next_sequence() != Some(Combinator::PseudoElement) {
+                break;
+            }
+        }
+        Key::of(&parts)
+    }
+
+    fn matches(&self, dom: &Dom, n: NodeId) -> bool {
+        match self {
+            Key::AnyOf(keys) => keys.iter().any(|k| k.matches_simple(dom, n)),
+            k => k.matches_simple(dom, n),
+        }
+    }
+
+    fn matches_simple(&self, dom: &Dom, n: NodeId) -> bool {
+        let Some(e) = dom.element(n) else { return false };
+        match self {
+            Key::Id(id) => e.attr("id").is_some_and(|v| v.eq_ignore_ascii_case(id)),
+            Key::Class(class) => e.attr("class").is_some_and(|v| v.split_ascii_whitespace().any(|c| c.eq_ignore_ascii_case(class))),
+            Key::Tag(name) => e.name.local.eq_ignore_ascii_case(name),
+            Key::Host => dom.shadow_root(n).is_some(),
+            Key::AnyOf(_) => false,
+        }
+    }
+}
+
+/// The elements that a change at an element reaches through the selectors that read the thing at the left of a
+/// combinator.
+enum Spread {
+    /// Only the element.
+    Element,
+    /// The element, and the elements of its subtree (and of the subtrees of its later siblings) that match a key.
+    Keys(Vec<Key>),
+    /// The element and its subtree (`Reach::Subtree`).
+    All,
+}
+
+impl Spread {
+    /// The spread of a change at `n` for the pairs of keys of the selectors that read the thing that changed.
+    fn of<'a>(dom: &Dom, n: NodeId, pairs: impl Iterator<Item = (&'a Option<Key>, &'a Option<Key>)>) -> Spread {
+        let mut keys: Vec<Key> = Vec::new();
+        for (here, subject) in pairs {
+            if here.as_ref().is_some_and(|k| !k.matches(dom, n)) {
+                continue;
+            }
+            match subject {
+                None => return Spread::All,
+                Some(k) if !keys.contains(k) => keys.push(k.clone()),
+                Some(_) => {}
+            }
+        }
+        if keys.is_empty() {
+            Spread::Element
+        } else {
+            Spread::Keys(keys)
+        }
+    }
 }
 
 /// The bit of `ElementData::has_anchor` for an element on which the matcher evaluated `:has()` in the compound
@@ -90,6 +275,9 @@ struct HasFeatures {
     /// A `:has()` is in a list that the matcher reads as a selector of its own, at the left of a combinator. The
     /// matcher then marks its anchor with `SUBJECT_ANCHOR`, but the descendants of the anchor read the result.
     own_list: bool,
+    /// For each `:has()` at the left of a combinator: the key of its compound selector and the key of the subject of
+    /// the selector (the spread of an anchor with `OTHER_ANCHOR`).
+    other: HashSet<(Option<Key>, Option<Key>)>,
 }
 
 fn key(name: &str) -> String {
@@ -103,23 +291,33 @@ fn raise(slot: &mut Reach, reach: Reach) {
 impl Features {
     /// Adds the things that a selector of a rule reads.
     pub(crate) fn add(&mut self, selector: &Selector<Impl>) {
+        // Most selectors have no state at the left of a combinator: they need no keys. Without keys, the spread of a
+        // state is `Spread::All`.
+        self.keys = needs_keys(selector);
+        if self.keys {
+            self.subject = Key::subject(selector);
+        }
         self.scan(selector, Reach::Element);
+        self.subject = None;
+        self.keys = false;
     }
 
     /// Adds the things that a selector of the prelude of an `@scope` rule reads. It decides for the element that it
     /// matches and for the descendants of the element if the rules of the scope apply.
     pub(crate) fn add_scope(&mut self, selector: &Selector<Impl>) {
+        self.keys = true;
         self.own_list += 1;
         self.scan(selector, Reach::Subtree);
         self.own_list -= 1;
+        self.keys = false;
     }
 
     /// Adds the things that the selectors of another rule set read.
     pub(crate) fn merge(&mut self, other: &Features) {
         self.unknown |= other.unknown;
         self.sibling |= other.sibling;
-        self.focus_within |= other.focus_within;
         self.dir |= other.dir;
+        self.spread.extend(other.spread.iter().cloned());
         for (to, from) in [(&mut self.classes, &other.classes), (&mut self.ids, &other.ids), (&mut self.attrs, &other.attrs)] {
             for (name, reach) in from {
                 raise(to.entry(name.clone()).or_default(), *reach);
@@ -140,13 +338,21 @@ impl Features {
             to.side |= from.side;
             to.side_down |= from.side_down;
             to.own_list |= from.own_list;
+            to.other.extend(from.other.iter().cloned());
         }
     }
 
     /// `reach` is the reach of the rightmost compound selector: `Element` if it matches the subject of the rule.
     fn scan(&mut self, selector: &Selector<Impl>, mut reach: Reach) {
+        // The rightmost compound selector matches the element of the compound selector around the list.
+        let outer = self.here.clone();
+        let mut carry = outer.clone();
         let mut iter = selector.iter();
         loop {
+            if self.keys {
+                let compound: Vec<&Component<Impl>> = iter.clone().collect();
+                self.here = Key::of(&compound).or(carry.take());
+            }
             let mut bar = false;
             for component in &mut iter {
                 bar |= matches!(component, Component::PseudoElement(super::select::PseudoElement::Bar(_)));
@@ -158,7 +364,7 @@ impl Features {
             match iter.next_sequence() {
                 None => break,
                 // The compound selector at the left of a pseudo-element matches the same element.
-                Some(Combinator::PseudoElement) => {}
+                Some(Combinator::PseudoElement) => carry = self.here.clone(),
                 Some(combinator) => {
                     match combinator {
                         // The element at the left of `::slotted()` is the slot, and the element at the left of
@@ -171,6 +377,19 @@ impl Features {
                 }
             }
         }
+        self.here = outer;
+    }
+
+    /// Scans a list whose selectors can match elements that are not the subject and not the element of the current
+    /// compound selector: its states have no keys.
+    fn scan_own(&mut self, list: &[Selector<Impl>], reach: Reach) {
+        let (here, subject) = (self.here.take(), self.subject.take());
+        self.own_list += 1;
+        for s in list {
+            self.scan(s, reach);
+        }
+        self.own_list -= 1;
+        (self.here, self.subject) = (here, subject);
     }
 
     fn attr(&mut self, name: &str, reach: Reach) {
@@ -178,7 +397,11 @@ impl Features {
     }
 
     fn state(&mut self, state: ElementState, reach: Reach) {
-        raise(&mut self.states[state.0.trailing_zeros() as usize], reach);
+        let bit = state.0.trailing_zeros() as usize;
+        raise(&mut self.states[bit], reach);
+        if reach == Reach::Subtree {
+            self.spread.insert((bit as u8, self.here.clone(), self.subject.clone()));
+        }
     }
 
     fn component(&mut self, component: &Component<Impl>, reach: Reach) {
@@ -196,7 +419,13 @@ impl Features {
             // `:host(S)` and `::slotted(S)`: the compound selector `S` matches the element that the outer
             // compound selector matches.
             Component::Host(None) => {}
-            Component::Host(Some(s)) | Component::Slotted(s) => self.scan(s, reach),
+            Component::Host(Some(s)) => self.scan(s, reach),
+            // The compound selector of `::slotted()` has no key of its own: `here` is the key of the slot.
+            Component::Slotted(s) => {
+                let here = self.here.take();
+                self.scan(s, reach);
+                self.here = here;
+            }
             Component::Part(_) => {
                 self.attr("part", reach);
                 // A host gives the names of the parts of its shadow tree to the tree outside.
@@ -205,13 +434,7 @@ impl Features {
             Component::Nth(_) => raise(&mut self.structural, reach),
             Component::Empty => raise(&mut self.empty, reach),
             // An ancestor of the host changes: the host and its shadow tree are below that ancestor.
-            Component::NonTSPseudoClass(PseudoClass::HostContext(list)) => {
-                self.own_list += 1;
-                for s in list.0.slice() {
-                    self.scan(s, Reach::Subtree);
-                }
-                self.own_list -= 1;
-            }
+            Component::NonTSPseudoClass(PseudoClass::HostContext(list)) => self.scan_own(list.0.slice(), Reach::Subtree),
             Component::NonTSPseudoClass(PseudoClass::Nested(list)) => {
                 let seen = self.nested.entry(std::rc::Rc::as_ptr(&list.0)).or_default();
                 if *seen < reach {
@@ -220,11 +443,8 @@ impl Features {
                         self.unknown = true;
                         return;
                     }
-                    self.own_list += 1;
-                    for s in list.0.slice() {
-                        self.scan(s, reach);
-                    }
-                    self.own_list -= 1;
+                    // The list is scanned one time for each reach, so its states have no keys.
+                    self.scan_own(list.0.slice(), reach);
                 }
             }
             Component::NonTSPseudoClass(pc) => self.pseudo_class(pc, reach),
@@ -259,6 +479,9 @@ impl Features {
         let own_list = reach == Reach::Subtree && self.own_list > 0;
         let has = self.has.get_or_insert_with(|| Box::new(HasFeatures::new()));
         has.own_list |= own_list;
+        if reach == Reach::Subtree {
+            has.other.insert((self.here.clone(), self.subject.clone()));
+        }
         for relative in list {
             let hint = relative.match_hint;
             if hint.is_descendant_direction() {
@@ -288,7 +511,7 @@ impl Features {
             P::Active => self.state(ElementState::ACTIVE, reach),
             P::Focus => self.state(ElementState::FOCUS, reach),
             P::FocusVisible => self.state(ElementState::FOCUS_VISIBLE, reach),
-            P::FocusWithin => self.focus_within = true,
+            P::FocusWithin => self.state(ElementState::FOCUS_WITHIN, reach),
             P::Target => self.state(ElementState::TARGET, reach),
             P::Defined => self.state(ElementState::CUSTOM_DEFINED, reach),
             P::InternalModalLayer => self.state(ElementState::MODAL, reach),
@@ -451,8 +674,13 @@ impl HasFeatures {
         if bits == 0 || !seen.done.insert(n) {
             return;
         }
-        let reach = if bits & OTHER_ANCHOR != 0 || self.own_list { Reach::Subtree } else { Reach::Element };
-        out.element(dom, features, n, reach);
+        if self.own_list {
+            out.element(dom, features, n, Reach::Subtree);
+        } else if bits & OTHER_ANCHOR != 0 {
+            out.spread(dom, features, n, Spread::of(dom, n, self.other.iter().map(|(a, b)| (a, b))));
+        } else {
+            out.element(dom, features, n, Reach::Element);
+        }
     }
 }
 
@@ -501,6 +729,37 @@ impl Invalidation {
                         }
                         next = dom.next_sibling(n);
                     }
+                }
+            }
+        }
+    }
+
+    /// Adds the roots for a change at `node` with a spread.
+    fn spread(&mut self, dom: &Dom, features: &Features, node: NodeId, spread: Spread) {
+        let keys = match spread {
+            Spread::Element => return self.roots.push((node, false)),
+            Spread::All => return self.element(dom, features, node, Reach::Subtree),
+            Spread::Keys(keys) => keys,
+        };
+        self.roots.push((node, false));
+        let mut tops = vec![node];
+        if features.sibling {
+            let mut next = dom.next_sibling(node);
+            while let Some(n) = next {
+                if dom.is_element(n) {
+                    tops.push(n);
+                }
+                next = dom.next_sibling(n);
+            }
+        }
+        for (i, top) in tops.into_iter().enumerate() {
+            // The style of a later sibling can change too.
+            if i > 0 && keys.iter().any(|k| k.matches(dom, top)) {
+                self.roots.push((top, false));
+            }
+            for d in dom.flat_descendants(top) {
+                if keys.iter().any(|k| k.matches(dom, d)) {
+                    self.roots.push((d, false));
                 }
             }
         }
@@ -558,7 +817,8 @@ impl Invalidation {
 
     /// Adds the roots for a change of the children of `parent`. `element` is true if the child that came or went
     /// is an element.
-    fn children(&mut self, dom: &Dom, features: &Features, parent: NodeId, element: bool, has: bool) {
+    /// `controls` tells if the child can hold a control, a form, or a custom element (`dom::may_hold_controls`).
+    fn children(&mut self, dom: &Dom, features: &Features, parent: NodeId, element: bool, controls: impl FnOnce() -> bool, has: bool) {
         self.layout = true;
         if let Some(host) = dom.shadow_host(parent) {
             // A child of a shadow root: the elements of the shadow tree need new styles.
@@ -582,7 +842,7 @@ impl Invalidation {
         if features.validity != Reach::None {
             // A control that came or went changes the validity of the groups around it. A control with a `form`
             // attribute can have a form at another place of the document.
-            if crate::dom::has_form_refs(dom, dom.document_of(parent)) {
+            if crate::dom::has_form_refs(dom, dom.document_of(parent)) && controls() {
                 self.full = true;
                 return;
             }
@@ -591,11 +851,6 @@ impl Invalidation {
                 return;
             }
             self.groups(dom, features, Some(parent));
-        }
-        if features.focus_within {
-            // An element with the focus can have new ancestors.
-            self.full = true;
-            return;
         }
         // The other children: sibling combinators and `:nth-child()`. The first `legend` of a `fieldset` that is
         // disabled is not disabled.
@@ -741,11 +996,13 @@ fn collect(dom: &Dom, features: &Features, changes: &[Change], has: bool) -> Inv
                 out.paint |= bits & !(ElementState::HOVER.0 | ElementState::ACTIVE.0) != 0;
                 // The look of a control shows these states too.
                 out.paint |= ["input", "button", "select", "textarea", "progress", "meter"].iter().any(|name| dom.is_html(*node, name));
-                if bits & ElementState::FOCUS.0 != 0 && features.focus_within {
-                    out.full = true;
-                }
                 let reach = (0..ElementState::COUNT).filter(|i| bits & (1 << i) != 0).map(|i| features.states[i]).max().unwrap_or_default();
-                out.element(dom, features, *node, reach);
+                if reach == Reach::Subtree && !has {
+                    let pairs = features.spread.iter().filter(|(bit, ..)| bits & (1 << bit) != 0).map(|(_, a, b)| (a, b));
+                    out.spread(dom, features, *node, Spread::of(dom, *node, pairs));
+                } else {
+                    out.element(dom, features, *node, reach);
+                }
                 if bits & ElementState::CHECKED.0 != 0 {
                     out.validity(dom, features, *node);
                 }
@@ -763,20 +1020,20 @@ fn collect(dom: &Dom, features: &Features, changes: &[Change], has: bool) -> Inv
                 if element && has {
                     out.parents.push(*parent);
                 }
-                out.children(dom, features, *parent, element, has);
+                out.children(dom, features, *parent, element, || crate::dom::may_hold_controls(dom, *child), has);
             }
-            Change::Remove { parent, element } => {
+            Change::Remove { parent, element, controls } => {
                 if dom.is_connected(*parent) {
                     if *element && has {
                         out.parents.push(*parent);
                     }
-                    out.children(dom, features, *parent, *element, has);
+                    out.children(dom, features, *parent, *element, || *controls, has);
                     out.auto_dir(dom, features, *parent);
                 }
             }
             Change::Text(node) => {
                 if let Some(parent) = dom.parent(*node).filter(|p| dom.is_connected(*p)) {
-                    out.children(dom, features, parent, false, has);
+                    out.children(dom, features, parent, false, || false, has);
                     out.auto_dir(dom, features, parent);
                 }
             }
