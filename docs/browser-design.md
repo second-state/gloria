@@ -3229,6 +3229,7 @@ within the same margin. The rules:
   (`Core::loading_changed`).
 - The load of a lazy image does not delay the `load` event of the document, as in Chrome (`Load::lazy`). A lazy frame that
   waits does not delay it either, and its element gets no `load` event. A frame that loads delays it.
+  The request of a lazy load is open, so `Page::is_loading` is true while it runs.
 - A frame with `srcdoc`, or without a URL, does not wait. A frame that loads later goes through `load_frame`, with the
   checks of its URL and of its sandbox. A frame whose element left the document does not load.
 - `img.loading` reflects the attribute with the values `lazy` and `eager`. `iframe.loading` has the values of Chrome:

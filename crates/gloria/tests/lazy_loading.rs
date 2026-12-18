@@ -179,6 +179,22 @@ fn a_scroll_container_has_a_margin_too() {
 }
 
 #[test]
+fn a_scroll_container_in_a_scroll_container() {
+    let html = "<div id=o style='overflow:auto;height:100px;width:100px'><div style='height:3000px'></div>\
+        <div id=i style='overflow:auto;height:100px'><div style='height:2000px'></div>\
+        <img id=a loading=lazy src='/ia.gif' style='display:block;width:10px;height:10px'><div style='height:3000px'></div></div>\
+        <div style='height:3000px'></div></div>";
+    let mut h = load(html, &["/ia.gif"]);
+    // The image is at 50 in the inner box, and the inner box is at 3000 in the outer box.
+    eval(&mut h, "document.getElementById('i').scrollTop = 1950; return 0;");
+    h.settle();
+    assert_eq!(asked(&h), NONE);
+    eval(&mut h, "document.getElementById('o').scrollTop = 2900; return 0;");
+    h.settle();
+    assert_eq!(asked(&h), ["/ia.gif"]);
+}
+
+#[test]
 fn frames_load_near_the_viewport() {
     let html = "<iframe id=f loading=lazy src='/f' style='position:absolute;top:5000px' onload='log.push(this.id)'></iframe>\
         <iframe id=g loading=lazy src='/g' onload='log.push(this.id)'></iframe>\

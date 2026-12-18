@@ -62,11 +62,9 @@ pub(crate) fn near(dom: &Dom, n: NodeId, scroll: Point, viewport: (f32, f32)) ->
         };
         let s = dom.scroll_offset(p);
         offset = Point::new(offset.x + s.x, offset.y + s.y);
+        // The scroll offsets of the containers around `p` move `p` and the element by the same amount.
         if let Some(area) = dom.layout_rect(p).filter(|_| dom.style(p).is_some_and(|s| s.clips_overflow())) {
-            // The box of the container has the scroll offsets of the containers around it too.
-            let outer = Point::new(offset.x - s.x, offset.y - s.y);
-            let inner = area.translate(-outer.x, -outer.y);
-            if !touches(&rect.translate(-offset.x, -offset.y), &inner) {
+            if !touches(&rect.translate(-offset.x, -offset.y), &area) {
                 return false;
             }
         }
