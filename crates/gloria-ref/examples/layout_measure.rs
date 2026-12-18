@@ -1,7 +1,7 @@
 //! Measures the time of a full layout and the time of an update after small changes that scripts and users make
 //! often. The numbers are the input of `docs/plans/incremental-layout.md`.
 //!
-//! `cargo run --release -p gloria-ref --example layout_measure -- [--width N]... (PAGE.html | --replay DIR | --portal)...`
+//! `cargo run --release -p gloria-ref --example layout_measure -- [--width N]... [--only CHANGE] [--seconds S] (PAGE.html | --replay DIR | --portal)...`
 //!
 //! The default widths are 480 and 1280, and the height is 800. The Text interface is `CosmicText`. The clock does
 //! not move in the measurement, so no timer and no animation runs. Each change has rounds: a round makes the
@@ -25,7 +25,8 @@
 //! - `scroll`: a wheel event scrolls the viewport by 100 pixels.
 //! - `clock`: a script changes the text of a small `span` in the deepest block element (a clock).
 //!
-//! For each page and width the program prints a line `split` too: the time of `layout::tree::build` and of
+//! `--only CHANGE` runs only one change for `--seconds S` (default 2), so that a profiler (`/usr/bin/sample`) sees
+//! only its work. For each page and width the program prints a line `split` too: the time of `layout::tree::build` and of
 //! `layout::layout_document` for the current tree, called directly. These two do not have the images of the page
 //! (`NoResources`), so an image without a size in its attributes has no size there.
 
@@ -74,6 +75,8 @@ const SETUP: &str = r#"(function () {
     if (e.childElementCount > listCount) { listCount = e.childElementCount; list = e; }
     var cs = getComputedStyle(e);
     if (cs.display === 'inline' || cs.display === 'contents' || cs.position === 'fixed' || cs.position === 'absolute') continue;
+    // The element has text, and it is not a replaced element or a form control.
+    if (/^(IMG|INPUT|TEXTAREA|SELECT|BUTTON|VIDEO|AUDIO|CANVAS|IFRAME|OBJECT|EMBED|PICTURE)$/.test(e.tagName) || !/\S/.test(e.textContent)) continue;
     var d = depth(e), dist = Math.abs(i - n / 2);
     if (d > bestDepth || (d === bestDepth && dist < bestDist)) { best = e; bestDepth = d; bestDist = dist; }
   }
@@ -137,9 +140,24 @@ struct Measure {
     styles: u64,
 }
 
+/// What the command line selects.
+struct Config {
+    /// Only this change runs (`--only NAME`), for a profiler.
+    only: Option<String>,
+    /// The time of the rounds of one change (`--seconds S`, default 2).
+    seconds: f64,
+}
+
+impl Config {
+    fn wants(&self, change: &str) -> bool {
+        self.only.as_deref().is_none_or(|o| o == change)
+    }
+}
+
 /// Runs the rounds of a change. Round `i` with an even `i` makes the change, and the next round takes it back.
-/// Only the even rounds count. The rounds stop after 400 rounds or after 2 seconds, but at least 12 rounds run.
-fn measure(page: &mut Page, mut round: impl FnMut(&mut Page, u32)) -> Measure {
+/// Only the even rounds count. The rounds stop after `seconds`, but at least 12 rounds run. Without `--only`, at
+/// most 400 rounds run.
+fn measure(page: &mut Page, config: &Config, mut round: impl FnMut(&mut Page, u32)) -> Measure {
     let mut step = |page: &mut Page, i: u32| {
         let boxes = gloria::work::boxes();
         let styles = gloria::work::styles();
@@ -157,7 +175,8 @@ fn measure(page: &mut Page, mut round: impl FnMut(&mut Page, u32)) -> Measure {
     let mut counts = (0, 0);
     let start = Instant::now();
     let mut i = 0;
-    while i < 400 && (i < 12 || start.elapsed().as_secs_f64() < 2.0) {
+    let max = if config.only.is_some() { u32::MAX } else { 400 };
+    while i < max && (i < 12 || start.elapsed().as_secs_f64() < config.seconds) {
         let (t, b, s) = step(page, i);
         if i % 2 == 0 {
             times.push(t);
@@ -304,14 +323,17 @@ fn open(source: &Source, width: f32, text: &SharedText) -> Option<Page> {
     Some(page)
 }
 
-fn row(name: &str, width: f32, change: &str, m: Option<Measure>, min: &str) {
+fn row(config: &Config, name: &str, width: f32, change: &str, m: Option<Measure>, min: &str) {
+    if !config.wants(change) {
+        return;
+    }
     match m {
         Some(m) => println!("{name:<22} {width:>5} {change:<8} {:>9.0} {:>9.0} {:>6} {:>7} {:>7} {min:>7}", m.median, m.min, m.rounds, m.boxes, m.styles),
         None => println!("{name:<22} {width:>5} {change:<8} {:>9} {:>9} {:>6} {:>7} {:>7} {min:>7}", "-", "-", "-", "-", "-"),
     }
 }
 
-fn run(source: &Source, width: f32) {
+fn run(source: &Source, width: f32, config: &Config) {
     let name = source.name();
     let text = SharedText::new(CosmicText::new());
     let load_start = Instant::now();
@@ -326,69 +348,81 @@ fn run(source: &Source, width: f32) {
         facts.elements, facts.deep, facts.list_children
     );
 
-    let full = measure(&mut page, |page, i| page.set_viewport(Viewport { width: width + 1.0 - (i % 2) as f32, height: HEIGHT, device_pixel_ratio: 1.0 }));
+    let full = config.wants("full").then(|| measure(&mut page, config, |page, i| page.set_viewport(Viewport { width: width + 1.0 - (i % 2) as f32, height: HEIGHT, device_pixel_ratio: 1.0 })));
     page.set_viewport(Viewport { width, height: HEIGHT, device_pixel_ratio: 1.0 });
     page.pump();
-    row(&name, width, "full", Some(full), "all");
+    row(config, &name, width, "full", full, "all");
 
-    let typed = facts.has_input.then(|| {
+    let typed = (facts.has_input && config.wants("type")).then(|| {
         eval(&mut page, "__lmInput.focus()");
         page.pump();
-        measure(&mut page, |page, i| key(page, if i % 2 == 0 { Key::Character('a') } else { Key::Backspace }))
+        let m = measure(&mut page, config, |page, i| key(page, if i % 2 == 0 { Key::Character('a') } else { Key::Backspace }));
+        // A page can stop the key press or take the focus: the note says if the value got the character.
+        let before = eval(&mut page, "__lmInput.value.length");
+        key(&mut page, Key::Character('a'));
+        page.pump();
+        let after = eval(&mut page, "__lmInput.value.length");
+        key(&mut page, Key::Backspace);
+        page.pump();
+        println!("{name:<22} {width:>5} note     the length of the value of the field: {before} before the key, {after} after it");
+        m
     });
-    row(&name, width, "type", typed, &facts.min_type.to_string());
+    row(config, &name, width, "type", typed, &facts.min_type.to_string());
     eval(&mut page, "document.activeElement && document.activeElement.blur && document.activeElement.blur()");
     page.pump();
 
     let has_deep = facts.min_height > 0;
-    let color = has_deep.then(|| measure(&mut page, |page, _| { eval(page, "__lmDeep.classList.toggle('lm-color')"); }));
-    row(&name, width, "color", color, "-");
-    let height = has_deep.then(|| measure(&mut page, |page, _| { eval(page, "__lmDeep.classList.toggle('lm-tall')"); }));
-    row(&name, width, "height", height, &facts.min_height.to_string());
+    let color = (has_deep && config.wants("color")).then(|| measure(&mut page, config, |page, _| { eval(page, "__lmDeep.classList.toggle('lm-color')"); }));
+    row(config, &name, width, "color", color, "-");
+    let height = (has_deep && config.wants("height")).then(|| measure(&mut page, config, |page, _| { eval(page, "__lmDeep.classList.toggle('lm-tall')"); }));
+    row(config, &name, width, "height", height, &facts.min_height.to_string());
 
-    let append = (facts.list_children > 0).then(|| {
-        measure(&mut page, |page, i| {
+    let append = (facts.list_children > 0 && config.wants("append")).then(|| {
+        measure(&mut page, config, |page, i| {
             eval(page, if i % 2 == 0 { "window.__lmNew = __lmList.appendChild(__lmItem.cloneNode(true))" } else { "__lmNew.remove()" });
         })
     });
-    row(&name, width, "append", append, &facts.min_append.to_string());
+    row(config, &name, width, "append", append, &facts.min_append.to_string());
 
-    let hover = two_points(&page, width).map(|(a, b)| {
-        measure(&mut page, |page, i| {
+    let hover = two_points(&page, width).filter(|_| config.wants("hover")).map(|(a, b)| {
+        measure(&mut page, config, |page, i| {
             let (x, y) = if i % 2 == 0 { b } else { a };
             page.handle_event(InputEvent::PointerMove { x, y });
         })
     });
-    row(&name, width, "hover", hover, "?");
+    row(config, &name, width, "hover", hover, "?");
     page.handle_event(InputEvent::PointerLeave);
     page.pump();
 
     let can_scroll = page.content_size().height > HEIGHT + 100.0;
-    let scroll = can_scroll.then(|| {
-        measure(&mut page, |page, i| {
+    let scroll = (can_scroll && config.wants("scroll")).then(|| {
+        measure(&mut page, config, |page, i| {
             let dy = if i % 2 == 0 { 100.0 } else { -100.0 };
             page.handle_event(InputEvent::Wheel { x: width / 2.0, y: HEIGHT / 2.0, dx: 0.0, dy });
         })
     });
-    row(&name, width, "scroll", scroll, "-");
+    row(config, &name, width, "scroll", scroll, "-");
 
-    let clock = has_deep.then(|| {
-        measure(&mut page, |page, i| {
+    let clock = (has_deep && config.wants("clock")).then(|| {
+        measure(&mut page, config, |page, i| {
             eval(page, &format!("__lmClock.textContent = '12:{:02}:{:02}'", (i / 60) % 60, i % 60));
         })
     });
-    row(&name, width, "clock", clock, &facts.min_clock.to_string());
+    row(config, &name, width, "clock", clock, &facts.min_clock.to_string());
 }
 
 fn main() {
     let mut widths = Vec::new();
     let mut sources = Vec::new();
+    let mut config = Config { only: None, seconds: 2.0 };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--width" => widths.push(args.next().and_then(|w| w.parse().ok()).expect("--width N")),
             "--replay" => sources.push(Source::Replay(args.next().expect("--replay DIR"))),
             "--portal" => sources.push(Source::Portal),
+            "--only" => config.only = args.next(),
+            "--seconds" => config.seconds = args.next().and_then(|s| s.parse().ok()).expect("--seconds S"),
             _ => sources.push(Source::File(arg)),
         }
     }
@@ -398,7 +432,7 @@ fn main() {
     println!("{:<22} {:>5} {:<8} {:>9} {:>9} {:>6} {:>7} {:>7} {:>7}", "page", "width", "change", "median us", "min us", "rounds", "boxes", "styles", "min");
     for source in &sources {
         for &width in &widths {
-            run(source, width);
+            run(source, width, &config);
         }
     }
 }
