@@ -698,7 +698,19 @@ A script reads and changes the rules of a sheet with a `CSSStyleSheet` (`js/glob
   around it. A change of a sheet with an `@import` rule loads the file again (from the HTTP cache, if there is one).
 
 - A `link` element has a sheet when its file is complete. It is `null` before that, after a load that failed, for
-  an element that is not in a document, with the `disabled` attribute, and for an alternate sheet.
+  an element that is not in a document, and with the `disabled` attribute. An alternative sheet
+  (`rel="alternate stylesheet"`) loads and has its object, as in Chrome, but it does not block the scripts and the
+  rendering.
+- **The style sheet sets** (CSSOM, section 6.2; HTML Standard, section 4.6.7; `Core::apply_sheet_sets`; tests:
+  `crates/gloria/tests/link_sheets.rs`). A sheet of the document tree without a title applies. A sheet with a title
+  applies only if the title is the preferred name: the value of the last `<meta http-equiv=default-style>`, or else
+  the title of the first sheet with a title that is not an alternative sheet. The name stays when that sheet goes
+  away. An alternative sheet applies only if it has a title and a script removed the `disabled` attribute of its
+  element (the "explicitly enabled" flag, `ElementData::explicitly_enabled`); such a removal enables a sheet with
+  another title too. A sheet keeps the title and the `alternate` keyword of the time when it came: a later change of
+  the `title` attribute changes nothing, as in Chrome. A sheet that does not apply stays in `styleSheets`, and its
+  `disabled` is false, as in Chrome. The sheets of the shadow trees have no sets. The HTTP header `Default-Style`
+  is not read.
 - Rust keeps the text of the file of each `link` element (`SheetSlot::file`). The object parses it at the first read
   of the rules. `#source` of the object is the number of the load: a new load gives a new object, and an old object
   changes nothing in the document.

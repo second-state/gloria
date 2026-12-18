@@ -359,6 +359,8 @@ pub(crate) struct LinkSheet {
 struct LinkSource {
     key: String,
     target: String,
+    /// The `rel` attribute has the keyword `alternate`.
+    alternate: bool,
     options: LoadOptions,
 }
 
@@ -384,6 +386,23 @@ pub(crate) struct DocSheet {
     /// The scoping root of an `@scope` rule without a start: the parent element of the element. For an adopted
     /// sheet, and for an element at the top of a shadow tree, it is the root element or the host.
     owner: Option<NodeId>,
+    /// The `title` attribute of the element when the sheet came (CSSOM, section 6.1, "title"), and the `alternate`
+    /// keyword of a `link` element. A later change of the attribute does not change the sheet, as in Chrome.
+    title: Rc<str>,
+    alternate: bool,
+    /// The sheet is in the list of the document but does not apply: it is in another style sheet set
+    /// (`Core::apply_sheet_sets`).
+    off: bool,
+}
+
+/// The style sheet sets of a document (CSSOM, section 6.2, "Style sheet collections").
+#[derive(Default)]
+pub(crate) struct SheetSets {
+    /// The preferred CSS style sheet set name: the title of the first sheet with a title that is not an alternative
+    /// sheet, or the value of the last `<meta http-equiv=default-style>`. It does not change when that sheet goes away.
+    preferred: Option<Rc<str>>,
+    /// The `content` of the last `<meta http-equiv=default-style>` that the page read. A new value sets the preferred name.
+    meta: Option<String>,
 }
 
 pub(crate) enum Pending {
@@ -1021,6 +1040,7 @@ frame_core! {
     file_count: usize = 0,
     edited_imports: bool = false,
     doc_sheets: Vec<DocSheet> = Vec::new(),
+    sheet_sets: SheetSets = SheetSets::default(),
     loads: HashMap<RequestId, Load> = HashMap::new(),
     outbox: Vec<(RequestId, String, ResourceKind)> = Vec::new(),
     image_urls: ImageUrls = ImageUrls::default(),
@@ -1460,6 +1480,7 @@ pub(crate) struct Core {
     /// A script changed a sheet that a sheet of the document imports (`Core::edit_imports`).
     edited_imports: bool,
     pub(crate) doc_sheets: Vec<DocSheet>,
+    pub(crate) sheet_sets: SheetSets,
     pub(crate) loads: HashMap<RequestId, Load>,
     /// The requests that the page did not give to the network yet. The page adds the headers (`Page::flush_requests`).
     pub(crate) outbox: Vec<(RequestId, String, ResourceKind)>,
@@ -2672,7 +2693,10 @@ impl Core {
     /// The style sheet that a `link` element asks for, or `None`.
     fn link_source(&self, dom: &Dom, n: NodeId) -> Option<LinkSource> {
         let rel = dom.attr(n, "rel").unwrap_or("").to_ascii_lowercase();
-        let is_sheet = rel.split_ascii_whitespace().any(|t| t == "stylesheet") && !rel.split_ascii_whitespace().any(|t| t == "alternate");
+        // An alternative sheet loads and has its object, as in Chrome, but it applies only after a script enabled it
+        // (`Core::apply_sheet_sets`).
+        let is_sheet = rel.split_ascii_whitespace().any(|t| t == "stylesheet");
+        let alternate = rel.split_ascii_whitespace().any(|t| t == "alternate");
         // A script disables a sheet with the `disabled` attribute (`link.disabled = true`).
         let is_sheet = is_sheet && dom.attr(n, "disabled").is_none();
         let href = dom.attr(n, "href").filter(|h| is_sheet && !h.is_empty())?;
@@ -2681,8 +2705,8 @@ impl Core {
         let cors = cors_mode(dom, n);
         let integrity = dom.attr(n, "integrity").unwrap_or("").to_string();
         let nonce = if self.csp.is_empty() { String::new() } else { crate::policy::element_nonce(dom, n) };
-        let key = format!("l{media}\0{target}\0{cors:?}\0{integrity}");
-        Some(LinkSource { key, target, options: LoadOptions { cors, integrity, policy: element_policy(dom, n), nonce, ..Default::default() } })
+        let key = format!("l{media}\0{target}\0{cors:?}\0{integrity}\0{alternate}");
+        Some(LinkSource { key, target, alternate, options: LoadOptions { cors, integrity, policy: element_policy(dom, n), nonce, ..Default::default() } })
     }
 
     /// The sheet of a `link` element whose file is complete. The bindings call it (`link.sheet`).
@@ -2763,6 +2787,30 @@ impl Core {
         (slot, Some(edited))
     }
 
+    /// Decides which sheets of the document tree apply (CSSOM, section 6.2, "Style sheet collections"; HTML Standard,
+    /// section 4.6.7, "Link type stylesheet"). A sheet without a title applies. A sheet with a title applies if the title
+    /// is the preferred name. An alternative sheet applies only if a script removed the `disabled` attribute of its
+    /// `link` element and it has a title; such a removal enables a sheet with another title too. Chrome does the same.
+    /// The sheets of the shadow trees have no sets.
+    fn apply_sheet_sets(&mut self, dom: &Dom, nodes: &[NodeId]) {
+        let meta = nodes.iter().rev().find(|n| {
+            dom.is_html(**n, "meta") && dom.containing_shadow_root(**n).is_none() && dom.attr(**n, "http-equiv").is_some_and(|v| v.trim_ascii().eq_ignore_ascii_case("default-style"))
+        });
+        if let Some(content) = meta.and_then(|n| dom.attr(*n, "content")).filter(|c| !c.is_empty()) {
+            if self.sheet_sets.meta.as_deref() != Some(content) {
+                self.sheet_sets.meta = Some(content.to_string());
+                self.sheet_sets.preferred = Some(Rc::from(content));
+            }
+        }
+        for s in self.doc_sheets.iter_mut().filter(|s| s.scope.is_none()) {
+            if self.sheet_sets.preferred.is_none() && !s.title.is_empty() && !s.alternate {
+                self.sheet_sets.preferred = Some(s.title.clone());
+            }
+            let enabled = dom.explicitly_enabled(s.node);
+            s.off = if s.alternate { s.title.is_empty() || !enabled } else { !enabled && !s.title.is_empty() && self.sheet_sets.preferred.as_ref() != Some(&s.title) };
+        }
+    }
+
     /// Reads the document for the things that the page keeps outside of the tree: the base URL, the title,
     /// the style sheets, and the images. The page calls it after each change of the tree.
     fn collect(&mut self, dom: &Dom) {
@@ -2807,6 +2855,7 @@ impl Core {
                     None
                 };
                 let is_link = link.is_some();
+                let alternate = link.as_ref().is_some_and(|l| l.alternate);
                 let mut key = link.as_ref().map_or_else(|| style_key(dom, n, &media), |l| l.key.clone());
                 if scope.is_some() && !is_link && crate::dom::style_edit(dom, n).is_some_and(|e| !e.imports.is_empty()) {
                     // The sheet belongs to this element only: a script changed a sheet that it imports.
@@ -2821,7 +2870,8 @@ impl Core {
                     None => {
                         let media = media_list(&media);
                         let slot = self.new_slot(None);
-                        self.slots[slot].blocking = self.phase <= Phase::Deferred && dom.source_line(n) > 0;
+                        // An alternative sheet does not block the scripts and the rendering, as in Chrome.
+                        self.slots[slot].blocking = self.phase <= Phase::Deferred && dom.source_line(n) > 0 && !alternate;
                         match link {
                             Some(l) => self.load_sheet_with(slot, &l.target, media, 0, ImportLayers::default(), l.options),
                             // A sheet that the policies do not permit keeps its empty slot.
@@ -2845,7 +2895,11 @@ impl Core {
                     reparsed |= self.edit_imports(slot, &edit.imports);
                 }
                 let owner = dom.parent_element(n).or_else(|| scope.and_then(|root| dom.shadow_host(root)));
-                self.doc_sheets.push(DocSheet { node: n, key, slot, file, edited, scope, owner });
+                let (title, alternate) = match old.iter().find(|s| s.node == n && s.key == key) {
+                    Some(s) => (s.title.clone(), s.alternate),
+                    None => (Rc::from(dom.attr(n, "title").unwrap_or("")), alternate),
+                };
+                self.doc_sheets.push(DocSheet { node: n, key, slot, file, edited, scope, owner, title, alternate, off: false });
             } else if let Some((target, kind)) = self.picture_source(dom, n) {
                 if kind == "img" && self.lazy_waits(dom, n, &target) {
                     // The element waits until its box comes near the viewport (`crate::lazy`).
@@ -2886,11 +2940,12 @@ impl Core {
                     Some(root) => dom.shadow_host(root),
                     None => dom.children(root).find(|c| dom.is_element(*c)),
                 };
-                self.doc_sheets.push(DocSheet { node: root, key, slot, file: None, edited: None, scope, owner });
+                self.doc_sheets.push(DocSheet { node: root, key, slot, file: None, edited: None, scope, owner, title: Rc::from(""), alternate: false, off: false });
             }
         }
+        self.apply_sheet_sets(dom, &nodes);
         // A change of the sheets of a shadow tree gives new styles only to that tree (`scope_rule_sets`).
-        let of_document = |list: &[DocSheet]| list.iter().filter(|s| s.scope.is_none()).map(|s| s.slot).collect::<Vec<_>>();
+        let of_document = |list: &[DocSheet]| list.iter().filter(|s| s.scope.is_none() && !s.off).map(|s| s.slot).collect::<Vec<_>>();
         if of_document(&old) != of_document(&self.doc_sheets) {
             self.style_dirty = true;
         }
@@ -3028,7 +3083,7 @@ impl Core {
         if self.has_quirks() {
             sheets.push((Origin::UserAgent, ua::quirks_sheet(), None));
         }
-        for s in self.doc_sheets.iter().filter(|s| s.scope.is_none()) {
+        for s in self.doc_sheets.iter().filter(|s| s.scope.is_none() && !s.off) {
             self.flatten(s.slot, s.owner, &mut sheets);
         }
         let device = self.device();
@@ -4343,6 +4398,7 @@ impl Page {
             file_count: 0,
             edited_imports: false,
             doc_sheets: Vec::new(),
+            sheet_sets: SheetSets::default(),
             loads: HashMap::new(),
             outbox: Vec::new(),
             next_request,
@@ -5401,6 +5457,7 @@ impl Page {
         core.slots.clear();
         core.free_slots.clear();
         core.doc_sheets.clear();
+        core.sheet_sets = SheetSets::default();
         // The new document has a new heap: no table can keep a node of the old one.
         core.scope_rules = Default::default();
         core.containers = Default::default();
