@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<link rel=stylesheet href=base.css>
+<style>p { margin: 0 } b { padding: 0 9px; border: 3px solid }
+i { font-style: normal; padding: 0 9px; border: 3px solid; box-decoration-break: clone; -webkit-box-decoration-break: clone }</style>
+<body><div id=host></div>
+<script src=lib.js></script>
+<script>
+// Random paragraphs with `text-wrap: balance`: the number of words on each line.
+let seed = 5;
+const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+const host = document.getElementById('host');
+const lineCounts = (p) => {
+    const ys = [];
+    const walk = (n) => {
+        if (n.nodeType === 3) {
+            let at = 0;
+            for (const word of n.data.split(' ')) {
+                if (word) {
+                    const r = document.createRange();
+                    r.setStart(n, at);
+                    r.setEnd(n, at + word.length);
+                    ys.push(Math.round(r.getBoundingClientRect().y));
+                }
+                at += word.length + 1;
+            }
+        } else n.childNodes.forEach(walk);
+    };
+    walk(p);
+    const counts = [];
+    let last = null;
+    for (const y of ys) {
+        if (y !== last) { counts.push(0); last = y; }
+        counts[counts.length - 1]++;
+    }
+    return counts.join('.');
+};
+// The words from `from` to `to` in an element with the name `name`.
+const wrap = (name, words, from, to) => {
+    const e = document.createElement(name);
+    e.textContent = words.slice(from, to).join(' ');
+    return e;
+};
+const cases = [];
+for (let c = 0; c < 400; c++) {
+    const n = 2 + rnd(30), words = [];
+    for (let k = 0; k < n; k++) words.push('A'.repeat(1 + rnd(9)));
+    cases.push([60 + rnd(300), words, c % 6]);
+}
+test(() => {
+    for (const [w, words, kind] of cases) {
+        const p = document.createElement('p');
+        p.style.width = w + 'px';
+        p.style.textWrap = 'balance';
+        // Kind 1: an indent. Kind 2: justified text. Kind 3: an inline box with borders around some words.
+        // Kind 4: the box has `box-decoration-break: clone`. Kind 5: two boxes.
+        if (kind === 1) p.style.textIndent = '17px';
+        if (kind === 2) p.style.textAlign = 'justify';
+        const n = words.length;
+        if ((kind === 3 || kind === 4) && n > 4) {
+            const at = rnd(n - 3), len = 2 + rnd(n - at - 1);
+            p.append(words.slice(0, at).join(' ') + ' ', wrap(kind === 3 ? 'b' : 'i', words, at, at + len), ' ' + words.slice(at + len).join(' '));
+        } else if (kind === 5 && n > 6) {
+            const a = rnd(n - 5), b = a + 1 + rnd(n - a - 4), c = b + 1 + rnd(n - b - 2), d = c + 1 + rnd(n - c - 1);
+            p.append(words.slice(0, a).join(' ') + ' ', wrap('b', words, a, b), ' ' + words.slice(b, c).join(' ') + ' ', wrap('b', words, c, d), ' ' + words.slice(d).join(' '));
+        } else p.textContent = words.join(' ');
+        host.replaceChildren(p);
+        out(w, kind, words.map((x) => x.length).join(''), lineCounts(p));
+    }
+    // The selected breaks can put the end edge of an inline box outside of the line box.
+    host.innerHTML = '<p id=last style="width: 184px; text-wrap: balance">AAAAAA A <b>A AAAAAAA AAA AA AAAAAAAAA AAAAAAAA</b></p>'
+        + '<p id=middle style="width: 228px; text-wrap: balance">AAAAAA AAAAAAA A AAAAAAA <b>AAAA A AAAAAAA</b> AAAAAAAAA AAAAAAAAA</p>';
+    for (const id of ['last', 'middle']) out(id, lineCounts(document.getElementById(id)), document.getElementById(id).scrollWidth);
+});
+</script>

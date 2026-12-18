@@ -1913,15 +1913,22 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   The tests are `crates/gloria/tests/text_lines.rs` and `initial-letter.html` of `crates/gloria-ref/tests/chrome`. The differences
   from Chrome: `getClientRects` of a range gives the rectangle of the large letter (Chrome gives the small one), a word that is wider
   than the room next to the letter goes below the letter, and a block formatting context is as high as the letter.
-- `text-wrap-style: balance` (CSS Text 4, section 5.2; `balanced_width` in `layout/inline.rs`; tests:
-  `tests/text_balance.rs`, `tests/pages/text-balance.html`): the lines of a paragraph have about the same width.
-  A forced line break ends a paragraph, and each paragraph is balanced alone.
-  - The layout finds the smallest width with which the paragraph has the number of lines that it has in the full
-    width, and it breaks the lines in that width. The box and the alignment keep the full width.
-  - The limit is 10 lines: a paragraph with more lines has the lines of `auto`. The specification permits this.
-  - The search is a bisection with at most 24 tries and a precision of half a pixel. Each try reads the parts of the
-    paragraph one time (`count_lines`), and it stops at the eleventh line. `gloria::work::items_done` counts the
-    parts. `count_lines` breaks the lines with the line breaker of the loop of `layout_inline` (see below).
+- `text-wrap-style: balance` (CSS Text 4, section 5.2; `balanced_widths` in `layout/inline.rs`; tests:
+  `tests/text_balance.rs`, `tests/pages/text-balance.html`, and `text-wrap-balance.html` of
+  `crates/gloria-ref/tests/chrome`, with 400 random paragraphs): the lines of a paragraph have about the same width.
+  A forced line break ends a paragraph, and each paragraph is balanced alone. The rules are the rules of Chrome.
+  - The limit is 6 lines (`kMaxLinesForBalance` of Chrome): a paragraph with more lines has the lines of `auto`.
+  - First the score of `pretty` (below) selects the breaks, with two differences: the last line scores the square of
+    its free space as the other lines do, and the score applies to each paragraph, also if its last line is long.
+  - If the score does not apply, the layout finds the smallest width with which the paragraph has the number of
+    lines that it has in the full width, and it breaks the lines in that width. The score does not apply to content
+    with a cloned inline box, with fewer than three or more than 1000 break opportunities (`SCORE_BREAKS`; Chrome
+    has no upper limit), or with the content that `pretty` does not score, and if its result has another number of
+    lines. The search is the bisection of Chrome (`ParagraphLineBreaker`): units of 1/64 pixel, a start at 80 percent
+    of the average width of the lines, and a precision of one pixel. Each try reads the parts of the paragraph one time (`count_lines`), and it stops at the
+    line after the last one. `gloria::work::items_done` counts the parts. `count_lines` breaks the lines with the
+    line breaker of the loop of `layout_inline` (see below).
+  - The box and the alignment keep the full width.
   - The lines are the lines of `auto` also if a float is next to the paragraph, below its first line, or in it, and
     if a word is wider than the line. The min-content and the max-content widths do not read the property. The
     lines of a text control are not balanced.
@@ -1934,13 +1941,15 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
   - The breaks have the lowest score. A line other than the last one scores the square of its free space. Each line
     costs `4 * width * font size` (zero for justified text), and the break before the last word costs 10000, and
     four times that for the last line. The search is the one of Chrome, with its order, its pruning, and `f32`
-    numbers, so equal scores select the same breaks. The score reads the text only: the edges of the inline boxes at
-    the start and at the end of a line do not count. The result must have the number of lines of `auto`.
+    numbers, so equal scores select the same breaks. The end of a line in the score is the end of its text: the end
+    edges of the inline boxes that close at the end of a line do not count. The start edges of the inline boxes that
+    open at the start of a line count. The result must have the number of lines of `auto`.
   - The layout gives each changed line the width of its content as a limit, so the loop of `layout_inline` breaks it
-    at the selected place. The box and the alignment keep the full width.
+    at the selected place. The end edges of the inline boxes that close at the end of such a line can be outside of the
+    line box, as in Chrome. The box and the alignment keep the full width.
   - The lines are the lines of `auto` next to a float, with a `::first-line` style, with a cloned inline box in the
-    content (as in Chrome), and with a tab, a soft hyphen, a ruby, hanging punctuation, `text-autospace`, or
-    `break-spaces` in the last lines.
+    content (as in Chrome), and with a tab, a soft hyphen, a ruby, hanging punctuation, `text-autospace`,
+    `break-spaces`, or more than 1000 break opportunities in the last lines.
 - `text-wrap-style: stable` is the layout of `auto`: the page does not keep the lines before a caret.
 - The end edges of the inline boxes that close right after a word are on the line of the word, so they must fit there
   (`closing_edges`; tests: `text-wrap-auto.html` of `crates/gloria-ref/tests/chrome`).

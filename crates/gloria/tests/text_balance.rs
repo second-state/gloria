@@ -88,19 +88,19 @@ fn some_paragraphs_have_the_lines_of_auto() {
         assert_eq!(with, lines(&format!("{before}<p style='{style};text-wrap-style:auto'>{text}</p>")), "{text}");
         with.len()
     };
-    // More than ten lines.
-    assert_eq!(same("", "", &"aaaa ".repeat(41)), 11);
+    // More than six lines (as in Chrome).
+    assert_eq!(same("", "", &"aaaa ".repeat(25)), 7);
     // A word that is wider than the line.
     same("overflow-wrap:anywhere", "", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbb cccc dddd eeee ffff");
     same("", "", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbb cccc dddd eeee ffff");
     // A float next to the lines.
     same("width:auto", "<div style='float:left;width:150px;height:30px'></div>", "aaaa bbbb cccc dddd eeee ffff gggg hhhh");
     same("", "", "aaaa bbbb <img style='float:left;width:50px;height:30px'>cccc dddd eeee ffff gggg hhhh");
-    // Ten lines are balanced.
-    let ten = "a ".repeat(136);
-    let count = |style: &str| lines(&format!("<p style='width:300px;{style}'>{ten}</p>")).iter().map(|l| l.len().div_ceil(2)).collect::<Vec<_>>();
-    assert_eq!(count("text-wrap-style:auto"), [15, 15, 15, 15, 15, 15, 15, 15, 15, 1]);
-    assert_eq!(count(""), [14, 14, 14, 14, 14, 14, 14, 14, 14, 10]);
+    // Six lines are balanced.
+    let six = "a ".repeat(76);
+    let count = |style: &str| lines(&format!("<p style='width:300px;{style}'>{six}</p>")).iter().map(|l| l.len().div_ceil(2)).collect::<Vec<_>>();
+    assert_eq!(count("text-wrap-style:auto"), [15, 15, 15, 15, 15, 1]);
+    assert_eq!(count(""), [13, 13, 13, 13, 12, 12]);
     // The end padding of an inline box is on the line of its last word: the lines do not overflow (as in Chrome).
     assert_eq!(lines("<p>aaaa bbbb <b style='padding-right:60px'>cccc</b> dddd</p>"), ["aaaa bbbb", "cccc dddd"]);
 }
@@ -123,11 +123,12 @@ fn the_number_of_the_lines_does_not_change() {
         let width = 90 + next(250);
         body += &format!("<p style='width:{width}px'>{text}</p><p style='width:{width}px;text-wrap-style:auto'>{text}</p>");
     }
-    // The pairs with another height, and the pairs whose content overflows more.
+    // The pairs with another height, and the pairs whose content overflows more. The end padding of a box at the end
+    // of a line can overflow (as in Chrome).
     let script = "(() => { const p = [...document.querySelectorAll('p')]; const bad = []; let moved = 0;
         const x = (e) => e.lastElementChild ? e.lastElementChild.getBoundingClientRect().left : 0;
         for (let i = 0; i < p.length; i += 2) {
-            if (p[i].offsetHeight !== p[i + 1].offsetHeight || p[i].scrollWidth > p[i + 1].scrollWidth) bad.push(p[i].outerHTML);
+            if (p[i].offsetHeight !== p[i + 1].offsetHeight || p[i].scrollWidth > p[i + 1].scrollWidth + 9) bad.push(p[i].outerHTML);
             if (x(p[i]) !== x(p[i + 1])) moved++;
         }
         return bad.join('; ') + '|' + (moved > 50); })()";

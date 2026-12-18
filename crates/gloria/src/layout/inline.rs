@@ -792,12 +792,9 @@ enum LeafKind<'a> {
     Mark { run: usize, at: u32 },
 }
 
-/// The largest number of lines of a paragraph that `text-wrap-style: balance` balances (CSS Text 4, section 5.2,
-/// permits `auto` above ten lines).
-const BALANCE_LINES: usize = 10;
-
-/// The largest number of widths that `balanced_width` tries.
-const BALANCE_TRIES: usize = 24;
+/// The largest number of lines of a paragraph that `text-wrap-style: balance` balances (`kMaxLinesForBalance` of
+/// Chrome).
+const BALANCE_LINES: usize = 6;
 
 /// The content that the balancing of the lines reads. `units` starts with the first unit of the paragraph.
 struct Content<'c, 'a> {
@@ -811,39 +808,76 @@ struct Content<'c, 'a> {
     first: bool,
 }
 
-/// The number of lines that the paragraph at the start of `units` has in lines with the width `avail`. The line
-/// breaker (`breaker::Breaker`) breaks the lines, as in the loop of `layout_inline`. `None`: more than `most` lines, a
-/// float, a part without a break opportunity that is wider than the line, or an inline box whose end is after `full`,
-/// the end of the line box.
-fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32, most: usize) -> Option<usize> {
+/// The lines that `count_lines` found.
+struct Counted {
+    lines: usize,
+    /// The sum of the widths of the lines. The width of a line has its indent and the edges of its inline boxes, but
+    /// not the spaces at its end (`LineInfo::Width` of Chrome).
+    widths: f32,
+}
+
+/// The lines of the paragraph at the start of `units` in lines with the width `avail`. The line breaker
+/// (`breaker::Breaker`) breaks the lines, as in the loop of `layout_inline`. `None`: more than `most` lines, a float, a
+/// part without a break opportunity that is wider than the line, or an inline box whose end is after `full`, the end
+/// of the line box.
+fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32, most: usize) -> Option<Counted> {
     let Content { units, runs, boxes, pairs, indents, first } = *content;
     let items = Items { units, runs, boxes, pairs, atom_width: None };
-    let mut breaker = Breaker::new(cx, &items, 0, indents.0, first, &[]);
-    let (mut lines, mut j, mut read) = (1, 0, 0);
+    // The inline boxes that are open at the start of the line in work: a cloned box has its edges on each line.
+    let mut open: Vec<usize> = Vec::new();
+    let walk = |open: &mut Vec<usize>, part: &[Unit]| {
+        for u in part {
+            match u {
+                Unit::Open(k) => open.push(*k),
+                Unit::Close(_) => {
+                    open.pop();
+                }
+                _ => {}
+            }
+        }
+    };
+    let clone_ends = |open: &[usize]| open.iter().filter(|k| boxes[**k].clones()).map(|k| boxes[*k].end_edge()).sum::<f32>();
+    let mut breaker = Breaker::new(cx, &items, 0, indents.0, first, &open);
+    // The width of the line after each of its units. A space and the start of an inline box at the end of a line take
+    // no width.
+    let mut ink = vec![breaker.w];
+    let (mut lines, mut widths, mut start, mut j, mut read) = (1, 0.0f32, 0, 0, 0);
     let count = loop {
-        let Some(unit) = units.get(j) else { break Some(lines) };
-        read += 1;
-        match unit {
-            Unit::Newline(..) => break Some(lines),
-            Unit::Float(_) => break None,
-            Unit::Close(k) if !breaker.in_pair() => {
+        let at_end = match units.get(j) {
+            None | Some(Unit::Newline(..)) => true,
+            Some(Unit::Float(_)) => break None,
+            Some(Unit::Close(k)) if !breaker.in_pair() => {
                 let edge = boxes[*k].close_room();
                 if edge > 0.0 && breaker.w + edge > full + 0.01 {
                     break None;
                 }
+                false
             }
-            _ => {}
+            _ => false,
+        };
+        if at_end {
+            walk(&mut open, &units[start..j]);
+            break Some(Counted { lines, widths: widths + ink[j - start] + clone_ends(&open) });
         }
+        read += 1;
         // No float is next to the paragraph, so the line starts at the start edge of the block container.
         match breaker.step(cx, &items, j, avail, 0.0) {
-            Step::On | Step::Tab(_) => j += 1,
+            Step::On | Step::Tab(_) => {
+                let last = ink[j - start];
+                ink.push(if matches!(units[j], Unit::Space { .. } | Unit::Open(_)) { last } else { breaker.w });
+                j += 1;
+            }
             Step::End(at) => {
                 lines += 1;
                 if lines > most {
                     break None;
                 }
-                breaker = Breaker::new(cx, &items, at, indents.1, false, &[]);
-                j = at;
+                walk(&mut open, &units[start..at]);
+                widths += ink[at - start] + clone_ends(&open);
+                breaker = Breaker::new(cx, &items, at, indents.1, false, &open);
+                (start, j) = (at, at);
+                ink.clear();
+                ink.push(breaker.w);
             }
             Step::Over { .. } => break None,
         }
@@ -852,37 +886,56 @@ fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32, most
     count
 }
 
-/// `text-wrap-style: balance`: the smallest width with which the paragraph at the start of `units` has the number
-/// of lines that it has in the width `avail`. `None`: the paragraph has the lines of `auto`.
-fn balanced_width(cx: &mut LayoutCx, content: &Content, avail: f32) -> Option<f32> {
-    if content.boxes.iter().any(IBox::clones) {
-        return None;
-    }
-    let lines = count_lines(cx, content, avail, avail, BALANCE_LINES).filter(|n| *n > 1)?;
-    let (mut low, mut high) = (0.0, avail);
-    for _ in 0..BALANCE_TRIES {
-        if high - low <= 0.5 || super::meter::over() {
-            break;
+/// `text-wrap-style: balance`, as in Chrome: the widths of the lines of the paragraph at the start of `units`, the last
+/// line first, and the width of the other lines. A paragraph with more than `BALANCE_LINES` lines keeps the lines of
+/// `auto`. The score of `pretty` without the rules for the last line selects the breaks (`ScoreLineBreaker` with
+/// `is_balanced_`). If the score does not apply (a cloned inline box, too few break opportunities, or another number
+/// of lines), the lines get the smallest width that keeps the number of lines of `auto`, found by bisection
+/// (`ParagraphLineBreaker`).
+fn balanced_widths(cx: &mut LayoutCx, content: &Content, avail: f32, style: &ComputedStyle) -> (Vec<f32>, f32) {
+    let auto = (Vec::new(), f32::INFINITY);
+    let Some(normal) = count_lines(cx, content, avail, avail, BALANCE_LINES).filter(|c| c.lines > 1) else { return auto };
+    // Chrome does not score content with a cloned inline box.
+    if !content.boxes.iter().any(IBox::clones) {
+        match scored_widths(content, avail, style, normal.lines, true) {
+            Scored::Keep => return auto,
+            Scored::Widths(list) => return (list, f32::INFINITY),
+            Scored::Later | Scored::Fail => {}
         }
-        let middle = (low + high) / 2.0;
-        match count_lines(cx, content, middle, avail, BALANCE_LINES) {
-            Some(n) if n == lines => high = middle,
-            _ => low = middle,
+    }
+    // The bisection of Chrome works in layout units of 1/64 pixel. It starts at 80 percent of the average width of
+    // the lines of `auto`, and it stops at one pixel. The line breaker of Chrome adds one layout unit to the room of a
+    // line, and `count_lines` adds 0.01 pixel: `room` gives the line breaker the room of Chrome.
+    let room = |units: i64| (units + 1) as f32 / 64.0 - 0.01;
+    let average = (normal.widths * 64.0) as i64 / normal.lines as i64;
+    let (mut lower, mut upper) = ((average as f32 * 0.8).round() as i64, (avail * 64.0) as i64);
+    while lower + 64 < upper && !super::meter::over() {
+        let middle = lower + (upper - lower) / 2;
+        match count_lines(cx, content, room(middle), avail, normal.lines) {
+            Some(_) => upper = middle,
+            None => lower = middle,
         }
     }
-    Some(high)
+    (Vec::new(), room(upper))
 }
+
+/// The largest number of break opportunities that the score of `pretty` and `balance` reads. The search takes a time
+/// that grows with the number of breaks times the number of breaks in one line. Chrome has no limit.
+const SCORE_BREAKS: usize = 1000;
 
 /// The most lines that `text-wrap-style: pretty` changes: the last lines of a paragraph (`kMaxLinesForOptimal` of Chrome).
 const PRETTY_LINES: usize = 4;
 
-/// What `text-wrap-style: pretty` does with the lines from the line in work to the end of its paragraph.
-enum Pretty {
-    /// The paragraph has more than `PRETTY_LINES` lines from here: ask again at the next line.
+/// What the score of `text-wrap-style: pretty` and `balance` does with the lines from the line in work to the end of
+/// its paragraph.
+enum Scored {
+    /// `pretty`: the paragraph has more than `PRETTY_LINES` lines from here: ask again at the next line.
     Later,
     /// The lines of `auto`.
     Keep,
-    /// The widths of the lines, the last line first. A line with such a width ends at the break that `pretty` selected.
+    /// The score does not apply to the content: `pretty` keeps the lines of `auto`, and `balance` bisects.
+    Fail,
+    /// The widths of the lines, the last line first. A line with such a width ends at the break that the score selected.
     Widths(Vec<f32>),
 }
 
@@ -892,25 +945,36 @@ enum Pretty {
 /// `4 * width * font size` (0 for justified text), and a break before the last word costs 10000, and four times that
 /// for the last line. The result must have the number of lines of `auto`. Content that this does not measure in one
 /// line (tabs, soft hyphens, ruby, floats, cloned inline boxes, hanging punctuation, `text-autospace`) keeps its lines.
-fn pretty_widths(cx: &mut LayoutCx, content: &Content, avail: f32, style: &ComputedStyle) -> Pretty {
+fn pretty_widths(cx: &mut LayoutCx, content: &Content, avail: f32, style: &ComputedStyle) -> Scored {
     // Chrome keeps the lines of `auto` if the content has a cloned inline box, also in the lines before the last ones.
     if content.boxes.iter().any(IBox::clones) {
-        return Pretty::Keep;
+        return Scored::Keep;
     }
     let lines = match count_lines(cx, content, avail, avail, PRETTY_LINES) {
-        None => return Pretty::Later,
-        Some(n) if n < 2 => return Pretty::Keep,
-        Some(n) => n,
+        None => return Scored::Later,
+        Some(c) if c.lines < 2 => return Scored::Keep,
+        Some(c) => c.lines,
     };
+    match scored_widths(content, avail, style, lines, false) {
+        Scored::Fail => Scored::Keep,
+        other => other,
+    }
+}
+
+/// The search of Chrome (`ScoreLineBreaker`) for a paragraph with `lines` lines of `auto`. `balance`: the last line
+/// has the score of the other lines, and the score applies to each paragraph, not only to one with a short last line.
+fn scored_widths(content: &Content, avail: f32, style: &ComputedStyle, lines: usize, balance: bool) -> Scored {
     let Content { units, runs, boxes, indents, .. } = *content;
     if runs.iter().any(|r| r.style.inherited.text.hanging != HangingPunctuation::NONE) {
-        return Pretty::Keep;
+        return Scored::Fail;
     }
     // The paragraph in one line. A break has the unit that starts its line, the end of the line before it, the end of
-    // the text before it, the place where its line starts, and the place where the text of the line starts. The ends
-    // and the starts of the lines have the edges of the inline boxes there, and the score of Chrome reads the text
-    // only. The first and the last break are the two ends of the paragraph.
-    let mut breaks: Vec<(usize, f32, f32, f32, f32)> = vec![(0, 0.0, 0.0, 0.0, 0.0)];
+    // the text before it, and the place where its line starts. The end of a line has the end edges of the inline boxes
+    // that close there, and the start of a line has the start edges of the inline boxes that open there. The score of
+    // Chrome reads the end of the text and the start of the line: a break candidate does not move its `pos_if_break`
+    // over a closing box, but its `pos_no_break` is before an opening box. The first and the last break are the two
+    // ends of the paragraph.
+    let mut breaks: Vec<(usize, f32, f32, f32)> = vec![(0, 0.0, 0.0, 0.0)];
     let mut before: Vec<f32> = Vec::new();
     let (mut w, mut word_end, mut text_end, mut has_content, mut end) = (0.0f32, 0.0f32, 0.0f32, false, units.len());
     // True after a word and the inline boxes that close after it: their edges are on the line of the word.
@@ -922,9 +986,9 @@ fn pretty_widths(cx: &mut LayoutCx, content: &Content, avail: f32, style: &Compu
                 end = k;
                 break;
             }
-            Unit::Float(_) | Unit::PairOpen(..) | Unit::PairClose(_) | Unit::Gap { .. } | Unit::Soft(_) => return Pretty::Keep,
-            Unit::Space { solid: true, .. } | Unit::Word { shy: true, .. } => return Pretty::Keep,
-            Unit::Space { text, .. } if text == TAB => return Pretty::Keep,
+            Unit::Float(_) | Unit::PairOpen(..) | Unit::PairClose(_) | Unit::Gap { .. } | Unit::Soft(_) => return Scored::Fail,
+            Unit::Space { solid: true, .. } | Unit::Word { shy: true, .. } => return Scored::Fail,
+            Unit::Space { text, .. } if text == TAB => return Scored::Fail,
             Unit::Done | Unit::Raw { .. } | Unit::Abs(_) => 0.0,
             Unit::Open(b) => boxes[*b].start_edge(),
             Unit::Close(b) => {
@@ -950,7 +1014,7 @@ fn pretty_widths(cx: &mut LayoutCx, content: &Content, avail: f32, style: &Compu
                 if break_before && has_content {
                     // The inline boxes that open before the word go to the next line.
                     let place = break_place(units, 0, k);
-                    breaks.push((place, word_end, text_end, before[place], w));
+                    breaks.push((place, word_end, text_end, before[place]));
                 }
                 (has_content, after_word) = (true, true);
                 (word_end, text_end) = (w + width, w + width);
@@ -963,7 +1027,7 @@ fn pretty_widths(cx: &mut LayoutCx, content: &Content, avail: f32, style: &Compu
         w += width;
     }
     crate::work::items(before.len() as u64);
-    breaks.push((end, word_end, text_end, w, w));
+    breaks.push((end, word_end, text_end, w));
     let m = breaks.len() - 1;
     let room = |s: usize| avail - if s == 0 { indents.0 } else { indents.1 };
     let used = |s: usize, e: usize| breaks[e].1 - breaks[s].3;
@@ -978,10 +1042,14 @@ fn pretty_widths(cx: &mut LayoutCx, content: &Content, avail: f32, style: &Compu
         greedy.push(e);
         s = e;
     }
+    // Three break opportunities at least, and at most `SCORE_BREAKS`.
+    if greedy.len() != lines || !(4..=SCORE_BREAKS).contains(&m) {
+        return Scored::Fail;
+    }
+    // `pretty`: a last line of one word, and a last line shorter than a third of its room.
     let last_start = greedy.len().checked_sub(2).map_or(0, |i| greedy[i]);
-    // Three break opportunities at least, a last line of one word, and a last line shorter than a third of its room.
-    if greedy.len() != lines || m < 4 || last_start + 1 != m || used(last_start, m) * 3.0 >= room(last_start) {
-        return Pretty::Keep;
+    if !balance && (last_start + 1 != m || used(last_start, m) * 3.0 >= room(last_start)) {
+        return Scored::Keep;
     }
     // The search of Chrome (`ComputeScores`), with its order and its pruning: equal scores select the same breaks.
     // A score is the lowest sum of the lines up to a break, with the break where its last line starts, and the
@@ -994,6 +1062,7 @@ fn pretty_widths(cx: &mut LayoutCx, content: &Content, avail: f32, style: &Compu
     let fit = |line: usize| avail - if line == 0 { indents.0 } else { indents.1 } + 1.0 / 64.0;
     let mut best: Vec<(f32, usize, usize)> = vec![(0.0, 0, 0)];
     let mut active = 0;
+    let mut tries = 0;
     for e in 1..=m {
         let (mut low, mut low_start) = (f32::MAX, 0);
         let mut line = best[active].2;
@@ -1002,6 +1071,7 @@ fn pretty_widths(cx: &mut LayoutCx, content: &Content, avail: f32, style: &Compu
         let mut hope = 0.0f32;
         // Chrome moves `active` in the loop, and the loop keeps its range.
         let from = active;
+        tries += e - from;
         for s in from..e {
             let (score, _, start_line) = best[s];
             if start_line != line {
@@ -1015,10 +1085,10 @@ fn pretty_widths(cx: &mut LayoutCx, content: &Content, avail: f32, style: &Compu
             if score + hope >= low {
                 continue;
             }
-            let free = breaks[s].4 - start_edge;
+            let free = breaks[s].3 - start_edge;
             let (width_score, extra) = if free < 0.0 {
                 (1e12, 0.0)
-            } else if e == m {
+            } else if e == m && !balance {
                 (0.0, 4.0 * penalty[s])
             } else {
                 (free * free / zoom, 0.0)
@@ -1034,15 +1104,19 @@ fn pretty_widths(cx: &mut LayoutCx, content: &Content, avail: f32, style: &Compu
         }
         best.push((low + penalty[e] + line_cost, low_start, best[low_start].2 + 1));
     }
+    crate::work::items(tries as u64);
     let mut ends = vec![m];
     while let Some(&e) = ends.last().filter(|e| **e > 0) {
         ends.push(best[e].1);
     }
     ends.reverse();
-    if ends.len() != lines + 1 || ends[1..] == greedy[..] {
-        return Pretty::Keep;
+    if ends.len() != lines + 1 {
+        return Scored::Fail;
     }
-    Pretty::Widths(ends.windows(2).rev().map(|p| avail - room(p[0]) + used(p[0], p[1])).collect())
+    if ends[1..] == greedy[..] {
+        return Scored::Keep;
+    }
+    Scored::Widths(ends.windows(2).rev().map(|p| avail - room(p[0]) + used(p[0], p[1])).collect())
 }
 
 /// Lays out the inline-level children of a block container in lines.
@@ -1096,11 +1170,16 @@ fn layout_prepared<'a>(
     let mut open: Vec<usize> = Vec::new();
     let mut first_line = true;
     let balance = style.text_wrap_style == TextWrapStyle::Balance && !measuring;
+    // `balance`: the widths of the next lines of the paragraph, the last line first, and the width of the other lines.
+    let (mut balance_lines, mut balance_width) = (Vec::new(), f32::INFINITY);
     let pretty = style.text_wrap_style == TextWrapStyle::Pretty && !measuring && !annotation;
     // `pretty`: true until the paragraph has its last lines, and the widths of the next lines, the last line first.
     let (mut pretty_open, mut pretty_lines) = (false, Vec::new());
     // The largest width of the lines of the paragraph, and true if the next line starts a paragraph.
     let mut limit = f32::INFINITY;
+    // True if the score selected the end of the line: `limit` is the width of its content, and the end edges of the
+    // inline boxes that close at the end can be outside of the line box (as in Chrome).
+    let mut scored = false;
     let mut new_para = true;
     // True if a forced line break is before the line in work.
     let mut after_forced = false;
@@ -1125,8 +1204,11 @@ fn layout_prepared<'a>(
             // The lines next to a float can have different widths: they are not balanced.
             let alone = floats.next_bottom(origin.y + y).is_none();
             let content = Content { units: &units[i..], runs: &runs, boxes: &boxes, pairs: &pairs, indents: (indent, indent_of(false, false)), first: first_line };
-            let width = if alone { balanced_width(cx, &content, right - left) } else { None };
-            limit = width.unwrap_or(f32::INFINITY);
+            (balance_lines, balance_width) = if alone { balanced_widths(cx, &content, right - left, style) } else { (Vec::new(), f32::INFINITY) };
+        }
+        if balance {
+            let width = balance_lines.pop();
+            (limit, scored) = (width.unwrap_or(balance_width), width.is_some());
         }
         if pretty {
             // A paragraph whose first line has a `::first-line` style keeps the lines of `auto`.
@@ -1137,12 +1219,13 @@ fn layout_prepared<'a>(
             if pretty_open && floats.next_bottom(origin.y + y).is_none() {
                 let content = Content { units: &units[i..], runs: &runs, boxes: &boxes, pairs: &pairs, indents: (indent, indent_of(false, false)), first: first_line };
                 match pretty_widths(cx, &content, right - left, style) {
-                    Pretty::Later => {}
-                    Pretty::Keep => pretty_open = false,
-                    Pretty::Widths(list) => (pretty_open, pretty_lines) = (false, list),
+                    Scored::Later => {}
+                    Scored::Keep | Scored::Fail => pretty_open = false,
+                    Scored::Widths(list) => (pretty_open, pretty_lines) = (false, list),
                 }
             }
-            limit = pretty_lines.pop().unwrap_or(f32::INFINITY);
+            let width = pretty_lines.pop();
+            (limit, scored) = (width.unwrap_or(f32::INFINITY), width.is_some());
         }
         let mut breaker = Breaker::new(cx, &Items { units: &units, runs: &runs, boxes: &boxes, pairs: &pairs, atom_width: None }, i, indent, first_line, &open);
         let mut end = units.len();
@@ -1154,7 +1237,13 @@ fn layout_prepared<'a>(
         let rtl_para = para_levels.get(para).is_some_and(|l| l % 2 == 1);
         let mut j = i;
         while j < units.len() {
-            let avail = if annotation { f32::INFINITY } else { (right - left).min(limit) };
+            let avail = if annotation {
+                f32::INFINITY
+            } else if scored {
+                limit
+            } else {
+                (right - left).min(limit)
+            };
             match &units[j] {
                 Unit::Newline(clear, _) => {
                     line_clear = *clear;
