@@ -111,11 +111,11 @@ pub(super) fn text_indent(style: &ComputedStyle, cb_width: f32, first_line: bool
 
 impl Breaker {
     /// A line that starts at the unit `start` with the indent `indent`. `open` has the inline boxes that are open at
-    /// the start of the line: a box with `box-decoration-break: clone` takes its room on each line. An opening mark at
-    /// the start of the first line of the block container hangs.
+    /// the start of the line: a box with `box-decoration-break: clone` has its start edge again on each line. An
+    /// opening mark at the start of the first line of the block container hangs.
     pub(super) fn new(cx: &mut LayoutCx, items: &Items, start: usize, indent: f32, first_line: bool, open: &[usize]) -> Breaker {
         let boxes = items.boxes;
-        let mut w = indent + open.iter().filter(|k| boxes[**k].clones()).map(|k| boxes[*k].open_room()).sum::<f32>();
+        let mut w = indent + open.iter().filter(|k| boxes[**k].clones()).map(|k| boxes[*k].start_edge()).sum::<f32>();
         if first_line {
             w -= hanging::start(cx, &items.units[start..], items.runs, boxes);
         }
@@ -142,8 +142,10 @@ impl Breaker {
             }
             _ if self.in_pair.is_some() => {}
             Unit::Gap { width, .. } | Unit::Soft(width) => self.w += *width,
-            Unit::Open(k) => self.w += boxes[*k].open_room(),
-            Unit::Close(k) => self.w += boxes[*k].close_room(),
+            // The end edge of a cloned box takes room only where the box closes, as in Chrome: the end edge of a part
+            // of the box before a line break does not have to fit.
+            Unit::Open(k) => self.w += boxes[*k].start_edge(),
+            Unit::Close(k) => self.w += boxes[*k].end_edge(),
             Unit::Space { text, run, width, collapsible, solid, .. } => {
                 // The position of a tab in the block container gives its width. Then the tab is a space.
                 let tab = text == TAB;
