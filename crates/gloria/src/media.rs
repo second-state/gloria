@@ -764,6 +764,8 @@ impl Core {
     pub(crate) fn media_changed(&mut self, vm: &Dom, n: NodeId) {
         if vm.is_html(n, "video") && vm.is_connected(n) {
             self.layout_dirty = true;
+            // The natural size of the video can be another one.
+            self.clear_kept();
         }
         self.canvas_epoch += 1;
     }

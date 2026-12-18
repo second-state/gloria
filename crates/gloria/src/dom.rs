@@ -773,6 +773,33 @@ pub struct DocumentData {
     pub(crate) top: crate::toplayer::TopLayer,
     /// The media elements that load, play, or changed.
     pub(crate) media: crate::media::DocMedia,
+    /// The elements that got a new style with another layout (`StyleLog`).
+    pub(crate) style_log: StyleLog,
+}
+
+/// The elements of a document that got a style with another layout, for the intrinsic widths that the page keeps
+/// between the layout passes (`layout::kept`). `set_style` and `set_pseudo_style` write it, for each pass of the
+/// cascade, for the animations, and for each other writer of a style. The nodes are not roots.
+#[derive(Default)]
+pub(crate) struct StyleLog {
+    /// The page keeps intrinsic widths of the document: the setters record.
+    pub on: bool,
+    pub nodes: Vec<NodeId>,
+    /// The list had no room: each element can have a new style.
+    pub full: bool,
+}
+
+impl StyleLog {
+    /// The most elements in the list. A larger change is a new layout of most of the document.
+    const MAX: usize = 4096;
+
+    fn add(&mut self, n: NodeId) {
+        if self.nodes.len() < Self::MAX {
+            self.nodes.push(n);
+        } else {
+            self.full = true;
+        }
+    }
 }
 
 /// The element that a pointer is over, and the elements that got the enter event: the element and its ancestors
@@ -1347,6 +1374,7 @@ impl DocumentData {
             csp: Rc::default(),
             top: Default::default(),
             media: Default::default(),
+            style_log: StyleLog::default(),
         }
     }
 }
@@ -3067,12 +3095,33 @@ pub trait DomTree {
         node(self.vm(), n).style.as_ref()
     }
     fn set_style(&mut self, n: NodeId, style: Option<Rc<ComputedStyle>>) {
+        let doc = self.document_of(n);
+        if self.doc_data(doc).style_log.on {
+            let changed = match (&node(self.vm(), n).style, &style) {
+                (Some(a), Some(b)) => !Rc::ptr_eq(a, b) && !a.same_layout(b),
+                (a, b) => a.is_some() != b.is_some(),
+            };
+            if changed {
+                self.doc_data_mut(doc).style_log.add(n);
+            }
+        }
         node_mut(self.vm_mut(), n).style = style;
     }
     fn pseudo_style(&self, n: NodeId, pseudo: Pseudo) -> Option<&Rc<ComputedStyle>> {
         node(self.vm(), n).pseudo_styles.as_ref()?[pseudo as usize].as_ref()
     }
     fn set_pseudo_style(&mut self, n: NodeId, pseudo: Pseudo, style: Option<Rc<ComputedStyle>>) {
+        let doc = self.document_of(n);
+        if self.doc_data(doc).style_log.on {
+            // The box of a pseudo-element has no element: the boxes around it have its intrinsic widths.
+            let changed = match (self.pseudo_style(n, pseudo), &style) {
+                (Some(a), Some(b)) => !Rc::ptr_eq(a, b) && **a != **b,
+                (a, b) => a.is_some() != b.is_some(),
+            };
+            if changed {
+                self.doc_data_mut(doc).style_log.add(n);
+            }
+        }
         let styles = &mut node_mut(self.vm_mut(), n).pseudo_styles;
         if style.is_some() || styles.is_some() {
             let list = styles.get_or_insert_default();

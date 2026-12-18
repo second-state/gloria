@@ -1133,3 +1133,148 @@ fn a_full_style_pass_keeps_the_layout() {
         h.check(script);
     }
 }
+
+/// Pages whose layout asks for the intrinsic widths of boxes: the page keeps them between the layout passes
+/// (`layout::kept`). Each case has an input of the widths that is not in the boxes below the element.
+const KEPT_CASES: &[(&str, &str)] = &[
+    (
+        "tables",
+        "<style>table { border-collapse: collapse } .on td { padding: 9px } .a { width: 40% } .b { white-space: nowrap }</style>
+         <table class=a><tr><td>one<td class=b>two words<td><table><tr><td>inner cell<td>x</table></tr>
+         <tr><td colspan=2>a long cell with words<td><span style='display: inline-block'>block</span></table>
+         <table style='table-layout: fixed; width: 300px'><tr><td style='width: 20%'>fixed<td>auto</table>",
+    ),
+    (
+        "flex and grid",
+        "<style>.f { display: flex } .f > * { flex: 1 1 auto } .g { display: grid; grid-template-columns: auto 1fr min-content } .on { font-size: 30px }
+         .s { display: grid; grid-template-columns: subgrid; grid-column: span 3 }</style>
+         <div class=f><p>first item</p><div class=g><span>a</span><span>bb cc</span><span>ddd</span></div><p class=b>last</p></div>
+         <div class=g><div class=s><span>sub one</span><span>two</span><span>three words</span></div><b>x</b><i>yy</i><u>z</u></div>
+         <div style='display: inline-flex; flex-direction: column'><span>column</span><span class=a>other text</span></div>",
+    ),
+    (
+        "inline blocks and floats",
+        "<style>.ib { display: inline-block } .fl { float: left; width: 30% } .on { margin: 5px; width: auto } img { width: 20px }</style>
+         <div class=ib><p>inline block</p><div class=ib>nested <b>bold</b></div></div>
+         <div class=fl>float</div><div style='float: right'>right float <span class=ib>x</span></div>
+         <div style='position: absolute'>absolute <i>text</i></div><p>after the floats</p>",
+    ),
+    (
+        "first lines and first letters",
+        "<style>.l::first-line { font-size: 30px } .t::first-letter { font-size: 40px; float: left } .on { letter-spacing: 3px }</style>
+         <div style='display: inline-block' class=l><div>first line text</div><p>more</p></div>
+         <table><tr><td class=t>Letter cell<td><div class=l>line in a cell</div></table>
+         <div style='display: flex'><p class=t>Flex item</p><p class=l>item</p></div>",
+    ),
+    (
+        "counters and quotes",
+        "<style>body { counter-reset: n } .c::before { counter-increment: n; content: counter(n) '. ' } q { quotes: '<<' '>>' }
+         ol { list-style-type: upper-roman } .on { counter-reset: n 1000 }</style>
+         <table><tr><td><div class=c>a</div><div class=c>b</div><td><ol><li>one<li>two</ol></table>
+         <div style='display: flex'><span class=c>x</span><q>quote <q>inner</q></q><span class=c>y</span></div>",
+    ),
+    (
+        "container queries",
+        "<style>.q { container-type: inline-size; width: 50% } @container (min-width: 150px) { .w { padding-left: 40px } }
+         .u { width: 30cqw } .on { width: 90% }</style>
+         <div class=q><table><tr><td class=w>cell<td><span class=u style='display: inline-block'>units</span></table></div>
+         <div class=q style='display: flex'><p class=w>item</p><p>other</p></div>",
+    ),
+    (
+        "percentages and sizes",
+        "<style>.p { width: 50% } .h { height: 40px } .on { height: 50% } img { height: 100% }</style>
+         <div style='display: flex; height: 100px'><div class=h><img src='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'></div><p class=p>half</p></div>
+         <div style='display: grid; grid-template-columns: auto auto; height: 80px'><div style='aspect-ratio: 2'>ratio</div><span>x</span></div>",
+    ),
+    (
+        "shadow trees and contents",
+        "<div id=h style='display: flex'><span>light</span><b slot=s>slotted</b></div><div style='display: contents' class=a><p style='display: inline-block'>in contents</p></div>
+         <script>document.getElementById('h').attachShadow({ mode: 'open' }).innerHTML = '<style>:host(.on) slot { font-size: 30px }</style><p><slot></slot></p><div style=\"display: inline-block\"><slot name=s></slot></div>'</script>",
+    ),
+    (
+        "vertical and orthogonal",
+        "<style>.v { writing-mode: vertical-rl } .on { padding: 4px }</style>
+         <table><tr><td class=v>vertical cell<td>horizontal</table>
+         <div style='display: flex'><div class=v>orthogonal item</div><p>x</p></div>",
+    ),
+];
+
+#[test]
+fn kept_intrinsic_widths() {
+    for (seed, (name, html)) in KEPT_CASES.iter().enumerate() {
+        for round in 0..2 * rounds() {
+            let mut h = common::harness(&format!("<!DOCTYPE html>{html}"));
+            h.mutate(name, (seed + round * 1000) as u64 + 3000, 30);
+        }
+    }
+}
+
+/// A change in one box computes only the intrinsic widths of that box and of the boxes around it again.
+#[test]
+fn a_change_keeps_the_other_intrinsic_widths() {
+    let mut cells = String::new();
+    for i in 0..40 {
+        cells.push_str(&format!("<tr><td>row {i}<td><div style='display: inline-flex'><span>a</span><span>b {i}</span></div><td id=c{i}>text {i}</tr>"));
+    }
+    let mut h = common::harness(&format!("<!DOCTYPE html><table>{cells}</table><div style='display: flex'><p id=f>item</p><p>other</p></div>"));
+    h.check("the load");
+    let first = {
+        let before = gloria::work::intrinsics();
+        h.page.eval("document.body.style.fontSize = '17px'").unwrap();
+        h.settle();
+        gloria::work::intrinsics() - before
+    };
+    h.check("a new font size");
+    for (script, what) in [
+        ("document.getElementById('c7').textContent = 'other words'", "a new text"),
+        ("document.getElementById('c9').style.paddingLeft = '9px'", "a new padding"),
+        ("document.getElementById('f').append(' more')", "a text in a flex item"),
+    ] {
+        let before = gloria::work::intrinsics();
+        h.page.eval(script).unwrap();
+        h.settle();
+        let count = gloria::work::intrinsics() - before;
+        assert!(count * 10 < first, "{what}: {count} intrinsic widths, the full layout has {first}");
+        h.check(what);
+    }
+    // A change of a paint property keeps all of them.
+    let before = gloria::work::intrinsics();
+    h.page.eval("document.getElementById('c3').style.color = 'red'").unwrap();
+    h.settle();
+    assert_eq!(gloria::work::intrinsics(), before);
+    h.check("a color");
+}
+
+/// A font and an image that arrive change the widths of the boxes in which they are.
+#[test]
+fn kept_intrinsic_widths_and_resources() {
+    use gloria::host::{FixedText, ManualClock, ScriptedNetwork, TestEntropy};
+    use gloria::page::{Hosts, Page, Viewport};
+    let net = ScriptedNetwork::new();
+    let clock = ManualClock::new();
+    let hosts = Hosts { text: Box::new(FixedText::with_web_fonts()), network: Box::new(net.clone()), clock: Box::new(clock.clone()), entropy: Box::new(TestEntropy::new()) };
+    let page = Page::new(hosts, Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
+    let mut h = Harness { page, net, clock };
+    h.net.respond("GET", &format!("{ORIGIN}/f.ttf"), ScriptedResponse::new(200, "font/ttf", &[0, 1, 0, 0, 0xAA, 0xBB]));
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='120' height='10'></svg>";
+    h.net.respond("GET", &format!("{ORIGIN}/i.svg"), ScriptedResponse::new(200, "image/svg+xml", svg.as_bytes()));
+    h.net.hold("GET", &format!("{ORIGIN}/f.ttf"));
+    h.net.hold("GET", &format!("{ORIGIN}/i.svg"));
+    h.page.load_html(
+        "<!DOCTYPE html><style>@font-face { font-family: Web; src: url(f.ttf) } .w { font-family: Web }</style>
+         <table><tr><td class=w>web font<td>other</table><div style='display: flex'><span><img src=i.svg></span><p>text</p></div>
+         <div style='display: inline-block'><ul style='list-style-image: url(i.svg)'><li>item</ul></div>",
+        &format!("{ORIGIN}/"),
+    );
+    h.page.pump();
+    h.check("the load");
+    h.net.release("GET", &format!("{ORIGIN}/f.ttf"));
+    h.settle();
+    h.check("the font");
+    h.net.release("GET", &format!("{ORIGIN}/i.svg"));
+    h.settle();
+    h.check("the image");
+    h.page.eval("document.querySelector('td').textContent = 'other text'").unwrap();
+    h.settle();
+    h.check("a text after the resources");
+}

@@ -80,6 +80,7 @@ const CASES: &[Case] = &[
     Case { name: "the target of a fragment", html: "<p id=x>a</p><p id=y>b</p>", act: |h| { js(h, "location.hash = 'x'; document.querySelector(':target').id"); }, node: "x" },
     Case { name: "the target of a fragment in a frame", html: "<iframe id=x srcdoc='<p id=t>a</p>'></iframe>", act: |h| { js(h, "x.contentWindow.location.hash = 't'; x.contentWindow.document.querySelector(':target').id"); }, node: "x" },
     Case { name: "a frame of a waiting traversal", html: "<iframe id=x srcdoc='<p>a</p>'></iframe>", act: |h| { js(h, "x.contentWindow.location.hash = 'a'; x.contentWindow.location.hash = 'b'; history.back(); x.contentWindow.history.back()"); }, node: "x" },
+    Case { name: "a kept intrinsic width", html: "<table><tr><td><div id=x style='display: inline-flex'><span>a</span></div><td>b</table>", act: |h| { js(h, "document.querySelector('td + td').textContent = 'c'; document.body.offsetWidth"); }, node: "x" },
     Case { name: "an access by a selector", html: "<p id=x class=k>a</p>", act: |h| { js(h, "document.getElementsByClassName('k').length; document.querySelectorAll('.k').length; document.evaluate('//p', document, null, 7).snapshotLength"); }, node: "x" },
 ];
 
