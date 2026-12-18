@@ -638,3 +638,88 @@ the generated page was 13 % slower at a high load).
 - O1 alone did not change `type` on `github-login`, `sina-news`, and `bbc-news`. On `github-login` the key press made
   a full style pass, and O2 removed its layout. On `sina-news` and `bbc-news` the key did not change the field
   (section 2, "Limits of the method").
+
+## 11. Focus and hover invalidation
+
+2026-12-18. Commits bed7f177, d246ca1a, f72f949a, 1f521c2c, and 243f1f4e. Section 10, items 5 and 6, lists the
+changes that computed many styles. A temporary print of the roots of each pass gave the causes.
+
+**The causes.**
+
+| Page and change | Styles before | Cause |
+|---|---:|---|
+| `github-login`, `discourse-login`, `mdn-article` `append` | 104, 280, 14153 | The page has `:focus-within`. Each child that came or went computed all styles. |
+| `wikipedia-article` `hover` | 3568 | `:hover` at the left of a combinator (`.cdx-checkbox__wrapper:hover > ...`, `input:hover + ...`). Each element that got or lost `:hover` (`html`, `body`, and the others on the path) got new styles for all its descendants. |
+| `python-docs` `hover` | 1522 | The same (`h1:hover > a.headerlink`, `dt:hover > ...`). |
+| `github-login` `hover` | 78 | The same (`:is(.Link--secondary, .Link--primary, .Link--muted):hover [class*="color-fg"]`). |
+| `discourse-login` `type`, `hover`, `clock` at 480 | 250, 279, 279 | `html` is an anchor of a `:has()` at the left of a combinator (`html.mobile-tab-bar-visible:has(.ai-bot-conversations-index) #main-outlet`). A change that an argument reads reached `html`, and `html` got new styles for all its descendants. |
+
+**The changes.**
+
+1. `:focus-within` is the state `ElementState::FOCUS_WITHIN`. The tree sets it on the element with the focus and on
+   its ancestors in the composed tree (`dom::focus_within`), also when a node with the focus in it comes or goes.
+   A child that comes or goes gives no new style for `:focus-within`, and the match reads one bit. Blink keeps the
+   same flag.
+2. A state or a `:has()` at the left of a combinator records two keys (`invalidate::Key`): an id, a class, a name,
+   `:host`, or the items of an `:is()` of its own compound selector, and the same of the subject. A change at an
+   element that does not match the first key gives a new style only to the element. Else only the descendants (and
+   the later siblings with `+` or `~`) that match the second key get new styles (`Invalidation::spread`). This is a
+   simple form of the invalidation sets of Blink. A selector without a key of the subject gives new styles to all
+   descendants, as before.
+3. Only a selector that can have a state or a `:has()` at the left of a combinator gets keys (`needs_keys`): the
+   first form made the full pass of `github-login` and `discourse-login` about 10 % slower.
+4. In a document with a `form` attribute, a child that came or went computed all styles. Now this happens only if
+   the subtree can hold a control, a form, a custom element, or an id (`dom::may_hold_controls`).
+
+**Tests.** `crates/gloria/tests/state_invalidation.rs` counts the styles of each case (each test failed before its
+change). `incremental.rs` has `focus_cases` (rules with `:focus-within`, `:focus`, and `:hover` at the left of
+combinators, in `:is()`, and in `:has()`; random focus moves and changes of the tree around the element with the
+focus), and the shadow tree test moves the focus in shadow trees. `focus_cases`, `shadow_trees`, and
+`selector_cases` passed with `GLORIA_INCREMENTAL_ROUNDS=25`. The shadow tree test with 8 rounds found one defect
+(d246ca1a): a node with the focus moved while the old hosts kept `FOCUS`, and the walk took `FOCUS_WITHIN` away
+from the common ancestors.
+
+**Method.** `layout_measure --width 480 --width 1280 --replay` with the saved pages, release build, the build before
+(a48e451c) and after (243f1f4e). Each build ran 3 times, one after the other, and the table shows the median of the
+3 medians. Load average: 4.7 to 10.1. A difference below 10 % is not a result.
+
+**`layout_measure`, median microseconds (styles).** Only the rows with another number of styles and the full pass.
+
+| Page | Width | Change | Before | After |
+|---|---:|---|---:|---:|
+| `github-login` | 480 | `append` | 2821 (104) | 1406 (20) |
+| `github-login` | 480 | `hover` | 893 (78) | 141 (5) |
+| `github-login` | 480 | `full` | 6101 (103) | 6450 (103) |
+| `github-login` | 1280 | `append` | 2784 (104) | 1376 (19) |
+| `github-login` | 1280 | `hover` | 910 (78) | 123 (4) |
+| `discourse-login` | 480 | `type` | 22118 (250) | 19062 (18) |
+| `discourse-login` | 480 | `hover` | 5697 (279) | 2947 (19) |
+| `discourse-login` | 480 | `clock` | 6205 (279) | 2740 (6) |
+| `discourse-login` | 480 | `full` | 13847 (251) | 14700 (251) |
+| `discourse-login` | 1280 | `hover` | 2796 (136) | 736 (7) |
+| `wikipedia-article` | 480 | `hover` | 24213 (3568) | 2836 (16) |
+| `wikipedia-article` | 1280 | `hover` | 23845 (3525) | 1895 (8) |
+| `python-docs` | 480 | `hover` | 4131 (1522) | 425 (8) |
+| `python-docs` | 1280 | `hover` | 4336 (1673) | 475 (5) |
+| `mdn-article` | 480 | `append` | 307591 (14153) | 213196 (889) |
+| `mdn-article` | 1280 | `append` | 333733 (15062) | 232576 (545) |
+
+Each other number is within 10 % of the number before, except `mdn-article` `color` at 1280 (66550 to 74771, 5 styles
+in both; the time of this page is in its scripts, section 3.6). The full pass of `github-login` and
+`discourse-login` is 6 % slower (5 runs one after the other at a load of 5 to 8: 3 %): the scan of the selectors
+for the keys.
+
+**`update_time`, median of 3 runs, microseconds.** Each number is within 5 % of the number before, except `class`
+of the generated page: 1858 before and 2116 after. 5 more runs gave 2093 and 2213 (6 %; the ranges overlap:
+2074 to 2329 before, 2187 to 2244 after). The class change does not use the new code.
+
+**What stays.**
+
+- `discourse-login` `append` still computes all styles (280): the copied list item has a `button`, and the document
+  has an element with a `form` attribute. A control that comes or goes can change the form of other controls. A
+  precise rule needs the forms that the `form` attributes and the ids of the subtree name.
+- `wikipedia-article` `append` computes 736 styles: the list has `+` or `~` in the rule set, and all later siblings
+  get new styles.
+- `discourse-login` `type` at 480 is still 19 ms: the time is in the scripts of the page.
+- `:focus-within` in an argument of `:has()` is now a state, and a change of the focus no longer computes all styles
+  (section 9, last paragraph).
