@@ -814,7 +814,7 @@ The pass computes the styles of all elements when: the list of changes is not kn
 things that the arguments of `:has()` read; a selector has a validity pseudo-class, and an attribute that selects the candidates for
 constraint validation or the groups changed (`type`, `name`, `form`, `disabled`, `readonly`), or a child came or went
 in a `select`, or in a document that has an element with a `form` attribute (except a child without a control, a
-custom element, or an id in it that came); a child of the document changed; a style sheet, the viewport, or `prefers-reduced-motion`
+custom element, or an id in it); a child of the document changed; a style sheet, the viewport, or `prefers-reduced-motion`
 changed. A change of the font size of the root element computes the styles of all its descendants.
 
 If a style is different only in properties that a child does not inherit (`ComputedStyle::same_for_children`), only
