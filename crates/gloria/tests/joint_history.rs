@@ -169,6 +169,36 @@ fn a_document_that_comes_back_gets_the_entries_of_its_frames() {
     assert_eq!(eval(&mut h, "return [location.pathname, where()]"), r#"["/","- 2 - 2"]"#);
 }
 
+/// A document that comes back identifies its frames as Chrome 156 does: a frame with a `name` attribute by the name, the
+/// other frames by their order. A frame that a script made does not get a session history. The HTML Standard does not
+/// say how ("nested history": "This will later contain ways to identify a child navigable across reloads"). Here a
+/// script of the second document makes a frame before the frames of the parser.
+#[test]
+fn a_document_that_comes_back_identifies_its_frames_as_chrome_does() {
+    // The lines of Chrome: the element, then the file that its frame shows.
+    for (names, want) in [(false, "made=z X=y2 Y=y1"), (true, "made=z X=x1 Y=y2")] {
+        let frames = if names { "<iframe id=X name=x src=x1></iframe><iframe id=Y name=y src=y1></iframe>" } else { "<iframe id=X src=x1></iframe><iframe id=Y src=y1></iframe>" };
+        let mut h = empty();
+        h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(&format!("<!doctype html><body>{frames}")));
+        for name in ["x1", "y1", "y2", "z"] {
+            h.net.respond("GET", &format!("{A}/{name}"), ScriptedResponse::html(name));
+        }
+        h.net.respond("GET", &format!("{A}/away"), ScriptedResponse::html("<!doctype html><p>away"));
+        h.page.navigate(&format!("{A}/"));
+        settle(&mut h);
+        eval(&mut h, "frames[1].location.href = 'y2'; return 0");
+        settle(&mut h);
+        eval(&mut h, "location.href = '/away'; return 0");
+        settle(&mut h);
+        let made = "<script>const f = document.createElement('iframe'); f.id = 'made'; f.src = 'z'; document.body.append(f);</script>";
+        h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(&format!("<!doctype html><body>{made}{frames}")));
+        eval(&mut h, "history.back(); return 0");
+        settle(&mut h);
+        let shown = eval(&mut h, "return [...document.querySelectorAll('iframe')].map((f) => f.id + '=' + f.contentWindow.location.pathname.slice(1)).join(' ')");
+        assert_eq!(shown.trim_matches('"'), want, "names: {names}");
+    }
+}
+
 /// A frame with the `sandbox` attribute changes only its own entries, the entries of its frames, and, with
 /// `allow-top-navigation`, the entries of the top document (HTML Standard, "allowed by sandboxing to navigate"; Chrome
 /// does the same).

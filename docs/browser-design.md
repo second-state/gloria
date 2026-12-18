@@ -6695,9 +6695,12 @@ newest entry that is not newer than the step. The current step is the newest ste
   navigable"). Chrome keeps the steps, and a traversal to them changes nothing.
 - The frames of a document that goes away keep their entries in the current entry of the document
   (`HistoryEntry::saved`, `Page::saved`; `Page::save_children` in `Page::commit`). A traversal back to the document
-  gives each new frame the entries of the frame with the same slot (`FrameRec::slot`: the order in which the
-  document made its frames), and the frame loads its entry for the step of the traversal (`Page::restore_frame`).
-  Chrome does the same. A frame whose entry is an `about:` document loads its `src`. A reload and a replacement
+  gives each new frame the entries of the frame with the same name (`navigate::FrameName`), and the frame loads its
+  entry for the step of the traversal (`Page::restore_frame`). The HTML Standard has no way yet to find the frame of a
+  nested history in a new document. The name is the way of Chrome: the `name` attribute of the element when it got its
+  frame, if no other frame of the document has that name, or else the place of the frame in the frames that the
+  document made. A frame that a script made has no name: it keeps no entries, and it gets none, because a script can
+  make it at another place the next time (tests: `crates/gloria/tests/joint_history.rs`). A frame whose entry is an `about:` document loads its `src`. A reload and a replacement
   of the document show the frames from the start; their steps go away (Chrome keeps the steps). If a redirect gives
   the entry a document of another origin, the frames of that document get no saved entries (`HistoryEntry::enter`).
   The URLs of the saved entries have at most 8 MiB together (`joint::MAX_SAVED_TEXT_BYTES`); above that the oldest

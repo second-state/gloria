@@ -933,9 +933,10 @@ pub(crate) struct FrameRec {
     /// The policies and the identity of the document of the parent: `frame-src` decides about each URL of the frame.
     pub(crate) parent_csp: Rc<crate::csp::Policies>,
     pub(crate) parent_home: crate::worker::Home,
-    /// The number of the frame in the frames that its parent document made, in the order in which they came. A
-    /// traversal to the document gives the frame of the same slot its session history again (`navigate::SavedFrame`).
-    pub(crate) slot: u32,
+    /// The name of the frame for the session history of its parent document (`navigate::FrameName`): a traversal
+    /// that makes the document again gives the frame with the same name its session history again
+    /// (`navigate::SavedFrame`). `None` for a frame that a script made: it gets no session history again.
+    pub(crate) history_name: Option<crate::navigate::FrameName>,
 }
 
 /// The largest number of frames around a frame.
