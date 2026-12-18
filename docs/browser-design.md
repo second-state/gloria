@@ -1824,7 +1824,8 @@ height and then for its used size, and a stretched item of a row or of a grid ar
 `LayoutCx::layout_box` keeps its results for one layout pass. The key is the box, the content-box width, the
 containing block, the height (`BoxHeight`), and the mode (and, for a subgrid, the tracks that it got from its parent). The table stores a result at the second layout with the same
 key, so a box with one layout makes no copy of its fragment. A grid item that can get a second layout with the
-height of its row (it shares the row with another item, or the rows fill the grid) is an exception: the boxes that
+height of its row (it has a percentage height, or it stretches and shares the row with another item or is in a grid
+with a definite height or a grid that can get a second layout) is an exception: the boxes that
 it lays out store their results at the first layout (`LayoutCx::layout_box_keeping`), so that its second layout
 gets them without a layout. Without the table, the time for nested containers
 grows exponentially with the depth. `tests/layout_time.rs` has 40 nested levels of each layout mode. It does not measure time: it compares the number of

@@ -841,3 +841,119 @@ done; each one needs its own change:
 - `Core::collect` finds the shadow root of each of the 16331 nodes with a walk to the root, and it compares the key of
   each sheet with the list of the old sheets (5 %).
 - The 27 frames of the live examples have their own updates (6 %).
+
+## 14. Grid passes and intrinsic widths
+
+2026-12-18. Commits 724657b2, c500d534, and 7bb79088. Section 12 left two costs: the 1450 layouts of a grid on
+`mdn-article`, and the intrinsic widths of text, which were 69 % of a change on `hn` (section 3).
+
+**The result.**
+
+1. The 1450 layouts of a grid are 901 first layouts and 549 second layouts. Each item of the table of the browser
+   support is a subgrid on the columns. A subgrid shares its row with other items, so it stretches to the height
+   of the row and gets a second layout. The two keys of `layout_box` differ in two parts: the height of the
+   containing block (none, then the height of the row) and the height (`Style`, then `Fixed`). The width, the mode,
+   and the number of the subgrid are the same. The results differ too, so the second layouts stay.
+2. The content of a subgrid did not change in its second layout: the same boxes got the same keys. The table of
+   `layout_box` stores a result only at the second layout with a key, so each such box had a full layout again,
+   down to the text. Now a grid item that can get a second layout tells `layout_box` to store the results of its
+   children at their first layout (`LayoutCx::layout_box_keeping`). Such an item has a percentage height, or it
+   stretches and shares a row with another item or is in a grid with a definite height or in a grid that can get a
+   second layout. The other boxes still store a result only at their second layout.
+3. A block of text whose intrinsic widths a table, a flex container, or a grid asks for got two full inline
+   layouts: at the width 0 and at an infinite width. Each layout made the units again and built the fragments of
+   each line, and the result was only the width of the widest line. Now one list of units gives both widths
+   (`layout/inline/intrinsic.rs`): the module breaks the lines as the loop of `layout_inline` does and adds the
+   widths as `build_line` does. An atomic inline gets its second layout only if its two widths differ.
+4. Content that needs more rules keeps the two layouts: floats, tabs, soft hyphens, ruby, `::first-line`, cloned
+   inline boxes, hanging punctuation, `text-autospace`, and the spaces of `break-spaces`. The first layout uses the
+   units that were made. The breaks of `overflow-wrap: anywhere` cut a word only on a line that is too narrow, so
+   such content gets only the layout at the width 0. `hn` sets `overflow-wrap: anywhere` on its text.
+
+**Correctness.** The test `the_intrinsic_widths_of_inline_content_are_the_widths_of_the_lines` compares the two ways
+for 44 kinds of content. For the measurement only (not committed), a check ran both ways and compared the bits of the
+widths: in all tests of `gloria`, in `flex_grid.rs`, in `chrome_pages.rs`, and on the 48 saved pages at the widths 480
+and 1280. No width was different. `flex_grid.rs` (297 cases) and `chrome_pages.rs` pass without a change of a
+reference.
+
+**The tests that count.** `the_content_of_a_stretched_grid_item_keeps_its_first_layout` (`work::boxes`: 2164 before,
+1284 after; the limit is the count of the same grid with `align-items: start` plus 80).
+`the_intrinsic_widths_of_inline_content_need_no_lines` counts the line boxes with the new counter `work::lines()`:
+20 boxes with `fit-content` made 160 lines before and 20 after, the same as 20 boxes with a given width.
+
+**The counts of one layout of the document.** The counters were in the code only for the measurement (not
+committed). "Repeated layouts" are calls of `layout_box` with a key that the pass had and with no stored result.
+"Inline layouts for intrinsic widths" are the inline layouts at the width 0 and at an infinite width for an
+intrinsic width.
+
+| Page | Count | Before | After the grid step | After both |
+|---|---|---:|---:|---:|
+| `mdn-article` | Layouts of a grid | 1450 | 1450 | 1450 |
+| `mdn-article` | Repeated layouts | 5130 | 1128 | 54 |
+| `mdn-article` | Inline layouts of the real lines | 11788 | 8430 | 8430 |
+| `mdn-article` | Inline layouts for intrinsic widths | 5566 | 5566 | 18 |
+| `hn` | Inline layouts for intrinsic widths | 199 | 199 | 32 |
+| `bbc-news` | Inline layouts for intrinsic widths | 492 | 492 | 0 |
+| `sina-news` | Inline layouts for intrinsic widths | 626 | 626 | 28 |
+| `wikipedia-article` | Inline layouts for intrinsic widths | 272 | 272 | 22 |
+
+The repeated layouts that stayed after the grid step were atomic inlines: the layout at the width 0 and the
+layout at an infinite width laid out each one with the same key. The step for intrinsic widths removed them.
+
+**`layout_measure`, width 480, median microseconds.** The method of section 10: three builds (`af6341cb`, 724657b2,
+and 7bb79088), three runs of each, in the order before, grid step, both, before, grid step, both, before, grid step,
+both. The table shows the median of the three medians. `layout_document` is the time of the box tree and the layout
+in the `split` line. Load average: 4.7 to 8.5. A difference below 10 % is not a result.
+
+| Page | Change | Before | After the grid step | After both | Difference | Boxes before | Boxes after |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `mdn-article` | `layout_document` | 62793 | 60319 | 45971 | -27 % | 35482 | 28129 |
+| `mdn-article` | `full` | 266983 | 254012 | 245098 | -8 % | 35621 | 28268 |
+| `mdn-article` | `height` | 130372 | 112093 | 97688 | -25 % | 35482 | 28129 |
+| `mdn-article` | `append` | 150621 | 129694 | 114894 | -24 % | 35486 | 28133 |
+| `mdn-article` | `clock` | 142056 | 124841 | 106188 | -25 % | 35482 | 28129 |
+| `hn` | `layout_document` | 4225 | 4312 | 3083 | -27 % | 657 | 655 |
+| `hn` | `full` | 8505 | 8256 | 6989 | -18 % | 657 | 655 |
+| `hn` | `height` | 4997 | 4892 | 3785 | -24 % | 657 | 655 |
+| `hn` | `append` | 5284 | 5142 | 4052 | -23 % | 663 | 661 |
+| `hn` | `clock` | 5127 | 4990 | 3907 | -24 % | 657 | 655 |
+| `bbc-news` | `layout_document` | 4332 | 4315 | 3136 | -28 % | 2947 | 2934 |
+| `bbc-news` | `full` | 13042 | 12628 | 11604 | -11 % | 2913 | 2906 |
+| `bbc-news` | `height` | 6996 | 6711 | 5903 | -16 % | 2913 | 2906 |
+| `bbc-news` | `append` | 7715 | 7451 | 6521 | -15 % | 2915 | 2908 |
+| `bbc-news` | `clock` | 7342 | 7059 | 5852 | -20 % | 2915 | 2908 |
+| `sina-news` | `layout_document` | 10281 | 10277 | 6892 | -33 % | 2428 | 2387 |
+| `sina-news` | `full` | 42866 | 40530 | 37020 | -14 % | 2451 | 2410 |
+| `sina-news` | `height` | 16573 | 14972 | 12424 | -25 % | 2451 | 2410 |
+| `sina-news` | `append` | 39911 | 35778 | 34593 | -13 % | 2458 | 2417 |
+| `sina-news` | `scroll` | 19172 | 18073 | 15714 | -18 % | 2458 | 2410 |
+| `sina-news` | `clock` | 17414 | 16114 | 12906 | -26 % | 2458 | 2410 |
+
+The other numbers of these pages, of `wikipedia-article`, `python-docs`, `github-login`, and `discourse-login` are
+from -15 % to +5 % of the number before. They are not results: the runs of one build are in two groups on this
+machine. For example `wikipedia-article` `full` took 29.1 to 29.8 ms or 32.4 to 33.1 ms in each build, also in a
+build that does not change the page. `mdn-article` `color`, `hover`, and `scroll` (-10 % to -12 %) make no layout. A first series of runs with the build of c500d534 in place of 7bb79088 gave
+the same picture (`mdn-article` `layout_document` -28 %, `height` -19 %; `hn` `height` -13 %: there `hn` still had
+the two layouts for its text with `overflow-wrap: anywhere`).
+
+**What the numbers say.**
+
+- The grid step alone gives no clear result. `layout_document` of `mdn-article` went from 62.8 ms to 60.3 ms (-4 %).
+  Its `height` change was 14 % faster in this series and 4 % in the first one. The repeated layouts were mostly the
+  content of the small subgrids, and these layouts are cheap.
+- The two steps together save 27 % to 33 % of `layout_document` on `mdn-article`, `hn`, `bbc-news`, and `sina-news`,
+  and 13 % to 26 % of a change that needs layout on these pages. Most of it comes from the intrinsic widths.
+- On `hn` a change that needs layout went from 5.0 ms to 3.8 ms. Section 7 expected about 1.8 ms from O4 (keep the
+  intrinsic widths between passes). O4 would still remove the questions for the intrinsic widths, but each
+  question is now much cheaper. The rest of the time was not profiled.
+
+**What stays.**
+
+- The 549 second layouts of the grids on `mdn-article`. A grid could skip the second layout of an item whose result
+  does not read its height. This needs the check `LayoutCx::reads_height` for grids and subgrids; it is not done.
+- The intrinsic widths of text with floats (`sina-news`: 14 blocks in each layout) and with `break-spaces`
+  (`mdn-article`, the code examples). Each rule of the list in the result, item 4, can move into the module, but
+  each one copies more of the loop of `layout_inline`. `count_lines` and the new module already copy it: a fourth
+  copy is a risk. A better step is one function for the decisions of the loop that the three callers share.
+- The min-content width of text with `overflow-wrap: anywhere` needs the layout at the width 0, because a word
+  breaks between the characters and each part needs its own width from the host.
