@@ -945,10 +945,10 @@ impl Invalidation {
         }
     }
 
-    /// Adds the roots for a change of the children of `parent`. `element` is true if the child that came or went
-    /// is an element, `place` has the node before and the node after the place of the child (`None`: a later change
-    /// records the place), and `forms` gives the names of the child that can change a form owner (`dom::form_names`).
-    fn children(&mut self, dom: &Dom, features: &Features, parent: NodeId, element: bool, place: Option<Place>, forms: impl FnOnce() -> Vec<FormName>, has: bool) {
+    /// Adds the roots for a change of the children of `parent`. `place` has the node before and the node after the
+    /// place of the child (`None`: a later change records the place). `forms` is `None` if the child that came or went
+    /// is not an element; else it gives the names of the child that can change a form owner (`dom::form_names`).
+    fn children(&mut self, dom: &Dom, features: &Features, parent: NodeId, place: Option<Place>, forms: Option<impl FnOnce() -> Vec<FormName>>, has: bool) {
         self.layout = true;
         if let Some(host) = dom.shadow_host(parent) {
             // A child of a shadow root: the elements of the shadow tree need new styles.
@@ -963,13 +963,13 @@ impl Invalidation {
         // The parent: `:empty`, the value of a `textarea` is its text, and the options of a `select` give its value.
         let value = dom.is_html(parent, "textarea") || dom.is_html(parent, "select") || dom.is_html(parent, "optgroup");
         self.element(dom, features, parent, if value { features.empty.max(features.value) } else { features.empty });
-        if !element {
+        let Some(forms) = forms else {
             // The text of an `option` is its value, and the text of a `textarea` is its default value.
             if dom.is_html(parent, "option") || dom.is_html(parent, "textarea") {
                 self.validity(dom, features, parent);
             }
             return;
-        }
+        };
         if features.validity != Reach::None {
             if dom.is_html(parent, "select") || dom.is_html(parent, "optgroup") || dom.is_html(parent, "datalist") {
                 self.full = true;
@@ -1235,7 +1235,7 @@ fn collect(dom: &Dom, features: &Features, changes: &[Change], has: bool) -> Inv
                     out.parents.push(*parent);
                 }
                 let place = here.then(|| Place { child: Some(*child), before: dom.prev_sibling(*child), after: dom.next_sibling(*child) });
-                out.children(dom, features, *parent, element, place, || crate::dom::form_names(dom, *child), has);
+                out.children(dom, features, *parent, place, element.then_some(|| crate::dom::form_names(dom, *child)), has);
             }
             Change::Remove { parent, next, element, forms } => {
                 if dom.is_connected(*parent) {
@@ -1248,13 +1248,13 @@ fn collect(dom: &Dom, features: &Features, changes: &[Change], has: bool) -> Inv
                         Some(n) if dom.parent(n) == Some(*parent) => Some(Place { child: None, before: dom.prev_sibling(n), after: Some(n) }),
                         Some(_) => None,
                     };
-                    out.children(dom, features, *parent, *element, place, || forms.to_vec(), has);
+                    out.children(dom, features, *parent, place, element.then_some(|| forms.to_vec()), has);
                     out.auto_dir(dom, features, *parent);
                 }
             }
             Change::Text(node) => {
                 if let Some(parent) = dom.parent(*node).filter(|p| dom.is_connected(*p)) {
-                    out.children(dom, features, parent, false, None, Vec::new, has);
+                    out.children(dom, features, parent, None, None::<fn() -> Vec<FormName>>, has);
                     out.auto_dir(dom, features, parent);
                 }
             }
