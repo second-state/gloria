@@ -577,6 +577,8 @@ pub(crate) struct Load {
     pub(crate) timing: Option<Box<crate::resource_timing::Record>>,
     /// The part of the Blob budget for the copy of the bytes of a `blob:` URL: many elements can have the same URL.
     pub(crate) copy: Option<crate::budget::Charge>,
+    /// `LoadOptions::lazy`.
+    pub(crate) lazy: bool,
 }
 
 /// What an element says about the request for its resource. `cors`, `integrity`, and `policy`: see `Load`.
@@ -597,6 +599,8 @@ pub(crate) struct LoadOptions {
     pub(crate) blocking: bool,
     /// The resource has no entry in the performance timeline.
     pub(crate) hidden: bool,
+    /// The load of a lazy element (`crate::lazy`): it does not delay the `load` event of the document.
+    pub(crate) lazy: bool,
 }
 
 /// What `drawImage` and `createPattern` of a canvas get for an `img` element.
@@ -1088,6 +1092,7 @@ frame_core! {
     navigation: crate::navigate::Navigation = Default::default(),
     history_old: Vec<std::rc::Weak<crate::navigate::HistoryState>> = Vec::new(),
     image_waiters: Vec<(NodeId, String)> = Vec::new(),
+    lazy: crate::lazy::Waiting = Default::default(),
     resource_events: Vec<(NodeId, bool)> = Vec::new(),
     scrolled: ScrollTargets = Default::default(),
     scroll_ends: ScrollTargets = Default::default(),
@@ -1691,6 +1696,8 @@ pub(crate) struct Core {
     pub(crate) session_storage: crate::storage::WebStorage,
     /// The elements that wait for the `load` or the `error` event of their image, and its URL.
     pub(crate) image_waiters: Vec<(NodeId, String)>,
+    /// The lazy elements that wait for their loads (`crate::lazy`).
+    pub(crate) lazy: crate::lazy::Waiting,
     /// The `load` (true) and `error` events that elements get at the next `pump`.
     pub(crate) resource_events: Vec<(NodeId, bool)>,
     /// The `load` and `error` events that `Page::resource_events` dispatches now. The next event is the last item.
@@ -1816,9 +1823,14 @@ fn media_list(media: &str) -> Vec<Rc<MediaList>> {
     if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(media))] }
 }
 
-/// True if a request of a document is open that the `load` event waits for.
+/// True if a request of a document is open. The requests of the media elements do not count.
 pub(crate) fn loads_wait(loads: &HashMap<RequestId, Load>) -> bool {
     loads.values().any(|load| !load.what.is_media())
+}
+
+/// True if a load delays the `load` event of the document. The load of a lazy element does not (`crate::lazy`).
+pub(crate) fn loads_delay(loads: &HashMap<RequestId, Load>) -> bool {
+    loads.values().any(|load| !load.what.is_media() && !load.lazy)
 }
 
 /// The CORS mode of the `crossorigin` attribute of an element: `None` without the attribute (the request is in
@@ -1978,7 +1990,7 @@ impl Core {
     /// A request with what its element says about it. If the policies of the document do not permit the request,
     /// it fails as a request without a response does: the load is there, and the network gives its error.
     pub(crate) fn request_with(&mut self, url: &str, what: Pending, options: LoadOptions) -> RequestId {
-        let LoadOptions { cors, integrity, policy, nonce, parser_inserted, image_set, initiator, blocking, hidden } = options;
+        let LoadOptions { cors, integrity, policy, nonce, parser_inserted, image_set, initiator, blocking, hidden, lazy } = options;
         let foreign = self.other_origin(url);
         let initiator = match &what {
             _ if !initiator.is_empty() => initiator,
@@ -1996,7 +2008,7 @@ impl Core {
             _ => cors,
         };
         let timing = crate::resource_timing::Record::new(&self.origin, url, initiator, mode, blocking, self.script_clock()).filter(|_| !hidden).map(Box::new);
-        let mut load = Load { what, url: url.to_string(), data: Vec::new(), fetch_url: url.to_string(), redirects: 0, status: 0, foreign, cors, integrity, policy, site: Default::default(), nonce, parser_inserted, image_set, timing, copy: None };
+        let mut load = Load { what, url: url.to_string(), data: Vec::new(), fetch_url: url.to_string(), redirects: 0, status: 0, foreign, cors, integrity, policy, site: Default::default(), nonce, parser_inserted, image_set, timing, copy: None, lazy };
         let id = self.new_request_id();
         match self.admit_load(&load) {
             Ok(changed) => {
@@ -2090,7 +2102,7 @@ impl Core {
 
     /// True if the document has all its resources. The icons that the host asked for are not resources of the document.
     pub(crate) fn loads_done(&self) -> bool {
-        self.dynamic_scripts.is_empty() && self.media_delays == 0 && self.loads.values().all(|load| matches!(load.what, Pending::Icon(_)) || load.what.is_media())
+        self.dynamic_scripts.is_empty() && self.media_delays == 0 && self.loads.values().all(|load| matches!(load.what, Pending::Icon(_)) || load.what.is_media() || load.lazy)
     }
 
     /// True while the parser waits for the file of a script.
@@ -2271,6 +2283,12 @@ impl Core {
     /// Loads an image for an element with the referrer policy of its `referrerpolicy` attribute.
     fn load_image_with(&mut self, target: &str, options: LoadOptions) {
         if self.image_urls.get(target).is_some() {
+            if !options.lazy && matches!(self.image_urls.get(target), Some(ImageState::Loading)) {
+                // An element that is not lazy needs the image: the load delays the `load` event of the document now.
+                for load in self.loads.values_mut().filter(|l| l.lazy && matches!(l.what, Pending::Image) && l.url == target) {
+                    load.lazy = false;
+                }
+            }
             return;
         }
         if let Some(bytes) = data_url(target) {
@@ -2489,6 +2507,21 @@ impl Core {
         Some((resolve(&self.base_url, &choice.url), choice.density))
     }
 
+    /// The number of an image source for `ElementData::image_source` and `ElementData::lazy_source`. It is never 0.
+    pub(crate) fn image_number(&self, target: &str) -> u64 {
+        self.image_urls.hash(target) | 1
+    }
+
+    /// Loads the source of an `img` element with the referrer policy of the element.
+    pub(crate) fn load_element_image(&mut self, dom: &Dom, node: NodeId, target: &str, lazy: bool) {
+        self.load_image_with(target, LoadOptions { policy: element_policy(dom, node), image_set: image_set(dom, node), initiator: "img", lazy, ..Default::default() });
+    }
+
+    /// True if the page has the image of a URL, and it decoded its header.
+    pub(crate) fn has_image(&self, target: &str) -> bool {
+        matches!(self.image_urls.get(target), Some(ImageState::Ready(_)))
+    }
+
     /// The natural size in pixels of an image of a fragment.
     pub(crate) fn image_size(&self, id: ImageId) -> Option<(u32, u32)> {
         self.svgs.borrow().natural(id).or_else(|| self.pictures.size(id.0))
@@ -2512,8 +2545,13 @@ impl Core {
     /// not in the tree (`new Image()`), and the element gets a `load` or an `error` event.
     pub(crate) fn script_image(&mut self, dom: &Dom, node: NodeId) {
         let source = self.element_source(dom, node).map(|s| s.0);
+        if source.as_deref().is_some_and(|target| self.lazy_waits(dom, node, target)) {
+            // `collect` puts an element of the document into the list of the lazy elements.
+            self.wait_lazy(dom, node);
+            return;
+        }
         if let Some(target) = &source {
-            self.load_image_with(target, LoadOptions { policy: element_policy(dom, node), image_set: image_set(dom, node), initiator: "img", ..Default::default() });
+            self.load_element_image(dom, node, target, false);
             self.image_urls.scripted.insert(self.image_urls.hash(target));
         }
         self.note_image(dom, node, source, true);
@@ -2522,10 +2560,10 @@ impl Core {
     /// Gives an element that shows an image its `load` or `error` event for a source, one time. The event comes when the
     /// image is complete. `None`: the element selects no source. It gets `error` if it has `src`. `again`: it gets the
     /// event also if the source is the old one.
-    fn note_image(&mut self, dom: &Dom, node: NodeId, source: Option<String>, again: bool) {
+    pub(crate) fn note_image(&mut self, dom: &Dom, node: NodeId, source: Option<String>, again: bool) {
         let Some(e) = dom.element(node) else { return };
         let number = match &source {
-            Some(target) => self.image_urls.hash(target) | 1,
+            Some(target) => self.image_number(target),
             None if dom.is_html(node, "img") && dom.has_attr(node, "src") => 2,
             None => 0,
         };
@@ -2550,10 +2588,24 @@ impl Core {
         }
     }
 
+    /// A lazy element waits for its load (`crate::lazy`): the event of its old source does not come, and it has no source.
+    fn wait_lazy(&mut self, dom: &Dom, node: NodeId) {
+        let Some(e) = dom.element(node) else { return };
+        if e.image_source.replace(0) != 0 {
+            self.image_waiters.retain(|(n, _)| *n != node);
+            self.resource_events.retain(|(n, _)| *n != node);
+            self.resource_dispatch.retain(|(n, _)| *n != node);
+        }
+    }
+
     /// `$.image('info', el)`: `complete`, `naturalWidth`, `naturalHeight`, and `currentSrc` of an `img` element.
-    /// The natural size is the size of the image in pixels divided by the pixel density of the source.
+    /// The natural size is the size of the image in pixels divided by the pixel density of the source. A lazy image that
+    /// waits is not complete, and it has no current source, as in Chrome.
     pub(crate) fn image_facts(&self, dom: &Dom, node: NodeId) -> (bool, u32, u32, String) {
         let Some((target, density)) = self.element_source(dom, node) else { return (true, 0, 0, String::new()) };
+        if self.lazy_waits(dom, node, &target) {
+            return (false, 0, 0, String::new());
+        }
         let natural = |pixels: u32| (pixels as f32 / density).round() as u32;
         match self.image_urls.get(&target) {
             Some(ImageState::Ready(info)) => (true, natural(info.width), natural(info.height), target),
@@ -2588,8 +2640,12 @@ impl Core {
     /// The image of an `img` element for a canvas.
     pub(crate) fn canvas_image(&mut self, dom: &Dom, node: NodeId) -> CanvasImage {
         let Some((target, density)) = self.element_source(dom, node) else { return CanvasImage::None };
+        // A lazy image that waits has no image, and a draw does not start its load.
+        if self.lazy_waits(dom, node, &target) {
+            return CanvasImage::None;
+        }
         // The page can forget the image of an element outside of the tree (`Page::forget_images`).
-        self.load_image_with(&target, LoadOptions { policy: element_policy(dom, node), image_set: image_set(dom, node), initiator: "img", ..Default::default() });
+        self.load_element_image(dom, node, &target, false);
         match self.image_urls.get(&target) {
             Some(ImageState::Ready(info)) if self.pictures.is_broken(info.id.0) => CanvasImage::Broken,
             Some(ImageState::Ready(info)) => CanvasImage::Ready { id: info.id, width: info.width, height: info.height, density, clean: !self.tainted_images.contains(&target) },
@@ -2717,6 +2773,7 @@ impl Core {
         self.icon_items.clear();
         self.icon_version += 1;
         self.read_viewport_tag(dom, &nodes);
+        let lazy = std::mem::take(&mut self.lazy.images);
         for &n in &nodes {
             let scope = if shadow { dom.containing_shadow_root(n) } else { None };
             if self.frame_id == 0 && scope.is_none() && (dom.is_html(n, "link") || dom.is_html(n, "meta")) {
@@ -2775,6 +2832,12 @@ impl Core {
                 let owner = dom.parent_element(n).or_else(|| scope.and_then(|root| dom.shadow_host(root)));
                 self.doc_sheets.push(DocSheet { node: n, key, slot, file, edited, scope, owner });
             } else if let Some((target, kind)) = self.picture_source(dom, n) {
+                if kind == "img" && self.lazy_waits(dom, n, &target) {
+                    // The element waits until its box comes near the viewport (`crate::lazy`).
+                    self.wait_lazy(dom, n);
+                    self.lazy.images.push(n);
+                    continue;
+                }
                 let policy = if matches!(kind, "img" | "image") { element_policy(dom, n) } else { None };
                 self.load_image_with(&target, LoadOptions { policy, image_set: kind == "img" && image_set(dom, n), initiator: kind, ..Default::default() });
                 if matches!(kind, "img" | "input") || crate::svg::inline::is_svg(dom, n, "image") {
@@ -2783,6 +2846,9 @@ impl Core {
             } else if dom.is_html(n, "img") {
                 self.note_image(dom, n, None, false);
             }
+        }
+        if lazy != self.lazy.images {
+            self.lazy.stale = true;
         }
         // The sheets that a script gave to the document or to a shadow root (`adoptedStyleSheets`) come after the
         // sheets of the elements of the tree. The shadow roots with the same sheet share its slot.
@@ -3087,6 +3153,7 @@ impl Core {
         if dom.scroll_offset(n) != to {
             dom.set_scroll_offset(n, to);
             self.paint_dirty = true;
+            self.lazy.stale = true;
             if self.scrolled.add(Some(n)) {
                 // The task of now can remove the element and collect. The next tasks read `held_nodes`.
                 dom.document_data_mut().pinned.push(n);
@@ -3461,6 +3528,7 @@ impl Core {
         if to != self.scroll {
             self.scroll = to;
             self.paint_dirty = true;
+            self.lazy.stale = true;
             self.scrolled.add(None);
         }
     }
@@ -4284,6 +4352,7 @@ impl Page {
             observing: false,
             fonts: Default::default(),
             image_waiters: Vec::new(),
+            lazy: Default::default(),
             resource_events: Vec::new(),
             resource_dispatch: Vec::new(),
             scrolled: Default::default(),
@@ -5250,6 +5319,7 @@ impl Page {
         core.dynamic_scripts.clear();
         core.observing = false;
         core.image_waiters.clear();
+        core.lazy = Default::default();
         core.resource_events.clear();
         core.resource_dispatch.clear();
         core.scrolled = Default::default();
@@ -5838,6 +5908,8 @@ impl Page {
         });
         self.sync_all_frames();
         let mut needs_paint = self.update();
+        // The lazy elements whose boxes came near the viewport start their loads (`crate::lazy`).
+        self.each_frame(false, |page| page.lazy_loads());
         self.each_frame(true, |page| page.stage_after_update());
         self.sync_all_frames();
         needs_paint |= self.update();

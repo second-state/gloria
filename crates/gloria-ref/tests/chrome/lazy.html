@@ -1,0 +1,59 @@
+<!doctype html><link rel=stylesheet href=base.css>
+<style>img { position: absolute; left: 0; width: 10px; height: 10px } iframe { position: absolute; left: 100px; width: 20px; height: 20px; border: 0 }</style>
+<!-- `loading="lazy"`: which elements load after each step. The places are far from the edges of the margins of
+Chrome (1250 px to 2500 px for images, more for frames on a slow connection), so the result does not depend on the
+connection, and not on the size of the viewport. Headless Chrome loads each lazy element at once, so `chrome.py` does not
+write `lazy.txt`: open the page in a window of Chrome with an HTTP URL, and copy its lines. -->
+<body>
+<script src=lib.js></script>
+<script>
+const loaded = new Set();
+const seen = (e) => loaded.add(e.id);
+</script>
+<img id=top loading=lazy src="../../pages/dot.png?top" onload=seen(this)>
+<img id=near loading=lazy src="../../pages/dot.png?near" style="top:1500px" onload=seen(this)>
+<img id=hidden loading=lazy src="../../pages/dot.png?hidden" style="top:100px;visibility:hidden" onload=seen(this)>
+<img id=none loading=lazy src="../../pages/dot.png?none" style="top:100px;display:none" onload=seen(this)>
+<img id=far loading=lazy src="../../pages/dot.png?far" style="top:9000px" onload=seen(this)>
+<img id=right loading=lazy src="../../pages/dot.png?right" style="top:0;left:6000px" onload=seen(this)>
+<img id=eager loading=lazy src="../../pages/dot.png?eager" style="top:12000px" onload=seen(this)>
+<img id=data loading=lazy src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" style="top:12000px" onload=seen(this)>
+<iframe id=frame loading=lazy src="../../pages/welcome.html?near" style="top:200px" onload=seen(this)></iframe>
+<iframe id=farframe loading=lazy src="../../pages/welcome.html?far" style="top:20000px" onload=seen(this)></iframe>
+<iframe id=doc loading=lazy srcdoc="<p>a" style="top:20000px" onload=seen(this)></iframe>
+<div id=box style="position:absolute;top:300px;left:300px;width:100px;height:100px;overflow:auto">
+<div style="height:7000px"></div>
+<img id=inner loading=lazy src="../../pages/dot.png?inner" style="top:6000px" onload=seen(this)>
+</div>
+<div style="height:30000px"></div>
+<script>
+const solo = new Image();
+solo.id = 'solo';
+solo.loading = 'lazy';
+solo.onload = () => seen(solo);
+solo.src = '../../pages/dot.png?solo';
+const byId = (id) => document.getElementById(id);
+const facts = (id) => [byId(id).complete, byId(id).naturalWidth, byId(id).currentSrc === ''].join(',');
+const wait = () => new Promise((r) => setTimeout(r, 600));
+const step = async (name, act) => {
+  act();
+  await wait();
+  out(name, [...loaded].sort().join(' '));
+};
+const loadFacts = [];
+addEventListener('load', () => loadFacts.push(facts('far'), facts('data'), byId('farframe').contentDocument.URL, loaded.has('farframe')));
+test(async () => {
+  await new Promise((r) => document.readyState === 'complete' ? r() : addEventListener('load', r));
+  out('reflect', byId('top').loading, byId('frame').loading, solo.loading, (byId('top').setAttribute('loading', 'LAZY'), byId('top').loading));
+  out('at the load', loadFacts.join(' '));
+  await step('start', () => {});
+  out('waiting', facts('far'), facts('right'));
+  await step('display', () => { byId('none').style.display = 'block'; });
+  await step('box', () => { byId('box').scrollTop = 5500; });
+  await step('scroll', () => scrollTo(0, 8500));
+  await step('eager', () => { byId('eager').loading = 'eager'; solo.loading = 'eager'; });
+  out('eager', facts('eager'));
+  await step('frame', () => scrollTo(0, 19700));
+  await step('back', () => scrollTo(0, 0));
+});
+</script>

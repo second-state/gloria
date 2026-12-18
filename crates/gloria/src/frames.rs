@@ -45,6 +45,14 @@ pub(crate) fn without_fragment(url: &str) -> &str {
     url.split('#').next().unwrap_or(url)
 }
 
+/// The number of the `src` and `srcdoc` attributes of a frame for `ElementData::lazy_source`. It is never 0.
+fn frame_number(key: &(Option<String>, Option<String>)) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    key.hash(&mut hasher);
+    hasher.finish() | 1
+}
+
 impl Core {
     /// The place holder VM for a new parser.
     pub(crate) fn spare(&mut self) -> Box<Vm> {
@@ -779,6 +787,7 @@ impl Page {
         for id in gone {
             self.destroy_frame(id);
         }
+        let lazy = std::mem::take(&mut self.c.lazy.frames);
         for element in elements {
             // The element came from the document of another frame: its old frame goes away.
             if let Some(old) = self.c.frames.iter().find(|f| f.element == element && f.parent != me).map(|f| f.id) {
@@ -789,8 +798,18 @@ impl Page {
             sync_name(&self.dom, &mut self.c.frames[at]);
             let key = (self.dom.attr(element, "src").map(str::to_string), self.dom.attr(element, "srcdoc").map(str::to_string));
             if self.c.frames[at].key.as_ref() != Some(&key) {
+                // A frame with `srcdoc` or without a URL does not wait (HTML Standard, "process the iframe attributes").
+                let has_url = key.1.is_none() && key.0.as_deref().is_some_and(|s| !crate::ascii::trim_c0_space(s).is_empty());
+                if has_url && crate::lazy::is_lazy(&self.dom, element) && self.dom.element(element).is_some_and(|e| e.lazy_source.get() != frame_number(&key)) {
+                    // The frame waits until its box comes near the viewport (`crate::lazy`).
+                    self.c.lazy.frames.push(element);
+                    continue;
+                }
                 self.load_frame(id, key);
             }
+        }
+        if lazy != self.c.lazy.frames {
+            self.c.lazy.stale = true;
         }
         // `window[i]` is the frame of the `iframe` element with the index `i` in tree order: the records of
         // this document get the order of their elements.
@@ -842,6 +861,19 @@ impl Page {
             Some(f) => !f.parent_third_party && Url::parse(&f.parent_origin_url, None).is_ok_and(|p| crate::navigate::same_site(&p, target)),
             None => true,
         }
+    }
+
+    /// Starts the load of a lazy frame whose box came near the viewport. The load has the checks of each other load
+    /// of a frame (`load_frame`).
+    pub(crate) fn start_lazy_frame(&mut self, element: NodeId) {
+        self.c.lazy.frames.retain(|n| *n != element);
+        let me = self.frame;
+        let Some(id) = self.c.frames.iter().find(|f| f.parent == me && f.element == element).map(|f| f.id) else { return };
+        let key = (self.dom.attr(element, "src").map(str::to_string), self.dom.attr(element, "srcdoc").map(str::to_string));
+        if let Some(e) = self.dom.element(element) {
+            e.lazy_source.set(frame_number(&key));
+        }
+        self.load_frame(id, key);
     }
 
     /// Starts the load of a child frame of the current frame for new values of `src` and `srcdoc`.
@@ -1072,8 +1104,8 @@ impl Page {
     pub(crate) fn child_frames_load(&self) -> bool {
         let me = self.frame;
         self.c.frames.iter().filter(|f| f.parent == me).any(|f| {
-            f.key.is_none() || self.frame_loaded.contains(&f.id)
-                || self.peek(f.id, |c| c.phase != Phase::Complete || crate::page::loads_wait(&c.loads) || c.media_delays > 0).unwrap_or(false)
+            (f.key.is_none() && !self.c.lazy.frames.contains(&f.element)) || self.frame_loaded.contains(&f.id)
+                || self.peek(f.id, |c| c.phase != Phase::Complete || crate::page::loads_delay(&c.loads) || c.media_delays > 0).unwrap_or(false)
         })
     }
 

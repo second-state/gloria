@@ -50,6 +50,8 @@ const CASES: &[Case] = &[
     Case { name: "a frame", html: "<iframe id=x srcdoc='<p>a</p>'></iframe>", act: nothing, node: "x" },
     Case { name: "a frame that loads", html: "<iframe id=x src=/slow.html></iframe>", act: nothing, node: "x" },
     Case { name: "an image that loads", html: "<img id=x src=/slow.png>", act: nothing, node: "x" },
+    Case { name: "a lazy image that waits", html: "<div style='height: 3000px'></div><img id=x loading=lazy src=/i.png>", act: |h| { js(h, "scrollTo(0, 10)"); }, node: "x" },
+    Case { name: "a lazy frame that waits", html: "<div style='height: 3000px'></div><iframe id=x loading=lazy src=/f.html></iframe>", act: |h| { js(h, "scrollTo(0, 10)"); }, node: "x" },
     Case { name: "a sheet that loads", html: "<link id=x rel=stylesheet href=/a.css>", act: |h| { js(h, "x.href = '/a.css?2'; getComputedStyle(document.body).color"); }, node: "x" },
     Case { name: "a script that loads", html: "<div id=x></div>", act: |h| { js(h, "{ const s = document.createElement('script'); s.src = '/a.js'; x.append(s); }"); }, node: "x" },
     Case { name: "a drawing", html: "<svg id=x width=20 height=20><rect width=9 height=9><animate attributeName=x from=0 to=9 dur=1s /></rect></svg>", act: nothing, node: "x" },

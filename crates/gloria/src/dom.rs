@@ -252,6 +252,9 @@ pub struct ElementData {
     /// For an element that shows an image: the source for which it gets a `load` or an `error` event, as a number that
     /// `page::Core` makes (`Core::note_image`). 0: no source.
     pub(crate) image_source: std::cell::Cell<u64>,
+    /// For an element with `loading="lazy"`: the source whose load the page started when the box came near the
+    /// viewport (`crate::lazy`), as the number of `Core::image_number`. 0: none.
+    pub(crate) lazy_source: std::cell::Cell<u64>,
     /// The "force async" flag of a `script` element (HTML Standard, section 4.12.1.1). It is true for an element that a
     /// script made, until the element gets the `async` attribute or a value for the `async` property.
     force_async: bool,
@@ -3314,6 +3317,7 @@ pub trait DomTree {
             scroll: Point::default(),
             source_line: 0,
             image_source: Default::default(),
+            lazy_source: Default::default(),
             force_async: true,
             policy: ElementPolicy::default(),
         };

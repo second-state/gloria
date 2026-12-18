@@ -423,6 +423,11 @@ fn attribute_changed(vm: &mut Vm, el: NodeId, name: &str) -> JsResult<()> {
         vm.document_data_mut().pinned.push(el);
         super::with_core(vm, |vm, c| c.script_image(vm, el));
     }
+    // An image that waited for its lazy load starts it in the eager state (`crate::lazy`).
+    if name == "loading" && vm.is_html(el, "img") {
+        vm.document_data_mut().pinned.push(el);
+        super::with_core(vm, |vm, c| c.loading_changed(vm, el));
+    }
     if matches!(name, "content" | "http-equiv") && vm.is_html(el, "meta") {
         meta_refresh(vm, el);
     }
