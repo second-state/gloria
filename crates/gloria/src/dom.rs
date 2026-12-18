@@ -255,6 +255,9 @@ pub struct ElementData {
     /// For an element with `loading="lazy"`: the source whose load the page started when the box came near the
     /// viewport (`crate::lazy`), as the number of `Core::image_number`. 0: none.
     pub(crate) lazy_source: std::cell::Cell<u64>,
+    /// The element anchors a `:has()` that the matcher evaluated (`css::invalidate::SUBJECT_ANCHOR`,
+    /// `OTHER_ANCHOR`). The bits stay: the invalidation of `:has()` reads them.
+    pub(crate) has_anchor: Cell<u8>,
     /// The "force async" flag of a `script` element (HTML Standard, section 4.12.1.1). It is true for an element that a
     /// script made, until the element gets the `async` attribute or a value for the `async` property.
     force_async: bool,
@@ -3318,6 +3321,7 @@ pub trait DomTree {
             source_line: 0,
             image_source: Default::default(),
             lazy_source: Default::default(),
+            has_anchor: Cell::new(0),
             force_async: true,
             policy: ElementPolicy::default(),
         };

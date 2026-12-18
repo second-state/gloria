@@ -949,7 +949,22 @@ impl<'a> selectors::Element for El<'a> {
         // The cascade asks for the rules of a pseudo-element separately (see `matches`).
         true
     }
-    fn apply_selector_flags(&self, _flags: ElementSelectorFlags) {}
+    // The matcher marks each element on which it evaluates `:has()`: only such an element can be an anchor whose
+    // match a later change changes (`css::invalidate`).
+    fn apply_selector_flags(&self, flags: ElementSelectorFlags) {
+        let mut bits = 0;
+        if flags.contains(ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR) {
+            bits |= super::invalidate::SUBJECT_ANCHOR;
+        }
+        if flags.contains(ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR_NON_SUBJECT) {
+            bits |= super::invalidate::OTHER_ANCHOR;
+        }
+        if bits != 0 {
+            if let Some(e) = self.dom.element(self.id) {
+                e.has_anchor.set(e.has_anchor.get() | bits);
+            }
+        }
+    }
     fn is_link(&self) -> bool {
         // The matching code asks this question for each element on the way to an ancestor: the answer must be fast.
         self.dom.element(self.id).is_some_and(|e| {
@@ -1240,7 +1255,7 @@ impl Matcher {
             hashes.map(|_| &self.ancestors),
             if self.scope.is_some() { &mut self.scoped_caches.1 } else { &mut self.caches },
             quirks,
-            NeedsSelectorFlags::No,
+            NeedsSelectorFlags::Yes,
             MatchingForInvalidation::No,
         );
         context.extra_data = Some(&self.nested);

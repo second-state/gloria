@@ -281,6 +281,25 @@ const CASES: &[(&str, &str)] = &[
          <div><p>one</p><p class=a>two</p></div><div><p>three</p></div><ul><li><input type=checkbox>x</li><li class=b>y</li></ul>",
     ),
     (
+        "has with each relation",
+        "<style>div:has(> .a) { color: red } section:has(.b span) { margin-left: 3px } p:has(+ .on) { background: yellow } li:has(~ .hl) { font-weight: bold }
+         h2:has(+ div .a) { padding-left: 2px } .on:has(.b) p { color: blue } .hl:has(+ p) + * { border: 1px solid } div:has(.a > b) ~ p { letter-spacing: 2px }
+         :not(:has(.a)) > span { text-decoration: underline } h2:has(~ section > .on) ~ ul li { color: green } .b:has(.hl) { & span { color: maroon } }
+         @scope (.on:has(.a)) { p { color: purple } }</style>
+         <h2>t</h2><div><p>one <span>s</span></p><p class=a>two <b>b</b></p></div><p>three</p><section><p class=b>four <span>s</span></p><div class=on><p>five</p></div></section>
+         <ul><li>1</li><li class=b>2 <span>s</span></li><li>3</li></ul><h2>u</h2><div class=on><p class=b>six <i>i</i></p><p>seven</p></div><p class=hl>eight</p><p>nine</p>",
+    ),
+    (
+        "has with states, attributes, and structure",
+        "<style>form:has(:focus) { border: 2px solid } div:has(:hover) > p { color: red } li:has(input:checked) + li { color: green } section:has([data-x]) { padding: 4px }
+         div:has(> :empty) { background: lime } ul:has(> li:nth-child(3)) { color: navy } div:has(:is(.on .a)) { color: red } p:has(:dir(rtl)) { margin-left: 5px }
+         section:has(#x, #y) p { font-size: 25px } div:has(:disabled) { opacity: 0.5 } ul:has(> li:last-child.a) li { color: teal } p:has(:placeholder-shown) { color: gray }
+         div:has([lang|=en]) { font-style: italic } div:has(:invalid) { outline: 1px solid red } section:has(+ p:empty) { margin-top: 3px }</style>
+         <form><input id=i placeholder=p><input required><button>b</button></form><div><p>one <span>s</span></p><p class=a>two</p><p></p></div>
+         <ul><li><input type=checkbox>x</li><li class=b>y</li><li>z</li></ul><section><p>three <b>b</b></p><p><input placeholder=q></p></section><p></p>
+         <div class=on><div><p class=a dir=auto>four</p></div><fieldset><input></fieldset></div><p>five <span lang=fr>s</span></p>",
+    ),
+    (
         "inherited properties and rem",
         "<style>html { font-size: 16px } .a { color: red; font-size: 2rem } .b { width: 10rem; line-height: 2 } .on { font-size: 1.5em; visibility: hidden }
          .hl { text-decoration: underline; color: blue } span { padding: 0.5rem } div { letter-spacing: inherit; border-color: currentColor }</style>

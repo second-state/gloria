@@ -3,10 +3,17 @@
 //! `Features` says what the selectors of a rule set read. `invalidate` reads the changes that the DOM tree recorded
 //! (`crate::dom::Change`) and gives the roots for `RuleSet::restyle`. The analysis is conservative: when it does not
 //! know the effect of a change, the result asks for new styles for the full document.
+//!
+//! The anchors of `:has()`: `HasFeatures` says what the arguments of `:has()` read. A change that can change the match
+//! of an argument at an element gives new styles to the elements whose search reaches that element: its ancestors, its
+//! previous siblings, or the previous siblings of its ancestors, after the relations of the arguments. Of these, only
+//! the elements that the matcher marked as anchors (`SUBJECT_ANCHOR`, `OTHER_ANCHOR`) get new styles. The matcher
+//! marks an element when it evaluates `:has()` on it. If it did not evaluate `:has()` on an element, another part of
+//! the selector did not match, and a change of that part has its own invalidation.
 
 use super::select::{Impl, PseudoClass};
 use crate::dom::{Change, Dom, DomTree, ElementState, NodeId};
-use selectors::parser::{Combinator, Component, Selector};
+use selectors::parser::{Combinator, Component, RelativeSelector, Selector};
 use std::collections::{HashMap, HashSet};
 
 /// The elements whose selector matching a change of one element can change.
@@ -52,6 +59,37 @@ pub(crate) struct Features {
     nested: HashMap<*const selectors::SelectorList<Impl>, Reach>,
     /// A selector has `:dir()`: a text or a value can change the directionality of an element with `dir=auto`.
     dir: bool,
+    /// What the arguments of `:has()` read. `None` if no selector has `:has()`.
+    has: Option<Box<HasFeatures>>,
+    /// The scan is in a list that the matcher reads as a selector of its own (`PseudoClass::Nested`,
+    /// `:host-context()`, the prelude of `@scope`).
+    own_list: u32,
+    /// These features are the features of the arguments of `:has()`: a `:has()` in them is not known.
+    in_has: bool,
+}
+
+/// The bit of `ElementData::has_anchor` for an element on which the matcher evaluated `:has()` in the compound
+/// selector of the subject.
+pub(crate) const SUBJECT_ANCHOR: u8 = 1;
+/// The bit for an element on which the matcher evaluated `:has()` in a compound selector at the left of a combinator.
+pub(crate) const OTHER_ANCHOR: u8 = 2;
+
+/// What the arguments of the `:has()` pseudo-classes of a rule set read.
+#[derive(Default, Clone)]
+struct HasFeatures {
+    /// The things that the arguments read. Each compound selector of an argument has the reach `Element`: the
+    /// element that it matches is below the anchor or after it, so a change at that element reaches the anchor
+    /// through the relations. A selector list in an argument (`:is()`, `:not()`) has its usual reach.
+    inner: Features,
+    /// An argument searches the descendants of the anchor (`:has(a)`, `:has(> a)`).
+    down: bool,
+    /// An argument searches the later siblings of the anchor (`:has(+ a)`, `:has(~ a)`).
+    side: bool,
+    /// An argument searches the later siblings of the anchor and their descendants (`:has(+ a b)`, `:has(~ a > b)`).
+    side_down: bool,
+    /// A `:has()` is in a list that the matcher reads as a selector of its own, at the left of a combinator. The
+    /// matcher then marks its anchor with `SUBJECT_ANCHOR`, but the descendants of the anchor read the result.
+    own_list: bool,
 }
 
 fn key(name: &str) -> String {
@@ -71,7 +109,9 @@ impl Features {
     /// Adds the things that a selector of the prelude of an `@scope` rule reads. It decides for the element that it
     /// matches and for the descendants of the element if the rules of the scope apply.
     pub(crate) fn add_scope(&mut self, selector: &Selector<Impl>) {
+        self.own_list += 1;
         self.scan(selector, Reach::Subtree);
+        self.own_list -= 1;
     }
 
     /// Adds the things that the selectors of another rule set read.
@@ -93,6 +133,14 @@ impl Features {
         raise(&mut self.value, other.value);
         raise(&mut self.custom, other.custom);
         raise(&mut self.validity, other.validity);
+        if let Some(from) = &other.has {
+            let to = self.has.get_or_insert_with(|| Box::new(HasFeatures::new()));
+            to.inner.merge(&from.inner);
+            to.down |= from.down;
+            to.side |= from.side;
+            to.side_down |= from.side_down;
+            to.own_list |= from.own_list;
+        }
     }
 
     /// `reach` is the reach of the rightmost compound selector: `Element` if it matches the subject of the rule.
@@ -158,9 +206,11 @@ impl Features {
             Component::Empty => raise(&mut self.empty, reach),
             // An ancestor of the host changes: the host and its shadow tree are below that ancestor.
             Component::NonTSPseudoClass(PseudoClass::HostContext(list)) => {
+                self.own_list += 1;
                 for s in list.0.slice() {
                     self.scan(s, Reach::Subtree);
                 }
+                self.own_list -= 1;
             }
             Component::NonTSPseudoClass(PseudoClass::Nested(list)) => {
                 let seen = self.nested.entry(std::rc::Rc::as_ptr(&list.0)).or_default();
@@ -170,12 +220,15 @@ impl Features {
                         self.unknown = true;
                         return;
                     }
+                    self.own_list += 1;
                     for s in list.0.slice() {
                         self.scan(s, reach);
                     }
+                    self.own_list -= 1;
                 }
             }
             Component::NonTSPseudoClass(pc) => self.pseudo_class(pc, reach),
+            Component::Has(list) => self.has(list, reach),
             // These parts do not change while the document is the same document.
             Component::LocalName(_)
             | Component::ExplicitUniversalType
@@ -187,11 +240,43 @@ impl Features {
             | Component::Scope
             | Component::ImplicitScope
             | Component::ParentSelector
+            | Component::RelativeSelectorAnchor
             | Component::Invalid(_)
             | Component::PseudoElement(_)
             | Component::Combinator(_) => {}
-            // `:has()` and `:nth-child(... of S)`.
+            // `:nth-child(... of S)`.
             _ => self.unknown = true,
+        }
+    }
+
+    /// Adds the things that the arguments of a `:has()` read. `reach` is the reach of its compound selector.
+    fn has(&mut self, list: &[RelativeSelector<Impl>], reach: Reach) {
+        // The parser does not accept `:has()` in `:has()`.
+        if self.in_has {
+            self.unknown = true;
+            return;
+        }
+        let own_list = reach == Reach::Subtree && self.own_list > 0;
+        let has = self.has.get_or_insert_with(|| Box::new(HasFeatures::new()));
+        has.own_list |= own_list;
+        for relative in list {
+            let hint = relative.match_hint;
+            if hint.is_descendant_direction() {
+                has.down = true;
+            } else if hint.is_subtree() {
+                has.side_down = true;
+            } else {
+                has.side = true;
+            }
+            let mut iter = relative.selector.iter();
+            loop {
+                for component in &mut iter {
+                    has.inner.component(component, Reach::Element);
+                }
+                if iter.next_sequence().is_none() {
+                    break;
+                }
+            }
         }
     }
 
@@ -279,6 +364,98 @@ impl Features {
     }
 }
 
+/// The elements that the walks of `HasFeatures::anchors` saw.
+#[derive(Default)]
+struct Seen {
+    /// The element and each of its ancestors were candidates.
+    up: HashSet<NodeId>,
+    /// The element and each of its previous siblings were candidates.
+    side: HashSet<NodeId>,
+    /// The previous siblings of the element and of each of its ancestors were candidates.
+    chain: HashSet<NodeId>,
+    /// The anchors that got a root.
+    done: HashSet<NodeId>,
+}
+
+impl HasFeatures {
+    fn new() -> HasFeatures {
+        HasFeatures { inner: Features { in_has: true, ..Features::default() }, ..HasFeatures::default() }
+    }
+
+    /// Adds the roots for the anchors that the changes can reach. `inner` is the invalidation of the changes with the
+    /// features of the arguments: its roots are the elements whose match of an argument can be different.
+    fn anchors(&self, dom: &Dom, features: &Features, inner: &Invalidation, out: &mut Invalidation) {
+        let mut seen = Seen::default();
+        for &(n, subtree) in &inner.roots {
+            self.walk(dom, features, n, &mut seen, out);
+            // `n` and the elements below it are the ancestors of the elements whose match can be different.
+            if subtree {
+                self.candidate(dom, features, n, &mut seen, out);
+                for d in dom.descendants(n) {
+                    self.candidate(dom, features, d, &mut seen, out);
+                }
+            }
+        }
+        // A child of `p` came or went: the search of `p`, of its ancestors, and of the siblings of the child reached it.
+        for &p in &inner.parents {
+            if self.down {
+                self.candidate(dom, features, p, &mut seen, out);
+            }
+            self.walk(dom, features, p, &mut seen, out);
+            if self.side || self.side_down {
+                for c in dom.children(p) {
+                    self.candidate(dom, features, c, &mut seen, out);
+                }
+            }
+        }
+    }
+
+    /// Adds the roots for the anchors whose search reaches the element `n`.
+    fn walk(&self, dom: &Dom, features: &Features, n: NodeId, seen: &mut Seen, out: &mut Invalidation) {
+        if self.down {
+            let mut cur = dom.parent_element(n);
+            while let Some(a) = cur.filter(|a| seen.up.insert(*a)) {
+                self.candidate(dom, features, a, seen, out);
+                cur = dom.parent_element(a);
+            }
+        }
+        if self.side {
+            self.previous(dom, features, n, seen, out);
+        }
+        if self.side_down {
+            let mut cur = Some(n);
+            while let Some(e) = cur.filter(|e| seen.chain.insert(*e)) {
+                self.previous(dom, features, e, seen, out);
+                cur = dom.parent_element(e);
+            }
+        }
+    }
+
+    /// Adds the roots for the anchors among the previous siblings of `n`.
+    fn previous(&self, dom: &Dom, features: &Features, n: NodeId, seen: &mut Seen, out: &mut Invalidation) {
+        let mut cur = dom.prev_sibling(n);
+        while let Some(s) = cur {
+            if dom.is_element(s) {
+                if !seen.side.insert(s) {
+                    break;
+                }
+                self.candidate(dom, features, s, seen, out);
+            }
+            cur = dom.prev_sibling(s);
+        }
+    }
+
+    /// Adds the root for `n` if the matcher evaluated `:has()` on it.
+    fn candidate(&self, dom: &Dom, features: &Features, n: NodeId, seen: &mut Seen, out: &mut Invalidation) {
+        let bits = dom.element(n).map_or(0, |e| e.has_anchor.get());
+        if bits == 0 || !seen.done.insert(n) {
+            return;
+        }
+        let reach = if bits & OTHER_ANCHOR != 0 || self.own_list { Reach::Subtree } else { Reach::Element };
+        out.element(dom, features, n, reach);
+    }
+}
+
 /// The attributes that give presentational hints (`presentational_hints` in the cascade), with their reach.
 fn hint_reach(name: &str) -> Reach {
     match name {
@@ -304,6 +481,8 @@ pub(crate) struct Invalidation {
     pub layout: bool,
     /// The display list can be different.
     pub paint: bool,
+    /// For the features of the arguments of `:has()`: the elements whose list of element children changed.
+    parents: Vec<NodeId>,
 }
 
 impl Invalidation {
@@ -379,7 +558,7 @@ impl Invalidation {
 
     /// Adds the roots for a change of the children of `parent`. `element` is true if the child that came or went
     /// is an element.
-    fn children(&mut self, dom: &Dom, features: &Features, parent: NodeId, element: bool) {
+    fn children(&mut self, dom: &Dom, features: &Features, parent: NodeId, element: bool, has: bool) {
         self.layout = true;
         if let Some(host) = dom.shadow_host(parent) {
             // A child of a shadow root: the elements of the shadow tree need new styles.
@@ -421,9 +600,10 @@ impl Invalidation {
         // The other children: sibling combinators and `:nth-child()`. The first `legend` of a `fieldset` that is
         // disabled is not disabled.
         // The `source` elements of a `picture` can give the size of its `img` (`srcset::dimension_source`).
-        let subtree = features.sibling || dom.is_html(parent, "fieldset") || dom.is_html(parent, "picture");
+        // The arguments of `:has()` read neither the boxes nor the values.
+        let subtree = features.sibling || (!has && (dom.is_html(parent, "fieldset") || dom.is_html(parent, "picture")));
         // `sibling-index()` and `sibling-count()` read the place of the element.
-        let place = if super::math::has_sibling_functions() { Reach::Element } else { Reach::None };
+        let place = if !has && super::math::has_sibling_functions() { Reach::Element } else { Reach::None };
         let reach = if subtree { Reach::Subtree } else { features.structural.max(place) };
         if reach != Reach::None {
             for c in dom.children(parent).filter(|c| dom.is_element(*c)) {
@@ -449,6 +629,22 @@ pub(crate) fn changes_resources(change: &Change) -> bool {
 /// Finds the elements that need new styles after the changes, and the stages that must run for the things that
 /// layout and paint read from the tree without a style.
 pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> Invalidation {
+    let mut out = collect(dom, features, changes, false);
+    if let Some(has) = features.has.as_ref().filter(|_| !out.full) {
+        let inner = collect(dom, &has.inner, changes, true);
+        if inner.full {
+            out.full = true;
+        } else {
+            has.anchors(dom, features, &inner, &mut out);
+        }
+    }
+    out
+}
+
+/// The same as `invalidate`, without the anchors of `:has()`. With `has`, `features` are the features of the
+/// arguments of `:has()`, and the result has only the elements whose match of an argument can be different: no root
+/// for the declarations, the presentational hints, and the boxes of an element.
+fn collect(dom: &Dom, features: &Features, changes: &[Change], has: bool) -> Invalidation {
     let mut out = Invalidation::default();
     if features.unknown {
         out.full = true;
@@ -482,7 +678,8 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                         }
                     }
                     // The declarations of the element changed.
-                    "style" => reach = reach.max(Reach::Element),
+                    "style" if !has => reach = reach.max(Reach::Element),
+                    "style" => {}
                     // Layout and paint read other attributes from the tree (`value`, `src`, `rows`, `colspan`).
                     other => {
                         match other {
@@ -497,6 +694,10 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                             _ => {}
                         }
                         out.layout = true;
+                        if has {
+                            out.element(dom, features, *node, reach);
+                            continue;
+                        }
                         reach = reach.max(hint_reach(other));
                         // The style of an element with effects has the values of these attributes (`fill_geometry`).
                         let geometry = matches!(other, "cx" | "cy" | "x" | "y" | "r" | "rx" | "ry" | "d") && dom.style(*node).is_some_and(|s| s.rarer.svg.has_geometry() || s.has_effects());
@@ -512,7 +713,7 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                     }
                 }
                 // `attr()` reads the attribute.
-                if super::functions::reads_attribute(name) {
+                if !has && super::functions::reads_attribute(name) {
                     reach = reach.max(Reach::Element);
                 }
                 out.element(dom, features, *node, reach);
@@ -529,13 +730,13 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                 }
                 // The box of a check box has the checkedness. The paint of a control reads the focus.
                 out.layout |= bits & ElementState::CHECKED.0 != 0;
-                if bits & ElementState::TOP_LAYER.0 != 0 {
+                if bits & ElementState::TOP_LAYER.0 != 0 && !has {
                     // The element came into the top layer or went out of it: its box has a different place, and
                     // the cascade changes its `position` and its `::backdrop`.
                     out.layout = true;
                     out.roots.push((*node, false));
                 }
-                if bits & ElementState::LEAVING.0 != 0 {
+                if bits & ElementState::LEAVING.0 != 0 && !has {
                     // The cascade changes the `overlay` of the element.
                     out.roots.push((*node, false));
                 }
@@ -561,17 +762,23 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                 if element && dom.parent(*child) == Some(*parent) {
                     out.roots.push((*child, true));
                 }
-                out.children(dom, features, *parent, element);
+                if element && has {
+                    out.parents.push(*parent);
+                }
+                out.children(dom, features, *parent, element, has);
             }
             Change::Remove { parent, element } => {
                 if dom.is_connected(*parent) {
-                    out.children(dom, features, *parent, *element);
+                    if *element && has {
+                        out.parents.push(*parent);
+                    }
+                    out.children(dom, features, *parent, *element, has);
                     out.auto_dir(dom, features, *parent);
                 }
             }
             Change::Text(node) => {
                 if let Some(parent) = dom.parent(*node).filter(|p| dom.is_connected(*p)) {
-                    out.children(dom, features, parent, false);
+                    out.children(dom, features, parent, false, has);
                     out.auto_dir(dom, features, parent);
                 }
             }
@@ -583,6 +790,8 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
                     out.auto_dir(dom, features, *node);
                 }
             }
+            // The arguments of `:has()` read neither the styles nor the flat tree.
+            Change::Restyle(_) | Change::Flat(_) if has => {}
             Change::Restyle(node) => {
                 if dom.is_connected(*node) {
                     out.roots.push((*node, true));
