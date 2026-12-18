@@ -171,6 +171,16 @@ impl Harness {
                     self.page.handle_event(InputEvent::KeyUp { key, modifiers });
                     "the key Tab".to_string()
                 }
+                5 => {
+                    // A key press in a text control (`Core::relayout_controls`).
+                    let n = rng.below(1000);
+                    if let Err(e) = self.page.eval(&format!("(function (l) {{ if (l.length) l[{n} % l.length].focus(); }})(document.querySelectorAll('input, textarea'))")) {
+                        panic!("{name}: the focus failed: {e}");
+                    }
+                    let text = ["a", " more words", "\u{4e2d}", "\n", "\u{5d0}"][rng.below(5) as usize];
+                    self.page.handle_event(InputEvent::Text(text.to_string()));
+                    format!("the text {text:?} in a text control {n}")
+                }
                 4 => {
                     let ms = [16.0, 100.0, 450.0, 2000.0][rng.below(4) as usize];
                     self.clock.advance(ms);
@@ -328,6 +338,14 @@ const CASES: &[(&str, &str)] = &[
         "text areas",
         "<style>textarea { width: 60px; height: 30px; font: 10px/10px monospace } .a { overflow: hidden } .b { white-space: pre } .on { overflow-y: scroll; direction: rtl } .hl { height: 90px } div:hover { zoom: 2 }</style>
          <div><textarea class=a>one\ntwo\nthree\nfour</textarea><textarea class=b>a long line that does not wrap\nb</textarea></div><p><textarea class=on placeholder='one\ntwo\nthree\nfour'></textarea><input value='a long text in an input' size=5></p>",
+    ),
+    (
+        "text fields",
+        "<style>input { width: 80px } .a { field-sizing: content } .b { width: auto; text-align: right } .on { direction: rtl; font-size: 20px } .hl { display: block; width: 50%; text-overflow: ellipsis }
+         div:hover input { letter-spacing: 2px } input:placeholder-shown { color: red } input:focus { background: yellow } .x { writing-mode: vertical-rl } .t { text-box: trim-both cap alphabetic }</style>
+         <p>one <input value=abc> <input class=a placeholder=p> <input type=password value=x class=b></p><div style='display:flex'><input class=on><span>s</span></div>
+         <section style='columns:2'><input class=hl value='a long value of a field'><textarea>t</textarea></section><input type=number value=3 size=3><div class=x><input value=v></div>
+         <div class=t><input class=hl style='border:0;padding:0'></div><details><summary>s</summary><input></details><input type=hidden value=h><input type=checkbox><select><option>1</select>",
     ),
     (
         "hanging marks",
@@ -882,5 +900,43 @@ fn the_overflow_of_the_viewport() {
             h.page.eval("any(steps)(); 0").unwrap_or_else(|e| panic!("step {i}: {e}"));
             h.page.check_incremental().unwrap_or_else(|e| panic!("{doctype} step {i}: {e}"));
         }
+    }
+}
+
+/// A key press in a text field whose size does not depend on its value runs no layout of the document: the page lays
+/// out the content of the field again (docs/browser-design.md, section 5, "The incremental update"). A field with
+/// `field-sizing: content` gets its size from its value, so the full layout runs.
+#[test]
+fn typing_keeps_the_layout() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>.c { field-sizing: content } .w { width: 50%; text-overflow: ellipsis } .r { direction: rtl } .f { display: flex } .f > input { flex: 1 }</style>
+         <p>text <input id=a> <input id=b class=c> <textarea id=t></textarea> <input id=w class=w placeholder='a long placeholder text'> <input id=p type=password></p>
+         <div class=f><input id=x class=r value='שלום'><span>after</span></div><textarea id=tc class=c></textarea><input id=n type=number><input id=e type=email size=4>",
+    );
+    h.check("the load");
+    for (id, keeps) in [("a", true), ("w", true), ("p", true), ("t", true), ("x", true), ("n", true), ("e", true), ("b", false), ("tc", false)] {
+        h.page.eval(&format!("document.getElementById('{id}').focus()")).unwrap();
+        h.settle();
+        // A line break changes only the value of a `textarea`.
+        let line = if id.starts_with('t') { "\n" } else { "y" };
+        for text in ["x", " some more words that do not fit", "\u{4e2d}\u{6587}", line] {
+            let before = gloria::work::layouts();
+            h.text(text);
+            let layouts = gloria::work::layouts() - before;
+            assert_eq!(layouts == 0, keeps, "{id}: {text:?} made {layouts} layouts");
+            h.check(&format!("{text:?} in {id}"));
+        }
+        // The text of the field scrolls with the caret.
+        if id == "a" {
+            let left: f64 = h.page.eval("document.getElementById('a').scrollLeft").unwrap().parse().unwrap();
+            assert!(left > 0.0, "scrollLeft {left}");
+        }
+        h.key("Backspace");
+        h.check(&format!("Backspace in {id}"));
+        let before = gloria::work::layouts();
+        h.page.eval(&format!("document.getElementById('{id}').value = 'set by a script'")).unwrap();
+        h.settle();
+        assert_eq!(gloria::work::layouts() == before, keeps, "{id}: a value of a script");
+        h.check(&format!("a value of a script in {id}"));
     }
 }

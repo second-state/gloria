@@ -500,6 +500,33 @@ pub(crate) fn build_all(dom: &Dom, resources: &dyn Resources) -> Option<Boxes> {
     Some(Boxes { root, top, derived: builder.derived.into_inner() })
 }
 
+/// The box of a text control alone, for a new layout of its content (`super::relayout_control`). Its text box gets the
+/// style that the box tree of the last layout made for it (`derived`), so that `patch_styles` finds that style later.
+/// `None` if the element is not a text control without `field-sizing: content`, or if `derived` has no such style.
+pub(crate) fn text_control_box(dom: &Dom, resources: &dyn Resources, node: NodeId, derived: &[Derived]) -> Option<LayoutBox> {
+    let name = ["input", "textarea"].into_iter().find(|name| dom.is_html(node, name))?;
+    let style = dom.style(node)?;
+    let builder = Builder {
+        dom,
+        resources,
+        counters: RefCell::new(Counters::default()),
+        derived: RefCell::new(Vec::new()),
+        waiting: RefCell::new(Vec::new()),
+        placed: Cell::new(None),
+    };
+    let mut b = builder.special(node, name, style)?;
+    if !matches!(b.control, Some(Control::TextInput { cols: Some(_) } | Control::TextArea { .. })) {
+        return None;
+    }
+    let made = builder.derived.into_inner();
+    let [made] = made.as_slice() else { return None };
+    let kept = derived.iter().find(|d| Rc::ptr_eq(&d.from, style) && d.part == made.part && *d.style == *made.style)?;
+    for c in b.children.iter_mut().filter(|c| Rc::ptr_eq(&c.style, &made.style)) {
+        c.style = kept.style.clone();
+    }
+    Some(b)
+}
+
 /// Gives each box its place in the order-modified document order: the tree order, with the items of a flex container
 /// and of a grid in the order of the `order` property. `next` is the first number; the result is the number after
 /// the last one.

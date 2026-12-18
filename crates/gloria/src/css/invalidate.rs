@@ -577,7 +577,9 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
             }
             Change::Value(node) => {
                 if dom.is_connected(*node) {
-                    out.layout = true;
+                    // The page lays out the content of a text control alone if its size does not change
+                    // (`Core::relayout_controls`), and it paints the text.
+                    out.paint = true;
                     out.element(dom, features, *node, features.value);
                     out.validity(dom, features, *node);
                     out.auto_dir(dom, features, *node);
