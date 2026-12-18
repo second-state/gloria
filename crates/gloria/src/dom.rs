@@ -1688,14 +1688,23 @@ fn push_change(vm: &mut Vm, change: Change) {
 /// The result is the list of the elements of the top layer that are not in the document now.
 /// Sets or clears `ElementState::FOCUS_WITHIN` on `from` and on its ancestors in the composed tree. `from` got or lost
 /// the focus, or a node with the focus in it came or went below `from`. The walk stops at an element that keeps the
-/// state: with `on`, an element that has it; without `on`, an element with the focus. Only the element with the focus
-/// and the shadow hosts around it have `FOCUS`, and they lose it in this order (`js::events::set_focus`).
+/// state: with `on`, an element that has it; without `on`, an element that has the focus or a child in the composed
+/// tree with the state. A moved node can keep the focus while the old shadow hosts around it keep it too, so the
+/// state can come from more than one element.
 fn focus_within(vm: &mut Vm, from: Option<NodeId>, on: bool) {
     let mut cur = from;
     while let Some(x) = cur {
         if vm.is_element(x) {
             let s = vm.state(x);
-            let keep = if on { s.contains(ElementState::FOCUS_WITHIN) } else { !s.contains(ElementState::FOCUS_WITHIN) || s.contains(ElementState::FOCUS) };
+            let keep = if on {
+                s.contains(ElementState::FOCUS_WITHIN)
+            } else {
+                let within = |c: NodeId| vm.state(c).contains(ElementState::FOCUS_WITHIN);
+                !s.contains(ElementState::FOCUS_WITHIN)
+                    || s.contains(ElementState::FOCUS)
+                    || vm.children(x).any(within)
+                    || vm.shadow_root(x).is_some_and(|r| vm.children(r).any(within))
+            };
             if keep {
                 return;
             }
