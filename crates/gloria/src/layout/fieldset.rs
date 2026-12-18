@@ -11,7 +11,9 @@ use super::{BoxHeight, Cb, LayoutCx};
 use crate::geom::{Rect, Size as GSize};
 use crate::style::*;
 
-/// Lays out the box. The fragment is at (0, 0).
+/// Lays out the box. The fragment is at (0, 0). `LayoutCx::layout_box_now` is in each level of a deep tree: this
+/// function stays out of its frame.
+#[inline(never)]
 pub(super) fn layout<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, content_w: f32, cb: Cb, box_height: BoxHeight) -> Fragment {
     let style = &b.style;
     let (legend, content) = (&b.children[0], &b.children[1]);
