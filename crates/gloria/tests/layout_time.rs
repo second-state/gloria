@@ -257,3 +257,29 @@ fn a_percentage_below_a_block_with_an_automatic_height_does_not_lay_out_the_item
     let (direct_plain, _) = page("<div>a</div>");
     assert!(direct > direct_plain * 3 / 2, "the item whose child reads its height has the count {direct}, the item without it {direct_plain}");
 }
+
+/// A grid item that stretches has a second layout with the height of its row. The boxes in it that do not read that
+/// height keep the result of their first layout: their own content is not laid out again. A table of the browser
+/// support on an MDN page is a grid of subgrids that stretch, with a flex container in each subgrid.
+#[test]
+fn the_content_of_a_stretched_grid_item_keeps_its_first_layout() {
+    let page = |align: &str| {
+        let mut html = format!("<!doctype html><div style='display:grid;grid-template-columns:auto 1fr 1fr;align-items:{align}'>");
+        for _ in 0..40 {
+            html.push_str("<div style='height:60px'>a</div>");
+            for _ in 0..2 {
+                html.push_str(
+                    "<div style='display:grid;grid-template-columns:subgrid;grid-column:span 1;align-content:start'>\
+                     <div style='display:flex'><span>a b</span><span style='display:inline-block'>c</span><div>d</div></div></div>",
+                );
+            }
+        }
+        html.push_str("</div><p id=x>x</p>");
+        count(&html)
+    };
+    let (start, start_rect) = page("start");
+    let (stretch, stretch_rect) = page("normal");
+    assert_eq!(start_rect, stretch_rect);
+    // Each of the 80 subgrids has one more layout. Their content has no more.
+    assert!(stretch <= start + 80, "the stretched items have the count {stretch}, the items that do not stretch {start}");
+}
