@@ -2253,7 +2253,9 @@ fn frames_of(e: &Effect, owner: &Owner, base: &ComputedStyle, parent: &ComputedS
     (frames, all)
 }
 
-fn apply_frames(e: &Effect, frames: &[Frame], props: &[Prop], s: &mut ComputedStyle, p: f64, iteration: f64, important: Option<&Important>, base: &ComputedStyle) {
+/// `keyframes`: the values of the keyframes of `e` for the target, and the properties that they set (`frames_of`).
+fn apply_frames(e: &Effect, keyframes: (&[Frame], &[Prop]), s: &mut ComputedStyle, p: f64, iteration: f64, important: Option<&Important>, base: &ComputedStyle) {
+    let (frames, props) = keyframes;
     for &prop in props {
         if important.is_some_and(|i| i.has(prop)) {
             prop.copy(s, base);
@@ -2821,7 +2823,7 @@ impl Animator {
                     match (&e.body, &a.owner) {
                         (Body::Transition, Owner::Transition { prop: Name::Prop(prop), from, to, .. }) => set(*prop, &mut s, &mix(from, to, p as f32)),
                         (Body::Transition, _) => {}
-                        _ => apply_frames(e, &e.frames, &e.props, &mut s, p, c.iteration.unwrap_or(0.0), el.important.as_deref(), el.under()),
+                        _ => apply_frames(e, (&e.frames, &e.props), &mut s, p, c.iteration.unwrap_or(0.0), el.important.as_deref(), el.under()),
                     }
                 }
             }
@@ -2858,7 +2860,7 @@ impl Animator {
             let c = e.timing.compute(a.local(t), a.play.rate);
             let Some(p) = c.progress else { continue };
             let (frames, props) = frames_of(e, &a.owner, base, parent, source, false);
-            apply_frames(e, &frames, &props, &mut s, p, c.iteration.unwrap_or(0.0), important, base);
+            apply_frames(e, (&frames, &props), &mut s, p, c.iteration.unwrap_or(0.0), important, base);
         }
         s.opacity = s.opacity.clamp(0.0, 1.0);
         s.snap_lines(self.pixel_ratio);
