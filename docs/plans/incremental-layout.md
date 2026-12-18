@@ -1034,6 +1034,64 @@ the two layouts for its text with `overflow-wrap: anywhere`).
 - The intrinsic widths of text with floats (`sina-news`: 14 blocks in each layout) and with `break-spaces`
   (`mdn-article`, the code examples). Each rule of the list in the result, item 4, can move into the module, but
   each one copies more of the loop of `layout_inline`. `count_lines` and the new module already copy it: a fourth
-  copy is a risk. A better step is one function for the decisions of the loop that the three callers share.
+  copy is a risk. A better step is one function for the decisions of the loop that the three callers share
+  (section 15 does this).
 - The min-content width of text with `overflow-wrap: anywhere` needs the layout at the width 0, because a word
   breaks between the characters and each part needs its own width from the host.
+
+## 15. One line breaker
+
+2026-12-18. Section 14 left three copies of the decisions of the line breaks: the loop of `layout_inline`,
+`count_lines`, and `intrinsic::lines`. Now `layout/inline/breaker.rs` has them (`Breaker::step`), and the three
+loops call it. The loops keep only their own cases: the floats, the move below a float, and the cuts of
+`overflow-wrap` are in the loop of `layout_inline`. `intrinsic::line_width` stays a copy of the widths of
+`build_line`, so the list of content that gets the full layout did not change.
+
+**Correctness.** A trace (not committed) wrote one line for each call of `layout_prepared` (a hash of the start, the
+end, and the forced break of each line, the width of its content, the rectangle of its fragment, the place and the
+width of each child, and the width and the height of the flow), of `count_lines` (the result), and of `intrinsic::widths` (the
+bits of the two widths). The old code and the new code ran the tests of `gloria` (5183353 lines), the tests of
+`gloria-ref` with `flex_grid.rs` and `chrome_pages.rs` (24909 lines), and the 48 saved pages at the widths 480 and
+1280 (649650 lines). The sorted lines are the same, and the pictures of the saved pages are the same. The only
+difference: at the end of a deep tree, `tests/stack.rs` and `tests/text_clip.rs` made 4 inline layouts and 1
+intrinsic width fewer. Each of their lines is a line of the old trace too; the count is different because the
+stack permits another number of levels (see below). Two
+runs of the new code gave the same trace.
+
+**The stack.** The change moved functions between the code units of the compiler. In one build the compiler put
+`fieldset::layout` into `LayoutCx::layout_box_now`, whose frame grew from 544 to 768 bytes, and a deep tree showed
+5 % to 9 % fewer levels. `fieldset::layout` is now `#[inline(never)]`. A tree of 5000 levels of `div` elements
+(the cases of `tests/stack.rs`, default stack budget) shows these levels:
+
+| Style | Before | After |
+|---|---:|---:|
+| none | 314 | 314 |
+| `display: flex` | 172 | 169 |
+| `display: grid` | 120 | 120 |
+| `display: table` | 70 | 70 |
+| `float: left` | 148 | 148 |
+| `position: absolute` | 166 | 166 |
+| `display: inline-block` | 95 | 122 |
+
+**`layout_measure`, width 480, median microseconds.** Four rounds, each with the build before (7fa1f8d2) and the
+build after, one after the other. Load average: 3.9 to 6.2. A first series with three rounds of all pages of
+section 14 (load average 4.4 to 12.5) gave `sina-news` `layout_document` +7 % and `mdn-article` `height` +10 %; this
+series did not repeat them.
+
+| Page | Change | Before | After | Difference |
+|---|---|---:|---:|---:|
+| `sina-news` | `layout_document` | 6685 | 6847 | +2 % |
+| `sina-news` | `height` | 12422 | 12556 | +1 % |
+| `sina-news` | `full` | 37121 | 37112 | 0 % |
+| `mdn-article` | `layout_document` | 42748 | 43656 | +2 % |
+| `mdn-article` | `height` | 104592 | 104902 | 0 % |
+| `mdn-article` | `append` | 118942 | 122703 | +3 % |
+| `mdn-article` | `full` | 239371 | 236312 | -1 % |
+| `discourse-login` | `layout_document` | 509 | 505 | -1 % |
+
+The other numbers of the two series are from -5 % to +6 %. The ones above +5 % are changes without an inline layout
+(`mdn-article` `scroll`, `discourse-login` `color`, the `class` change of the generated page of `update_time`) and
+the `class` change of `article.html` in `update_time` (251 and 264 µs). A third build with the same code of the
+line breaker and other places of the functions in the code units gave +1 % for `article.html` and +3 % for the
+generated page. In a profile of the `height` change of `mdn-article` (`/usr/bin/sample`, 6 seconds), the loops of
+the lines and the line breaker have 2.1 % of the samples before and 1.8 % after.

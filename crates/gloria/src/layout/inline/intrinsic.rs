@@ -6,8 +6,9 @@
 //! `lines` breaks the lines with the line breaker of the loop of `layout_inline` (`breaker::Breaker`), and `line_width`
 //! adds the widths of a line as `build_line` does: a change of the widths in `build_line` changes `line_width` too.
 //! Content that needs more rules in `line_width` (floats, tabs, soft hyphens, ruby, `::first-line`, cloned inline boxes,
-//! hanging punctuation, `text-autospace`, the spaces of `break-spaces`) gets the two layouts. Content with the breaks of `overflow-wrap: anywhere` gets the layout at the width 0 only: these breaks
-//! cut words, but only on a line that is too narrow. The test `the_intrinsic_widths_of_inline_content_are_the_widths_of_the_lines`
+//! hanging punctuation, `text-autospace`, the spaces of `break-spaces`) gets the two layouts. Content with the breaks
+//! of `overflow-wrap: anywhere` gets the layout at the width 0 only: these breaks cut words, but only on a line that is
+//! too narrow. The test `the_intrinsic_widths_of_inline_content_are_the_widths_of_the_lines`
 //! in `tests/layout_time.rs` compares the two ways.
 
 use super::first::{self, Prepared};
