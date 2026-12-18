@@ -159,7 +159,7 @@ fn transferred<'a>(cx: &mut LayoutCx<'a>, b: &'a LayoutBox, container: &Computed
     Some(if is_row(container) { ratio.width(cross, dims) } else { ratio.height(cross, dims) })
 }
 
-fn is_row(style: &ComputedStyle) -> bool {
+pub(super) fn is_row(style: &ComputedStyle) -> bool {
     matches!(style.flex_direction, FlexDirection::Row | FlexDirection::RowReverse)
 }
 

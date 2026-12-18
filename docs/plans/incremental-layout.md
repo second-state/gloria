@@ -278,7 +278,7 @@ The parts of the layout for `height` (per cent of all samples of the rounds; one
    12 % the display list.
 7. **The first layout of a large page is slow, and an incremental layout does not change it.** `mdn-article` needs
    371 ms for `full` and 99 ms only for `layout_document`, with 50301 boxes and intrinsic-width questions for 3638
-   elements. Grid is 30 % of its `height`. This needs its own investigation.
+   elements. Grid is 30 % of its `height`. Section 12 has the investigation.
 
 ## 5. The options
 
@@ -638,3 +638,121 @@ the generated page was 13 % slower at a high load).
 - O1 alone did not change `type` on `github-login`, `sina-news`, and `bbc-news`. On `github-login` the key press made
   a full style pass, and O2 removed its layout. On `sina-news` and `bbc-news` the key did not change the field
   (section 2, "Limits of the method").
+
+## 12. The first layout of mdn-article
+
+2026-12-18. Commits 017d542f and 2641392d. Before them, a full update of `mdn-article` at width 480 needed 369 ms, and
+`wikipedia-article` 34 ms.
+
+**The result.**
+
+1. The page is larger than the `elements` column shows. That column counts the elements in the body of the document
+   tree (3638). The page has 16331 elements: 3690 in the document tree and 12641 in 90 shadow trees. The shadow tree
+   of one component (a table of the browser support) has 10665 elements. A full pass computes 14310 styles;
+   `wikipedia-article` computes 3557. This explains about 4 times of the 10 times.
+2. The scripts of the page read the boxes of elements after each change of the viewport. Each read walked the full
+   fragment tree to find the offsets of the sticky boxes (`Core::update_sticky`). These walks were 18 % of a full
+   update. Now the page keeps the result of the last walk until the fragment tree, the viewport, or a scroll offset
+   changes (commit 2641392d).
+3. The main content is a grid item that stretches. A stretched grid item gets a second layout if its content reads
+   its height (`LayoutCx::reads_height`). The check went through each block with an automatic height, and it counted
+   `flex-basis` in a row. One `flex: 1` (a `flex-basis` of 0 %) and one `height: 100%`, each below blocks with an
+   automatic height, gave the full article a second layout in each pass. A percentage below such a block reads the
+   height of that block, and `flex-basis` in a row reads a width. Now the check stops at a block child in the flow
+   of a block container, in standards mode, and it counts `flex-basis` only in a column (commit 017d542f). The
+   article has one layout now. `bbc-news` had the same second layout.
+
+The loop of the container queries does not run on this page: it has no container. It has no `@property` rule, 8
+rules with `:has()`, 210 names of custom properties (the substitution of `var()` is less than 1 % of the samples), 593
+rules in the sheets of the document and 9020 in the sheets of the shadow trees, 2 sticky boxes, and 4819 elements
+in a subtree with `display: none`.
+
+**Method.** `/usr/bin/sample` for 12 seconds of rounds of `layout_measure --width 480 --only full`. The counts of the
+layout come from counters that were in the code only for the measurement (not committed), for one call of
+`layout_document`. The counts of the page come from scripts with `gloria-ref --replay DIR --eval`. The tests that
+show the two costs without the content of the page:
+`a_percentage_below_a_block_with_an_automatic_height_does_not_lay_out_the_item_again` in
+`crates/gloria/tests/layout_time.rs` (`work::boxes`: 1314 before, 609 for the same page without the percentages), and
+`a_read_of_a_box_beside_a_sticky_box_does_not_walk_the_document` in `crates/gloria/tests/dom_time.rs` (the work of
+2000 reads: 4344019, of 8000 reads: 65376019 before the change; quadratic).
+
+**The counts of one layout of the document.**
+
+| Count | Before | After |
+|---|---:|---:|
+| Calls of `layout_box` | 29041 | 19133 |
+| Layouts of a grid | 2893 | 1450 |
+| Inline layouts | 24095 | 19214 |
+| Intrinsic widths that the layout computed | 4325 | 4323 |
+| Layouts of the table of the browser support | 2 | 1 |
+| `work::boxes` | 50301 | 35482 |
+
+**Where the time goes.** Per cent of the samples of `Page::pump` in the rounds of `full`. The sample after the change
+ran at a load average of about 20.
+
+| Stage | Before | After |
+|---|---:|---:|
+| Cascade (`style_document`) | 25 | 35 |
+| Box tree | 4 | 5 |
+| Layout | 31 | 29 |
+| Grid layout (part of layout) | 26 | 24 |
+| Walks for the sticky offsets | 18 | 0 |
+| Other work of the scripts | 3 | 3 |
+| Display list | 5 | 7 |
+| Child frames | 5 | 6 |
+| `Core::collect` | 3 | 5 |
+| Images of the styles | 2 | 3 |
+
+**`layout_measure`, width 480, median microseconds.** The method of section 10: two builds (`a48e451c` and
+2641392d), three runs of each, in the order before, after, before, after, before, after. The table shows the median
+of the three medians. Load average: 5.3 to 11.7. A difference below 10 % is not a result.
+
+| Page | Change | Before | After | Difference | Boxes before | Boxes after |
+|---|---|---:|---:|---:|---:|---:|
+| `mdn-article` | `full` | 368686 | 272148 | -26 % | 50443 | 35621 |
+| `mdn-article` | `color` | 68891 | 37612 | -45 % | 0 | 0 |
+| `mdn-article` | `height` | 193976 | 121051 | -38 % | 50301 | 35482 |
+| `mdn-article` | `append` | 314008 | 230609 | -27 % | 50307 | 35486 |
+| `mdn-article` | `hover` | 58749 | 23640 | -60 % | 0 | 0 |
+| `mdn-article` | `scroll` | 74804 | 37943 | -49 % | 0 | 0 |
+| `mdn-article` | `clock` | 200841 | 128366 | -36 % | 50301 | 35482 |
+| `bbc-news` | `full` | 20029 | 12607 | -37 % | 4066 | 2913 |
+| `bbc-news` | `type` | 3412 | 876 | -74 % | 0 | 0 |
+| `bbc-news` | `color` | 4102 | 1502 | -63 % | 0 | 0 |
+| `bbc-news` | `height` | 11356 | 6366 | -44 % | 4066 | 2913 |
+| `bbc-news` | `append` | 16640 | 11050 | -34 % | 4068 | 2915 |
+| `bbc-news` | `hover` | 10067 | 6618 | -34 % | 0 | 0 |
+| `bbc-news` | `scroll` | 38116 | 27551 | -28 % | 4066 | 2913 |
+| `bbc-news` | `clock` | 11773 | 6736 | -43 % | 4066 | 2913 |
+| `python-docs` | `scroll` | 889 | 792 | -11 % | 0 | 0 |
+| `python-docs` | `clock` | 5872 | 4980 | -15 % | 333 | 333 |
+| `wikipedia-article` | `full` | 33968 | 33773 | -1 % | 1721 | 1589 |
+| `wikipedia-article` | `height` | 9131 | 8810 | -4 % | 1721 | 1589 |
+
+Each other number of `github-login`, `discourse-login`, `hn`, `sina-news`, `wikipedia-article`, and `python-docs`
+is within 10 % of the number before (from -10 % to +4 %). `color`, `hover`, and `scroll` make no layout, so their
+saving on `mdn-article` and `bbc-news` is the walks for the sticky offsets: the scripts of these pages read boxes
+after each change.
+
+**`update_time`, median microseconds.** Each number after the change is within 10 % of the number before, except the
+`hover` of the generated page (3160 before, 3600 after). That page has no sticky box and no grid, and its runs before
+the change were 3028 to 3886: this is the spread of the runs, not a result.
+
+| Page | full | hover | class | class (pad) |
+|---|---:|---:|---:|---:|
+| `login.html` before | 413 | 27 | 259 | |
+| `login.html` after | 416 | 27 | 257 | |
+| generated before | 27783 | 3160 | 1904 | 12152 |
+| generated after | 28679 | 3600 | 2036 | 12696 |
+
+**What stays.** After the change, a full update of `mdn-article` costs 19 µs for each style that it computes;
+`wikipedia-article` costs 9.5 µs and `sina-news` 14 µs. The rest of the difference is in these parts. They are not
+done; each one needs its own change:
+
+- The 4819 elements in a subtree with `display: none` get a style in each full pass. A style that a script reads
+  could come at its read. This is about 30 % of the elements, and it touches each reader of `DomTree::style`.
+- The table of the browser support is a grid with about 960 items, and each item is a subgrid on the columns. The
+  layout still has 1450 layouts of a grid for the 956 grids of the page, and grid layout is 24 % of a full update.
+- `Core::collect` finds the shadow root of each of the 16331 nodes with a walk to the root, and it compares the key of
+  each sheet with the list of the old sheets (5 %).
+- The 27 frames of the live examples have their own updates (6 %).

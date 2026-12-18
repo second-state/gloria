@@ -220,6 +220,24 @@ fn the_geometry_of_a_shape_does_not_walk_the_drawing() {
     linear(100, &format!("{fill}; p.setAttribute('d', 'M0 0' + 'L1 1L2 0'.repeat(N))"), "for (var i = 0; i < N; i++) p.getPointAtLength(i)");
 }
 
+/// A page with a sticky box reads the boxes of its elements in a loop. The offsets of the sticky boxes come from a
+/// walk of the fragment tree (`Core::update_sticky`): the walk runs again only after a change of the layout or of a
+/// scroll offset.
+#[test]
+fn a_read_of_a_box_beside_a_sticky_box_does_not_walk_the_document() {
+    // Each element has a line: the walk reads the node of each box with children.
+    let fill = "b.innerHTML = '<div style=\"position:sticky;top:0\">s</div>'; for (var i = 0; i < N; i++) { var e = document.createElement('div'); e.id = 'x' + i; e.textContent = 'a'; b.appendChild(e); } b.offsetWidth";
+    linear(2000, fill, "for (var i = 0; i < N; i++) document.getElementById('x' + i).getBoundingClientRect()");
+    // A scroll of an element between the reads gives a new walk, and the offsets follow it.
+    let mut h = harness(
+        "<!doctype html><div id=s style='overflow:auto;height:100px'><div style='height:50px'></div>\
+         <div id=k style='position:sticky;top:0;height:10px'></div><div style='height:300px'></div></div>",
+    );
+    let read = "var s = document.getElementById('s'), k = document.getElementById('k'); var a = k.getBoundingClientRect().top;\
+                s.scrollTop = 120; var c = k.getBoundingClientRect().top; s.scrollTop = 0";
+    assert_eq!(eval(&mut h, &format!("{read}; return [a, c, k.getBoundingClientRect().top]")), "[58,8,58]");
+}
+
 #[test]
 fn the_step_budget_ends_a_script_that_moves_a_tree_into_a_deep_tree() {
     const BUDGET: u64 = 2_000_000;
