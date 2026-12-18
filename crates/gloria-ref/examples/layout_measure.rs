@@ -21,6 +21,7 @@
 //! - `color`: a class on the deepest visible block element sets `color`.
 //! - `height`: a class on the same element sets `padding-bottom`, so its height changes.
 //! - `append`: a script appends a copy of the last child to the element with the most children (a list).
+//! - `remove`: a script removes the middle child of the same list (the next round puts it back).
 //! - `hover`: the pointer moves between two points that are in different elements.
 //! - `scroll`: a wheel event scrolls the viewport by 100 pixels.
 //! - `clock`: a script changes the text of a small `span` in the deepest block element (a clock).
@@ -383,6 +384,19 @@ fn run(source: &Source, width: f32, config: &Config) {
         })
     });
     row(config, &name, width, "append", append, &facts.min_append.to_string());
+    let remove = (facts.list_children > 0 && config.wants("remove")).then(|| {
+        measure(&mut page, config, |page, i| {
+            eval(
+                page,
+                if i % 2 == 0 {
+                    "window.__lmGone = __lmList.children[__lmList.children.length >> 1]; window.__lmAfter = __lmGone.nextSibling; __lmGone.remove()"
+                } else {
+                    "__lmList.insertBefore(__lmGone, __lmAfter)"
+                },
+            );
+        })
+    });
+    row(config, &name, width, "remove", remove, &facts.min_append.to_string());
 
     let hover = two_points(&page, width).filter(|_| config.wants("hover")).map(|(a, b)| {
         measure(&mut page, config, |page, i| {

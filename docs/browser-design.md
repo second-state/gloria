@@ -776,11 +776,11 @@ roots of the new pass:
 |---|---|
 | A class, an id, an attribute, or a state that no selector reads (and not `style`, not a presentational attribute) | None |
 | The same, and selectors read it only in the subject | The element; then its descendants, level by level, while a style is different |
-| The same, and a selector reads it at the left of a combinator | The element and all its descendants. With a `+` or `~` in a selector of the rule set, also all later siblings and their descendants. For a state, see "The spread of a state" |
+| The same, and a selector reads it at the left of a combinator | The element and all its descendants, and the later siblings that a run of sibling combinators reaches (see "The runs of sibling combinators"). For a state, see "The spread of a state" |
 | The `style` attribute | The element; then its descendants while a style is different |
-| A child comes or goes | The new child and its descendants. The parent, if a selector has `:empty`. The other children, if a selector has a structural pseudo-class (`:nth-child()`, `:first-child`, and the others); all of them with their descendants, if a selector has `+` or `~` |
+| A child comes or goes | The new child and its descendants. The parent, if a selector has `:empty`. The other children on the side that a structural pseudo-class reads (`:nth-child()`, `:first-child`, and the others) that match the key of its compound selector. The later siblings of the place that a run of sibling combinators reaches. All children of the root element (the first `body` gives its `overflow` to the viewport) |
 | A text changes | The parent, if a selector has `:empty`, `:placeholder-shown`, or `:checked` |
-| The value, the checkedness, the custom validity, or a constraint attribute (`required`, `pattern`, `min`, `max`, `step`, and the others) of a form control, and a selector has `:valid`, `:invalid`, `:in-range`, or `:out-of-range` | The control, the buttons of its radio button group, the `fieldset` elements around it, and its form. A child that comes or goes gives new styles to the `fieldset` and `form` elements around it |
+| The value, the checkedness, the custom validity, or a constraint attribute (`required`, `pattern`, `min`, `max`, `step`, and the others) of a form control, and a selector has `:valid`, `:invalid`, `:in-range`, or `:out-of-range` | The control, the buttons of its radio button group, the `fieldset` elements around it, and its form. A child that comes or goes gives new styles to the `fieldset` and `form` elements around it, and to the elements of "The form owners" |
 | A thing that an argument of `:has()` reads changes (see below) | The anchors that the change can reach. An anchor of `:has()` in the compound selector of the subject gets a new style; an anchor of `:has()` at the left of a combinator gets new styles for its descendants too (and, with `+` or `~`, for its later siblings), with the keys of "The spread of a state" |
 | An effect changes an inherited property | The descendants of the element |
 | The layout gives a container another size | The elements that read the size ("Container queries") |
@@ -802,6 +802,35 @@ matcher reads as a selector of its own (a nested rule, `:host-context()`, the pr
 combinator, gives the subtree of each anchor new styles. Tests: `crates/gloria/tests/has_invalidation.rs` and the
 `:has()` cases of `incremental.rs`.
 
+**The runs of sibling combinators.** A run is a sequence of compound selectors with `+` or `~` between them
+(`invalidate::Run`). `Features` records for each run its reach (the number of its `+` combinators, or all later
+siblings with a `~`), the key of the compound selector at its right end (as in "The spread of a state"), and if a
+combinator follows it. A child that comes or goes, or a change at an element that a selector reads at the left of a
+combinator, gives new styles to the later siblings of the place within the reach of a run that match the key of the
+run; with a combinator after the run, also to their descendants. `Change::Remove` records the next element sibling
+of the child that went. If that sibling went too, its own removal records the place. Blink has the same rule (sibling
+invalidation sets). The key of the compound selector of a structural pseudo-class selects the children that get new
+styles in the same way: an insertion into a list gives no new style to the items for `details > summary:first-of-type`
+of the style sheet of the engine. `Features` records also the side that the pseudo-class reads (`invalidate::Side`):
+`:first-child` reaches only the first element after the place, `:last-child` only the last element before it,
+`:only-child` both, `:nth-child()` and `:first-of-type` the elements after it, and `:nth-last-child()` and
+`:last-of-type` the elements before it. A selector that reads the value of a control (`features.value`) reaches the
+parent of a child that came or went only if the parent is a `textarea`, a `select`, or an `optgroup`. A change in a
+tree that is not in the document is not recorded: the insertion of the tree gives it new styles. A removal takes the
+changes of the nodes that left the document out of the list (`dom::forget_changes`), so the list keeps no removed node
+alive. Tests:
+`crates/gloria/tests/tree_invalidation.rs`, and the cases "runs of sibling combinators" and `batched_tree_changes` of
+`incremental.rs`.
+
+**The form owners.** In a document with a `form` attribute, only a control whose `form` attribute names an id of the
+subtree that came or went, and a form whose id is such an id or the value of a `form` attribute of the subtree, can
+get another form owner or other controls (`dom::form_names`). A control without a `form` attribute has its form owner
+among its ancestors: the forms around the place get new styles. These controls, their forms, and the radio buttons
+with the names of their radio buttons get new styles, and so do the radio buttons of the document with the names of
+the radio buttons of the subtree. A change of `id` or of `form` uses the same rule. `Change::Remove` records the
+names, because the subtree is not in the document at the update. Tests:
+`tree_invalidation.rs` and `form_cases` of `incremental.rs`.
+
 **The spread of a state.** A state at the left of a combinator (`.card:hover .title`, `.group:focus-within label`)
 and a `:has()` at the left of a combinator record two keys (`invalidate::Key`): an id, a class, a name, `:host`, or
 the items of an `:is()` of its compound selector, and the same of the subject of the selector. A key is a necessary
@@ -816,9 +845,8 @@ of `incremental.rs`.
 The pass computes the styles of all elements when: the list of changes is not known; a selector has
 `:nth-child(... of S)`, or a part that the analysis does not know; another case of the list here applies to the
 things that the arguments of `:has()` read; a selector has a validity pseudo-class, and an attribute that selects the candidates for
-constraint validation or the groups changed (`type`, `name`, `form`, `disabled`, `readonly`), or a child came or went
-in a `select`, or in a document that has an element with a `form` attribute (except a child without a control, a
-custom element, or an id in it); a child of the document changed; a style sheet, the viewport, or `prefers-reduced-motion`
+constraint validation or the groups changed (`type`, `name`, `disabled`, `readonly`), or a child came or went
+in a `select`; a child of the document changed; a style sheet, the viewport, or `prefers-reduced-motion`
 changed. A change of the font size of the root element computes the styles of all its descendants.
 
 If a style is different only in properties that a child does not inherit (`ComputedStyle::same_for_children`), only

@@ -1005,6 +1005,11 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `RarerStyle` in `style.rs`; `docs/browser-design.md`, section 5, "The groups of a style"), not into `ComputedStyle`:
   each element, text box, and anonymous box makes a style, and the test `a_style_is_small` has a limit for the size.
   A new place that changes the tree calls `note` in `dom.rs` with a `Change`; `touch` asks for all styles.
+  A child that comes or goes gives new styles only to the siblings that a run of sibling combinators or the key of a
+  structural pseudo-class reaches, and only to the controls and forms whose form owner can change
+  (`docs/browser-design.md`, section 5, "The runs of sibling combinators", "The form owners"; tests:
+  `crates/gloria/tests/tree_invalidation.rs`). A new value of the cascade that reads the place of an element among its
+  siblings (as the first `body` of the root element does) must give new styles in `Invalidation::children`.
   The descendants of an element with `display: none` have no style: a new reader of a style must handle an element
   without a style (a reader for a script calls `Core::style_of`; `docs/browser-design.md`, section 5).
   A change that an argument of `:has()` reads gives new styles only to the anchors that it reaches: the matcher marks
