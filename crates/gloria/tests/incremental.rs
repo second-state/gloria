@@ -147,6 +147,23 @@ if (!window.__ready) {
         case 4: if (!up.contains(f)) f.appendChild(up); break;
         }
         break;
+    case 18:
+        // An element around `e` gets `display: none`, and a script reads the styles of `e` and of a descendant. The
+        // page computes these styles on demand. Without animations, they are the styles that the cascade gives the
+        // two elements when the element around them shows again.
+        var up = e;
+        for (var v = c % 3; v > 0 && up.parentNode && up.parentNode !== document.body; v--) up = up.parentNode;
+        var inner = e.querySelector('*') || e, old = up.getAttribute('style');
+        var read = function () {
+            return [e, inner].map(function (n) { var cs = getComputedStyle(n); return [cs.color, cs.fontSize, cs.fontWeight, cs.fontStyle, cs.visibility, cs.lineHeight].join(); }).join('|');
+        };
+        up.style.setProperty('display', 'none', 'important');
+        var hidden = read(), quiet = !document.getAnimations().length;
+        if (c % 4 === 0) break;
+        if (old === null) up.removeAttribute('style'); else up.setAttribute('style', old);
+        var shown = read();
+        if (quiet && !document.getAnimations().length && hidden !== shown) throw new Error('hidden ' + hidden + ', shown ' + shown);
+        break;
     }
 })"#;
 
@@ -161,7 +178,7 @@ impl Harness {
     /// change for an odd seed: then a change starts from a state that an incremental update made.
     fn mutate(&mut self, name: &str, seed: u64, count: usize) {
         // A change of a class is the most frequent change.
-        self.mutate_with(name, seed, count, MUTATE, &[0, 0, 0, 0, 0, 0, 1, 2, 3, 3, 4, 4, 5, 6, 7, 7, 8, 9, 10, 11]);
+        self.mutate_with(name, seed, count, MUTATE, &[0, 0, 0, 0, 0, 0, 1, 2, 3, 3, 4, 4, 5, 6, 7, 7, 8, 9, 10, 11, 18]);
     }
 
     /// The same, with the script that makes a change and the list of its changes. A change that is in the list

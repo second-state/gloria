@@ -1172,9 +1172,15 @@ them for a vertical writing mode). A new layout mode that gives space to `auto` 
 `layout::boxes::Boxes` has the fragments of each element, sorted by node. The page makes the list at the first read
 after a layout (`Core::boxes`), and the bytes are in the layout limit. A pseudo-element has the computed values.
 
-An element in an element with `display: none` has no style slot. The page makes its style and the styles of the elements
+An element in an element with `display: none` has no style slot: the cascade does not compute the styles of the
+descendants of such an element (`Cx::clear`), as Blink and WebKit do not. The page makes its style and the styles of the elements
 around it when a script asks (`Core::style_of`, `RuleSet::hidden_style`). It keeps at most 1000 of them, for one version of
-the tree and of the styles, and each counts as steps. These styles have no transitions and no containers.
+the tree, of the styles, and of the time of the animations, and each counts as steps. These styles have no transitions, no
+animations of CSS, and no containers. They have the effects of the animations of scripts (`Animator::sample`), as in Chrome: an
+animation of a script keeps its target. The style in the slot of an element with `display: none` has no effects, so
+`Core::style_of` adds these effects to it too. A new reader of a style must handle an element without a style: a reader for a
+script calls `Core::style_of`, and another reader takes the element as an element without a box (tests:
+`crates/gloria/tests/display_none_styles.rs`).
 
 `min-width` and `min-height` give `auto` only for an item of a flex container or of a grid, and `0px` for each other
 element. A keyword that is an alias has the name of the engine in a computed value: `start` in `align-items` is
