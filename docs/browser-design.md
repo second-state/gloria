@@ -8412,7 +8412,11 @@ Implemented:
   asks for runs after both events, not in them (`Core::acting`). The page does at most 100 actions
   (`MAX_ACTIONS`) after one task, and at most 1000 in one call of `pump` (`MAX_PUMP_ACTIONS`); the others wait for the
   next `pump`. The second limit is necessary because an action can make a task (the `hashchange` event of a navigation
-  to a fragment), and each task does the actions after it (`tests/history_review.rs`). The actions of a listener of `beforeunload`,
+  to a fragment), and each task does the actions after it (`tests/history_review.rs`). The timers have their own limit: one call of `pump` starts at
+  most 1000 timer callbacks (`MAX_PUMP_TIMERS`), and it starts no more after their steps reach the step budget of
+  one task (`Page::timers_left`). A script can make timers without a limit, so without it one call does not return to
+  the host. The timers that do not run stay due, and `Pump::next_timer` is the current time (tests:
+  `crates/gloria/tests/dom_scripts.rs`). The actions of a listener of `beforeunload`,
   `pagehide`, or `unload` run in the event, in one loop, and a navigation has no effect then (`Page::unload_events`).
   The actions from before the event wait, so the last navigation of a script wins (tests:
   `crates/gloria/tests/actions_review.rs`). A method that dispatches a

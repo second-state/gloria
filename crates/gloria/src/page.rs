@@ -1128,6 +1128,10 @@ const MAX_ACTIONS: usize = 100;
 /// listener that goes back and navigates to a fragment makes two actions for each one, so without this limit the work
 /// of each call grows by the factor of `MAX_ACTIONS` / 3.
 const MAX_PUMP_ACTIONS: usize = 10 * MAX_ACTIONS;
+/// The largest number of timer callbacks in one call of `pump`, for the documents of all frames. A script can make
+/// timers without a limit, and each callback is a task: without this limit, one call of `pump` runs all of them,
+/// and the host does not get control back. The timers that do not run stay due for the next call.
+const MAX_PUMP_TIMERS: usize = 1000;
 
 /// The default number of interpreter steps for one task (one script, one callback of a timer, one event).
 pub const DEFAULT_STEP_BUDGET: u64 = 200_000_000;
@@ -4213,6 +4217,13 @@ pub struct Page {
     /// The actions that `frame_work` can still do in this call of `pump` (`MAX_PUMP_ACTIONS`). Outside of `pump` there
     /// is no limit: no timer runs there.
     actions_left: usize,
+    /// The timer callbacks that `run_timers` can still start in this call of `pump` (`MAX_PUMP_TIMERS`), and their
+    /// steps. The timers of a call get the steps of one task: a callback that starts below that number can use a
+    /// full budget, so the timers of a call use less than two budgets.
+    timers_left: (usize, u64),
+    /// The steps of the engine in all tasks of the page (`run_task`). A difference of two values is the steps of the
+    /// tasks between them.
+    task_steps: u64,
     /// The file controls that asked the host for files, with `Core::doc_id` of their documents. The last one is first.
     pub(crate) file_requests: Vec<crate::input::picker::FileRequest>,
     /// The drag and drop operation that runs now (`crate::input::drag`).
@@ -4514,6 +4525,8 @@ impl Page {
             saved: HashMap::new(),
             next_saved: 1,
             actions_left: usize::MAX,
+            timers_left: (usize::MAX, u64::MAX),
+            task_steps: 0,
             frame_loaded: Vec::new(),
             frame_blocked: Vec::new(),
             modules_came: false,
@@ -4780,6 +4793,7 @@ impl Page {
         let trampoline = self.c.trampoline;
         self.lend();
         let result = self.dom.engine().call(trampoline, Value::UNDEFINED, &[]);
+        self.task_steps = self.task_steps.wrapping_add(self.dom.engine().vm_ref().steps);
         self.take_back();
         self.task_error(result.err());
         if whole {
@@ -5959,6 +5973,7 @@ impl Page {
         debug_assert!(self.frame == 0 && self.frame_stack.is_empty(), "the host calls pump when the page is in no frame");
         self.metrics_before();
         self.actions_left = MAX_PUMP_ACTIONS;
+        self.timers_left = (MAX_PUMP_TIMERS, if self.step_budget == 0 { u64::MAX } else { self.step_budget });
         self.run_later();
         self.drag_tick();
         self.touch_tick();
@@ -6093,6 +6108,7 @@ impl Page {
         let frames = if self.c.visible { self.c.pictures.next_wake() } else { None };
         let next_timer = [next_timer, self.workers_next_timer(), self.c.sockets_next_timer(), self.dnd.as_ref().map(|d| d.next), self.touch_next(), frames].into_iter().flatten().reduce(f64::min);
         self.actions_left = usize::MAX;
+        self.timers_left = (usize::MAX, u64::MAX);
         Pump { needs_paint, next_timer, loading: self.is_loading(), text_input_changed }
     }
 
@@ -6379,24 +6395,28 @@ impl Page {
         }
     }
 
-    /// Runs the timers that are due at the start of the call, in the order of their times. A worker runs its
-    /// timers in slices (`Page::worker_timers`).
+    /// Runs the timers that are due at the start of the call, in the order of their times, while the call of `pump`
+    /// has callbacks and steps for timers left (`Page::timers_left`). A worker runs its timers in slices
+    /// (`Page::worker_timers`).
     pub(crate) fn run_timers(&mut self) {
         let now = self.c.clock_now();
         for id in self.due_timers(now) {
             // A callback can remove the frame of its document. The page unloads the document later.
-            if self.frame_left() {
+            if self.frame_left() || self.timers_left.0 == 0 || self.timers_left.1 == 0 {
                 break;
             }
             // A form that an earlier task submitted goes first.
             self.send_planned();
             let Some(nesting) = self.take_timer(id, now) else { continue };
             self.c.timer_nesting = nesting;
+            let before = self.task_steps;
             self.task(move |vm| {
                 js::hook(vm, "runTimer", &[Value::num(id as f64)])?;
                 Ok(())
             });
             self.c.timer_nesting = 0;
+            let steps = self.task_steps.wrapping_sub(before);
+            self.timers_left = (self.timers_left.0 - 1, self.timers_left.1.saturating_sub(steps));
         }
     }
 

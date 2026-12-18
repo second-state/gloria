@@ -4,11 +4,15 @@
 mod common;
 
 use common::{empty, harness, limit, Harness, ORIGIN};
-use gloria::host::ScriptedResponse;
+use gloria::host::{Clock, ScriptedResponse};
 use gloria::page::{DomEvent, LogLevel};
 
 fn log(h: &mut Harness) -> Vec<String> {
     h.page.take_log().into_iter().map(|e| format!("{}{}", if e.level == LogLevel::Error { "ERROR " } else { "" }, e.text)).collect()
+}
+
+fn run(h: &mut Harness, code: &str) -> String {
+    h.page.eval(code).unwrap_or_else(|e| panic!("{code}: {e}"))
 }
 
 fn script(text: &str) -> ScriptedResponse {
@@ -218,6 +222,40 @@ fn a_task_that_is_too_long_stops() {
     h.settle();
     assert_eq!(log(&mut h), ["ERROR A script used more steps than the budget of a task. The page stopped it.", "next task"]);
     assert!(h.texts().contains(&"after".to_string()));
+}
+
+/// One `pump` runs at most 1000 timer callbacks. The other timers stay due: `next_timer` is the current time, and the
+/// next calls run them in the order of their times.
+#[test]
+fn one_pump_runs_a_limited_number_of_timers() {
+    let mut h = harness("<p>timers</p>");
+    run(&mut h, "var ran = []; for (let i = 0; i < 2500; i++) setTimeout(() => ran.push(i), 0); 0");
+    let mut counts = Vec::new();
+    for _ in 0..3 {
+        let pump = h.page.pump();
+        counts.push(run(&mut h, "ran.length"));
+        if counts.len() < 3 {
+            assert_eq!(pump.next_timer, Some(h.clock.now()));
+        }
+    }
+    assert_eq!(counts, ["1000", "2000", "2500"]);
+    assert_eq!(run(&mut h, "ran.every((n, i) => n === i)"), "true");
+}
+
+/// The timers of one `pump` use at most the steps of one task. A timer that starts below that number can use a full
+/// budget, so the timers of a pump use less than two budgets.
+#[test]
+fn the_timers_of_one_pump_use_at_most_the_budget_of_one_task() {
+    let mut h = harness("<p>timers</p>");
+    h.page.set_step_budget(100_000);
+    run(&mut h, "var ran = 0; for (let i = 0; i < 6; i++) setTimeout(() => { ran++; for (;;) {} }, 0); 0");
+    let mut counts = Vec::new();
+    for _ in 0..6 {
+        h.page.pump();
+        counts.push(run(&mut h, "ran"));
+    }
+    assert_eq!(counts, ["1", "2", "3", "4", "5", "6"]);
+    h.page.take_log();
 }
 
 #[test]
