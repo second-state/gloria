@@ -262,3 +262,54 @@ fn a_structural_pseudo_class_in_a_list() {
     few(made, "a removal at the end");
     assert_eq!(color(&mut h, "#z"), BLACK);
 }
+
+/// `:first-child`, `:last-child`, and `:only-child` reach only the elements next to the place, and `:nth-child()` and
+/// `:nth-last-child()` only one side (here only the items with the class `q`). One update can have many changes at
+/// the same place.
+#[test]
+fn structural_pseudo_classes_at_each_place() {
+    let mut h = page(
+        "li:first-child { color: red } li:last-child { color: red } li:only-child { font-size: 30px } .q:nth-child(2) { color: blue } .q:nth-last-child(2) { color: green }",
+        &format!("<ul id=list>{}</ul><ol id=one><li id=only>o</li></ol>", items("<li>x</li>")),
+    );
+    for (what, run) in [
+        ("an insertion at the start", "l.prepend(n('a'))"),
+        ("two insertions at the start", "l.prepend(n('b')); l.prepend(n('c'))"),
+        ("an insertion in the middle", "l.insertBefore(n('d'), document.getElementById('i100'))"),
+        ("an insertion at the end", "l.append(n('e'))"),
+        ("two insertions at the end", "l.append(n('f')); l.append(n('g'))"),
+        ("a removal at the start", "l.firstElementChild.remove()"),
+        ("two removals at the start", "l.firstElementChild.remove(); l.firstElementChild.remove()"),
+        ("a removal at the end", "l.lastElementChild.remove()"),
+        ("two removals at the end", "l.lastElementChild.remove(); l.lastElementChild.remove()"),
+        ("a removal in the middle", "document.getElementById('i100').remove()"),
+        ("a move from the end to the start", "l.prepend(l.lastElementChild)"),
+        ("a move from the start to the end", "l.append(l.firstElementChild)"),
+        ("an insertion at the start and a removal at the end", "l.prepend(n('h')); l.lastElementChild.remove()"),
+    ] {
+        let made = script(&mut h, &format!("const l = document.getElementById('list'); const n = (id) => {{ const e = document.createElement('li'); e.id = id; e.className = 'q'; return e; }}; {run}"));
+        few(made, what);
+    }
+    let made = script(&mut h, "document.getElementById('one').append(document.createElement('li'))");
+    few(made, "a second child");
+    assert_eq!(h.page.eval("getComputedStyle(document.getElementById('only')).fontSize").unwrap(), "16px");
+    let made = script(&mut h, "document.getElementById('one').lastElementChild.remove()");
+    few(made, "the removal of the second child");
+    assert_eq!(h.page.eval("getComputedStyle(document.getElementById('only')).fontSize").unwrap(), "30px");
+}
+
+/// A selector that reads the value of a control does not reach the children of an element that is not a control.
+#[test]
+fn a_value_selector_and_a_list() {
+    let mut h = page(
+        "input:placeholder-shown ~ div li { color: red } textarea:placeholder-shown + p { color: red }",
+        &format!("<ul id=list>{}</ul><input placeholder=a><div><ul><li>x</li></ul></div><textarea id=t placeholder=b></textarea><p id=after>p</p>", items("<li>x</li>")),
+    );
+    let made = script(&mut h, "document.getElementById('list').append(document.createElement('li'))");
+    few(made, "an append");
+    let made = script(&mut h, "document.getElementById('list').lastElementChild.remove()");
+    few(made, "a removal");
+    assert_eq!(h.page.eval("getComputedStyle(document.getElementById('after')).color").unwrap(), RED);
+    script(&mut h, "document.getElementById('t').append('text')");
+    assert_eq!(h.page.eval("getComputedStyle(document.getElementById('after')).color").unwrap(), BLACK);
+}

@@ -1095,3 +1095,64 @@ the `class` change of `article.html` in `update_time` (251 and 264 µs). A third
 line breaker and other places of the functions in the code units gave +1 % for `article.html` and +3 % for the
 generated page. In a profile of the `height` change of `mdn-article` (`/usr/bin/sample`, 6 seconds), the loops of
 the lines and the line breaker have 2.1 % of the samples before and 1.8 % after.
+
+## 16. Insertions and removals
+
+2026-12-19. An `append` of one element gave new styles to all 280 elements of `discourse-login` and to 736 elements of
+`wikipedia-article`. Four causes:
+
+1. A run of sibling combinators (`+`, `~`) gave new styles to all children of the parent and to their descendants.
+2. The rule `details > summary:first-of-type` of the style sheet of the engine gave new styles to all children for each
+   structural pseudo-class.
+3. In a document with a `form` attribute, a subtree with an element (a control, or an element with an id) gave new
+   styles to all elements.
+4. A selector that reads the value of a control at the left of a combinator (`:placeholder-shown ~ div li`) gave the
+   parent and all its descendants new styles.
+
+Now a run reaches only the later siblings within its reach that match the key of its right end, and their descendants
+only if a combinator follows the run. A structural pseudo-class reaches only the children on the side that it reads
+that match the key of its compound selector. The `form` attribute reaches only the controls and forms whose form owner
+can change (`dom::form_names`), and their radio button groups. The value reaches the parent only for a `textarea`, a
+`select`, or an `optgroup`. `docs/browser-design.md`, section 5, "The incremental update", has the rules. A defect
+went away too: a required radio button that came or went did not give the other buttons of its group new styles.
+
+**`layout_measure`.** Three rounds, each with the build before (7c5c77c5) and the build after, one after the other.
+The time is the median of the three medians, in microseconds; "min" is the smallest time of the three rounds. Load
+average: 4.6 to 8.5. `remove` is a new change of `layout_measure`: a script removes the middle child of the list of
+`append`. Width 480:
+
+| Page | Change | Styles before | Styles after | Before | After | Min before | Min after |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `discourse-login` | `append` | 280 | 164 | 6902 | 6505 | 6655 | 5986 |
+| `discourse-login` | `remove` | 76 | 70 | 6427 | 12066 | 5954 | 6075 |
+| `discourse-login` | `full` | 251 | 251 | 14420 | 14908 | 14009 | 14470 |
+| `wikipedia-article` | `append` | 736 | 18 | 12874 | 9354 | 11722 | 8672 |
+| `wikipedia-article` | `remove` | 704 | 14 | 12599 | 9292 | 11423 | 8471 |
+| `wikipedia-article` | `full` | 3557 | 3557 | 32774 | 31874 | 29853 | 30588 |
+| `hn` | `append` | 97 | 4 | 4439 | 4277 | 4177 | 3942 |
+| `hn` | `remove` | 92 | 0 | 4390 | 4229 | 4143 | 3883 |
+| `hn` | `full` | 772 | 772 | 7866 | 7578 | 7551 | 7008 |
+| `github-login` | `append` | 20 | 18 | 1363 | 1349 | 1271 | 1233 |
+| `github-login` | `remove` | 18 | 16 | 1155 | 1148 | 1075 | 1046 |
+| `github-login` | `full` | 103 | 103 | 6271 | 6618 | 5941 | 6008 |
+
+Width 1280:
+
+| Page | Change | Styles before | Styles after | Before | After |
+|---|---|---:|---:|---:|---:|
+| `discourse-login` | `append` | 241 | 135 | 4689 | 4206 |
+| `discourse-login` | `remove` | 238 | 132 | 4648 | 4201 |
+| `wikipedia-article` | `append` | 736 | 18 | 14602 | 10800 |
+| `wikipedia-article` | `remove` | 704 | 14 | 14407 | 10726 |
+| `hn` | `append` | 97 | 4 | 4358 | 4245 |
+| `hn` | `remove` | 92 | 0 | 4309 | 4182 |
+| `github-login` | `append` | 19 | 17 | 1340 | 1324 |
+| `github-login` | `remove` | 17 | 15 | 1136 | 1122 |
+
+The `remove` of `discourse-login` at 480 has two times: some rounds of both builds take 6400 µs, others 12100 µs. The
+layout is most of the time of these changes, so fewer styles make them only 1 % to 27 % faster. In `discourse-login` the list is
+`section#main`, and its children are `div` elements. Its style sheets have `:empty` and a structural pseudo-class with
+the key `div` at the left of a combinator, so the list and its children still get new styles with their descendants.
+
+**`update_time`.** The same before and after: `article.html` full 374 and 379 µs, the generated page full 28734 and
+27705 µs, `class` 1994 and 2020 µs.

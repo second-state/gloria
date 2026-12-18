@@ -168,6 +168,18 @@ if (!window.__ready) {
         // The form owner of a control.
         if (c % 3) e.setAttribute('form', pick(window.__ids, c)); else e.removeAttribute('form');
         break;
+    case 20:
+        // Four changes of the tree in one update: a change can move or remove the nodes next to an earlier one.
+        for (var r = 0; r < 4; r++) {
+            var nodes = document.body.querySelectorAll('*');
+            if (!nodes.length) break;
+            var x = pick(nodes, a + r * 7), y = pick(nodes, b + r * 13), k = (c >> (2 * r)) & 3;
+            if (k === 0 && !x.contains(y)) y.parentNode.insertBefore(x, y);
+            else if (k === 1 && x.querySelectorAll('*').length < 4) x.parentNode.removeChild(x);
+            else if (k === 2) y.parentNode.insertBefore(document.createElement(pick(names, c + r)), y.nextSibling);
+            else if (!x.contains(y)) y.parentNode.insertBefore(x, y.nextSibling);
+        }
+        break;
     }
 })"#;
 
@@ -593,6 +605,18 @@ fn selector_cases() {
         for round in 0..2 * rounds() {
             let mut h = common::harness(&format!("<!DOCTYPE html>{html}"));
             h.mutate(name, (seed + round * 1000) as u64 + 100, 30);
+        }
+    }
+}
+
+/// Many changes of the tree in one update, in the pages of each kind of selector and with forms.
+#[test]
+fn batched_tree_changes() {
+    const OPS: [u32; 10] = [0, 3, 5, 6, 7, 10, 19, 20, 20, 20];
+    for (seed, (name, html)) in CASES.iter().chain(FORM_CASES).enumerate() {
+        for round in 0..rounds() {
+            let mut h = common::harness(&format!("<!DOCTYPE html>{html}"));
+            h.mutate_with(name, (seed + round * 1000) as u64 + 900, 30, MUTATE, &OPS);
         }
     }
 }

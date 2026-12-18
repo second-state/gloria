@@ -21,7 +21,9 @@
 //! change at an element, or a child that comes or goes, changes the match of a run only at the later siblings that the
 //! run reaches: the number of its `+` combinators, or all with a `~`. Of these, only the siblings that match the key of
 //! the compound selector at the right end of the run get new styles, and their descendants only if a combinator follows
-//! the run. This is the sibling invalidation set of Blink.
+//! the run. This is the sibling invalidation set of Blink. A structural pseudo-class reads the siblings on one side
+//! (`Side`): a child that comes or goes changes its match only at the children on the other side of the place, and of
+//! these only at the children that match the key of its compound selector.
 //!
 //! The form owners: when an element comes or goes in a document with a `form` attribute, only a control whose `form`
 //! attribute names an id of the subtree of the element, and a form whose id is such a name or the value of a `form`
@@ -68,8 +70,9 @@ pub(crate) struct Features {
     /// subject of the selector (the spread of a state).
     spread: HashSet<(u8, Option<Key>, Option<Key>)>,
     /// The pseudo-classes that read the position of an element in its parent (`:first-child`, `:nth-of-type()`), for
-    /// each key of their compound selectors. An element that matches no key keeps its match when a sibling comes or goes.
-    structural: HashMap<Option<Key>, Reach>,
+    /// each key of their compound selectors and each kind of the siblings that they read. An element that matches no
+    /// key keeps its match when a sibling comes or goes.
+    structural: HashMap<(Option<Key>, Side), Reach>,
     empty: Reach,
     /// The pseudo-classes that read the value of a form control (`:placeholder-shown`, `:checked` of an `option`).
     value: Reach,
@@ -134,6 +137,39 @@ fn needs_keys(selector: &Selector<Impl>) -> bool {
         }
     }
     false
+}
+
+/// The children whose match of a structural pseudo-class a child that comes or goes can change, after the siblings
+/// that the pseudo-class reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Side {
+    /// The first element after the place (`:first-child`: no element before it).
+    Next,
+    /// The elements after the place (`:nth-child()`, `:first-of-type`, `:nth-of-type()`).
+    Later,
+    /// The last element before the place (`:last-child`).
+    Previous,
+    /// The elements before the place (`:nth-last-child()`, `:last-of-type`, `:nth-last-of-type()`).
+    Earlier,
+    /// The elements next to the place on both sides (`:only-child`).
+    Around,
+    /// All children (`:only-of-type`).
+    All,
+}
+
+impl Side {
+    fn of(nth: &selectors::parser::NthSelectorData) -> Side {
+        use selectors::parser::NthType as T;
+        let first = (nth.an_plus_b.0, nth.an_plus_b.1) == (0, 1);
+        match nth.ty {
+            T::Child if first => Side::Next,
+            T::LastChild if first => Side::Previous,
+            T::Child | T::OfType => Side::Later,
+            T::LastChild | T::LastOfType => Side::Earlier,
+            T::OnlyChild => Side::Around,
+            T::OnlyOfType => Side::All,
+        }
+    }
 }
 
 /// A run of sibling combinators: the later siblings whose match it can change when an element at its left changes.
@@ -496,7 +532,7 @@ impl Features {
                 // A host gives the names of the parts of its shadow tree to the tree outside.
                 self.attr("exportparts", Reach::Subtree);
             }
-            Component::Nth(_) => raise(self.structural.entry(self.nth.clone()).or_default(), reach),
+            Component::Nth(nth) => raise(self.structural.entry((self.nth.clone(), Side::of(nth))).or_default(), reach),
             Component::Empty => raise(&mut self.empty, reach),
             // An ancestor of the host changes: the host and its shadow tree are below that ancestor.
             Component::NonTSPseudoClass(PseudoClass::HostContext(list)) => self.scan_own(list.0.slice(), Reach::Subtree),
@@ -762,6 +798,16 @@ fn hint_reach(name: &str) -> Reach {
     }
 }
 
+/// The place in the children of a parent where a child came or went.
+#[derive(Clone, Copy)]
+struct Place {
+    /// The child that came: it gets a new style without the rules of the place.
+    child: Option<NodeId>,
+    /// The node before the place and the node after it.
+    before: Option<NodeId>,
+    after: Option<NodeId>,
+}
+
 /// The result of `invalidate`.
 #[derive(Default)]
 pub(crate) struct Invalidation {
@@ -786,15 +832,14 @@ impl Invalidation {
             Reach::Element => self.roots.push((node, false)),
             Reach::Subtree => {
                 self.roots.push((node, true));
-                self.siblings(dom, features, dom.next_sibling(node), false);
+                self.siblings(dom, features, dom.next_sibling(node));
             }
         }
     }
 
     /// Adds the roots for the later siblings that the runs of sibling combinators reach after a change before `first`.
-    /// `first` is the first node after the change: its element is the first later sibling. With `unknown`, the place
-    /// of the change is not known, and `first` is the first child: each child can be at a short distance.
-    fn siblings(&mut self, dom: &Dom, features: &Features, first: Option<NodeId>, unknown: bool) {
+    /// `first` is the first node after the change: its element is the first later sibling.
+    fn siblings(&mut self, dom: &Dom, features: &Features, first: Option<NodeId>) {
         let mut next = first;
         let mut distance = 1;
         while let Some(n) = next {
@@ -815,9 +860,7 @@ impl Invalidation {
             if let Some(down) = hit {
                 self.roots.push((n, down));
             }
-            if !unknown {
-                distance += 1;
-            }
+            distance += 1;
         }
     }
 
@@ -903,9 +946,9 @@ impl Invalidation {
     }
 
     /// Adds the roots for a change of the children of `parent`. `element` is true if the child that came or went
-    /// is an element, `place` is the first node after the place of the child (`None`: the place is not known), and
-    /// `forms` gives the names of the child that can change a form owner (`dom::form_names`).
-    fn children(&mut self, dom: &Dom, features: &Features, parent: NodeId, element: bool, place: Option<Option<NodeId>>, forms: impl FnOnce() -> Vec<FormName>, has: bool) {
+    /// is an element, `place` has the node before and the node after the place of the child (`None`: a later change
+    /// records the place), and `forms` gives the names of the child that can change a form owner (`dom::form_names`).
+    fn children(&mut self, dom: &Dom, features: &Features, parent: NodeId, element: bool, place: Option<Place>, forms: impl FnOnce() -> Vec<FormName>, has: bool) {
         self.layout = true;
         if let Some(host) = dom.shadow_host(parent) {
             // A child of a shadow root: the elements of the shadow tree need new styles.
@@ -917,8 +960,9 @@ impl Invalidation {
             self.full = true;
             return;
         }
-        // The parent: `:empty`, and the value of a `textarea` is its text.
-        self.element(dom, features, parent, features.empty.max(features.value));
+        // The parent: `:empty`, the value of a `textarea` is its text, and the options of a `select` give its value.
+        let value = dom.is_html(parent, "textarea") || dom.is_html(parent, "select") || dom.is_html(parent, "optgroup");
+        self.element(dom, features, parent, if value { features.empty.max(features.value) } else { features.empty });
         if !element {
             // The text of an `option` is its value, and the text of a `textarea` is its default value.
             if dom.is_html(parent, "option") || dom.is_html(parent, "textarea") {
@@ -950,11 +994,32 @@ impl Invalidation {
         // element can give its `overflow` to the viewport (`cascade::gives_overflow`).
         let index = if !has && (super::math::has_sibling_functions() || dom.root_element() == Some(parent)) { Reach::Element } else { Reach::None };
         let all = if subtree { Reach::Subtree } else { index };
-        if all != Reach::None || !features.structural.is_empty() {
+        if all != Reach::None || (place.is_some() && !features.structural.is_empty()) {
+            // The elements next to the place.
+            let element_at = |mut n: Option<NodeId>, back: bool| {
+                while let Some(x) = n.filter(|x| !dom.is_element(*x)) {
+                    n = if back { dom.prev_sibling(x) } else { dom.next_sibling(x) };
+                }
+                n
+            };
+            let (previous, next) = place.map_or((None, None), |p| (element_at(p.before, true), element_at(p.after, false)));
+            let mut after = false;
             for c in dom.children(parent).filter(|c| dom.is_element(*c)) {
+                after |= Some(c) == next;
+                if place.is_some_and(|p| p.child == Some(c)) {
+                    continue;
+                }
                 let mut reach = all;
-                for (key, r) in &features.structural {
-                    if *r > reach && key.as_ref().is_none_or(|k| k.matches(dom, c)) {
+                for ((key, side), r) in features.structural.iter().filter(|_| place.is_some()) {
+                    let reached = match side {
+                        Side::Next => Some(c) == next,
+                        Side::Later => after,
+                        Side::Previous => Some(c) == previous,
+                        Side::Earlier => !after,
+                        Side::Around => Some(c) == next || Some(c) == previous,
+                        Side::All => true,
+                    };
+                    if *r > reach && reached && key.as_ref().is_none_or(|k| k.matches(dom, c)) {
                         reach = *r;
                     }
                 }
@@ -964,11 +1029,8 @@ impl Invalidation {
             }
         }
         // Sibling combinators: the later siblings of the place.
-        if all != Reach::Subtree {
-            match place {
-                Some(first) => self.siblings(dom, features, first, false),
-                None => self.siblings(dom, features, dom.children(parent).next(), true),
-            }
+        if let Some(p) = place.filter(|_| all != Reach::Subtree) {
+            self.siblings(dom, features, p.after);
         }
     }
 
@@ -1164,7 +1226,7 @@ fn collect(dom: &Dom, features: &Features, changes: &[Change], has: bool) -> Inv
                 }
                 out.auto_dir(dom, features, *parent);
                 let element = dom.is_element(*child);
-                // A child that moved again has a later change. The place where it was is not known.
+                // A child that moved again has a later change: the removal records the place.
                 let here = dom.parent(*child) == Some(*parent);
                 if element && here {
                     out.roots.push((*child, true));
@@ -1172,7 +1234,7 @@ fn collect(dom: &Dom, features: &Features, changes: &[Change], has: bool) -> Inv
                 if element && has {
                     out.parents.push(*parent);
                 }
-                let place = here.then(|| dom.next_sibling(*child));
+                let place = here.then(|| Place { child: Some(*child), before: dom.prev_sibling(*child), after: dom.next_sibling(*child) });
                 out.children(dom, features, *parent, element, place, || crate::dom::form_names(dom, *child), has);
             }
             Change::Remove { parent, next, element, forms } => {
@@ -1180,8 +1242,12 @@ fn collect(dom: &Dom, features: &Features, changes: &[Change], has: bool) -> Inv
                     if *element && has {
                         out.parents.push(*parent);
                     }
-                    // The next sibling can have moved: then the place is not known.
-                    let place = Some(*next).filter(|n| n.is_none_or(|n| dom.parent(n) == Some(*parent)));
+                    // A next sibling that went too has a later change: its removal records the place.
+                    let place = match *next {
+                        None => Some(Place { child: None, before: dom.children(*parent).last(), after: None }),
+                        Some(n) if dom.parent(n) == Some(*parent) => Some(Place { child: None, before: dom.prev_sibling(n), after: Some(n) }),
+                        Some(_) => None,
+                    };
                     out.children(dom, features, *parent, *element, place, || forms.to_vec(), has);
                     out.auto_dir(dom, features, *parent);
                 }

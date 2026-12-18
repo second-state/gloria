@@ -589,7 +589,13 @@ pub(crate) fn form_names(vm: &Vm, n: NodeId) -> Vec<FormName> {
     if !vm.is_element(n) {
         return names;
     }
-    let refs = has_form_refs(vm, vm.document_of(n));
+    let document = vm.document_of(n);
+    let refs = has_form_refs(vm, document);
+    // A radio button in the document has a name: without a name in the table of the document, the walk finds nothing.
+    let radios = !in_doc(vm, n) || matches!(&node(vm, document).data, NodeData::Document(d) if !d.table(Table::Name).is_empty());
+    if !refs && !radios {
+        return names;
+    }
     let mut add = |name: FormName| {
         if !names.contains(&name) {
             names.push(name);
@@ -602,7 +608,7 @@ pub(crate) fn form_names(vm: &Vm, n: NodeId) -> Vec<FormName> {
                 add(FormName::Owner(name.to_string()));
             }
         }
-        if let Some(name) = e.attr("name").filter(|name| !name.is_empty() && crate::forms::is_radio(vm, d)) {
+        if let Some(name) = e.attr("name").filter(|name| radios && !name.is_empty() && crate::forms::is_radio(vm, d)) {
             add(FormName::Radio(name.to_string()));
         }
     }
@@ -1712,14 +1718,35 @@ fn push_change(vm: &mut Vm, change: Change) {
     if matches!(&change, Change::Value(_)) || matches!(&change, Change::Attr { name, .. } if matches!(&**name, "value" | "placeholder" | "inert")) {
         d.shown_values += 1;
     }
-    // An attribute of an element that is not in the document has no effect until the element comes, and the change
-    // that inserts the element gives it and its descendants new styles.
-    if !d.shown || (matches!(change, Change::Attr { .. }) && !connected) {
+    // A change in a tree that is not in the document has no effect until the tree comes, and the change that inserts
+    // the tree gives it new styles.
+    if !d.shown || (matches!(change, Change::Attr { .. } | Change::Insert { .. } | Change::Remove { .. } | Change::Text(_)) && !connected) {
         return;
     }
     match &mut d.changes {
         Some(list) if list.len() < MAX_CHANGES => list.push(change),
         changes => *changes = None,
+    }
+}
+
+/// Takes out of the list of changes of the document the changes that hold a node that left the document with `n`:
+/// the list must not keep a removed node alive. The removal of `n` gives new styles to the places around it, and an
+/// insertion of the subtree gives the subtree new styles. A removal whose next sibling was `n` gets `next`, the next
+/// element sibling of `n`. A change of the style sheets stays.
+fn forget_changes(vm: &mut Vm, parent: NodeId, n: NodeId, next: Option<NodeId>) {
+    let Some(document) = node(vm, parent).document else { return };
+    let NodeData::Document(d) = &mut node_mut(vm, document).data else { return };
+    let Some(mut list) = d.changes.take() else { return };
+    list.retain_mut(|c| {
+        if let Change::Remove { next: after, .. } = c {
+            if *after == Some(n) {
+                *after = next;
+            }
+        }
+        matches!(c, Change::Sheets(_)) || c.nodes().into_iter().flatten().all(|x| node(vm, x).connected)
+    });
+    if let NodeData::Document(d) = &mut node_mut(vm, document).data {
+        d.changes = Some(list);
     }
 }
 
@@ -3723,6 +3750,9 @@ pub trait DomTree {
         let mut next = next;
         while let Some(x) = next.filter(|x| !vm.is_element(*x)) {
             next = vm.next_sibling(x);
+        }
+        if vm.is_connected(parent) {
+            forget_changes(vm, parent, n, next);
         }
         note(vm, Change::Remove { parent, next, element, forms: forms.into() });
         state_mut(vm).structure_version += 1;
