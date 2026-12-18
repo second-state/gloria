@@ -16,9 +16,20 @@
 //! subject of the selector. A change at an element reaches its subtree only through the selectors whose first key the
 //! element matches, and in the subtree only the elements that match the second key (`Spread`). A key is a necessary
 //! condition: an element without it cannot match the compound selector. Without a key, each element matches.
+//!
+//! The runs of sibling combinators: a run is a sequence of compound selectors with `+` or `~` between them (`Run`). A
+//! change at an element, or a child that comes or goes, changes the match of a run only at the later siblings that the
+//! run reaches: the number of its `+` combinators, or all with a `~`. Of these, only the siblings that match the key of
+//! the compound selector at the right end of the run get new styles, and their descendants only if a combinator follows
+//! the run. This is the sibling invalidation set of Blink.
+//!
+//! The form owners: when an element comes or goes in a document with a `form` attribute, only a control whose `form`
+//! attribute names an id of the subtree of the element, and a form whose id is such a name or the value of a `form`
+//! attribute of the subtree, can get another form owner or other controls (`dom::form_names`). A control without a
+//! `form` attribute has its form owner among its ancestors.
 
 use super::select::{Impl, PseudoClass};
-use crate::dom::{Change, Dom, DomTree, ElementState, NodeId};
+use crate::dom::{Change, Dom, DomTree, ElementState, FormName, NodeId};
 use selectors::parser::{Combinator, Component, RelativeSelector, Selector};
 use html5ever::LocalName;
 use std::collections::{HashMap, HashSet};
@@ -43,6 +54,10 @@ pub(crate) struct Features {
     unknown: bool,
     /// A selector has the combinator `+` or `~`.
     sibling: bool,
+    /// The runs of sibling combinators.
+    runs: HashSet<Run>,
+    /// The largest reach of a run.
+    run_reach: u32,
     /// The names of classes, ids, and attributes, without upper case letters.
     classes: HashMap<String, Reach>,
     ids: HashMap<String, Reach>,
@@ -52,8 +67,9 @@ pub(crate) struct Features {
     /// For each state at the left of a combinator: the bit, the key of its compound selector, and the key of the
     /// subject of the selector (the spread of a state).
     spread: HashSet<(u8, Option<Key>, Option<Key>)>,
-    /// The pseudo-classes that read the position of an element in its parent (`:first-child`, `:nth-of-type()`).
-    structural: Reach,
+    /// The pseudo-classes that read the position of an element in its parent (`:first-child`, `:nth-of-type()`), for
+    /// each key of their compound selectors. An element that matches no key keeps its match when a sibling comes or goes.
+    structural: HashMap<Option<Key>, Reach>,
     empty: Reach,
     /// The pseudo-classes that read the value of a form control (`:placeholder-shown`, `:checked` of an `option`).
     value: Reach,
@@ -82,6 +98,9 @@ pub(crate) struct Features {
     subject: Option<Key>,
     /// While `scan` runs: the selector can have a state or a `:has()` at the left of a combinator (`needs_keys`).
     keys: bool,
+    /// While `scan` runs: the key of the current compound selector, if it has a structural pseudo-class or a list. The
+    /// rightmost compound selector of a list matches the same element, so it gets this key if it has none.
+    nth: Option<Key>,
 }
 
 /// True if a selector can have a state or a `:has()` at the left of a combinator. The test looks one level into
@@ -115,6 +134,17 @@ fn needs_keys(selector: &Selector<Impl>) -> bool {
         }
     }
     false
+}
+
+/// A run of sibling combinators: the later siblings whose match it can change when an element at its left changes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Run {
+    /// The number of later siblings that the run reaches: the number of its `+` combinators. `u32::MAX` if it has `~`.
+    reach: u32,
+    /// The key of the compound selector at the right end of the run.
+    key: Option<Key>,
+    /// A combinator follows the run: the descendants of a sibling that the run reaches can match differently.
+    down: bool,
 }
 
 /// A simple selector that an element must match to match a compound selector. The comparison ignores the case of
@@ -316,6 +346,8 @@ impl Features {
     pub(crate) fn merge(&mut self, other: &Features) {
         self.unknown |= other.unknown;
         self.sibling |= other.sibling;
+        self.runs.extend(other.runs.iter().cloned());
+        self.run_reach = self.run_reach.max(other.run_reach);
         self.dir |= other.dir;
         self.spread.extend(other.spread.iter().cloned());
         for (to, from) in [(&mut self.classes, &other.classes), (&mut self.ids, &other.ids), (&mut self.attrs, &other.attrs)] {
@@ -326,7 +358,9 @@ impl Features {
         for (to, from) in self.states.iter_mut().zip(other.states) {
             raise(to, from);
         }
-        raise(&mut self.structural, other.structural);
+        for (k, reach) in &other.structural {
+            raise(self.structural.entry(k.clone()).or_default(), *reach);
+        }
         raise(&mut self.empty, other.empty);
         raise(&mut self.value, other.value);
         raise(&mut self.custom, other.custom);
@@ -346,13 +380,29 @@ impl Features {
     fn scan(&mut self, selector: &Selector<Impl>, mut reach: Reach) {
         // The rightmost compound selector matches the element of the compound selector around the list.
         let outer = self.here.clone();
+        let outer_nth = self.nth.take();
+        let mut nth_carry = outer_nth.clone();
         let mut carry = outer.clone();
         let mut iter = selector.iter();
+        // The run of sibling combinators at the left of the current compound selector, and the start of the compound
+        // selector at the right end of the next run.
+        let mut run: Option<Run> = None;
+        let mut start = iter.clone();
         loop {
             if self.keys {
                 let compound: Vec<&Component<Impl>> = iter.clone().collect();
                 self.here = Key::of(&compound).or(carry.take());
             }
+            // The key of a compound selector with a structural pseudo-class, also in a list (`li:not(:last-child)`).
+            // Most compound selectors have neither: their key is not necessary.
+            let lists = |c: &Component<Impl>| matches!(c, Component::Nth(_) | Component::Is(_) | Component::Where(_) | Component::Negation(_));
+            self.nth = if iter.clone().any(lists) {
+                let compound: Vec<&Component<Impl>> = iter.clone().collect();
+                Key::of(&compound).or(nth_carry.take())
+            } else {
+                None
+            };
+            nth_carry = None;
             let mut bar = false;
             for component in &mut iter {
                 bar |= matches!(component, Component::PseudoElement(super::select::PseudoElement::Bar(_)));
@@ -361,23 +411,38 @@ impl Features {
                     self.component(component, reach);
                 }
             }
-            match iter.next_sequence() {
-                None => break,
-                // The compound selector at the left of a pseudo-element matches the same element.
-                Some(Combinator::PseudoElement) => carry = self.here.clone(),
-                Some(combinator) => {
-                    match combinator {
-                        // The element at the left of `::slotted()` is the slot, and the element at the left of
-                        // `::part()` is a shadow host. The subject is below them in the flat tree.
-                        Combinator::Child | Combinator::Descendant | Combinator::SlotAssignment | Combinator::Part => {}
-                        Combinator::NextSibling | Combinator::LaterSibling => self.sibling = true,
-                        Combinator::PseudoElement => {}
-                    }
-                    reach = Reach::Subtree;
+            let combinator = iter.next_sequence();
+            match combinator {
+                Some(c @ (Combinator::NextSibling | Combinator::LaterSibling)) => {
+                    self.sibling = true;
+                    let run = run.get_or_insert_with(|| {
+                        let compound: Vec<&Component<Impl>> = start.clone().collect();
+                        Run { reach: 0, key: Key::of(&compound), down: reach == Reach::Subtree }
+                    });
+                    run.reach = if c == Combinator::NextSibling { run.reach.saturating_add(1) } else { u32::MAX };
                 }
+                // The compound selector at the left of a pseudo-element matches the same element.
+                Some(Combinator::PseudoElement) => {}
+                _ => {
+                    if let Some(run) = run.take() {
+                        self.run_reach = self.run_reach.max(run.reach);
+                        self.runs.insert(run);
+                    }
+                }
+            }
+            match combinator {
+                None => break,
+                Some(Combinator::PseudoElement) => carry = self.here.clone(),
+                // The element at the left of `::slotted()` is the slot, and the element at the left of `::part()` is a
+                // shadow host. The subject is below them in the flat tree.
+                Some(_) => reach = Reach::Subtree,
+            }
+            if run.is_none() {
+                start = iter.clone();
             }
         }
         self.here = outer;
+        self.nth = outer_nth;
     }
 
     /// Scans a list whose selectors can match elements that are not the subject and not the element of the current
@@ -431,7 +496,7 @@ impl Features {
                 // A host gives the names of the parts of its shadow tree to the tree outside.
                 self.attr("exportparts", Reach::Subtree);
             }
-            Component::Nth(_) => raise(&mut self.structural, reach),
+            Component::Nth(_) => raise(self.structural.entry(self.nth.clone()).or_default(), reach),
             Component::Empty => raise(&mut self.empty, reach),
             // An ancestor of the host changes: the host and its shadow tree are below that ancestor.
             Component::NonTSPseudoClass(PseudoClass::HostContext(list)) => self.scan_own(list.0.slice(), Reach::Subtree),
@@ -721,15 +786,37 @@ impl Invalidation {
             Reach::Element => self.roots.push((node, false)),
             Reach::Subtree => {
                 self.roots.push((node, true));
-                if features.sibling {
-                    let mut next = dom.next_sibling(node);
-                    while let Some(n) = next {
-                        if dom.is_element(n) {
-                            self.roots.push((n, true));
-                        }
-                        next = dom.next_sibling(n);
-                    }
+                self.siblings(dom, features, dom.next_sibling(node), false);
+            }
+        }
+    }
+
+    /// Adds the roots for the later siblings that the runs of sibling combinators reach after a change before `first`.
+    /// `first` is the first node after the change: its element is the first later sibling. With `unknown`, the place
+    /// of the change is not known, and `first` is the first child: each child can be at a short distance.
+    fn siblings(&mut self, dom: &Dom, features: &Features, first: Option<NodeId>, unknown: bool) {
+        let mut next = first;
+        let mut distance = 1;
+        while let Some(n) = next {
+            next = dom.next_sibling(n);
+            if !dom.is_element(n) {
+                continue;
+            }
+            if distance > features.run_reach {
+                break;
+            }
+            // `Some(true)`: a run reaches the descendants of the sibling too.
+            let mut hit = None;
+            for run in &features.runs {
+                if run.reach >= distance && hit != Some(true) && (run.down || hit.is_none()) && run.key.as_ref().is_none_or(|k| k.matches(dom, n)) {
+                    hit = Some(run.down);
                 }
+            }
+            if let Some(down) = hit {
+                self.roots.push((n, down));
+            }
+            if !unknown {
+                distance += 1;
             }
         }
     }
@@ -816,9 +903,9 @@ impl Invalidation {
     }
 
     /// Adds the roots for a change of the children of `parent`. `element` is true if the child that came or went
-    /// is an element.
-    /// `controls` tells if the child can hold a control, a form, or a custom element (`dom::may_hold_controls`).
-    fn children(&mut self, dom: &Dom, features: &Features, parent: NodeId, element: bool, controls: impl FnOnce() -> bool, has: bool) {
+    /// is an element, `place` is the first node after the place of the child (`None`: the place is not known), and
+    /// `forms` gives the names of the child that can change a form owner (`dom::form_names`).
+    fn children(&mut self, dom: &Dom, features: &Features, parent: NodeId, element: bool, place: Option<Option<NodeId>>, forms: impl FnOnce() -> Vec<FormName>, has: bool) {
         self.layout = true;
         if let Some(host) = dom.shadow_host(parent) {
             // A child of a shadow root: the elements of the shadow tree need new styles.
@@ -840,29 +927,83 @@ impl Invalidation {
             return;
         }
         if features.validity != Reach::None {
-            // A control that came or went changes the validity of the groups around it. A control with a `form`
-            // attribute can have a form at another place of the document.
-            if crate::dom::has_form_refs(dom, dom.document_of(parent)) && controls() {
-                self.full = true;
-                return;
-            }
             if dom.is_html(parent, "select") || dom.is_html(parent, "optgroup") || dom.is_html(parent, "datalist") {
                 self.full = true;
                 return;
             }
+            // A control that came or went changes the validity of the groups around it. A control with a `form`
+            // attribute can have a form at another place of the document.
             self.groups(dom, features, Some(parent));
+            let document = dom.document_of(parent);
+            for name in forms() {
+                match name {
+                    FormName::Owner(name) => self.form_name(dom, features, document, &name),
+                    FormName::Radio(name) => self.radios(dom, features, document, &name),
+                }
+            }
         }
-        // The other children: sibling combinators and `:nth-child()`. The first `legend` of a `fieldset` that is
-        // disabled is not disabled.
-        // The `source` elements of a `picture` can give the size of its `img` (`srcset::dimension_source`).
-        // The arguments of `:has()` read neither the boxes nor the values.
-        let subtree = features.sibling || (!has && (dom.is_html(parent, "fieldset") || dom.is_html(parent, "picture")));
-        // `sibling-index()` and `sibling-count()` read the place of the element.
-        let place = if !has && super::math::has_sibling_functions() { Reach::Element } else { Reach::None };
-        let reach = if subtree { Reach::Subtree } else { features.structural.max(place) };
-        if reach != Reach::None {
+        // The other children: `:nth-child()`, for the children that match a key. The first `legend` of a `fieldset`
+        // that is disabled is not disabled. The `source` elements of a `picture` can give the size of its `img`
+        // (`srcset::dimension_source`). The arguments of `:has()` read neither the boxes nor the values.
+        let subtree = !has && (dom.is_html(parent, "fieldset") || dom.is_html(parent, "picture"));
+        // `sibling-index()` and `sibling-count()` read the place of the element. The first `body` child of the root
+        // element can give its `overflow` to the viewport (`cascade::gives_overflow`).
+        let index = if !has && (super::math::has_sibling_functions() || dom.root_element() == Some(parent)) { Reach::Element } else { Reach::None };
+        let all = if subtree { Reach::Subtree } else { index };
+        if all != Reach::None || !features.structural.is_empty() {
             for c in dom.children(parent).filter(|c| dom.is_element(*c)) {
-                self.roots.push((c, reach == Reach::Subtree));
+                let mut reach = all;
+                for (key, r) in &features.structural {
+                    if *r > reach && key.as_ref().is_none_or(|k| k.matches(dom, c)) {
+                        reach = *r;
+                    }
+                }
+                if reach != Reach::None {
+                    self.roots.push((c, reach == Reach::Subtree));
+                }
+            }
+        }
+        // Sibling combinators: the later siblings of the place.
+        if all != Reach::Subtree {
+            match place {
+                Some(first) => self.siblings(dom, features, first, false),
+                None => self.siblings(dom, features, dom.children(parent).next(), true),
+            }
+        }
+    }
+
+    /// Adds the roots for the controls and forms whose form owner or controls can change when an element with the id
+    /// `name`, or a control whose `form` attribute is `name`, comes or goes: the controls whose `form` attribute is
+    /// `name`, the buttons of their radio button groups, and the forms whose id is `name`.
+    fn form_name(&mut self, dom: &Dom, features: &Features, document: NodeId, name: &str) {
+        use crate::dom::{in_doc, indexed, Table};
+        for f in indexed(dom, document, Table::Id, name) {
+            if in_doc(dom, f) && dom.is_html(f, "form") {
+                self.element(dom, features, f, features.validity);
+            }
+        }
+        for c in indexed(dom, document, Table::Form, name) {
+            if in_doc(dom, c) {
+                self.new_owner(dom, features, document, c);
+            }
+        }
+    }
+
+    /// Adds the roots for a control whose form owner can be another form: the control, its form, and the buttons of
+    /// its old and its new radio button group (all buttons with its name).
+    fn new_owner(&mut self, dom: &Dom, features: &Features, document: NodeId, c: NodeId) {
+        self.validity(dom, features, c);
+        if let Some(group) = dom.attr(c, "name").filter(|_| crate::forms::is_radio(dom, c)) {
+            self.radios(dom, features, document, group);
+        }
+    }
+
+    /// Adds the roots for the radio buttons of the document with the name `name`.
+    fn radios(&mut self, dom: &Dom, features: &Features, document: NodeId, name: &str) {
+        use crate::dom::{in_doc, indexed, Table};
+        for r in indexed(dom, document, Table::Name, name) {
+            if in_doc(dom, r) && crate::forms::is_radio(dom, r) {
+                self.element(dom, features, r, features.validity);
             }
         }
     }
@@ -926,8 +1067,10 @@ fn collect(dom: &Dom, features: &Features, changes: &[Change], has: bool) -> Inv
                     "id" => {
                         reach = reach.max(Features::of(&features.ids, old)).max(Features::of(&features.ids, new));
                         // The id of a form: a control can name it with its `form` attribute.
-                        if features.validity != Reach::None && crate::dom::has_form_refs(dom, dom.document_of(*node)) {
-                            out.full = true;
+                        if features.validity != Reach::None {
+                            for id in [old, new].into_iter().filter(|id| !id.is_empty()) {
+                                out.form_name(dom, features, dom.document_of(*node), id);
+                            }
                         }
                     }
                     // The declarations of the element changed.
@@ -941,9 +1084,17 @@ fn collect(dom: &Dom, features: &Features, changes: &[Change], has: bool) -> Inv
                             "required" | "pattern" | "min" | "max" | "step" | "minlength" | "maxlength" | "multiple" | "value" | "checked" | "selected" => {
                                 out.validity(dom, features, *node)
                             }
+                            // The form owner of the control, and the controls of its old and its new form.
+                            "form" => {
+                                let document = dom.document_of(*node);
+                                out.new_owner(dom, features, document, *node);
+                                for id in [old, new].into_iter().filter(|id| !id.is_empty()) {
+                                    out.form_name(dom, features, document, id);
+                                }
+                            }
                             // These attributes change which elements are candidates for constraint validation,
                             // or which elements are in a group.
-                            "type" | "name" | "form" | "disabled" | "readonly" | "novalidate" | "size" => out.full = true,
+                            "type" | "name" | "disabled" | "readonly" | "novalidate" | "size" => out.full = true,
                             _ => {}
                         }
                         out.layout = true;
@@ -1013,27 +1164,31 @@ fn collect(dom: &Dom, features: &Features, changes: &[Change], has: bool) -> Inv
                 }
                 out.auto_dir(dom, features, *parent);
                 let element = dom.is_element(*child);
-                // A child that moved again has a later change.
-                if element && dom.parent(*child) == Some(*parent) {
+                // A child that moved again has a later change. The place where it was is not known.
+                let here = dom.parent(*child) == Some(*parent);
+                if element && here {
                     out.roots.push((*child, true));
                 }
                 if element && has {
                     out.parents.push(*parent);
                 }
-                out.children(dom, features, *parent, element, || crate::dom::may_hold_controls(dom, *child), has);
+                let place = here.then(|| dom.next_sibling(*child));
+                out.children(dom, features, *parent, element, place, || crate::dom::form_names(dom, *child), has);
             }
-            Change::Remove { parent, element, controls } => {
+            Change::Remove { parent, next, element, forms } => {
                 if dom.is_connected(*parent) {
                     if *element && has {
                         out.parents.push(*parent);
                     }
-                    out.children(dom, features, *parent, *element, || *controls, has);
+                    // The next sibling can have moved: then the place is not known.
+                    let place = Some(*next).filter(|n| n.is_none_or(|n| dom.parent(n) == Some(*parent)));
+                    out.children(dom, features, *parent, *element, place, || forms.to_vec(), has);
                     out.auto_dir(dom, features, *parent);
                 }
             }
             Change::Text(node) => {
                 if let Some(parent) = dom.parent(*node).filter(|p| dom.is_connected(*p)) {
-                    out.children(dom, features, parent, false, || false, has);
+                    out.children(dom, features, parent, false, None, Vec::new, has);
                     out.auto_dir(dom, features, parent);
                 }
             }

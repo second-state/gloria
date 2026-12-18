@@ -570,15 +570,43 @@ pub(crate) fn has_form_refs(vm: &Vm, doc: NodeId) -> bool {
     matches!(&node(vm, doc).data, NodeData::Document(d) if !d.form_refs.is_empty())
 }
 
-/// True if the node or a node below it can change the form of a control: a listed element, a custom element (it can
-/// be form-associated), or an element with an id (it can be the first element with the id of a form).
-pub(crate) fn may_hold_controls(vm: &Vm, n: NodeId) -> bool {
-    std::iter::once(n).chain(vm.descendants(n)).any(|d| {
-        vm.element(d).is_some_and(|e| {
-            let name = &*e.name.local;
-            name.contains('-') || e.attr("id").is_some() || ["input", "select", "textarea", "button", "fieldset", "output", "object", "form"].contains(&name)
-        })
-    })
+/// A name of a subtree that can change the form owner of a control or a radio button group when the subtree comes
+/// or goes (`form_names`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FormName {
+    /// An id or the value of a `form` attribute: a control with a `form` attribute that names it, or a form with it
+    /// as its id, can get another form owner or other controls.
+    Owner(String),
+    /// The name of a radio button: the buttons with this name can be in another group.
+    Radio(String),
+}
+
+/// The names of the element `n` and of its descendants that can change a form owner or a radio button group: the
+/// ids and the values of the `form` attributes (only if the document has an element with a `form` attribute), and
+/// the names of the radio buttons. A control without a `form` attribute has its form owner among its ancestors.
+pub(crate) fn form_names(vm: &Vm, n: NodeId) -> Vec<FormName> {
+    let mut names = Vec::new();
+    if !vm.is_element(n) {
+        return names;
+    }
+    let refs = has_form_refs(vm, vm.document_of(n));
+    let mut add = |name: FormName| {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    };
+    for d in std::iter::once(n).chain(vm.descendants(n)) {
+        let Some(e) = vm.element(d) else { continue };
+        if refs {
+            for name in [e.attr("id"), e.attr("form")].into_iter().flatten() {
+                add(FormName::Owner(name.to_string()));
+            }
+        }
+        if let Some(name) = e.attr("name").filter(|name| !name.is_empty() && crate::forms::is_radio(vm, d)) {
+            add(FormName::Radio(name.to_string()));
+        }
+    }
+    names
 }
 
 /// Records a change of the custom states or of the form association of an element: the styles of the element
@@ -901,9 +929,9 @@ pub(crate) enum Change {
     State { node: NodeId, old: ElementState },
     /// `child` is a new child of `parent`.
     Insert { parent: NodeId, child: NodeId },
-    /// `parent` lost a child. `element` is true if the child was an element. `controls` is true if the document has
-    /// an element with a `form` attribute and the child can hold a control (`may_hold_controls`).
-    Remove { parent: NodeId, element: bool, controls: bool },
+    /// `parent` lost a child. `next` is the next element sibling of the child at that time, `element` is true if the
+    /// child was an element, and `forms` has the names of the child that can change a form owner (`form_names`).
+    Remove { parent: NodeId, next: Option<NodeId>, element: bool, forms: Box<[FormName]> },
     /// The text of a text node changed.
     Text(NodeId),
     /// The value or the selectedness of a form control changed.
@@ -935,7 +963,7 @@ impl Change {
                 [Some(node), None]
             }
             Change::Insert { parent, child } => [Some(parent), Some(child)],
-            Change::Remove { parent, .. } => [Some(parent), None],
+            Change::Remove { parent, next, .. } => [Some(parent), next],
         }
     }
 }
@@ -1676,7 +1704,7 @@ fn push_change(vm: &mut Vm, change: Change) {
     // The page lays out only the documents that it shows: the document of each frame. A change in another
     // document is not recorded: the list would keep the nodes of that document alive.
     let [Some(n), _] = change.nodes() else { return };
-    let document = node(vm, n).document.unwrap_or(n);
+    let (document, connected) = (node(vm, n).document.unwrap_or(n), node(vm, n).connected);
     let NodeData::Document(d) = &mut node_mut(vm, document).data else { return };
     if matches!(change, Change::Attr { .. } | Change::Insert { .. } | Change::Remove { .. } | Change::Text(_)) {
         d.tree_changes += 1;
@@ -1684,7 +1712,9 @@ fn push_change(vm: &mut Vm, change: Change) {
     if matches!(&change, Change::Value(_)) || matches!(&change, Change::Attr { name, .. } if matches!(&**name, "value" | "placeholder" | "inert")) {
         d.shown_values += 1;
     }
-    if !d.shown {
+    // An attribute of an element that is not in the document has no effect until the element comes, and the change
+    // that inserts the element gives it and its descendants new styles.
+    if !d.shown || (matches!(change, Change::Attr { .. }) && !connected) {
         return;
     }
     match &mut d.changes {
@@ -3664,6 +3694,8 @@ pub trait DomTree {
         };
         let Some(parent) = parent else { return };
         let groups = if state(vm).has_checked && vm.is_element(n) && in_doc(vm, n) { crate::forms::groups_without(vm, n) } else { Vec::new() };
+        // Before the tables of the document change.
+        let forms = if vm.is_connected(parent) { form_names(vm, n) } else { Vec::new() };
         match prev {
             Some(p) => node_mut(vm, p).next = next,
             None => node_mut(vm, parent).first_child = next,
@@ -3688,8 +3720,11 @@ pub trait DomTree {
             ranges::after_remove(vm, n, parent, prev);
             crate::toplayer::after_remove(vm, document, top);
         }
-        let controls = element && vm.is_connected(parent) && document.is_some_and(|d| has_form_refs(vm, d)) && may_hold_controls(vm, n);
-        note(vm, Change::Remove { parent, element, controls });
+        let mut next = next;
+        while let Some(x) = next.filter(|x| !vm.is_element(*x)) {
+            next = vm.next_sibling(x);
+        }
+        note(vm, Change::Remove { parent, next, element, forms: forms.into() });
         state_mut(vm).structure_version += 1;
         names_after_move(vm, n);
         if state(vm).has_shadow {

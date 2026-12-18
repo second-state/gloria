@@ -164,6 +164,10 @@ if (!window.__ready) {
         var shown = read();
         if (quiet && !document.getAnimations().length && hidden !== shown) throw new Error('hidden ' + hidden + ', shown ' + shown);
         break;
+    case 19:
+        // The form owner of a control.
+        if (c % 3) e.setAttribute('form', pick(window.__ids, c)); else e.removeAttribute('form');
+        break;
     }
 })"#;
 
@@ -288,6 +292,14 @@ const CASES: &[(&str, &str)] = &[
         "sibling combinators",
         "<style>.a + p { color: red } .on ~ div { margin-left: 20px } .b + .b > span { font-weight: bold } p + p + p { background: yellow }</style>
          <div><p class=a>one</p><p>two</p><p class=b>three <span>s</span></p><p class=b>four <span>s</span></p><div>five</div><div class=on>six</div><div>seven</div></div>",
+    ),
+    (
+        "runs of sibling combinators",
+        "<style>.a + .b + p { color: red } .on ~ .hl i { margin-left: 3px } li + li > b { font-weight: bold } :is(.a ~ .b) span { color: blue }
+         li:not(.on + li) { padding-left: 2px } .a { & + * u { color: green } } li:first-child + li ~ .b { color: teal } h2 ~ * p:nth-child(2) { color: navy }
+         .b + ::before { content: '+' } p ~ p::after { content: '~' } .hl + * + * + .a { text-decoration: underline }</style>
+         <ul><li class=a>1 <b>b</b></li><li class=b>2 <i>i</i> <span>s</span></li><li>3 <u>u</u></li><li class=on>4</li><li class=hl>5 <i>i</i></li><li class=b>6 <b>b</b></li></ul>
+         <div><h2>t</h2><section><p>a</p><p>b</p></section><p class=a>c</p><p class=b>d</p><p>e</p><span class=hl>f</span><b>g</b><i>h</i><p class=a>i</p></div>",
     ),
     (
         "structural pseudo-classes",
@@ -513,6 +525,35 @@ const CASES: &[(&str, &str)] = &[
          <div><p>one</p><p class=a>two</p></div><style>.a { font-size: 30px } @media (max-width: 500px) { .b { margin: 10px } }</style><p class=b>three</p>",
     ),
 ];
+
+/// Pages with forms, controls with a `form` attribute, and ids that the attributes name.
+const FORM_CASES: &[(&str, &str)] = &[
+    (
+        "form owners",
+        "<style>form:invalid { color: red } form:valid { background: #eee } :invalid + b { margin: 2px } input:indeterminate { width: 30px }
+         fieldset:invalid { border: 2px solid } form:invalid > p { padding-left: 4px }</style>
+         <form id=x><input required><fieldset><input type=radio name=r required><b>b</b></fieldset><p>p</p></form><form id=y><input type=radio name=r form=x><input name=q></form>
+         <div id=x>d</div><input form=y required><b>b</b><input type=radio name=r form=y><p><button form=x>go</button><span id=y>s</span></p>",
+    ),
+    (
+        "nested forms and radio button groups",
+        "<style>form:invalid { color: red } form:valid { color: green } input:invalid { margin-left: 3px } :indeterminate + b { color: blue }</style>
+         <form id=x><div><input type=radio name=r required><b>b</b><input type=radio name=s><b>b</b></div></form><input type=radio name=r form=x><b>b</b>
+         <section><input type=radio name=s form=y checked><input type=radio name=r required><b>b</b></section><form id=y><textarea required></textarea></form>",
+    ),
+];
+
+/// Changes of the `form` attributes, of the ids, and of the tree.
+#[test]
+fn form_cases() {
+    const OPS: [u32; 14] = [2, 2, 3, 5, 5, 6, 6, 7, 10, 10, 11, 19, 19, 19];
+    for (seed, (name, html)) in FORM_CASES.iter().enumerate() {
+        for round in 0..3 * rounds() {
+            let mut h = common::harness(&format!("<!DOCTYPE html>{html}"));
+            h.mutate_with(name, (seed + round * 1000) as u64 + 700, 40, MUTATE, &OPS);
+        }
+    }
+}
 
 /// Pages with `:focus-within`, `:hover`, and `:focus` at the left of combinators, with the changes of the focus and of
 /// the tree around it.

@@ -1,0 +1,264 @@
+//! The invalidation of an insertion and a removal is selective (`css::invalidate`, "The runs of sibling combinators"
+//! and "The form owners"): a child that comes or goes gives new styles only to the later siblings that a run of
+//! sibling combinators reaches, and only to the controls and forms whose form owner or controls can change.
+//!
+//! Each test counts the styles that the cascade computes for a change (`gloria::work::styles`), reads the computed
+//! style, and compares the page with an update from nothing (`Page::check_incremental`).
+
+mod common;
+
+use common::Harness;
+
+/// Many elements that no selector of the tests reaches. A full style pass computes more than 1000 styles.
+fn filler() -> String {
+    "<p>x <span>y</span></p>".repeat(500)
+}
+
+/// A list of 200 items. The items 0, 100, and 199 have the ids `i0`, `i100`, and `i199`.
+fn items(item: &str) -> String {
+    (0..200).map(|i| if i % 100 == 0 || i == 199 { item.replacen("<li", &format!("<li id=i{i}"), 1) } else { item.to_string() }).collect()
+}
+
+fn page(style: &str, body: &str) -> Harness {
+    let mut h = common::harness(&format!("<!DOCTYPE html><style>body {{ margin: 0 }} {style}</style><main>{body}</main><div id=filler>{}</div>", filler()));
+    if let Err(e) = h.page.check_incremental() {
+        panic!("the load: {e}");
+    }
+    h
+}
+
+/// Runs a script, and returns the number of styles that the cascade computed for it.
+fn script(h: &mut Harness, script: &str) -> u64 {
+    h.settle();
+    let before = gloria::work::styles();
+    h.page.eval(&format!("{{ {script} }}")).unwrap();
+    h.settle();
+    let made = gloria::work::styles() - before;
+    if let Err(e) = h.page.check_incremental() {
+        panic!("after {script}: {e}");
+    }
+    made
+}
+
+fn color(h: &mut Harness, selector: &str) -> String {
+    h.page.eval(&format!("getComputedStyle(document.querySelector('{selector}')).color")).unwrap()
+}
+
+const RED: &str = "rgb(255, 0, 0)";
+const BLACK: &str = "rgb(0, 0, 0)";
+
+/// The limit for a selective change: far less than a full pass.
+const FEW: u64 = 30;
+
+#[track_caller]
+fn few(made: u64, what: &str) {
+    assert!(made < FEW, "{what}: {made} styles");
+}
+
+/// Inserts an element with the class `a` before the item `at` (or at the end), and removes it again.
+fn insert_and_remove(h: &mut Harness, at: Option<&str>, next: &str) {
+    let place = at.map_or("null".to_string(), |id| format!("document.getElementById('{id}')"));
+    let made = script(h, &format!("const e = document.createElement('li'); e.className = 'a'; e.id = 'new'; document.getElementById('list').insertBefore(e, {place})"));
+    few(made, &format!("an insertion before {at:?}"));
+    if !next.is_empty() {
+        assert_eq!(color(h, next), RED, "after the insertion before {at:?}");
+    }
+    let made = script(h, "document.getElementById('new').remove()");
+    few(made, &format!("a removal before {at:?}"));
+    if !next.is_empty() {
+        assert_eq!(color(h, next), BLACK, "after the removal before {at:?}");
+    }
+}
+
+#[test]
+fn an_adjacent_sibling_combinator_reaches_the_next_siblings() {
+    let mut h = page(".a + li { color: red } .a + li + li + .b { font-size: 30px }", &format!("<ul id=list>{}</ul>", items("<li>x</li>")));
+    insert_and_remove(&mut h, Some("i0"), "#i0");
+    insert_and_remove(&mut h, Some("i100"), "#i100");
+    insert_and_remove(&mut h, Some("i199"), "#i199");
+    insert_and_remove(&mut h, None, "");
+    // The removal of an item in the middle and at the start.
+    let made = script(&mut h, "document.getElementById('i100').previousElementSibling.className = 'a'");
+    few(made, "a class at the left of `+`");
+    assert_eq!(color(&mut h, "#i100"), RED);
+    let made = script(&mut h, "document.getElementById('i100').previousElementSibling.remove()");
+    few(made, "the removal of the element at the left of `+`");
+    assert_eq!(color(&mut h, "#i100"), BLACK);
+    let made = script(&mut h, "document.getElementById('i0').remove()");
+    few(made, "the removal of the first item");
+}
+
+#[test]
+fn a_general_sibling_combinator_reaches_only_the_siblings_with_its_key() {
+    let mut h = page(".a ~ .b { color: red }", &format!("<ul id=list>{}<li class=b id=last>b</li></ul>", items("<li>x</li>")));
+    insert_and_remove(&mut h, Some("i0"), "#last");
+    insert_and_remove(&mut h, Some("i199"), "#last");
+    let made = script(&mut h, "document.getElementById('i100').className = 'a'");
+    few(made, "a class at the left of `~`");
+    assert_eq!(color(&mut h, "#last"), RED);
+}
+
+#[test]
+fn a_sibling_combinator_with_a_descendant_combinator() {
+    let mut h = page(".a + li span { color: red } .a ~ .b > i { color: red }", &format!("<ul id=list>{}<li class=b><i id=i>i</i></li></ul>", items("<li>x <span>s</span></li>")));
+    insert_and_remove(&mut h, Some("i100"), "#i100 span");
+    insert_and_remove(&mut h, Some("i0"), "#i");
+}
+
+/// A sibling combinator in a nested rule, in `:is()`, and in `:not()`.
+#[test]
+fn sibling_combinators_in_lists() {
+    let mut h = page(
+        ":is(.a + li) b { color: red } li:not(.a + li) > u { color: red } .a { & + li i { color: red } }",
+        &format!("<ul id=list>{}</ul>", items("<li>x <b>b</b> <u>u</u> <i>i</i></li>")),
+    );
+    insert_and_remove(&mut h, Some("i100"), "#i100 b");
+    insert_and_remove(&mut h, Some("i0"), "#i0 i");
+    assert_eq!(color(&mut h, "#i0 u"), RED);
+}
+
+/// An item with a control in a document with a `form` attribute (the list of `discourse-login`).
+#[test]
+fn an_item_with_a_control_next_to_a_form_reference() {
+    let mut h = page(
+        "form:invalid { color: red } :invalid { outline: 1px solid red }",
+        &format!("<form id=f></form><input form=f id=i required><ul id=list>{}</ul>", items("<li>x <button>b</button></li>")),
+    );
+    assert_eq!(color(&mut h, "#f"), RED);
+    let made = script(&mut h, "const l = document.getElementById('list'); l.append(l.lastElementChild.cloneNode(true))");
+    few(made, "an item with a button");
+    let made = script(&mut h, "document.getElementById('list').lastElementChild.remove()");
+    few(made, "the removal of an item with a button");
+    // An item with a control that names the form.
+    let made = script(&mut h, "const e = document.createElement('li'); e.innerHTML = '<input form=f required id=j>'; document.getElementById('list').append(e)");
+    few(made, "an item with a control that names the form");
+    script(&mut h, "document.getElementById('i').remove()");
+    assert_eq!(color(&mut h, "#f"), RED);
+    let made = script(&mut h, "document.getElementById('j').parentNode.remove()");
+    few(made, "the removal of a control that names the form");
+    assert_eq!(color(&mut h, "#f"), BLACK);
+}
+
+/// A `form` attribute that names an id: an element with that id comes and goes before the form.
+#[test]
+fn an_id_that_a_form_attribute_names() {
+    let mut h = page(
+        "form:invalid { color: red } input:invalid { color: red }",
+        &format!("<div id=box></div><form id=f></form><input form=f required id=i><ul id=list>{}</ul>", items("<li>x <button>b</button></li>")),
+    );
+    assert_eq!(color(&mut h, "#f"), RED);
+    let made = script(&mut h, "const d = document.createElement('div'); d.id = 'f'; d.className = 'first'; document.getElementById('box').append(d)");
+    few(made, "an element with the id of the form");
+    assert_eq!(color(&mut h, "form"), BLACK);
+    let made = script(&mut h, "document.querySelector('.first').remove()");
+    few(made, "the removal of the element with the id of the form");
+    assert_eq!(color(&mut h, "form"), RED);
+    // A second form with the same id before the first.
+    let made = script(&mut h, "const g = document.createElement('form'); g.id = 'f'; g.className = 'second'; document.getElementById('box').append(g)");
+    few(made, "a form with the same id");
+    assert_eq!(color(&mut h, ".second"), RED);
+    assert_eq!(color(&mut h, "main > form"), BLACK);
+    // The id of a form changes.
+    let made = script(&mut h, "document.querySelector('.second').id = 'g'");
+    few(made, "a new id of a form");
+    assert_eq!(color(&mut h, ".second"), BLACK);
+    assert_eq!(color(&mut h, "main > form"), RED);
+    // The `form` attribute of the control changes.
+    let made = script(&mut h, "document.getElementById('i').setAttribute('form', 'g')");
+    few(made, "a new form attribute");
+    assert_eq!(color(&mut h, ".second"), RED);
+    assert_eq!(color(&mut h, "main > form"), BLACK);
+}
+
+/// A form in a form: a control belongs to the nearest form.
+#[test]
+fn nested_forms() {
+    // The inner form inherits the color of the outer form.
+    let mut h = page(
+        "form:invalid { color: red } form:valid { color: black }",
+        &format!("<form id=outer><div id=d></div></form><input form=outer id=i><ul id=list>{}</ul>", items("<li>x <button>b</button></li>")),
+    );
+    let made = script(&mut h, "const f = document.createElement('form'); f.id = 'inner'; document.getElementById('d').append(f)");
+    few(made, "a form in a form");
+    let made = script(&mut h, "const e = document.createElement('input'); e.required = true; e.id = 'r'; document.getElementById('inner').append(e)");
+    few(made, "a control in the inner form");
+    assert_eq!(color(&mut h, "#inner"), RED);
+    assert_eq!(color(&mut h, "#outer"), BLACK);
+    let made = script(&mut h, "document.getElementById('d').append(document.getElementById('r'))");
+    few(made, "a control from the inner form to the outer form");
+    assert_eq!(color(&mut h, "#inner"), BLACK);
+    assert_eq!(color(&mut h, "#outer"), RED);
+    let made = script(&mut h, "document.getElementById('inner').remove()");
+    few(made, "the removal of the inner form");
+}
+
+/// A radio button with a `form` attribute is in the group of the buttons of that form.
+#[test]
+fn a_radio_button_group_across_a_form_attribute() {
+    let mut h = page(
+        "input:invalid { color: red }",
+        &format!("<div id=box></div><form id=f><input type=radio name=r required id=a></form><input type=radio name=r form=f id=b><ul id=list>{}</ul>", items("<li>x <button>b</button></li>")),
+    );
+    assert_eq!(color(&mut h, "#a"), RED);
+    assert_eq!(color(&mut h, "#b"), RED);
+    // The button `b` leaves the group: it is alone, and not required.
+    let made = script(&mut h, "const d = document.createElement('div'); d.id = 'f'; d.className = 'first'; document.getElementById('box').append(d)");
+    few(made, "an element with the id of the form");
+    assert_eq!(color(&mut h, "#a"), RED);
+    assert_eq!(color(&mut h, "#b"), BLACK);
+    let made = script(&mut h, "document.querySelector('.first').remove()");
+    few(made, "the removal of the element with the id of the form");
+    assert_eq!(color(&mut h, "#b"), RED);
+    // A required button that goes changes the buttons that stay.
+    let made = script(&mut h, "document.getElementById('a').remove()");
+    few(made, "the removal of the required button");
+    assert_eq!(color(&mut h, "#b"), BLACK);
+}
+
+/// A radio button that comes or goes changes the validity of the buttons of its group.
+#[test]
+fn a_required_radio_button_comes_and_goes() {
+    let mut h = page(
+        "input:invalid { color: red }",
+        &format!("<form><input type=radio name=r id=a></form><ul id=list>{}</ul>", items("<li>x <button>b</button></li>")),
+    );
+    assert_eq!(color(&mut h, "#a"), BLACK);
+    let made = script(&mut h, "const e = document.createElement('input'); e.type = 'radio'; e.name = 'r'; e.required = true; e.id = 'b'; document.querySelector('form').append(e)");
+    few(made, "a required button");
+    assert_eq!(color(&mut h, "#a"), RED);
+    let made = script(&mut h, "document.getElementById('b').remove()");
+    few(made, "the removal of the required button");
+    assert_eq!(color(&mut h, "#a"), BLACK);
+}
+
+/// A structural pseudo-class reads the place of an element: a child that comes or goes gives new styles only to the
+/// children that match the key of its compound selector.
+#[test]
+fn a_structural_pseudo_class_reaches_only_the_children_with_its_key() {
+    let mut h = page(".x:first-child { color: red } li.y:nth-child(3) b { color: red }", &format!("<ul id=list>{}</ul>", items("<li>x <b>b</b></li>")));
+    let made = script(&mut h, "const e = document.createElement('li'); e.className = 'x'; e.id = 'new'; document.getElementById('list').prepend(e)");
+    few(made, "an insertion at the start");
+    assert_eq!(color(&mut h, "#new"), RED);
+    let made = script(&mut h, "document.getElementById('i100').className = 'y'; document.getElementById('list').prepend(document.getElementById('i100'))");
+    few(made, "a move to the start");
+    assert_eq!(color(&mut h, "#i100 b"), BLACK);
+    let made = script(&mut h, "document.getElementById('new').remove()");
+    few(made, "a removal at the start");
+    assert_eq!(color(&mut h, "#i100 b"), BLACK);
+    let made = script(&mut h, "const l = document.getElementById('list'); l.insertBefore(document.getElementById('i100'), l.children[3])");
+    few(made, "a move to the third place");
+    assert_eq!(color(&mut h, "#i100 b"), RED);
+}
+
+/// A structural pseudo-class in a list gets the key of the compound selector around the list.
+#[test]
+fn a_structural_pseudo_class_in_a_list() {
+    let mut h = page(".z:not(:last-child) { color: red } p:is(:first-child) { color: red }", &format!("<ul id=list>{}<li class=z id=z>z</li></ul>", items("<li>x</li>")));
+    assert_eq!(color(&mut h, "#z"), BLACK);
+    let made = script(&mut h, "document.getElementById('list').append(document.createElement('li'))");
+    few(made, "an insertion at the end");
+    assert_eq!(color(&mut h, "#z"), RED);
+    let made = script(&mut h, "document.getElementById('list').lastElementChild.remove()");
+    few(made, "a removal at the end");
+    assert_eq!(color(&mut h, "#z"), BLACK);
+}
