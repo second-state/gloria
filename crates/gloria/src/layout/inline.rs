@@ -893,6 +893,10 @@ enum Pretty {
 /// for the last line. The result must have the number of lines of `auto`. Content that this does not measure in one
 /// line (tabs, soft hyphens, ruby, floats, cloned inline boxes, hanging punctuation, `text-autospace`) keeps its lines.
 fn pretty_widths(cx: &mut LayoutCx, content: &Content, avail: f32, style: &ComputedStyle) -> Pretty {
+    // Chrome keeps the lines of `auto` if the content has a cloned inline box, also in the lines before the last ones.
+    if content.boxes.iter().any(IBox::clones) {
+        return Pretty::Keep;
+    }
     let lines = match count_lines(cx, content, avail, avail, PRETTY_LINES) {
         None => return Pretty::Later,
         Some(n) if n < 2 => return Pretty::Keep,
@@ -922,7 +926,6 @@ fn pretty_widths(cx: &mut LayoutCx, content: &Content, avail: f32, style: &Compu
             Unit::Space { solid: true, .. } | Unit::Word { shy: true, .. } => return Pretty::Keep,
             Unit::Space { text, .. } if text == TAB => return Pretty::Keep,
             Unit::Done | Unit::Raw { .. } | Unit::Abs(_) => 0.0,
-            Unit::Open(b) if boxes[*b].clones() => return Pretty::Keep,
             Unit::Open(b) => boxes[*b].start_edge(),
             Unit::Close(b) => {
                 if after_word {

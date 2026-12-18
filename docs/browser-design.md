@@ -1938,11 +1938,16 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
     the start and at the end of a line do not count. The result must have the number of lines of `auto`.
   - The layout gives each changed line the width of its content as a limit, so the loop of `layout_inline` breaks it
     at the selected place. The box and the alignment keep the full width.
-  - The lines are the lines of `auto` next to a float, with a `::first-line` style, and with a tab, a soft hyphen, a
-    ruby, a cloned inline box, hanging punctuation, `text-autospace`, or `break-spaces` in the last lines.
+  - The lines are the lines of `auto` next to a float, with a `::first-line` style, with a cloned inline box in the
+    content (as in Chrome), and with a tab, a soft hyphen, a ruby, hanging punctuation, `text-autospace`, or
+    `break-spaces` in the last lines.
 - `text-wrap-style: stable` is the layout of `auto`: the page does not keep the lines before a caret.
 - The end edges of the inline boxes that close right after a word are on the line of the word, so they must fit there
   (`closing_edges`; tests: `text-wrap-auto.html` of `crates/gloria-ref/tests/chrome`).
+- An inline box with `box-decoration-break: clone` has its start edge again at the start of each line after its first
+  line, and its end edge takes room only on the line where the box closes, as in Chrome: the end edge of a part before
+  a line break does not have to fit (tests: `box-decoration-clone.html` and `text-wrap-pretty-clone.html` of
+  `crates/gloria-ref/tests/chrome`).
 - The line breaker (`layout/inline/breaker.rs`) has the decisions of the line breaks. Three loops use it: the loop of
   `layout_inline`, `count_lines` (for `balance` and `pretty`), and `intrinsic::lines` (the intrinsic widths).
   `Breaker::new` starts a line: the indent (`text_indent`, with `hanging` and `each-line`), the room of the cloned

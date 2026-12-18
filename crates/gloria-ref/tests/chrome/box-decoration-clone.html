@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<link rel=stylesheet href=base.css>
+<style>p { margin: 0 } b { padding: 0 9px; border: 3px solid; box-decoration-break: clone; -webkit-box-decoration-break: clone }</style>
+<body><div id=host></div>
+<script src=lib.js></script>
+<script>
+// Random paragraphs with `text-wrap: pretty` and an inline box with `box-decoration-break: clone` that can
+// span lines: the number of words on each line.
+let seed = 11;
+const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
+const host = document.getElementById('host');
+const lineCounts = (p) => {
+    const ys = [];
+    const walk = (n) => {
+        if (n.nodeType === 3) {
+            let at = 0;
+            for (const word of n.data.split(' ')) {
+                if (word) {
+                    const r = document.createRange();
+                    r.setStart(n, at);
+                    r.setEnd(n, at + word.length);
+                    ys.push(Math.round(r.getBoundingClientRect().y));
+                }
+                at += word.length + 1;
+            }
+        } else n.childNodes.forEach(walk);
+    };
+    walk(p);
+    const counts = [];
+    let last = null;
+    for (const y of ys) {
+        if (y !== last) { counts.push(0); last = y; }
+        counts[counts.length - 1]++;
+    }
+    return counts.join('.');
+};
+const cases = [];
+for (let c = 0; c < 400; c++) {
+    const n = 2 + rnd(40), words = [];
+    for (let k = 0; k < n; k++) words.push('A'.repeat(1 + rnd(9)));
+    cases.push([60 + rnd(300), words, 3]);
+}
+test(() => {
+    for (const [w, words, kind] of cases) {
+        const p = document.createElement('p');
+        p.style.width = w + 'px';
+        
+        // Kind 1: an indent. Kind 2: justified text. Kind 3: an inline box with borders around some words.
+        if (kind === 1) p.style.textIndent = '17px';
+        if (kind === 2) p.style.textAlign = 'justify';
+        if (words.length > 4) {
+            const at = rnd(words.length - 3), len = 2 + rnd(words.length - at - 1);
+            p.append(words.slice(0, at).join(' ') + ' ');
+            const b = document.createElement('b');
+            b.textContent = words.slice(at, at + len).join(' ');
+            p.append(b, ' ' + words.slice(at + len).join(' '));
+        } else p.textContent = words.join(' ');
+        host.replaceChildren(p);
+        out(w, kind, words.map((x) => x.length).join(''), lineCounts(p));
+    }
+});
+</script>
