@@ -711,9 +711,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `layout_inline` places the floats, moves a line below a float, and cuts a word for `overflow-wrap` (`Step::Over`).
   `intrinsic::line_width` adds the widths of a line as `build_line` does: a change of these widths changes both, and
   content that needs more rules there goes to the full layout (`plain_unit`). `pretty_widths` reads a paragraph in one
-  line with its own rules and keeps the lines of `auto` for content that needs more. `pretty` has the
-  rules and the search of Chrome (`pretty_widths`); `text-wrap-pretty.html` of `crates/gloria-ref/tests/chrome` compares
-  400 paragraphs with Chrome. The end edges of an inline box that closes after a word must fit on the line of the word
+  line with its own rules and keeps the lines of `auto` for content that needs more. `pretty` and `balance` have the
+  rules and the search of Chrome (`scored_widths`, `pretty_widths`, `balanced_widths`); the pages `text-wrap-pretty.html`,
+  `text-wrap-balance.html`, `text-wrap-pretty-clone.html`, and `box-decoration-clone.html` of
+  `crates/gloria-ref/tests/chrome` compare 400 paragraphs each with Chrome. The end edges of an inline box that closes after a word must fit on the line of the word
   (`closing_edges`). A new kind of item of the inline content that is not
   text must tell the finder what it is (`Finder::boundary`, `Finder::atom`). The finder adds its bytes to the meter
   (`FINDER_BYTES_PER_CHAR`). A text control breaks its lines with the same algorithm and the same tailoring
