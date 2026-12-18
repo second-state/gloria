@@ -777,11 +777,30 @@ roots of the new pass:
 | A child comes or goes | The new child and its descendants. The parent, if a selector has `:empty`. The other children, if a selector has a structural pseudo-class (`:nth-child()`, `:first-child`, and the others); all of them with their descendants, if a selector has `+` or `~` |
 | A text changes | The parent, if a selector has `:empty`, `:placeholder-shown`, or `:checked` |
 | The value, the checkedness, the custom validity, or a constraint attribute (`required`, `pattern`, `min`, `max`, `step`, and the others) of a form control, and a selector has `:valid`, `:invalid`, `:in-range`, or `:out-of-range` | The control, the buttons of its radio button group, the `fieldset` elements around it, and its form. A child that comes or goes gives new styles to the `fieldset` and `form` elements around it |
+| A thing that an argument of `:has()` reads changes (see below) | The anchors that the change can reach. An anchor of `:has()` in the compound selector of the subject gets a new style; an anchor of `:has()` at the left of a combinator gets new styles for its descendants too (and, with `+` or `~`, for its later siblings) |
 | An effect changes an inherited property | The descendants of the element |
 | The layout gives a container another size | The elements that read the size ("Container queries") |
 
-The pass computes the styles of all elements when: the list of changes is not known; a selector has `:has()`,
-`:nth-child(... of S)`, or a part that the analysis does not know; a selector has `:focus-within` and the focus
+**The anchors of `:has()`.** `Features` collects the things that the arguments of `:has()` read (`HasFeatures`), as
+for a selector whose subject is each compound selector of the argument, and the relations of the arguments: below
+the anchor (`:has(a)`, `:has(> a)`), the later siblings (`:has(+ a)`, `:has(~ a)`), and the later siblings with
+their descendants (`:has(~ a b)`). The matcher marks each element on which it evaluates `:has()`
+(`ElementData::has_anchor`, through `apply_selector_flags` of the crate `selectors`): one bit for the compound selector of the
+subject, one bit for a compound selector at the left of a combinator. The marks stay. A change gives first the
+elements whose match of an argument can be different, with the rules of the table. From each such element the
+invalidation walks to the elements whose search reaches it: the ancestors, the previous siblings, or the previous
+siblings of the ancestors, after the relations. For an element whose descendants can match differently (a
+selector list with a combinator in an argument, `:dir()`, `:lang()`, `:disabled`), the elements below it are candidates
+too. A child that comes or goes makes its parent, the ancestors, and the other children candidates. Only a
+candidate with a mark gets a new style. An element without a mark did not evaluate `:has()` because another part
+of the selector did not match, and a change of that part has its own invalidation. A `:has()` in a list that the
+matcher reads as a selector of its own (a nested rule, `:host-context()`, the prelude of `@scope`), at the left of a
+combinator, gives the subtree of each anchor new styles. Tests: `crates/gloria/tests/has_invalidation.rs` and the
+`:has()` cases of `incremental.rs`.
+
+The pass computes the styles of all elements when: the list of changes is not known; a selector has
+`:nth-child(... of S)`, or a part that the analysis does not know; an argument of `:has()` has `:focus-within` and
+the focus or the tree changed, or another case of the list here applies to the things that the arguments read; a selector has `:focus-within` and the focus
 or the tree changed; a selector has a validity pseudo-class, and an attribute that selects the candidates for
 constraint validation or the groups changed (`type`, `name`, `form`, `disabled`, `readonly`), or a child came or went
 in a document that has an element with a `form` attribute, or in a `select`; a child of the document changed; a style sheet, the viewport, or `prefers-reduced-motion`
@@ -8035,8 +8054,9 @@ Not implemented. The style system ignores the declaration, or the stage does the
 - Style is incremental, and layout is skipped for a change of paint properties (section 5, "The incremental update").
   Layout is not incremental: when it runs, it runs for the full document. The display list is built for the full
   document, and the dirty region is the full viewport. There is no style sharing.
-- `:has()` in a style sheet, and `:focus-within` with a change of the focus, compute the styles of all elements
-  after each change.
+- `:focus-within` with a change of the focus computes the styles of all elements after each change. A change that
+  an argument of `:has()` reads gives new styles to all marked anchors that it reaches; a page with a universal
+  `:has()` subject (`:has(.x)` without another part) marks each element, so the ancestors of the change all get new styles.
 
 ### Scripts and the DOM bindings
 

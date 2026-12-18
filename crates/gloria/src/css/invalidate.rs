@@ -388,8 +388,9 @@ impl HasFeatures {
         let mut seen = Seen::default();
         for &(n, subtree) in &inner.roots {
             self.walk(dom, features, n, &mut seen, out);
-            // The elements below `n` are the elements and the ancestors of the elements whose match can be different.
+            // `n` and the elements below it are the ancestors of the elements whose match can be different.
             if subtree {
+                self.candidate(dom, features, n, &mut seen, out);
                 for d in dom.descendants(n) {
                     self.candidate(dom, features, d, &mut seen, out);
                 }

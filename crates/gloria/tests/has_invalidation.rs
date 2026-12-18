@@ -198,3 +198,15 @@ fn shadow_trees() {
     change(&mut h, "const p = document.createElement('p'); p.className = 'mark'; document.getElementById('host').append(p)");
     assert_eq!(color(&mut h, "host"), RED);
 }
+
+/// A change at the anchor itself can change the match of the argument below it.
+#[test]
+fn a_change_at_the_anchor_reaches_the_argument() {
+    let mut h = page(".box:has(:dir(rtl)) { color: red } .k:has(:is(.out *)) { background: lime }", "<div class=box id=a><p>p</p></div><div class=k id=k><p>p</p></div>");
+    change(&mut h, "document.getElementById('a').dir = 'rtl'");
+    assert_eq!(color(&mut h, "a"), RED);
+    change(&mut h, "document.getElementById('a').dir = 'ltr'");
+    assert_eq!(color(&mut h, "a"), BLACK);
+    change(&mut h, "document.getElementById('k').classList.add('out')");
+    assert_eq!(h.page.eval("getComputedStyle(document.getElementById('k')).backgroundColor").unwrap(), "rgb(0, 255, 0)");
+}

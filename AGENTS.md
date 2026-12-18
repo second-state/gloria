@@ -994,6 +994,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `RarerStyle` in `style.rs`; `docs/browser-design.md`, section 5, "The groups of a style"), not into `ComputedStyle`:
   each element, text box, and anonymous box makes a style, and the test `a_style_is_small` has a limit for the size.
   A new place that changes the tree calls `note` in `dom.rs` with a `Change`; `touch` asks for all styles.
+  A change that an argument of `:has()` reads gives new styles only to the anchors that it reaches: the matcher marks
+  each element on which it evaluates `:has()` (`ElementData::has_anchor`), and `HasFeatures` walks from the change
+  to the marked ancestors and siblings (tests: `crates/gloria/tests/has_invalidation.rs`).
   `Page::check_incremental` compares the state of the page with an update from nothing, and
   `crates/gloria/tests/incremental.rs` calls it after random changes. The times are in `docs/performance.md`
   (`cargo run --release -p gloria-ref --example update_time`).
