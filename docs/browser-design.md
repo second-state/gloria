@@ -77,8 +77,12 @@ No document makes the page overflow the stack of the thread. The stack guard of 
 - **Style, box tree, layout, paint, hit test.** A script can build a tree of each depth. Each recursive function of
   these steps checks the guard. At the limit, the subtree is not rendered: `style_element` gives the
   descendants no style, `Builder::element` makes no box, `layout_box` makes an empty box, and the walks of
-  the fragment tree do not go deeper. A style or a layout that a script reads while its own recursion is at the
-  limit has the same cut, and it stays until the next change of the element.
+  the fragment tree do not go deeper. `Core::update_layout` runs the style and the layout in
+  `guard::fixed_depth`: the limit is seven eighths of the room of the budget below the call. Thus `pump` and a
+  native function of a script cut a deep tree at the same depth, and the styles and the boxes that the page keeps
+  are the same as the result of an update from nothing (test: `the_depth_of_a_rendered_tree_does_not_depend_on_the_caller`
+  in `crates/gloria/tests/stack.rs`). A script whose own recursion uses more than the other eighth gets a cut
+  nearer to the root, and it stays until the next change of the element.
   `style_element` keeps its large values in a second function (`style_self`), so one level of the tree uses
   approximately 0.2 KB there. `Builder::element` does the same (`open_element`, `close_element`, `pseudo_box`),
   and the box that waits for its children is in the heap. The layout functions now give the depth that a

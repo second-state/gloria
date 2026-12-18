@@ -909,6 +909,10 @@ No input makes the engine overflow the stack of the thread. `guard.rs` has the l
   with that limit: one load and one comparison. The limit belongs to the thread, because the stack does.
   `Engine::set_stack_budget` is the same call. Without a statement, the first check records
   `DEFAULT_STACK_BUDGET` (512 KB) below itself.
+- **A result that does not depend on the caller.** `guard::fixed_depth(f)` raises the limit for the time of `f` to
+  seven eighths of the room of the budget below the call, if that is higher. A check in `f` then becomes true at
+  the same depth in `f` for each caller with that much free stack. The browser uses it for the style and the
+  layout, which a host and a script both start (browser-design.md, section 2, "Input that nests deep").
 - **Each recursive function checks at its entry**, and it gives the error that its interface has for input that
   is too deep:
   - The parser (`Parser::enter`): `SyntaxError: nesting too deep`, the error of `MAX_DEPTH` (2000 levels).
