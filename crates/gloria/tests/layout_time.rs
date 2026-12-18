@@ -221,3 +221,39 @@ fn quirks_mode() {
         assert!(r.width.is_finite() && r.height.is_finite(), "{level:?} {r:?}");
     }
 }
+
+/// The count of the layout of one document, and the rectangle of the element with the id `x`.
+fn count(html: &str) -> (u64, gloria::geom::Rect) {
+    let mut h = common::empty();
+    h.page.load_html(html, &format!("{}/", common::ORIGIN));
+    h.settle();
+    let _ = h.rect("x");
+    let boxes = gloria::work::boxes();
+    h.page.set_viewport(gloria::page::Viewport { width: 801.0, height: 600.0, device_pixel_ratio: 1.0 });
+    h.settle();
+    let rect = h.rect("x");
+    (gloria::work::boxes() - boxes, rect)
+}
+
+/// A grid item that stretches gets a second layout only if its content reads its height. A percentage below a block
+/// with an automatic height reads the height of that block, and `flex-basis` in a row reads a width: the item
+/// keeps its first layout. A page with a long article in a grid item (an MDN page) then lays out the article one time.
+#[test]
+fn a_percentage_below_a_block_with_an_automatic_height_does_not_lay_out_the_item_again() {
+    let page = |entry: &str| {
+        let mut html = String::from("<!doctype html><div style='display:grid;grid-template-columns:1fr 100px'><div>");
+        for _ in 0..50 {
+            html.push_str(entry);
+        }
+        html.push_str("<p id=x>x</p></div><div style='height:9px'></div></div>");
+        count(&html)
+    };
+    let (plain, plain_rect) = page("<div><div style='display:flex'><div>a b</div><div>c</div></div></div>");
+    let (read, read_rect) = page("<div><div style='display:flex'><div style='flex:1'>a b</div><div><div style='height:100%'>c</div></div></div></div>");
+    assert_eq!(plain_rect, read_rect);
+    assert!(read * 10 < plain * 13, "the item with percentages has the count {read}, the item without them {plain}");
+    // A percentage that reads the height of the item still gives the item a second layout.
+    let (direct, _) = page("<div style='height:50%'>a</div>");
+    let (direct_plain, _) = page("<div>a</div>");
+    assert!(direct > direct_plain * 3 / 2, "the item whose child reads its height has the count {direct}, the item without it {direct_plain}");
+}

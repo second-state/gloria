@@ -760,12 +760,19 @@ impl<'a> LayoutCx<'a> {
             return *v;
         }
         let own = LayoutCx::reads_own_height(b);
+        // `flex-basis` applies only to a flex item, and it reads the height only in a column.
+        let column = b.kind == BoxKind::Flex && !flex::is_row(&b.style);
+        // A block child in the flow of a block container is the containing block of its content. If its height does
+        // not read the height of `b`, its content does not read it either (CSS 2.2, section 10.5). The percentages
+        // ignore an anonymous block (section 9.2.1.1), and in quirks mode they go through a block (`base_through`).
+        let stops = b.kind == BoxKind::Block && !self.in_quirks() && !b.has_inline_children();
         let v = own || crate::guard::stack_low() || b.children.iter().any(|c| {
             let s = &c.style;
-            [&s.height, &s.min_height, &s.max_height, &s.flex_basis, &s.top, &s.bottom].into_iter().any(Size::needs_base)
+            [&s.height, &s.min_height, &s.max_height, &s.top, &s.bottom].into_iter().any(Size::needs_base)
+                || (column && s.flex_basis.needs_base())
                 || c.kind == BoxKind::Orthogonal
                 || (b.kind == BoxKind::Flex && self.ratio(c).is_some())
-                || self.reads_height(c)
+                || (!(stops && c.node.is_some() && !c.is_out_of_flow()) && self.reads_height(c))
         });
         self.height_readers.insert(key, v);
         v
