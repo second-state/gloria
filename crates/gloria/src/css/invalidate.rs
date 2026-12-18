@@ -645,11 +645,9 @@ pub(crate) fn invalidate(dom: &Dom, features: &Features, changes: &[Change]) -> 
 /// arguments of `:has()`, and the result has only the elements whose match of an argument can be different: no root
 /// for the declarations, the presentational hints, and the boxes of an element.
 fn collect(dom: &Dom, features: &Features, changes: &[Change], has: bool) -> Invalidation {
-    let mut out = Invalidation::default();
-    if features.unknown {
-        out.full = true;
-        return out;
-    }
+    // With a selector that the analysis does not know, all elements need new styles. The changes still say if
+    // layout must run: a full pass of the cascade can keep the fragment tree (`Core::keep_layout`).
+    let mut out = Invalidation { full: features.unknown, ..Default::default() };
     // The first change of an attribute or of a state has the value at the time of the last styles.
     let mut attrs_seen = HashSet::new();
     let mut states_seen = HashSet::new();
@@ -742,7 +740,7 @@ fn collect(dom: &Dom, features: &Features, changes: &[Change], has: bool) -> Inv
                 }
                 out.paint |= bits & !(ElementState::HOVER.0 | ElementState::ACTIVE.0) != 0;
                 // The look of a control shows these states too.
-                out.paint |= ["input", "button", "select", "textarea"].iter().any(|name| dom.is_html(*node, name));
+                out.paint |= ["input", "button", "select", "textarea", "progress", "meter"].iter().any(|name| dom.is_html(*node, name));
                 if bits & ElementState::FOCUS.0 != 0 && features.focus_within {
                     out.full = true;
                 }
@@ -784,7 +782,9 @@ fn collect(dom: &Dom, features: &Features, changes: &[Change], has: bool) -> Inv
             }
             Change::Value(node) => {
                 if dom.is_connected(*node) {
-                    out.layout = true;
+                    // The page lays out the content of a text control alone if its size does not change
+                    // (`Core::relayout_controls`), and it paints the text.
+                    out.paint = true;
                     out.element(dom, features, *node, features.value);
                     out.validity(dom, features, *node);
                     out.auto_dir(dom, features, *node);
@@ -813,7 +813,7 @@ fn collect(dom: &Dom, features: &Features, changes: &[Change], has: bool) -> Inv
             // document make all styles unknown (`Core::collect`).
             Change::Sheets(_) => {}
         }
-        if out.full {
+        if out.full && out.layout {
             break;
         }
     }

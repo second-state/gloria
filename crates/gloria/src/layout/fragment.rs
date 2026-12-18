@@ -269,6 +269,16 @@ impl Fragment {
         super::meter::add(self.own_bytes());
     }
 
+    /// The bytes of the fragment and of its descendants, as the meter counts them.
+    pub(crate) fn tree_bytes(&self) -> usize {
+        let (mut n, mut work) = (0, vec![self]);
+        while let Some(f) = work.pop() {
+            n += f.own_bytes();
+            work.extend(&f.children);
+        }
+        n
+    }
+
     /// The number of fragments in the tree.
     pub(super) fn count(&self) -> usize {
         let (mut n, mut work) = (0, vec![self]);

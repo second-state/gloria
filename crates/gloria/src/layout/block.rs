@@ -820,14 +820,20 @@ impl<'a> LayoutCx<'a> {
                 self.content_height(b, height, h, cb.height, &dims)
             }
         };
+        self.finish_root(b, flow, &floats, GSize::new(content_w, content_h), &dims, mark)
+    }
+
+    /// The end of `layout_block_root`: the fragment of a block container from the layout of its content in a content box
+    /// with the size `content`.
+    pub(super) fn finish_root(&mut self, b: &'a LayoutBox, flow: Flow, floats: &FloatCtx, content: GSize, dims: &Dims, mark: usize) -> Fragment {
         let cell = b.kind == BoxKind::Cell;
         let contained = if cell { self.contained(b).1 } else { None };
         let flow_end = contained.unwrap_or(flow.height.max(floats.bottom()));
         // A line whose end `text-overflow` replaces still has its full width for the scroll range, as in Chrome: scripts
         // compare `scrollWidth` with `clientWidth` to know if the text has an ellipsis.
-        let cut = style.text_overflow != TextOverflow::Clip && flow.max_line_width > content_w;
+        let cut = b.style.text_overflow != TextOverflow::Clip && flow.max_line_width > content.width;
         let line_end = if cut { flow.max_line_width } else { 0.0 };
-        let mut frag = self.finish_block(b, flow, GSize::new(content_w, content_h), &dims, mark);
+        let mut frag = self.finish_block(b, flow, content, dims, mark);
         if let Some(bf) = frag.as_box_mut().filter(|bf| cell || bf.style.scrolls()) {
             bf.flow_end = (line_end, flow_end);
         }

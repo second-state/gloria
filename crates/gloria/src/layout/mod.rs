@@ -277,48 +277,63 @@ pub struct Canvas {
     pub quirks: QuirksMode,
 }
 
+impl<'a> LayoutCx<'a> {
+    fn new(
+        text: &'a mut dyn TextHost,
+        viewport: GSize,
+        root: &LayoutBox,
+        anchors: &'a anchor::AnchorInput<'a>,
+        alts: &'a anchor::Alts,
+        shape_rows: &'a ShapeRows<'a>,
+        quirks: QuirksMode,
+    ) -> Self {
+        LayoutCx {
+            text,
+            viewport,
+            fonts: HashMap::new(),
+            last_font: None,
+            metrics: HashMap::new(),
+            widths: HashMap::new(),
+            widths_bytes: 0,
+            intrinsic: HashMap::new(),
+            height_readers: HashMap::new(),
+            through: Default::default(),
+            top_margins: Default::default(),
+            boxes: HashMap::new(),
+            subgrids: HashMap::new(),
+            trim: None,
+            subgrid_count: 0,
+            abs: Vec::new(),
+            measuring: 0,
+            sizing: 0,
+            finder: linebreak::Finder::new(),
+            spanners: None,
+            plain: None,
+            root: root as *const LayoutBox,
+            anchors,
+            alts,
+            anchor_walk: anchor::ROOM.0,
+            option_room: anchor::ROOM.1,
+            shape_rows,
+            shape_work: SHAPE_WORK,
+            quirks,
+            base_passed: false,
+            in_item: false,
+            cell: CellBase::default(),
+            tables: HashMap::new(),
+        }
+    }
+}
+
 /// Lays out the box tree of a document. Returns the fragment of the viewport: its children are the root box and
 /// the positioned boxes whose containing block is the viewport.
 /// `top_layer` has the boxes of the top layer (`tree::Boxes`). `anchors` is for the boxes with an anchor,
 /// and `shape_rows` is for the images of `shape-outside`.
 pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn TextHost, canvas: Canvas, anchors: &anchor::AnchorInput, shape_rows: &ShapeRows) -> Fragment {
+    crate::work::layout();
     let Canvas { viewport, direction, quirks } = canvas;
     let alts = anchor::Alts::default();
-    let mut cx = LayoutCx {
-        text,
-        viewport,
-        fonts: HashMap::new(),
-        last_font: None,
-        metrics: HashMap::new(),
-        widths: HashMap::new(),
-        widths_bytes: 0,
-        intrinsic: HashMap::new(),
-        height_readers: HashMap::new(),
-        through: Default::default(),
-        top_margins: Default::default(),
-        boxes: HashMap::new(),
-        subgrids: HashMap::new(),
-        trim: None,
-        subgrid_count: 0,
-        abs: Vec::new(),
-        measuring: 0,
-        sizing: 0,
-        finder: linebreak::Finder::new(),
-        spanners: None,
-        plain: None,
-        root: root as *const LayoutBox,
-        anchors,
-        alts: &alts,
-        anchor_walk: anchor::ROOM.0,
-        option_room: anchor::ROOM.1,
-        shape_rows,
-        shape_work: SHAPE_WORK,
-        quirks,
-        base_passed: false,
-        in_item: false,
-        cell: CellBase::default(),
-        tables: HashMap::new(),
-    };
+    let mut cx = LayoutCx::new(text, viewport, root, anchors, &alts, shape_rows, quirks);
     // The layout is in the logical space of the principal writing mode: the root box has that mode (`tree::modes`).
     let mode = root.style.space;
     let viewport = mode.size(viewport);
@@ -383,6 +398,82 @@ pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn
     // The table of the widths goes away with this function.
     meter::sub(cx.widths_bytes);
     view
+}
+
+/// Lays out the content of a text control again after a change of its value (docs/browser-design.md, section 5, "The
+/// incremental update"). `frag` is the fragment of the control from the last layout, and `b` is the new box of the control
+/// (`tree::text_control_box`). The size and the baselines of a control without `field-sizing: content` do not come from its
+/// value: only the children of the fragment, the end of its flow, and its scrollable overflow change. Returns the old
+/// children, or `None` if the document must have a full layout.
+pub(crate) fn relayout_control(b: &LayoutBox, frag: &mut Fragment, text: &mut dyn TextHost, viewport: GSize, quirks: QuirksMode) -> Option<Vec<Fragment>> {
+    let fixed = matches!(b.control, Some(Control::TextInput { cols: Some(_) } | Control::TextArea { .. }));
+    // The box of a scroll container keeps its content: the boxes around it do not read it.
+    if !fixed || !b.style.scrolls() || b.style.clamp().is_some() || b.style.space != Mode::Htb {
+        return None;
+    }
+    let bf = frag.as_box().filter(|bf| bf.slice.is_none() && bf.role == "control" && Rc::ptr_eq(&bf.style, &b.style))?;
+    let dims = Dims { border: bf.border, padding: bf.padding, margin: bf.margin };
+    let content = GSize::new(frag.rect.width - dims.bp_h(), frag.rect.height - dims.bp_v());
+    let states = anchor::States::default();
+    let anchors = anchor::AnchorInput { scroll: Point::default(), scroll_of: &|_| Point::default(), states: &states, sources: Default::default() };
+    let alts = anchor::Alts::default();
+    let rows: &ShapeRows = &|_, _, _| None;
+    let mut cx = LayoutCx::new(text, viewport, b, &anchors, &alts, rows, quirks);
+    let mut floats = FloatCtx::new();
+    let flow = cx.layout_contents(b, content.width, None, &mut floats, Point::default(), false, false);
+    let mark = cx.abs.len();
+    let mut new = cx.finish_root(b, flow, &floats, content, &dims, mark);
+    meter::sub(cx.widths_bytes);
+    let flow_end = new.as_box()?.flow_end;
+    let old = std::mem::replace(&mut frag.children, std::mem::take(&mut new.children));
+    if let Some(bf) = frag.as_box_mut() {
+        bf.flow_end = flow_end;
+    }
+    // A scroll container gives the boxes around it only its border box: its own overflow is all that changes.
+    frag.compute_overflow();
+    Some(old)
+}
+
+/// The fragment of the box of `node` for `relayout_control`. `None` if the node has more than one box fragment, or if a
+/// box around it has a vertical flow (`flip::reframe` moved the fragments after the layout) or `text-box-trim` (the trim
+/// can reach the lines of its first child and of its last child).
+pub(crate) fn control_fragment(root: &mut Fragment, node: crate::dom::NodeId) -> Option<&mut Fragment> {
+    // A walk that is a loop: the tree can be deep. Each entry of `seen` is the entry of the parent and the index of the
+    // fragment in the children of the parent.
+    let mut seen: Vec<(usize, usize)> = vec![(0, 0)];
+    let mut found = None;
+    let mut work: Vec<(&Fragment, usize, bool)> = vec![(root, 0, true)];
+    while let Some((f, at, plain)) = work.pop() {
+        let plain = match &f.kind {
+            FragKind::Box(b) => {
+                let horizontal = f.flow() == Mode::Htb;
+                if b.node == Some(node) {
+                    if found.is_some() || !plain || !horizontal {
+                        return None;
+                    }
+                    found = Some(at);
+                }
+                plain && horizontal && b.style.rarer.text_box_trim == TextBoxTrim::None
+            }
+            FragKind::Line => plain,
+            FragKind::Text(_) => continue,
+        };
+        for (i, c) in f.children.iter().enumerate() {
+            seen.push((at, i));
+            work.push((c, seen.len() - 1, plain));
+        }
+    }
+    let mut path = Vec::new();
+    let mut at = found?;
+    while at != 0 {
+        path.push(seen[at].1);
+        at = seen[at].0;
+    }
+    let mut f = root;
+    for i in path.into_iter().rev() {
+        f = f.children.get_mut(i)?;
+    }
+    Some(f)
 }
 
 /// True for the box of a flow (`BoxKind::Orthogonal`) whose writing mode has the inline axis of the formatting

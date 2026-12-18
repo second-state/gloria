@@ -7,6 +7,7 @@ use std::cell::Cell;
 thread_local! {
     static NODES: Cell<u64> = const { Cell::new(0) };
     static BOXES: Cell<u64> = const { Cell::new(0) };
+    static LAYOUTS: Cell<u64> = const { Cell::new(0) };
     static STYLES: Cell<u64> = const { Cell::new(0) };
     static ITEMS: Cell<u64> = const { Cell::new(0) };
     static WORKER_STEPS: Cell<u64> = const { Cell::new(0) };
@@ -31,6 +32,12 @@ pub(crate) fn uncounted<T>(check: impl FnOnce() -> T) -> T {
 #[inline]
 pub(crate) fn layout_box() {
     BOXES.with(|c| c.set(c.get().wrapping_add(1)));
+}
+
+/// The layout of a full document started (`layout::layout_document`).
+#[inline]
+pub(crate) fn layout() {
+    LAYOUTS.with(|c| c.set(c.get().wrapping_add(1)));
 }
 
 /// The cascade computes the style of an element.
@@ -62,6 +69,11 @@ pub fn nodes() -> u64 {
 /// the intrinsic widths of a box.
 pub fn boxes() -> u64 {
     BOXES.with(Cell::get)
+}
+
+/// The number of layouts of full documents on this thread.
+pub fn layouts() -> u64 {
+    LAYOUTS.with(Cell::get)
 }
 
 /// The number of the styles of elements that the cascade computed on this thread.

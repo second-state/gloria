@@ -1134,6 +1134,8 @@ pub const DEFAULT_STEP_BUDGET: u64 = 200_000_000;
 const STEPS_PER_BOX: u64 = 16;
 /// The steps for the new style of an element.
 const STEPS_PER_STYLE: u64 = 32;
+/// The most text controls with a new value whose content gets a new layout alone (`Core::relayout_controls`).
+const MAX_RELAYOUT_CONTROLS: usize = 8;
 /// The steps for the text of a text control that a script measures.
 const TEXT_BYTES_PER_STEP: u64 = 8;
 const STEPS_PER_LINE: u64 = 4;
@@ -3219,16 +3221,25 @@ impl Core {
         let rules = self.rule_set();
         let hosts = self.scope_rule_sets(dom, &rules);
         self.sync_fonts(&rules);
+        // The text controls with a new value (`relayout_controls`).
+        let values: Vec<NodeId> = changes.iter().flatten().filter_map(|c| if let crate::dom::Change::Value(n) = c { Some(*n) } else { None }).collect();
         let mut roots = Vec::new();
+        // A pass for all elements that keeps the fragment tree: a partial pass from the root element. It keeps the
+        // object of each style that did not change, so layout runs only if a style changed in a layout property.
+        let mut keep = false;
         match &changes {
             None => self.style_dirty = true,
             Some(changes) if !self.style_dirty && !changes.is_empty() => {
                 let features = self.scope_rules.features.as_deref().unwrap_or(&rules.features);
                 let inv = invalidate::invalidate(dom, features, changes);
-                self.style_dirty |= inv.full;
+                keep = inv.full && !inv.layout && !self.layout_dirty && !self.layout_refused && self.fragment.is_some();
+                self.style_dirty |= inv.full && !keep;
                 self.layout_dirty |= inv.layout;
                 self.paint_dirty |= inv.paint;
                 roots = inv.roots;
+                if let Some(root) = dom.root_element().filter(|_| keep) {
+                    roots = vec![(root, true)];
+                }
             }
             Some(_) => {}
         }
@@ -3272,12 +3283,24 @@ impl Core {
             self.layout_dirty = true;
         } else if !roots.is_empty() {
             self.animator.sync(self.script_clock(), self.time_origin);
+            let before = (crate::work::styles(), dom.steps);
+            if keep {
+                // The pass finds the elements that read the sizes of containers again, as a full pass does.
+                self.containers.begin_full();
+            }
             if !self.restyle_roots(dom, &rules, &roots, foreign, &mut styled) {
                 return;
+            }
+            if keep {
+                // The pass computed each style, as a full pass does.
+                dom.steps = before.1.saturating_add(crate::work::styles().wrapping_sub(before.0).saturating_mul(STEPS_PER_STYLE));
             }
             self.highlights_changed(!dom.document_data().highlights.list.is_empty());
         }
         self.load_style_images(dom, &styled);
+        if !values.is_empty() && !self.layout_dirty && !self.relayout_controls(dom, &rules, &values, foreign) {
+            self.layout_dirty = true;
+        }
         let mut laid_out = self.layout_pass(dom, &rules, foreign);
         if drawing && !laid_out {
             // The text of a drawing can use a font that the page did not ask for.
@@ -3375,6 +3398,59 @@ impl Core {
             self.load_used_fonts(dom);
         }
         laid_out
+    }
+
+    /// Lays out the content of the text controls with a new value again, without a layout of the document
+    /// (`layout::relayout_control`). Returns false if a control needs the full layout: its size can change with its
+    /// value (`field-sizing: content`), it is not a text control, or its box is not a plain box of the last layout.
+    fn relayout_controls(&mut self, dom: &Dom, rules: &RuleSet, values: &[NodeId], foreign: bool) -> bool {
+        let mut nodes: Vec<NodeId> = Vec::new();
+        for &n in values {
+            // A control that has no box shows no value, and a control that went away has its own change.
+            let shown = dom.is_connected(n) && dom.style(n).is_some_and(|s| s.display != crate::style::Display::None);
+            if shown && !nodes.contains(&n) {
+                nodes.push(n);
+            }
+            // Each control walks the fragment tree: for many controls one layout is less work.
+            if nodes.len() > MAX_RELAYOUT_CONTROLS {
+                return false;
+            }
+        }
+        let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device(), rules, scopes: &self.scope_rules, bars: &self.bars.space };
+        let Some(root) = self.fragment.as_mut().filter(|_| !self.layout_refused) else { return nodes.is_empty() };
+        let viewport = Size::new(self.viewport.width, self.viewport.height);
+        let text = self.hosts.text.get_mut().as_mut();
+        crate::layout::meter::begin(self.layout_held.room(foreign));
+        let (mut added, mut removed, mut fonts, mut old) = (0, 0, Vec::new(), Vec::new());
+        let mut done = true;
+        for &n in &nodes {
+            let b = tree::text_control_box(dom, &resources, n, &self.derived);
+            let frag = b.as_ref().and_then(|_| crate::layout::control_fragment(root, n));
+            let Some((b, frag)) = b.as_ref().zip(frag) else {
+                done = false;
+                break;
+            };
+            let Some(children) = crate::layout::relayout_control(b, frag, text, viewport, self.quirks) else {
+                done = false;
+                break;
+            };
+            removed += children.iter().map(Fragment::tree_bytes).sum::<usize>();
+            added += frag.children.iter().map(Fragment::tree_bytes).sum::<usize>();
+            fonts.extend(self.fonts.scan(frag, dom));
+            old.push(children);
+        }
+        let (_, over) = crate::layout::meter::end();
+        drop(old);
+        if !done || over {
+            return false;
+        }
+        let held = self.layout_charge.take().map_or(0, |c| c.bytes());
+        self.layout_charge = Some(crate::budget::Charge::force(&self.layout_held, (held + added).saturating_sub(removed), foreign));
+        for id in fonts {
+            self.start_font(id);
+        }
+        self.paint_dirty = true;
+        true
     }
 
     /// Loads the images of the new computed styles of the elements.

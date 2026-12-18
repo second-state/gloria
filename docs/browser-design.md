@@ -811,7 +811,9 @@ the children that can read such a property get new styles (`Cx::reads_all`): a c
 such a property (`ComputedStyle::reads_parent`), with an effect, or with a `position-try` fallback. A new place that
 gives a child a value of its parent must be in one of these two functions.
 
-A pass for a part of the document keeps the object of a style whose value did not change. The `Animator` drops
+A pass for a part of the document keeps the object of a style whose value did not change. If the changes are known,
+need a pass for all elements, and need no layout, the pass is a partial pass from the root element with all
+descendants: it keeps the fragment tree when no style changed in a layout property. The `Animator` drops
 the effects of an element only when the element has no box or is not in the document.
 
 **Layout or not.** `ComputedStyle::same_layout` compares the old and the new style. The styles have the same layout
@@ -824,7 +826,10 @@ again the styles that the tree builder made from an old style (text boxes, anony
 the display list is built again. Layout runs when: a style is different in another property; the style of a
 pseudo-element changed; an element gets or loses its style (`display: none`); the tree, a text, or the value of a
 form control changed; an attribute other than `class`, `id`, and `style` changed; `content` reads the attribute
-that changed; a check box changed; a new style finds no fragment.
+that changed; a check box changed; a new style finds no fragment. A new value of a text control without
+`field-sizing: content` keeps the fragment tree, because the size and the baselines of such a control do not come from
+its value: the page lays out only the content of the control again (`Core::relayout_controls`,
+`layout::relayout_control`).
 
 **The steps.** A script can change a style and read the layout in a loop. `Core::update_layout` counts the work as steps
 of the task: 32 for each new style (`STEPS_PER_STYLE`), and 16 for each fragment and for each question for the
