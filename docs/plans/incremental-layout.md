@@ -1,0 +1,447 @@
+# Incremental layout: measurements and plan
+
+2026-12-18. This document has measurements and a plan. It changes no code of the engine.
+
+## 1. The result
+
+- A change that needs layout runs the box tree, the layout, and the display list of the full document. On a page
+  whose styles are incremental, this is 61 % to 93 % of the time of the change (`hn`, `sina-news`, `bbc-news`,
+  `login.html`).
+- The layout visits all boxes. A change can touch 0.15 % to 24 % of them on the large pages (section 3.5).
+- A key press in a text field runs a full layout. On `hn` it costs 4.7 ms, and a change of a color costs 0.29 ms.
+- On 5 of the 8 saved real pages, each change computes all styles, and then a full layout follows. These pages
+  have `:has()` in their style sheets. There the cascade is 27 % to 59 % of a change, and the layout only
+  8 % to 33 %. An incremental layout alone saves little on these pages.
+- In the layout, most time goes to inline layout and to intrinsic widths. On `hn` the intrinsic widths of
+  nested table cells are 69 % of the time of a change.
+- A scroll runs no layout in the engine. A scroll ran a layout on `sina-news` and `bbc-news` because the scripts of
+  these pages change the document when it scrolls.
+- The login pages are fast now: a change costs 80 to 390 microseconds on this machine. The first use does not
+  need incremental layout. Normal web pages need it.
+
+The recommendation is in section 7. In short: first make a key press in a text field and a full style pass
+without a change of a layout property keep the fragment tree (small work). Then keep the intrinsic widths between
+passes. Then keep the box tree and the results of `layout_box` between passes, with dirty marks. Do not start
+with a layout in place with relayout boundaries: it touches each layout mode and has the highest risk.
+
+## 2. Method
+
+**Machine.** Apple M2 Ultra (24 cores), macOS, rustc 1.100.1, release build (`opt-level = 3`). Other work ran on the
+machine: the load average was 6 to 28. A difference below 10 % between two runs is not a result. The device of
+QingOS (riscv64 or arm64) is about 5 to 10 times slower. This document has no number from the device.
+
+**Programs.**
+
+- `cargo run --release -p gloria-ref --example update_time` (`docs/performance.md`, "The update of a page after a
+  small change").
+- `cargo run --release -p gloria-ref --example layout_measure -- --portal crates/gloria-ref/pages/*.html`
+- `cargo run --release -p gloria-ref --example layout_measure -- --replay acceptance-pages/NAME ...` for the saved
+  real pages of `docs/acceptance.md`. They are not in the repository.
+- `/usr/bin/sample` for the split into stages (section 3.6): `layout_measure --width 480 --only CHANGE --seconds 10`,
+  sampled for 5 seconds.
+
+`layout_measure` (`crates/gloria-ref/examples/layout_measure.rs`) uses `CosmicText`. The clock does not move, so
+no timer and no animation runs. The viewport is 480 by 800 and 1280 by 800. Each change has rounds: a round makes
+the change or takes it back, calls `Page::pump`, and reads the display list. The tables show the median time of
+the rounds that make the change, in microseconds.
+
+**The changes.**
+
+| Name | What the round does |
+|---|---|
+| `full` | The width of the viewport changes by one pixel. All styles, the box tree, the layout, and the display list are new. This is the first layout without the load. |
+| `type` | `KeyDown`, `Text`, and `KeyUp` type one character into the first visible text field (the next round deletes it). |
+| `color` | A class sets `color` on the deepest visible block element that has text. |
+| `height` | A class sets `padding-bottom` on the same element. |
+| `append` | A script appends a copy of the last child to the element with the most children (a list). |
+| `hover` | The pointer moves between two points in different elements. |
+| `scroll` | A wheel event scrolls the viewport by 100 pixels. |
+| `clock` | A script changes the text of a `span` in the deepest block element (a clock). |
+
+`portal` is the login page of `crates/gloria-ref/tests/portal.rs` with the form shown and without the script.
+
+**The counters.** `boxes` is the change of `gloria::work::boxes()` in one round: the fragments that the layout made
+plus its questions for intrinsic widths. `min` is the number of nodes that an incremental layout must visit at
+least: the ancestors of the changed node, the siblings after each ancestor, and the nodes of the changed subtree.
+`min` counts DOM nodes, also text nodes with white space. It is a lower bound, not a target.
+
+**Limits of the method.** A saved page replays its files. On `sina-news` and `bbc-news` the key press did not
+change the value of the field (the note line of the output), so their `type` numbers measure only the events.
+`wikipedia-article` and `mdn-article` have no visible text field at 480.
+
+## 3. The numbers
+
+### 3.1 `update_time`
+
+Three runs one after the other, load average about 6. Times in microseconds.
+
+| Page | full | hover | class | class (pad) |
+|---|---:|---:|---:|---:|
+| `article.html` | 416, 417, 418 | 31, 31, 31 | 289, 294, 295 | |
+| `chinese.html` | 315, 340, 338 | 26, 27, 27 | 253, 252, 250 | |
+| `login.html` | 439, 383, 418 | 26, 25, 27 | 261, 252, 256 | |
+| `grid.html` | 454, 454, 463 | 27, 27, 27 | 293, 294, 294 | |
+| `features.html` | 397, 393, 371 | 35, 34, 34 | 257, 259, 263 | |
+| `paint.html` | 283, 289, 286 | 42, 42, 42 | 148, 147, 149 | |
+| `spinner.html` | 207, 209, 209 | 29, 29, 29 | 99, 100, 99 | |
+| generated (5156 elements) | 27247, 28299, 27422 | 2998, 3201, 3267 | 1829, 1841, 1896 | 12147, 12080, 12028 |
+
+On the generated page, `class (pad)` needs layout and costs 6.5 times `class`, which needs only paint.
+
+### 3.2 Small pages, width 480
+
+Median microseconds. `-`: the page has no such element, or it cannot scroll.
+
+| Page | Elements | full | type | color | height | append | hover | scroll | clock |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `portal` | 10 | 117 | 108 | 29 | 79 | 111 | 12 | - | 90 |
+| `login.html` | 38 | 452 | 327 | 46 | 309 | 386 | 25 | - | 316 |
+| `article.html` | 55 | 439 | - | 40 | 323 | 403 | 30 | 48 | 349 |
+| `features.html` | 48 | 469 | 345 | 59 | 298 | 388 | 33 | 74 | 322 |
+| `grid.html` | 32 | 488 | 407 | 39 | 378 | 434 | 26 | - | 394 |
+| `multicol.html` | 60 | 405 | - | 44 | 245 | 327 | 36 | 59 | 273 |
+| `ruby.html` | 92 | 648 | - | 54 | 516 | 543 | 40 | - | 537 |
+| `vertical.html` | 35 | 304 | - | 34 | 217 | 239 | 24 | - | 233 |
+| `counters.html` | 130 | 838 | - | 72 | 584 | 634 | 65 | 104 | 604 |
+| `linebreak.html` | 78 | 907 | - | 57 | 733 | 790 | 44 | 76 | 808 |
+
+At width 1280 each number of these pages is within 10 % of the number at 480.
+
+### 3.3 Saved real pages
+
+Width 480, median microseconds:
+
+| Page | Elements | full | type | color | height | append | hover | scroll | clock |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `github-login` | 130 | 5947 | 2658 | 2398 | 2439 | 2708 | 2384 | - | 2390 |
+| `discourse-login` | 283 | 12607 | 20915 | 4885 | 4928 | 6472 | 5053 | - | 5442 |
+| `hn` | 768 | 7799 | 4717 | 294 | 4672 | 4926 | 242 | 459 | 4779 |
+| `sina-news` | 3780 | 38731 | 2180 | 2464 | 15061 | 36351 | 21951 | 20112 | 18741 |
+| `wikipedia-article` | 4144 | 43708 | - | 43398 | 53172 | 52236 | 29606 | 1520 | 31331 |
+| `python-docs` | 1769 | 9336 | 8862 | 8687 | 8731 | 9164 | 9063 | 766 | 9172 |
+| `bbc-news` | 1250 | 19735 | 3272 | 3933 | 10718 | 15986 | 9616 | 36499 | 10689 |
+| `mdn-article` | 3638 | 370663 | - | 309574 | 306398 | 321903 | 323953 | 85264 | 323879 |
+
+Width 1280, median microseconds:
+
+| Page | Elements | full | type | color | height | append | hover | scroll | clock |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `github-login` | 130 | 5964 | 2481 | 2261 | 2300 | 2577 | 2237 | - | 2420 |
+| `discourse-login` | 254 | 11135 | 17648 | 4059 | 3878 | 4430 | 4006 | - | 4394 |
+| `hn` | 768 | 8184 | 5674 | 278 | 4560 | 4844 | 207 | 416 | 4687 |
+| `sina-news` | 3780 | 72614 | 3190 | 3725 | 31496 | 59683 | 3293 | 7830 | 25068 |
+| `wikipedia-article` | 4144 | 41315 | 40758 | 40146 | 40136 | 41447 | 41055 | 1662 | 41197 |
+| `python-docs` | 1769 | 13877 | 13633 | 13587 | 13550 | 13987 | 15062 | 1099 | 13846 |
+| `bbc-news` | 1250 | 24015 | 3690 | 4425 | 12831 | 18209 | 10477 | 40683 | 13587 |
+| `mdn-article` | 3638 | 366801 | - | 321874 | 322562 | 312175 | 312990 | 152170 | 306606 |
+
+The load of the machine was high during some rounds. The minimum of `sina-news`, `full`, at 1280 is 38741, and the
+minimum of `wikipedia-article`, `height`, at 480 is 36217. The output has the minimum in a column of its own.
+
+The `styles` column of the output shows which pages compute all styles for each change: `github-login` (103 of 130
+elements), `discourse-login` (250), `wikipedia-article` (3557), `python-docs` (1622), and `mdn-article` (14148),
+also for `color` and `hover`. Their style sheets have `:has()`. The cascade computes all styles for a selector with
+`:has()` (`docs/browser-design.md`, section 5, "The incremental update"), and after all styles a full layout runs
+(`Core::update_pass` sets `layout_dirty` and drops the fragment tree).
+
+### 3.4 The box tree and the layout, called directly
+
+`layout_measure` calls `layout::tree::build` and `layout::layout_document` for the current tree (`split` lines of
+the output; without the images of the page). Width 480, median microseconds:
+
+| Page | Box tree | Layout | Boxes |
+|---|---:|---:|---:|
+| `portal` | 9 | 40 | 14 |
+| `login.html` | 30 | 234 | 135 |
+| `article.html` | 42 | 257 | 74 |
+| `grid.html` | 27 | 322 | 296 |
+| `linebreak.html` | 52 | 597 | 158 |
+| `github-login` | 59 | 416 | 285 |
+| `discourse-login` | 158 | 516 | 593 |
+| `hn` | 304 | 3930 | 657 |
+| `sina-news` | 2252 | 10619 | 2428 |
+| `wikipedia-article` | 1933 | 6136 | 1721 |
+| `python-docs` | 926 | 3136 | 333 |
+| `bbc-news` | 509 | 5767 | 4072 |
+| `mdn-article` | 13906 | 98626 | 50301 |
+
+At 1280 these pages show more content: `wikipedia-article` has 2525 boxes and needs 15555 µs for the layout,
+and `python-docs` has 715 boxes and needs 7701 µs.
+
+### 3.5 The boxes that the layout visits
+
+Width 480. Each cell is `boxes / min` for one round. `boxes` is the same as for a full layout: the layout does all
+boxes for each change.
+
+| Page | Boxes of one layout | type | height | append | clock |
+|---|---:|---:|---:|---:|---:|
+| `portal` | 14 | 14 / 14 | 14 / 18 | 15 / 5 | 14 / 16 |
+| `login.html` | 135 | 135 / 29 | 147 / 28 | 141 / 16 | 135 / 26 |
+| `article.html` | 74 | - | 74 / 31 | 77 / 19 | 74 / 29 |
+| `counters.html` | 262 | - | 262 / 15 | 274 / 38 | 262 / 13 |
+| `github-login` | 285 | 285 / 47 | 285 / 47 | 285 / 43 | 285 / 45 |
+| `discourse-login` | 597 | 597 / 142 | 597 / 143 | 668 / 142 | 597 / 139 |
+| `hn` | 657 | 657 / 12 | 657 / 36 | 663 / 16 | 663 / 33 |
+| `sina-news` | 2451 | - | 2451 / 307 | 2458 / 202 | 2458 / 305 |
+| `wikipedia-article` | 1721 | - | 1721 / 55 | 1723 / 79 | 1721 / 53 |
+| `python-docs` | 333 | 333 / 27 | 333 / 59 | 333 / 45 | 333 / 54 |
+| `bbc-news` | 4038 | - | 4038 / 48 | 4040 / 25 | 4040 / 46 |
+| `mdn-article` | 50443 | - | 50301 / 77 | 50307 / 55 | 50301 / 68 |
+
+`color` and `hover` made no fragment on the pages with incremental styles (`boxes` 0). `scroll` made no fragment on
+`article.html`, `features.html`, `multicol.html`, `counters.html`, `linebreak.html`, `hn`, `wikipedia-article`,
+`python-docs`, and `mdn-article`. On `sina-news` (480) a scroll made 2458 fragments and 1 new style; on `bbc-news`
+4040 fragments and 1162 new styles. The scripts of these pages change the document after a scroll.
+
+On the small pages, `min` is near the number of boxes: an incremental layout cannot save much there. On the large
+pages, `min` is 0.15 % (`mdn-article`) to 24 % (`discourse-login`) of the boxes.
+
+### 3.6 Where the time goes
+
+`/usr/bin/sample`, width 480, 5 seconds of rounds of one change. Each sample goes to the innermost stage on its stack
+(`Core::update_pass` and its parts). The script that splits the samples is not in the repository. Per cent of the samples of the
+rounds.
+
+- Cascade: `RuleSet::style_document` and `RuleSet::restyle`.
+- Box tree: `layout::tree::build_all`.
+- Layout: `layout::layout_document`.
+- Display list: `paint::build::build_within`.
+- Drop of the old tree: the drop of the old fragment tree.
+- Scripts: the engine (`gloria_js`): the script of the change, the bindings, and the listeners and observers of the page.
+- Input event: `Page::handle_event` outside of the stages above (the hit test, for example).
+- Other: the remaining work of `Page::pump`, for example `metrics::measure_paint`, `paint_controls`, `input::boxes`,
+  `Core::collect`, `load_style_images`.
+
+| Page | Change | Cascade | Box tree | Layout | Display list | Drop of the old tree | Scripts | Input event | Other |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `portal` | full | 26 | 6 | 34 | 3 | 1 | 14 | 0 | 15 |
+| `portal` | height | 4 | 9 | 48 | 5 | 1 | 16 | 1 | 16 |
+| `portal` | type | 8 | 6 | 37 | 4 | 1 | 25 | 7 | 12 |
+| `login.html` | full | 26 | 5 | 47 | 3 | 2 | 9 | 0 | 8 |
+| `login.html` | height | 1 | 7 | 69 | 4 | 3 | 7 | 0 | 9 |
+| `login.html` | type | 3 | 7 | 62 | 4 | 2 | 11 | 3 | 7 |
+| `hn` | full | 28 | 3 | 48 | 3 | 3 | 12 | 0 | 4 |
+| `hn` | height | 0 | 4 | 79 | 4 | 6 | 3 | 0 | 4 |
+| `hn` | type | 0 | 5 | 78 | 5 | 5 | 4 | 2 | 2 |
+| `hn` | scroll | 0 | 0 | 0 | 40 | 0 | 10 | 39 | 10 |
+| `sina-news` | height | 0 | 11 | 57 | 10 | 3 | 6 | 0 | 13 |
+| `sina-news` | scroll | 0 | 10 | 50 | 9 | 3 | 14 | 8 | 5 |
+| `bbc-news` | height | 0 | 4 | 50 | 3 | 4 | 32 | 0 | 6 |
+| `bbc-news` | scroll | 11 | 1 | 15 | 1 | 1 | 67 | 2 | 2 |
+| `github-login` | height | 59 | 2 | 14 | 1 | 2 | 19 | 0 | 2 |
+| `discourse-login` | height | 55 | 3 | 8 | 2 | 1 | 28 | 0 | 3 |
+| `wikipedia-article` | height | 57 | 3 | 15 | 3 | 1 | 16 | 0 | 5 |
+| `wikipedia-article` | scroll | 0 | 0 | 0 | 50 | 0 | 9 | 32 | 9 |
+| `python-docs` | height | 36 | 8 | 33 | 3 | 1 | 12 | 0 | 7 |
+| `mdn-article` | full | 21 | 3 | 28 | 3 | 3 | 34 | 0 | 8 |
+| `mdn-article` | height | 27 | 4 | 29 | 3 | 3 | 27 | 0 | 7 |
+| `mdn-article` | scroll | 0 | 0 | 0 | 12 | 0 | 61 | 18 | 9 |
+
+The parts of the layout for `height` (per cent of all samples of the rounds; one stack can be in more than one part):
+
+| Page | Layout | Intrinsic widths (`compute_intrinsic`) | Inline layout | Table | Flex | Grid |
+|---|---:|---:|---:|---:|---:|---:|
+| `portal` | 49 | 0 | 42 | 0 | 0 | 0 |
+| `login.html` | 71 | 23 | 52 | 0 | 69 | 0 |
+| `hn` | 84 | 69 | 75 | 83 | 0 | 0 |
+| `sina-news` | 59 | 27 | 53 | 0 | 1 | 0 |
+| `bbc-news` | 53 | 21 | 24 | 0 | 11 | 47 |
+| `wikipedia-article` | 15 | 3 | 13 | 2 | 4 | 0 |
+| `python-docs` | 33 | 0 | 29 | 0 | 30 | 0 |
+| `mdn-article` | 32 | 9 | 18 | 2 | 10 | 30 |
+
+## 4. What the numbers say
+
+1. **A layout change costs about one full layout.** `height` costs 39 % to 68 % of `full` on the pages with
+   incremental styles (`sina-news` 15061 of 38731, `bbc-news` 10718 of 19735, `hn` 4672 of 7799, `login.html` 309
+   of 452). The difference is the cascade and, on `sina-news` and `bbc-news`, the listeners of `resize`. The box
+   tree, the layout, the drop of the old tree, and the display list are always for the full document.
+2. **The layout does all boxes, and it does inline layout three times.** If a table, a flex container, or a grid
+   asks for the intrinsic widths of a block of text, the block gets an inline layout at the width 0, one at an
+   infinite width (`compute_intrinsic`), and its real layout. The intrinsic widths live for one pass
+   (`LayoutCx::intrinsic`), so each pass does this work again for each box. On `hn` this is 69 % of a change.
+3. **A key press in a text field runs the full layout.** `Change::Value` sets `layout` in `css::invalidate`. The box
+   of the field has a text child with the value for its baseline (`Builder`, `layout/tree.rs`). The page paints the
+   text of the field from `input::text`, not from that fragment. On `hn` a key press costs 4717 µs; a change of a
+   color costs 294 µs.
+4. **A full style pass always runs a full layout.** With `:has()` in a sheet each change computes all styles. Then
+   `update_pass` drops the fragment tree and lays out again, also if no layout property changed (`color`, `hover`).
+   On `github-login` a change of a color costs 2398 µs, and the layout part of it (box tree, layout, drop) is 20 %.
+   The cascade is the larger cost on these pages: 55 % to 59 % of `height` on `github-login`, `discourse-login`,
+   and `wikipedia-article`.
+5. **Scripts of the page are a large part on some pages.** `bbc-news` (32 % of `height`), `mdn-article` (27 %),
+   `discourse-login` (28 %). These are observers and listeners that run after a change. On `discourse-login` a key
+   press costs 20915 µs, more than `full`, and 79 % of it is the scripts of the page. An incremental layout does
+   not change this work.
+6. **A scroll is cheap in the engine** (`hn` 459 µs, `python-docs` 766 µs, `wikipedia-article` 1520 µs). It builds the
+   full display list again. `mdn-article` is the exception: 85 ms, of which 61 % are the scripts of the page and
+   12 % the display list.
+7. **The first layout of a large page is slow, and an incremental layout does not change it.** `mdn-article` needs
+   371 ms for `full` and 99 ms only for `layout_document`, with 50301 boxes and intrinsic-width questions for 3638
+   elements. Grid is 30 % of its `height`. This needs its own investigation.
+
+## 5. The options
+
+### O1. A key press in a text field keeps the layout
+
+When the value of an `input` changes, and its box cannot change size, lay out only the box of the field and keep
+the rest of the fragment tree. The box cannot change size if it has `cols` (no `field-sizing: content`), it is not
+a `textarea` with `field-sizing: content`, and no new style of the pass has a layout difference. Lay out the box
+again with the containing block of its last layout. The box tree does not stay after a pass, so the builder makes
+the box of the field alone (a new function of `layout::tree`). Compare the outer size and the baselines of the new
+fragment with the old fragment. If they are the same, put the new fragment in the place of the old one. Else run
+the full layout.
+
+- Saving (from the stage split of `type`): `hn` 4717 µs to about 600 µs; `login.html` 327 µs to about 100 µs;
+  `portal` 108 µs to about 60 µs.
+- Risks: a fallback font can make the line of the value higher, so the baseline changes (the comparison catches
+  this). `:placeholder-shown` and `:invalid` can change the style of the field: then the normal rule applies.
+  The selection, the caret, and the scroll of the field read `input::text`, not the fragment. `check_incremental`
+  compares the result with a full update.
+- Work: small. 2 to 3 days with tests (`incremental.rs` cases for each kind of field).
+
+### O2. A full style pass without a layout difference keeps the fragment tree
+
+Before a full pass of the cascade, keep the old style of each element (one `Rc` for each element). After the pass,
+compare old and new with `ComputedStyle::same_layout`, as `restyle_roots` does. If all are the same, call
+`patch_styles` and do not lay out. A change of the viewport or of the fonts needs layout in each case.
+
+- Saving for `color` and `hover` on the pages with `:has()`: the box tree, the layout, and the drop. That is 20 %
+  on `github-login` (2398 µs to about 1900 µs), 19 % on `wikipedia-article`, 42 % on `python-docs`, and 38 % on
+  `mdn-article`.
+- Risks: a pseudo-element that comes or goes, `display` changes, and the derived styles (`patch_styles` handles
+  them). A container query that reads a size needs the layout of the pass before. Today the pass drops the
+  fragment tree first, so that the old styles and the new styles are not in memory at the same time: the old tree
+  must now stay until the comparison ends, and the layout limit must count both.
+- Work: small. 1 to 2 days.
+
+### O3. `:has()` without a full style pass (outside of layout)
+
+This option is for the cascade, not for the layout. It is in this list because on 5 of the 8 real pages the cascade
+is a larger cost than the layout. With an index of the arguments of `:has()` (the classes, the ids, the element
+names, and the states that they read), a change finds the anchors that it can reach and gives new styles only to
+them and to their descendants. Chrome and WebKit do this.
+
+- Saving: most of the cascade part on `github-login`, `discourse-login`, `wikipedia-article`, `python-docs`, and
+  `mdn-article` (27 % to 64 % of each change).
+- Work: medium. It needs its own plan.
+
+### O4. Keep the intrinsic widths between passes
+
+Keep the results of `LayoutCx::intrinsic` in `Core` after the pass. The key is the element (and its pseudo-element),
+not the address of the box. A change marks its node and the ancestors of the node: their entries go away. A new
+style of an element (from the cascade or from a container query) marks the element. A new font, a new viewport, and
+a full style pass clear the table. An anonymous box has no entry.
+
+- Saving: most of the intrinsic-width part of a change: up to 69 % on `hn`, 27 % on `sina-news`, 21 % on
+  `bbc-news`, 23 % on `login.html`. A table, a flex container, and a grid ask for the intrinsic widths of their
+  children in each pass, also for children far from the change.
+- Risks: an intrinsic width can read things outside of the subtree: percentages against the containing block
+  (the key has the definite height already), the units of a container query (a new style marks the element),
+  `anchor()`, the first-line style of an ancestor, the counters (text of a marker), `text-autospace` and other
+  text that comes from a neighbor. Each such input needs a mark or must be in the key. The layout limit (`meter`)
+  must count the bytes of the kept table.
+- Work: medium. 1 to 2 weeks with tests.
+
+### O5. Keep the box tree and the layout results between passes
+
+1. Keep the box tree (`tree::Boxes`) in `Core`. Build it again only for the subtrees of the changed nodes. The
+   builder keeps state that a change far away can change: counters, the depth of quotation marks, `::first-letter`,
+   `::first-line`, the anonymous boxes of tables and of inline content, ruby pairs, the top layer, and the boxes with
+   two parents (`tree::Kids`, anchors). A change that touches such state rebuilds the subtree of its owner (for
+   counters: the scope of the counter).
+2. Keep the table of `LayoutCx::layout_box` (`boxes`, with `BoxKey`) between passes. The address of a box is then a
+   stable key. A box that changed, and each ancestor of it, loses its entries. The layout runs from the root, but
+   each clean box that `layout_box` lays out (a formatting context root: a flex item, a grid item, a table cell, a
+   float, an inline block, a box with `overflow` other than `visible`, an absolutely positioned box) comes from
+   the table. The blocks in the flow of a block formatting context do not go through `layout_box`: they run again
+   when their formatting context runs.
+3. A hit in the table copies the fragment (`Fragment::clone`). This copy is less work than a layout, but it is not
+   free. A later step can share subtrees with `Rc`.
+
+- Saving (upper bound; the layout part that remains is `min / boxes` of it, the box tree is gone, and the copies
+  cost about as much as the display list): `hn` `height` 4672 µs to about 900 µs; `sina-news` 15061 µs to about
+  7000 µs; `bbc-news` 10718 µs to about 4900 µs; `login.html` 309 µs to about 120 µs; `portal`: no saving. The real
+  saving depends on the size of the formatting context that has the change. On a page with one large block
+  formatting context (an article), each paragraph of that context runs again.
+- Risks: see section 6.
+- Work: large. 4 to 6 weeks with tests.
+
+### O6. Layout in place with relayout boundaries
+
+Keep the fragment tree. Mark dirty boxes. Lay out only the dirty subtrees, from relayout boundaries (a box with a
+fixed size, `contain: layout` or `contain: size`, a scroll container, an absolutely positioned box), and move the
+siblings after them. Update `store_rects`, the display list, and the dirty region only for the parts that changed.
+
+- Saving: the most of all options, also for the display list and the work of `Other` (`measure_paint`,
+  `input::boxes`, `paint_controls` walk the full document today).
+- Risks: each layout mode needs a path for a partial layout. The fragments have positions relative to their
+  parent, but `flip::reframe`, the multi-column `Cutter`, `sticky::update`, the anchors, and the margin collapse
+  change fragments after the layout. The layout of a box reads its siblings (floats, collapsed margins, line boxes,
+  table columns, flex lines, grid tracks).
+- Work: very large. 2 to 3 months. Do not start with it.
+
+## 6. Risks with the existing features
+
+| Feature | What can go wrong in O4 and O5 | Guard |
+|---|---|---|
+| `Page::check_incremental` | Nothing: it is the oracle. It lays out from nothing and compares the dump, the styles of the fragments, and the display list. | Call it after each round in `tests/incremental.rs`; add changes that move text, lists, and fields. |
+| Floats | A float in a block formatting context moves the lines of the blocks after it. | Blocks in the flow do not go through `layout_box` (they run again). A kept result is only for a formatting context root, whose content does not see outer floats. Its own position can change: the parent places it again. |
+| Margin collapse | A change can make an empty block not empty, and margins collapse through it. | The parent runs again. `through` and `top_margins` stay tables of one pass. |
+| Multi-column layout | The container lays out a strip, then cuts it into columns (`Cutter`). A spanner records itself in `LayoutCx::spanners`. | Keep the strip, not the cut fragments. A box with `column-span: all` is not a hit of the table; its container runs again. |
+| Anchor positioning | `anchor()` reads the place of another box. A box moves with its anchor (`sticky::update`). | A box with an anchor function never comes from the table. A change of an anchor marks the boxes that name it (`AnchorInput`). |
+| Container queries | A new size of a container gives new styles; the pass runs again (`MAX_PASSES`). | A new style marks its element. The sizes are read after each pass as now. |
+| `::first-line` | The style of the first line of a block reaches into its first child (`mark_first_line`, `first::resume`). | A change in the first line of a block marks the block. A box with `LayoutBox::line` is not a hit. |
+| Ruby | A base and its annotations are one pair (`RubyPair`) in the line of the base. | The pair is inline content: its block runs again. No special case. |
+| Vertical writing | A vertical formatting context lays out in logical space and `flip::reframe` makes the fragments physical. A box of another mode is `Orthogonal`. | Keep the result before `reframe`, or keep it only for boxes in a horizontal context. Start with the second. |
+| Tables | The column widths read all cells. | A change in a cell marks the table. The intrinsic widths of the other cells come from O4. |
+| Flex and grid | An item can have two layouts (content size, used size). | The existing key has the width, the height, and the mode. |
+| Scroll bars that take space | `bars::settle` can ask for one more pass. | The second pass marks the boxes whose bars changed. |
+| The layout limit | `meter::begin` counts one pass. Kept results stay in memory. | The kept tables own a `Charge` of the layout limit, and a refused pass clears them. |
+| Collected nodes | A kept box has a `NodeId`. A removed node can be freed. | Clear the entries of removed nodes (`Page::forget_removed_nodes`); `tests/removed_nodes.rs` gets a case. |
+| Stack depth | A walk that marks ancestors is a loop, not a recursion. | No new recursive function, or `guard::stack_low()` and a case in `stack_probe.rs`. |
+
+## 7. Recommendation
+
+1. **O1 now.** It is small, and it removes the full layout from each key press: the first use (the login page) types
+   text. Expected: `hn` `type` 4717 µs to about 600 µs; `login.html` 327 µs to about 100 µs.
+2. **O2 now.** It is small. Expected: 18 % to 42 % less for `color` and `hover` on the pages with `:has()`.
+3. **O3 next, as a plan of the cascade.** On 5 of 8 real pages it is the largest part of each change.
+4. **O4 after O1 and O2.** It needs no box tree that stays, and it removes the largest part of the layout on pages
+   with tables, flex, or grid. Expected: `hn` `height` 4672 µs to about 1800 µs (69 % of the time is intrinsic
+   widths; only the ancestors of the change compute them again, so about 90 % of that part goes away).
+5. **O5 after O4, with a measurement first.** Run `layout_measure` again after O4. Start O5 only if the remaining
+   layout part is above 40 % of `height` on the large pages with incremental styles.
+6. **Not O6.** Revisit it only if O5 is done and the display list and the walks of `Other` are the largest part.
+
+Expected saving on the measured changes at width 480 (from section 3.6; the numbers are estimates, not
+measurements of an implementation):
+
+| Change | Now (µs) | After O1, O2, O4 | After O5 too |
+|---|---:|---:|---:|
+| `hn` `type` | 4717 | about 600 | about 600 |
+| `hn` `height` | 4672 | about 1800 | about 900 |
+| `login.html` `type` | 327 | about 100 | about 100 |
+| `login.html` `height` | 309 | about 240 | about 120 |
+| `sina-news` `height` | 15061 | about 11500 | about 7000 |
+| `bbc-news` `height` | 10718 | about 8700 | about 4900 |
+| `github-login` `color` | 2398 | about 1900 | about 1900 (O3 removes most of the rest) |
+| `wikipedia-article` `color` | 43398 | about 35000 | about 35000 (O3 removes most of the rest) |
+
+On the device these times are 5 to 10 times longer. A frame has 16 ms. After O1, O2, and O4, a key press and a
+change of a class on `hn` fit in a frame on the device. `sina-news`, `wikipedia-article`, and `mdn-article` do not
+fit with any of these options; there the cascade (O3), the scripts of the page, and the first layout are the costs.
+
+## 8. Work estimate
+
+| Option | Size | Time | Tests |
+|---|---|---|---|
+| O1 | small | 2 to 3 days | `incremental.rs` (fields of each kind, fallback fonts, placeholder), `dom_input_*` |
+| O2 | small | 1 to 2 days | `incremental.rs` with `:has()` and `:focus-within` sheets |
+| O3 | medium | 2 to 3 weeks | `css_review.rs` random test, `incremental.rs` with `:has()` |
+| O4 | medium | 1 to 2 weeks | `incremental.rs` with tables, flex, grid; `layout_time.rs`; `layout_memory.rs` |
+| O5 | large | 4 to 6 weeks | the above, `removed_nodes.rs`, `stack_probe.rs`, `chrome_pages.rs`, `flex_grid.rs` |
+| O6 | very large | 2 to 3 months | each test of layout |
+
+After each option: `cargo run --release -p gloria-ref --example layout_measure` with the same pages, and
+`update_time`, and a new table in `docs/performance.md`.
