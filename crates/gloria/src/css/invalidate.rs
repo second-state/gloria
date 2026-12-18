@@ -817,8 +817,8 @@ impl Invalidation {
 
     /// Adds the roots for a change of the children of `parent`. `element` is true if the child that came or went
     /// is an element.
-    /// `child` is the child that came, if the change is an insertion.
-    fn children(&mut self, dom: &Dom, features: &Features, parent: NodeId, element: bool, child: Option<NodeId>, has: bool) {
+    /// `controls` tells if the child can hold a control, a form, or a custom element (`dom::may_hold_controls`).
+    fn children(&mut self, dom: &Dom, features: &Features, parent: NodeId, element: bool, controls: impl FnOnce() -> bool, has: bool) {
         self.layout = true;
         if let Some(host) = dom.shadow_host(parent) {
             // A child of a shadow root: the elements of the shadow tree need new styles.
@@ -842,7 +842,7 @@ impl Invalidation {
         if features.validity != Reach::None {
             // A control that came or went changes the validity of the groups around it. A control with a `form`
             // attribute can have a form at another place of the document.
-            if crate::dom::has_form_refs(dom, dom.document_of(parent)) && child.is_none_or(|c| may_hold_controls(dom, c)) {
+            if crate::dom::has_form_refs(dom, dom.document_of(parent)) && controls() {
                 self.full = true;
                 return;
             }
@@ -866,17 +866,6 @@ impl Invalidation {
             }
         }
     }
-}
-
-/// True if the node or a node below it can change the form of a control: a listed element, a custom element (it can
-/// be form-associated), or an element with an id (it can be the first element with the id of a form).
-fn may_hold_controls(dom: &Dom, n: NodeId) -> bool {
-    std::iter::once(n).chain(dom.descendants(n)).any(|d| {
-        dom.element(d).is_some_and(|e| {
-            let name = &*e.name.local;
-            name.contains('-') || e.attr("id").is_some() || ["input", "select", "textarea", "button", "fieldset", "output", "object", "form"].contains(&name)
-        })
-    })
 }
 
 /// True if a change can change the things that the page reads from the document outside of style and layout:
@@ -1031,20 +1020,20 @@ fn collect(dom: &Dom, features: &Features, changes: &[Change], has: bool) -> Inv
                 if element && has {
                     out.parents.push(*parent);
                 }
-                out.children(dom, features, *parent, element, Some(*child), has);
+                out.children(dom, features, *parent, element, || crate::dom::may_hold_controls(dom, *child), has);
             }
-            Change::Remove { parent, element } => {
+            Change::Remove { parent, element, controls } => {
                 if dom.is_connected(*parent) {
                     if *element && has {
                         out.parents.push(*parent);
                     }
-                    out.children(dom, features, *parent, *element, None, has);
+                    out.children(dom, features, *parent, *element, || *controls, has);
                     out.auto_dir(dom, features, *parent);
                 }
             }
             Change::Text(node) => {
                 if let Some(parent) = dom.parent(*node).filter(|p| dom.is_connected(*p)) {
-                    out.children(dom, features, parent, false, None, has);
+                    out.children(dom, features, parent, false, || false, has);
                     out.auto_dir(dom, features, parent);
                 }
             }

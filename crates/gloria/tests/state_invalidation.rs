@@ -188,3 +188,18 @@ fn an_element_with_the_id_of_a_form() {
     script(&mut h, "const d = document.createElement('div'); d.id = 'f'; document.getElementById('box').append(d)");
     assert_eq!(h.page.eval("getComputedStyle(document.querySelector('form')).color").unwrap(), BLACK);
 }
+
+/// A removal without controls in a document with a `form` attribute does not compute all styles. The removal of a
+/// control with a `form` attribute gives its form a new style.
+#[test]
+fn a_removal_without_controls_next_to_a_form_reference() {
+    let mut h = page(
+        "form:invalid { color: red }",
+        "<form id=f></form><ul id=list><li class=item>1</li></ul><input form=f id=i required>",
+    );
+    assert_eq!(color(&mut h, "f"), RED);
+    let made = script(&mut h, "document.querySelector('.item').remove()");
+    few(&mut h, made, "a removal without controls");
+    script(&mut h, "document.getElementById('i').remove()");
+    assert_eq!(color(&mut h, "f"), BLACK);
+}
