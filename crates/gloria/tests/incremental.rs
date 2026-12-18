@@ -128,6 +128,25 @@ if (!window.__ready) {
         document.body.setAttribute('style', pick(['', 'color:green', 'height:50%', 'margin:0', 'display:flex', 'float:left', 'color:navy;padding:5px',
             'position:absolute', 'overflow:auto', 'min-height:200px', 'writing-mode:vertical-rl'], c));
         break;
+    case 16:
+        // The focus moves to an element that can have it, or goes away.
+        var focusable = document.querySelectorAll('input, button, textarea, a[href], [tabindex]');
+        if (focusable.length && c % 5) pick(focusable, a).focus(); else if (document.activeElement) document.activeElement.blur();
+        break;
+    case 17:
+        // A change of the tree around the element with the focus.
+        var active = document.activeElement;
+        if (!active || active === document.body || !active.parentNode) break;
+        var up = active;
+        for (var u = c % 3; u > 0 && up.parentNode && up.parentNode !== document.body; u--) up = up.parentNode;
+        switch (c % 5) {
+        case 0: up.parentNode.removeChild(up); if ((c & 8) && !up.contains(f)) f.appendChild(up); break;
+        case 1: up.parentNode.insertBefore(document.createElement(pick(names, c >> 3)), up); break;
+        case 2: up.appendChild(document.createElement('i')); break;
+        case 3: if (up.nextSibling) up.parentNode.removeChild(up.nextSibling); else if (up.previousSibling) up.parentNode.removeChild(up.previousSibling); break;
+        case 4: if (!up.contains(f)) f.appendChild(up); break;
+        }
+        break;
     }
 })"#;
 
@@ -478,6 +497,38 @@ const CASES: &[(&str, &str)] = &[
     ),
 ];
 
+/// Pages with `:focus-within`, `:hover`, and `:focus` at the left of combinators, with the changes of the focus and of
+/// the tree around it.
+const FOCUS_CASES: &[(&str, &str)] = &[
+    (
+        "focus-within and hover at the left of combinators",
+        "<style>.group:focus-within .label { color: red } form:focus-within > p { margin-left: 4px } :focus-within > b { color: green }
+         .card:hover .title { font-size: 20px } div:hover + p { color: blue } :hover > .x { text-decoration: underline } input:focus ~ span { color: purple }
+         section:not(:focus-within) i { color: gray } :is(.group, .card):focus-within .b { padding-left: 3px } li:has(:focus-within) { color: teal }
+         .card:hover::after { content: '!' } #x:focus-within .on { color: orange }</style>
+         <form><div class=group><b class=label>l</b><input><span>s</span></div><p>p <i>i</i></p></form>
+         <div class=card style='height:40px'><span class=title>t</span><button class=b>go</button></div><p class=x>x</p>
+         <section id=x><ul><li><a href=#>one</a></li><li><input class=on></li></ul><textarea></textarea><b class=b>b</b></section>",
+    ),
+    (
+        "focus in nested groups",
+        "<style>div:focus-within { border: 1px solid } div:focus-within div { color: red } .on:focus-within ~ * { color: blue } *:focus-within > .a { margin: 2px }</style>
+         <div class=on><div><div class=a><input></div><button>b</button></div><p tabindex=0 class=a>p</p></div><div><a href=#>a</a><span class=a>s</span></div>",
+    ),
+];
+
+/// The focus moves, and the tree around the element with the focus changes.
+#[test]
+fn focus_cases() {
+    const OPS: [u32; 16] = [0, 0, 1, 3, 4, 5, 6, 7, 16, 16, 16, 17, 17, 17, 17, 8];
+    for (seed, (name, html)) in FOCUS_CASES.iter().enumerate() {
+        for round in 0..3 * rounds() {
+            let mut h = common::harness(&format!("<!DOCTYPE html>{html}"));
+            h.mutate_with(name, (seed + round * 1000) as u64 + 500, 40, MUTATE, &OPS);
+        }
+    }
+}
+
 #[test]
 fn selector_cases() {
     for (seed, (name, html)) in CASES.iter().enumerate() {
@@ -720,7 +771,22 @@ const SHADOW_MUTATE: &str = r#"
         if (c % 4 === 0) sheet.replaceSync(pick(sheets, c >> 2));
         else if (c % 4 === 1) owner.adoptedStyleSheets = c % 3 ? [sheet] : [];
         else if (c % 4 === 2) owner.adoptedStyleSheets.push(sheet);
-        else sheet.insertRule(pick(['.a { color: maroon }', ':host { margin-top: 3px }', '::slotted(*) { opacity: .9 }', 'span { display: block }'], c >> 2), 0);
+        else sheet.insertRule(pick(['.a { color: maroon }', ':host { margin-top: 3px }', '::slotted(*) { opacity: .9 }', 'span { display: block }',
+            ':host(:focus-within) span { color: teal }', 'div:focus-within > slot::slotted(*) { color: olive }'], c >> 2), 0);
+        break;
+    case 16:
+        var focusable = all.filter(function (n) { return n.localName === 'input' || n.localName === 'button'; });
+        if (focusable.length && c % 5) pick(focusable, a).focus(); else if (document.activeElement) document.activeElement.blur();
+        break;
+    case 17:
+        // The element with the focus, also in a shadow tree, or one of its ancestors goes away or moves.
+        var active = document.activeElement;
+        while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+        if (!active || active === document.body) break;
+        var up = active;
+        for (var u = c % 3; u > 0 && up.parentNode && up.parentNode.nodeType === 1 && up.parentNode !== document.body; u--) up = up.parentNode;
+        if (!up.parentNode) break;
+        if (c % 2) up.parentNode.removeChild(up); else if (!inside(up, f)) f.appendChild(up);
         break;
     }
 })"#;
@@ -765,7 +831,7 @@ const SHADOW_CASES: &[(&str, &str)] = &[
 #[test]
 fn shadow_trees() {
     // The changes of a class and of a slot are the most frequent changes.
-    const OPS: [u32; 28] = [0, 0, 0, 0, 1, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 7, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 15];
+    const OPS: [u32; 31] = [0, 0, 0, 0, 1, 1, 1, 2, 2, 3, 4, 4, 5, 5, 6, 7, 7, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15, 15, 16, 16, 17];
     for (seed, (name, html)) in SHADOW_CASES.iter().enumerate() {
         for round in 0..3 * rounds() {
             let mut h = common::harness(&format!("<!DOCTYPE html>{html}"));
