@@ -20,6 +20,7 @@ mod emphasis;
 mod first;
 mod hanging;
 mod insets;
+pub(super) mod intrinsic;
 mod quirk;
 mod ruby;
 
@@ -1147,11 +1148,27 @@ pub fn layout_inline<'a>(
 ) -> Flow {
     let cb = Cb { width: if width.is_finite() { width } else { 0.0 }, height: cb_height };
     let abs_mark = cx.abs.len();
+    let prepared = first::prepare(cx, b, width, cb, b.line.is_some(), None);
+    layout_prepared(cx, b, width, cb_height, floats, origin, (prepared, abs_mark))
+}
+
+/// `layout_inline` with the units that `first::prepare` made for `width`, and the length of `LayoutCx::abs` before
+/// they were made.
+fn layout_prepared<'a>(
+    cx: &mut LayoutCx<'a>,
+    b: &'a LayoutBox,
+    width: f32,
+    cb_height: Option<f32>,
+    floats: &mut FloatCtx,
+    origin: Point,
+    (prepared, abs_mark): (Prepared<'a>, usize),
+) -> Flow {
+    let cb = Cb { width: if width.is_finite() { width } else { 0.0 }, height: cb_height };
     // An annotation of ruby is one line.
     let annotation = b.style.display == Display::RubyText;
     // The style of the first line, if `::first-line` applies to it. The lines after it have other units.
     let mut on_line: Option<&Rc<ComputedStyle>> = b.line.as_deref().map(|l| &l.style);
-    let Prepared { mut units, mut runs, mut boxes, mut pairs, bytes: mut unit_bytes, levels: mut para_levels, contained, mut texts } = first::prepare(cx, b, width, cb, on_line.is_some(), None);
+    let Prepared { mut units, mut runs, mut boxes, mut pairs, bytes: mut unit_bytes, levels: mut para_levels, contained, mut texts } = prepared;
     // The paragraph of the line in work: a forced line break ends a paragraph.
     let mut para = 0usize;
 
@@ -1821,6 +1838,7 @@ impl Subtrees {
 }
 
 fn build_line<'a>(cx: &mut LayoutCx<'a>, input: LineInput<'a, '_>) -> Option<Line> {
+    crate::work::line();
     let LineInput { b, on_line, units, runs, boxes, pairs, range, open, strut, strut_lh, mut left, mut right, y, first_line, forced, para_level, is_last, container_width, cb, mut empties, empty_sides } =
         input;
     let style = &b.style;

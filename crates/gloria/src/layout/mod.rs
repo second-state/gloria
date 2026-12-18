@@ -1209,10 +1209,7 @@ impl<'a> LayoutCx<'a> {
             self.measuring += 1;
             self.sizing += 1;
             let mark = self.abs.len();
-            let mut floats = FloatCtx::new();
-            let min = inline::layout_inline(self, b, 0.0, height, &mut floats, Point::default()).max_line_width;
-            let mut floats = FloatCtx::new();
-            let max = inline::layout_inline(self, b, f32::INFINITY, height, &mut floats, Point::default()).max_line_width;
+            let (min, max) = inline::intrinsic::widths(self, b, height);
             self.abs.truncate(mark);
             self.sizing -= 1;
             self.measuring -= 1;

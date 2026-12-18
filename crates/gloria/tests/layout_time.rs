@@ -283,3 +283,95 @@ fn the_content_of_a_stretched_grid_item_keeps_its_first_layout() {
     // Each of the 80 subgrids has one more layout. Their content has no more.
     assert!(stretch <= start + 80, "the stretched items have the count {stretch}, the items that do not stretch {start}");
 }
+
+/// The count of the line boxes of the layout of one document after a change of the viewport.
+fn line_count(html: &str) -> u64 {
+    let mut h = common::empty();
+    h.page.load_html(html, &format!("{}/", common::ORIGIN));
+    h.settle();
+    let lines = gloria::work::lines();
+    h.page.set_viewport(gloria::page::Viewport { width: 801.0, height: 600.0, device_pixel_ratio: 1.0 });
+    h.settle();
+    gloria::work::lines() - lines
+}
+
+/// The min-content and the max-content widths of inline content come from its units, not from two layouts of its
+/// lines (one at the width 0, with one line for each word, and one at an infinite width). A table, a flex container,
+/// a grid, and a float ask for them. A page of tables with text (Hacker News) spent most of a layout there.
+#[test]
+fn the_intrinsic_widths_of_inline_content_need_no_lines() {
+    let page = |width: &str| {
+        let mut html = String::from("<!doctype html>");
+        for _ in 0..20 {
+            html.push_str(&format!("<div style='width:{width}'>aa bb cc <span style='padding:0 2px'>dd ee</span> ff</div>"));
+        }
+        line_count(&html)
+    };
+    let (given, fitted) = (page("600px"), page("fit-content"));
+    assert_eq!(fitted, given, "the boxes that fit their content have {fitted} lines, the boxes with a given width {given}");
+}
+
+/// The widths that come from the units are the widths that the two layouts of the lines give. An empty float makes the
+/// content take the two layouts, and it changes no width.
+#[test]
+fn the_intrinsic_widths_of_inline_content_are_the_widths_of_the_lines() {
+    let cases: &[(&str, &str)] = &[
+        ("", "aaa bb cccc d"),
+        ("", ""),
+        ("", " "),
+        ("", "<span style='padding:0 5px;border-left:3px solid;margin-right:7px'>aa bb</span> cc<b> dd</b>"),
+        ("", "<span style='white-space:pre'>a  b   c</span> d"),
+        ("", "<span style='white-space:pre-wrap'>a  b   </span>"),
+        ("", "aa<br>bbbb cc<br><br>d"),
+        ("text-indent:20px", "aa bb cc"),
+        ("text-indent:-10px", "aa bb cc"),
+        ("text-indent:15px hanging", "aa bb<br>cc dd"),
+        ("text-indent:15px each-line", "aa bb<br>cc dd"),
+        ("text-indent:15px hanging each-line", "aa bb<br>cc dd<br>e"),
+        ("text-indent:10%", "aa bb"),
+        ("", "aa <span style='display:inline-block'>bb cc dd</span> ee"),
+        ("", "<span style='display:inline-block;margin:0 3px;padding:2px'>bb cc</span><span style='display:inline-block'>x</span>"),
+        ("", "<img style='width:30px;height:10px'> aa <img style='width:50%;height:5px'>"),
+        ("word-break:break-all", "abcdefgh ij"),
+        ("overflow-wrap:break-word", "abcdefgh ij"),
+        ("", "中文文本测试，标点。还有“引号”和数字123"),
+        ("", "abc שלום עולם def"),
+        ("direction:rtl", "abc def <span style='padding-left:3px'>gh</span>"),
+        ("letter-spacing:3px;word-spacing:5px", "aa bb cc"),
+        ("", "<span style='border:2px solid'></span> aa <span style='padding-left:4px'></span>"),
+        ("white-space:nowrap", "aa bb <span style='white-space:normal'>cc dd</span> ee"),
+        ("white-space:pre-line", "aa   bb\ncc dd  \n"),
+        ("white-space:pre-wrap", "aa  \nbb   "),
+        ("white-space:pre-wrap", "  aa  bb  "),
+        ("", "<span style='display:inline-block;width:40px'></span><span style='display:inline-block;width:20%'>x</span>"),
+        ("", "<input> aa <button>b c</button> <select><option>one</select>"),
+        ("", "a <span style='position:absolute'>abs</span> b"),
+        ("", "<span style='font-size:20px'>big</span> small"),
+        ("text-transform:full-width", "ab cd"),
+        ("", "<span style='display:inline-table'><span style='display:table-cell'>a b</span></span> c"),
+        ("", "<span style='display:inline-flex'><span>a</span><span>b c</span></span> d"),
+        ("", "<span style='padding:0 3px;border:1px solid'>aa<br>bb</span> c"),
+        ("", "<span style='margin-left:-20px'>aa bb</span>"),
+        ("", "aa<span style='padding-right:9px'> </span>bb"),
+        ("", "<a href=x>link text</a>, <code>code_word</code>; <em>em</em>"),
+        ("", "<span style='display:inline-block'><span style='display:inline-block'>a b</span> c</span>"),
+        ("line-break:anywhere", "abc def"),
+        ("hyphens:manual", "long-word with-hyphens"),
+    ];
+    let mut html = String::from("<!doctype html><body style='margin:0;font-size:16px'>");
+    for (i, (style, content)) in cases.iter().enumerate() {
+        for (kind, width) in [("n", "min-content"), ("x", "max-content")] {
+            html.push_str(&format!("<div id={kind}{i} style='width:{width};{style}'>{content}</div>"));
+            html.push_str(&format!("<div id={kind}{i}f style='width:{width};{style}'>{content}<span style='float:left'></span></div>"));
+        }
+    }
+    let mut h = common::empty();
+    h.page.load_html(&html, &format!("{}/", common::ORIGIN));
+    h.settle();
+    for (i, case) in cases.iter().enumerate() {
+        for kind in ["n", "x"] {
+            let (units, lines) = (h.rect(&format!("{kind}{i}")).width, h.rect(&format!("{kind}{i}f")).width);
+            assert_eq!(units.to_bits(), lines.to_bits(), "{kind} {case:?}: {units} from the units, {lines} from the lines");
+        }
+    }
+}

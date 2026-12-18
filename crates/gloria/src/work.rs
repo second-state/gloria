@@ -8,6 +8,7 @@ thread_local! {
     static NODES: Cell<u64> = const { Cell::new(0) };
     static BOXES: Cell<u64> = const { Cell::new(0) };
     static LAYOUTS: Cell<u64> = const { Cell::new(0) };
+    static LINES: Cell<u64> = const { Cell::new(0) };
     static STYLES: Cell<u64> = const { Cell::new(0) };
     static ITEMS: Cell<u64> = const { Cell::new(0) };
     static WORKER_STEPS: Cell<u64> = const { Cell::new(0) };
@@ -32,6 +33,12 @@ pub(crate) fn uncounted<T>(check: impl FnOnce() -> T) -> T {
 #[inline]
 pub(crate) fn layout_box() {
     BOXES.with(|c| c.set(c.get().wrapping_add(1)));
+}
+
+/// The inline layout built a line box (`layout::inline::build_line`).
+#[inline]
+pub(crate) fn line() {
+    LINES.with(|c| c.set(c.get().wrapping_add(1)));
 }
 
 /// The layout of a full document started (`layout::layout_document`).
@@ -69,6 +76,11 @@ pub fn nodes() -> u64 {
 /// the intrinsic widths of a box.
 pub fn boxes() -> u64 {
     BOXES.with(Cell::get)
+}
+
+/// The number of line boxes that the inline layout built on this thread, also for an intrinsic width.
+pub fn lines() -> u64 {
+    LINES.with(Cell::get)
 }
 
 /// The number of layouts of full documents on this thread.

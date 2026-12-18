@@ -1823,7 +1823,10 @@ A container can lay out one child more than one time: a flex container lays out 
 height and then for its used size, and a stretched item of a row or of a grid area has a second layout.
 `LayoutCx::layout_box` keeps its results for one layout pass. The key is the box, the content-box width, the
 containing block, the height (`BoxHeight`), and the mode (and, for a subgrid, the tracks that it got from its parent). The table stores a result at the second layout with the same
-key, so a box with one layout makes no copy of its fragment. Without the table, the time for nested containers
+key, so a box with one layout makes no copy of its fragment. A grid item that can get a second layout with the
+height of its row (it shares the row with another item, or the rows fill the grid) is an exception: the boxes that
+it lays out store their results at the first layout (`LayoutCx::layout_box_keeping`), so that its second layout
+gets them without a layout. Without the table, the time for nested containers
 grows exponentially with the depth. `tests/layout_time.rs` has 40 nested levels of each layout mode. It does not measure time: it compares the number of
 the fragments of boxes that the layout makes (`gloria::work::boxes`) for 6 levels and for 12 levels.
 The layout has three modes: the usual one, a layout that only measures (it does not record the positioned boxes),
@@ -1849,6 +1852,13 @@ and a layout for an intrinsic width (in addition, the inline content does not pl
 - The max-content width of a block container has its floats (`float::FloatRun`): the floats in a row add their
   widths, and the line or the box with a BFC after them goes next to them. A float or a box with `clear` starts a
   new row. The min-content width is the widest of the floats and of the words.
+- The min-content and the max-content widths of inline content come from one list of its units, without lines
+  (`layout/inline/intrinsic.rs`): the function breaks the lines at the width 0 and at an infinite width as the
+  loop of `layout_inline` does, and it adds the widths of each line as `build_line` does. An atomic inline gets a
+  second layout only if its max-content width is not its min-content width. Floats, tabs, soft hyphens, ruby,
+  `::first-line`, cloned inline boxes, hanging punctuation, `text-autospace`, `overflow-wrap: anywhere`, and the
+  spaces of `break-spaces` need more rules: such content gets a layout of its lines at the width 0 and one at an
+  infinite width. A change of the line breaking changes the three functions together.
 
 ### Inline layout
 
