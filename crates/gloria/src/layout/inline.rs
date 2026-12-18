@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 mod autospace;
+mod breaker;
 mod emphasis;
 mod first;
 mod hanging;
@@ -24,6 +25,7 @@ pub(super) mod intrinsic;
 mod quirk;
 mod ruby;
 
+use breaker::{break_place, forced_end, text_indent, Breaker, Items, Step};
 use emphasis::Mark;
 use first::{Prepared, Rest};
 use ruby::{place_pairs, spread, Extent, Pair};
@@ -120,7 +122,7 @@ enum Unit<'a> {
     Word { text: String, width: f32, run: usize, break_before: bool, level: u8, src: (u32, u32), shy: bool },
     /// White space. `collapsible` space goes away at the two ends of a line. `solid`: the space is one preserved
     /// space of `break-spaces`; it takes room on its line, and a line can break after it. A preserved tab is a
-    /// space unit with the text `TAB`: the line that it is on gives it its width (`tab_width`).
+    /// space unit with the text `TAB`: the line that it is on gives it its width (`breaker::tab_width`).
     Space { text: String, width: f32, run: usize, collapsible: bool, solid: bool, level: u8, src: (u32, u32) },
     /// A forced line break. A `br` element with `clear` moves the next line below the floats. The second part
     /// is the place of the break in the document: the run of the text or of the `br` element, and the byte
@@ -181,21 +183,6 @@ struct Collector<'a, 'c> {
 /// script can have many megabytes, and its units need many times its size: between two steps, the collector
 /// reads if the layout pass is above its limit.
 const TEXT_PART: usize = 64 * 1024;
-
-/// The width of a tab at the distance `at` from the start edge of the block container: it ends at a tab stop, and
-/// it is not narrower than one half of the width of a `0` (CSS Text 3, section 4.2).
-fn tab_width(cx: &mut LayoutCx, style: &ComputedStyle, at: f32) -> f32 {
-    let size = match style.inherited.text.tab_size {
-        TabSize::Number(n) => n * cx.measure(style, " "),
-        TabSize::Px(v) => v,
-    };
-    if size <= 0.0 {
-        return 0.0;
-    }
-    let least = (cx.measure(style, "0") - style.letter_spacing) / 2.0;
-    let stop = ((at + least) / size).ceil() * size;
-    if stop > at { stop - at } else { size }
-}
 
 fn space_mode(style: &ComputedStyle) -> SpaceMode {
     use WhiteSpaceCollapse as C;
@@ -824,127 +811,45 @@ struct Content<'c, 'a> {
     first: bool,
 }
 
-/// The number of lines that the paragraph at the start of `units` has in lines with the width `avail`. It breaks
-/// the lines as the loop of `layout_inline` does: change the two together. `None`: more than `most` lines, a float,
-/// a part without a break opportunity that is wider than the line, or an inline box whose end is after `full`, the
-/// end of the line box.
+/// The number of lines that the paragraph at the start of `units` has in lines with the width `avail`. The line
+/// breaker (`breaker::Breaker`) breaks the lines, as in the loop of `layout_inline`. `None`: more than `most` lines, a
+/// float, a part without a break opportunity that is wider than the line, or an inline box whose end is after `full`,
+/// the end of the line box.
 fn count_lines(cx: &mut LayoutCx, content: &Content, avail: f32, full: f32, most: usize) -> Option<usize> {
     let Content { units, runs, boxes, pairs, indents, first } = *content;
-    let hung = if first { hanging::start(cx, units, runs, boxes) } else { 0.0 };
-    let (mut lines, mut start, mut j, mut w) = (1, 0, 0, indents.0 - hung);
-    let mut last_break: Option<usize> = None;
-    let (mut has_content, mut after_solid) = (false, false);
-    let mut shy_before: Option<usize> = None;
-    // The ruby pair around the unit: the line has the width of the pair already.
-    let mut in_pair: Option<usize> = None;
-    let mut read = 0;
+    let items = Items { units, runs, boxes, pairs, atom_width: None };
+    let mut breaker = Breaker::new(cx, &items, 0, indents.0, first, &[]);
+    let (mut lines, mut j, mut read) = (1, 0, 0);
     let count = loop {
         let Some(unit) = units.get(j) else { break Some(lines) };
         read += 1;
-        // The place of a line break before this unit: the inline boxes that open here go to the next line.
-        let place = || (start..j).rev().find(|k| !matches!(units[*k], Unit::Open(_))).map_or(start, |k| k + 1);
-        // The width of the mark at the end of the unit that hangs.
-        let mut hung = 0.0;
-        let width = match unit {
+        match unit {
             Unit::Newline(..) => break Some(lines),
             Unit::Float(_) => break None,
-            Unit::Done | Unit::Raw { .. } | Unit::Abs(_) => 0.0,
-            Unit::PairClose(k) => {
-                if in_pair == Some(*k) {
-                    in_pair = None;
-                }
-                0.0
-            }
-            _ if in_pair.is_some() => 0.0,
-            Unit::Gap { width, .. } | Unit::Soft(width) => *width,
-            Unit::Open(k) => boxes[*k].start_edge(),
-            Unit::Close(k) => {
-                let edge = boxes[*k].end_edge();
-                if edge > 0.0 && w + edge > full + 0.01 {
+            Unit::Close(k) if !breaker.in_pair() => {
+                let edge = boxes[*k].close_room();
+                if edge > 0.0 && breaker.w + edge > full + 0.01 {
                     break None;
                 }
-                edge
             }
-            Unit::Space { text, run, solid: true, .. } if text == TAB => {
-                if after_solid && has_content {
-                    last_break = Some(place());
-                }
-                (has_content, after_solid, shy_before) = (true, true, None);
-                tab_width(cx, &runs[*run].style, w)
-            }
-            Unit::Space { width, solid: true, .. } => {
-                if after_solid && has_content {
-                    last_break = Some(place());
-                }
-                (has_content, after_solid, shy_before) = (true, true, None);
-                *width
-            }
-            Unit::Space { text, run, width, collapsible, .. } => {
-                (after_solid, shy_before) = (false, None);
-                if text == TAB {
-                    tab_width(cx, &runs[*run].style, w)
-                } else if has_content || !*collapsible {
-                    *width
-                } else {
-                    0.0
-                }
-            }
-            Unit::Word { .. } | Unit::Atomic { .. } | Unit::PairOpen(..) => {
-                let (width, break_before, shy) = match unit {
-                    Unit::PairOpen(k, _) => (pairs[*k].width, pairs[*k].break_before, None),
-                    Unit::Word { width, break_before, shy, run, .. } => (*width, *break_before, shy.then_some(*run)),
-                    Unit::Atomic { frag, dims, break_before, .. } => {
-                        (frag.as_ref().map_or(0.0, |f| f.rect.width) + dims.margin.horizontal(), *break_before, None)
-                    }
-                    _ => unreachable!(),
-                };
-                let hyphen_fits = match shy_before {
-                    Some(run) if last_break.is_some() => w + cx.measure(&runs[run].style, runs[run].style.inherited.text.hyphenate_character.text()) <= avail + 0.01,
-                    _ => true,
-                };
-                if break_before && has_content && hyphen_fits {
-                    last_break = Some(place());
-                }
-                let edges = closing_edges(units, boxes, j);
-                if w + width + edges > avail + 0.01 {
-                    hung = hanging::end(cx, units, runs, boxes, j, true);
-                    if w + width + edges - hung > avail + 0.01 && (!has_content || last_break.is_none()) {
-                        break None;
-                    }
-                }
-                (has_content, after_solid, shy_before) = (true, false, shy);
-                // The fit below reads the edges, and the units of the edges add them.
-                hung -= edges;
-                width
-            }
-        };
-        let text = in_pair.is_none() && matches!(unit, Unit::Word { .. } | Unit::Atomic { .. } | Unit::PairOpen(..) | Unit::Space { solid: true, .. });
-        match last_break {
-            Some(at) if text && w + width - hung > avail + 0.01 => {
+            _ => {}
+        }
+        // No float is next to the paragraph, so the line starts at the start edge of the block container.
+        match breaker.step(cx, &items, j, avail, 0.0) {
+            Step::On | Step::Tab(_) => j += 1,
+            Step::End(at) => {
                 lines += 1;
                 if lines > most {
                     break None;
                 }
-                (start, j, w, last_break) = (at, at, indents.1, None);
-                (has_content, after_solid, shy_before) = (false, false, None);
+                breaker = Breaker::new(cx, &items, at, indents.1, false, &[]);
+                j = at;
             }
-            _ => {
-                w += width;
-                j += 1;
-                if let (Unit::PairOpen(k, _), None) = (unit, in_pair) {
-                    in_pair = Some(*k);
-                }
-            }
+            Step::Over { .. } => break None,
         }
     };
     crate::work::items(read);
     count
-}
-
-/// The end edges of the inline boxes that close right after the unit `j`: they end on the line of the unit, so they
-/// must fit there too.
-fn closing_edges(units: &[Unit], boxes: &[IBox], j: usize) -> f32 {
-    units[j + 1..].iter().map_while(|u| if let Unit::Close(k) = u { Some(boxes[*k].end_edge()) } else { None }).sum()
 }
 
 /// `text-wrap-style: balance`: the smallest width with which the paragraph at the start of `units` has the number
@@ -1041,7 +946,7 @@ fn pretty_widths(cx: &mut LayoutCx, content: &Content, avail: f32, style: &Compu
                 };
                 if break_before && has_content {
                     // The inline boxes that open before the word go to the next line.
-                    let place = (0..k).rev().find(|i| !matches!(units[*i], Unit::Open(_))).map_or(0, |i| i + 1);
+                    let place = break_place(units, 0, k);
                     breaks.push((place, word_end, text_end, before[place], w));
                 }
                 (has_content, after_word) = (true, true);
@@ -1210,13 +1115,13 @@ fn layout_prepared<'a>(
             (l - origin.x, r - origin.x)
         };
         let (mut left, mut right) = band(floats, y);
-        // The lines that `text-indent` names. `hanging` puts the indent on all other lines.
-        let indent_of = |named: bool| if named != style.inherited.text.indent.hanging && !annotation { style.inherited.text.indent.length.resolve(cb.width) } else { 0.0 };
-        let indent = indent_of(first_line || (after_forced && style.inherited.text.indent.each_line));
+        // An annotation has no indent.
+        let indent_of = |first_line: bool, after_forced: bool| if annotation { 0.0 } else { text_indent(style, cb.width, first_line, after_forced) };
+        let indent = indent_of(first_line, after_forced);
         if balance && !annotation && on_line.is_none() && std::mem::take(&mut new_para) {
             // The lines next to a float can have different widths: they are not balanced.
             let alone = floats.next_bottom(origin.y + y).is_none();
-            let content = Content { units: &units[i..], runs: &runs, boxes: &boxes, pairs: &pairs, indents: (indent, indent_of(false)), first: first_line };
+            let content = Content { units: &units[i..], runs: &runs, boxes: &boxes, pairs: &pairs, indents: (indent, indent_of(false, false)), first: first_line };
             let width = if alone { balanced_width(cx, &content, right - left) } else { None };
             limit = width.unwrap_or(f32::INFINITY);
         }
@@ -1227,7 +1132,7 @@ fn layout_prepared<'a>(
             }
             // The lines next to a float can have different widths.
             if pretty_open && floats.next_bottom(origin.y + y).is_none() {
-                let content = Content { units: &units[i..], runs: &runs, boxes: &boxes, pairs: &pairs, indents: (indent, indent_of(false)), first: first_line };
+                let content = Content { units: &units[i..], runs: &runs, boxes: &boxes, pairs: &pairs, indents: (indent, indent_of(false, false)), first: first_line };
                 match pretty_widths(cx, &content, right - left, style) {
                     Pretty::Later => {}
                     Pretty::Keep => pretty_open = false,
@@ -1236,36 +1141,21 @@ fn layout_prepared<'a>(
             }
             limit = pretty_lines.pop().unwrap_or(f32::INFINITY);
         }
-        let mut w = indent + open.iter().filter(|k| boxes[**k].clones()).map(|k| boxes[*k].open_room()).sum::<f32>();
-        if first_line {
-            w -= hanging::start(cx, &units[i..], &runs, &boxes);
-        }
+        let mut breaker = Breaker::new(cx, &Items { units: &units, runs: &runs, boxes: &boxes, pairs: &pairs, atom_width: None }, i, indent, first_line, &open);
         let mut end = units.len();
-        let mut last_break: Option<usize> = None;
-        let mut has_content = false;
         let mut forced = false;
         let mut line_clear = Clear::None;
         let mut deferred: Vec<&'a LayoutBox> = Vec::new();
         let mut retry_lower = false;
-        // The run of the last word, if the word ends with a soft hyphen.
-        let mut shy_before: Option<usize> = None;
-        // True if the last unit with text was a space of `break-spaces`.
-        let mut after_solid = false;
-        // The ruby pair around the unit: the line has the width of the pair already.
-        let mut in_pair: Option<usize> = None;
-        // The tab that has its width.
-        let mut tab_at: Option<usize> = None;
+        // The tab stops start at the start edge of the block container: at the right in a paragraph from right to left.
+        let rtl_para = para_levels.get(para).is_some_and(|l| l % 2 == 1);
         let mut j = i;
         while j < units.len() {
             let avail = if annotation { f32::INFINITY } else { (right - left).min(limit) };
             match &units[j] {
                 Unit::Newline(clear, _) => {
                     line_clear = *clear;
-                    end = j + 1;
-                    // The inline boxes that end at the break end on its line.
-                    while let Some(Unit::Close(_)) = units.get(end) {
-                        end += 1;
-                    }
+                    end = forced_end(&units, j);
                     forced = true;
                     break;
                 }
@@ -1283,12 +1173,12 @@ fn layout_prepared<'a>(
                         }
                     } else {
                         // A float goes on this line if the line is empty or if the float fits next to the content.
-                        let fits = !has_content || {
+                        let fits = !breaker.has_content || {
                             cx.begin_measure();
                             let f = cx.layout_shrink(fb, cb, cb.width);
                             cx.end_measure();
                             let fw = f.rect.width + cx.dims(&fb.style, cb.width).margin.horizontal();
-                            fb.style.clear_side() == Clear::None && w + fw <= avail + 0.01
+                            fb.style.clear_side() == Clear::None && breaker.w + fw <= avail + 0.01
                         };
                         if fits {
                             let frag = cx.layout_float(fb, cb, floats, origin, y);
@@ -1307,158 +1197,91 @@ fn layout_prepared<'a>(
                         // The float is handled: a line that starts again at this unit does not place it again.
                         units[j] = Unit::Done;
                     }
+                    j += 1;
+                    continue;
                 }
-                Unit::Done | Unit::Raw { .. } => {}
-                Unit::Abs(_) => {}
-                Unit::PairClose(k) => {
-                    if in_pair == Some(*k) {
-                        in_pair = None;
-                    }
-                }
-                _ if in_pair.is_some() => {}
-                Unit::Gap { width, .. } | Unit::Soft(width) => w += *width,
-                Unit::Open(k) => w += boxes[*k].open_room(),
-                Unit::Close(k) => w += boxes[*k].close_room(),
-                Unit::Space { text, run, .. } if text == TAB && tab_at != Some(j) => {
-                    // The position of the tab in the block container gives its width. Then the tab is a space.
-                    let before = if !width.is_finite() {
-                        0.0
-                    } else if para_levels.get(para).is_some_and(|l| l % 2 == 1) {
-                        width - right
-                    } else {
-                        left
-                    };
-                    let tab = tab_width(cx, &runs[*run].style, before + w);
+                _ => {}
+            }
+            let tab_origin = if !width.is_finite() {
+                0.0
+            } else if rtl_para {
+                width - right
+            } else {
+                left
+            };
+            let items = Items { units: &units, runs: &runs, boxes: &boxes, pairs: &pairs, atom_width: None };
+            match breaker.step(cx, &items, j, avail, tab_origin) {
+                Step::On => {}
+                Step::Tab(tab) => {
+                    // `build_line` reads the width of the tab in its unit.
                     if let Unit::Space { width, .. } = &mut units[j] {
                         *width = tab;
                     }
-                    tab_at = Some(j);
-                    continue;
                 }
-                Unit::Space { width: sw, solid: true, .. } => {
-                    // A space of `break-spaces` does not hang at the end of a line: it must fit. The line can
-                    // end after each such space, but not between a word and the first space after it.
-                    let sw = *sw;
-                    if after_solid && has_content {
-                        let mut bj = j;
-                        while bj > i && matches!(units[bj - 1], Unit::Open(_)) {
-                            bj -= 1;
-                        }
-                        last_break = Some(bj);
-                    }
-                    if w + sw > avail + 0.01 && has_content {
-                        if let Some(bj) = last_break {
-                            end = bj;
+                Step::End(at) => {
+                    end = at;
+                    break;
+                }
+                Step::Over { width: uw, edges } => {
+                    if !breaker.has_content && !floats.is_empty() && (left > 0.0 || right < width) && !measuring {
+                        // The first unit does not fit next to the floats: the line goes below a float.
+                        if let Some(next) = floats.next_line(origin.y + y, strut_lh, breaker.w + uw + edges, origin.x, origin.x + width) {
+                            y = next - origin.y;
+                            // The sum has a rounding error: a line above the bottom of the float would stay there for ever.
+                            if origin.y + y < next {
+                                y += next.next_up() - next;
+                            }
+                            retry_lower = true;
                             break;
                         }
                     }
-                    w += sw;
-                    has_content = true;
-                    after_solid = true;
-                    shy_before = None;
-                }
-                Unit::Space { width: sw, collapsible, .. } => {
-                    if has_content || !*collapsible {
-                        w += *sw;
-                    }
-                    after_solid = false;
-                    shy_before = None;
-                }
-                Unit::Word { .. } | Unit::Atomic { .. } | Unit::PairOpen(..) => {
-                    let (uw, break_before, splittable, shy) = match &units[j] {
-                        Unit::Word { width, break_before, run, text, shy, .. } => {
+                    let splittable = match &units[j] {
+                        Unit::Word { run, text, .. } => {
                             let r = &runs[*run];
-                            let splittable = r.break_anywhere && (r.anywhere_min || !min_content) && text.chars().count() > 1;
-                            (*width, *break_before, splittable, shy.then_some(*run))
+                            r.break_anywhere && (r.anywhere_min || !min_content) && text.chars().count() > 1
                         }
-                        Unit::Atomic { frag, dims, break_before, .. } => (
-                            frag.as_ref().map(|f| f.rect.width).unwrap_or(0.0) + dims.margin.horizontal(),
-                            *break_before,
-                            false,
-                            None,
-                        ),
-                        Unit::PairOpen(k, _) => (pairs[*k].width, pairs[*k].break_before, false, None),
-                        _ => unreachable!(),
+                        _ => false,
                     };
-                    // The hyphen of a soft hyphen must fit on the line, if the line has another place to end.
-                    let hyphen_fits = match shy_before {
-                        Some(run) if last_break.is_some() => w + cx.measure(&runs[run].style, runs[run].style.inherited.text.hyphenate_character.text()) <= avail + 0.01,
-                        _ => true,
-                    };
-                    shy_before = shy;
-                    if break_before && has_content && hyphen_fits {
-                        // The line can end before this unit. The inline boxes that open here go to the next line.
-                        let mut bj = j;
-                        while bj > i && matches!(units[bj - 1], Unit::Open(_)) {
-                            bj -= 1;
-                        }
-                        last_break = Some(bj);
-                    }
-                    let edges = closing_edges(&units, &boxes, j);
-                    if w + uw + edges > avail + 0.01 && w + uw + edges - hanging::end(cx, &units, &runs, &boxes, j, true) > avail + 0.01 {
-                        if has_content {
-                            if let Some(bj) = last_break {
-                                end = bj;
-                                break;
+                    if splittable && breaker.w + uw > avail + 0.01 {
+                        // A long word breaks between two characters.
+                        let Unit::Word { text, run, break_before, level, src, shy, .. } = &units[j] else { unreachable!() };
+                        let (run, break_before, level, src, shy) = (*run, *break_before, *level, *src, *shy);
+                        let text = text.clone();
+                        let st = runs[run].style.clone();
+                        let room = avail - breaker.w;
+                        // The word breaks between two typographic character units. The first unit stays
+                        // on a line without content.
+                        let mut cut = 0;
+                        let mut chars = text.char_indices().peekable();
+                        while let Some((idx, ch)) = chars.next() {
+                            let e = idx + ch.len_utf8();
+                            if chars.peek().is_some_and(|next| !cluster_start(ch, next.1)) {
+                                continue;
                             }
-                        } else if !floats.is_empty() && (left > 0.0 || right < width) && !measuring {
-                            // The first unit does not fit next to the floats: the line goes below a float.
-                            if let Some(next) = floats.next_line(origin.y + y, strut_lh, w + uw + edges, origin.x, origin.x + width) {
-                                y = next - origin.y;
-                                // The sum has a rounding error: a line above the bottom of the float would stay there for ever.
-                                if origin.y + y < next {
-                                    y += next.next_up() - next;
-                                }
-                                retry_lower = true;
+                            if cx.measure(&st, &text[..e]) <= room + 0.01 || (cut == 0 && !breaker.has_content) {
+                                cut = e;
+                            } else {
                                 break;
                             }
                         }
-                        if splittable && (!has_content || last_break.is_none()) && w + uw > avail + 0.01 {
-                            // A long word breaks between two characters.
-                            let Unit::Word { text, run, break_before, level, src, shy, .. } = &units[j] else { unreachable!() };
-                            let (run, break_before, level, src, shy) = (*run, *break_before, *level, *src, *shy);
-                            let text = text.clone();
-                            let st = runs[run].style.clone();
-                            let room = avail - w;
-                            // The word breaks between two typographic character units. The first unit stays
-                            // on a line without content.
-                            let mut cut = 0;
-                            let mut chars = text.char_indices().peekable();
-                            while let Some((idx, ch)) = chars.next() {
-                                let e = idx + ch.len_utf8();
-                                if chars.peek().is_some_and(|next| !cluster_start(ch, next.1)) {
-                                    continue;
-                                }
-                                if cx.measure(&st, &text[..e]) <= room + 0.01 || (cut == 0 && !has_content) {
-                                    cut = e;
-                                } else {
-                                    break;
-                                }
-                            }
-                            if cut == 0 {
-                                // Nothing fits after the content of this line: the word starts the next line.
-                                end = j;
-                                break;
-                            }
-                            if cut < text.len() {
-                                let head = text[..cut].to_string();
-                                let tail = text[cut..].to_string();
-                                let hw = cx.measure(&st, &head);
-                                let tw = cx.measure(&st, &tail);
-                                let middle = src_at(src, text.len(), cut);
-                                units[j] = Unit::Word { text: head, width: hw, run, break_before, level, src: (src.0, middle), shy: false };
-                                units.insert(j + 1, Unit::Word { text: tail, width: tw, run, break_before: true, level, src: (middle, src.1), shy });
-                                end = j + 1;
-                                break;
-                            }
+                        if cut == 0 {
+                            // Nothing fits after the content of this line: the word starts the next line.
+                            end = j;
+                            break;
+                        }
+                        if cut < text.len() {
+                            let head = text[..cut].to_string();
+                            let tail = text[cut..].to_string();
+                            let hw = cx.measure(&st, &head);
+                            let tw = cx.measure(&st, &tail);
+                            let middle = src_at(src, text.len(), cut);
+                            units[j] = Unit::Word { text: head, width: hw, run, break_before, level, src: (src.0, middle), shy: false };
+                            units.insert(j + 1, Unit::Word { text: tail, width: tw, run, break_before: true, level, src: (middle, src.1), shy });
+                            end = j + 1;
+                            break;
                         }
                     }
-                    w += uw;
-                    has_content = true;
-                    after_solid = false;
-                    if let Unit::PairOpen(k, _) = &units[j] {
-                        in_pair = Some(*k);
-                    }
+                    breaker.put(&units[j], uw);
                 }
             }
             j += 1;
