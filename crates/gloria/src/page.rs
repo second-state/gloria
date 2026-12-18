@@ -1037,6 +1037,7 @@ frame_core! {
     list: DisplayList = DisplayList::default(),
     content: Size = Size::default(),
     has_sticky: bool = false,
+    sticky_memo: RefCell<Option<StickyMemo>> = RefCell::new(None),
     anchors: crate::layout::anchor::States = Default::default(),
     new_anchors: Option<crate::layout::anchor::States> = None,
     scroll: Point = Point::default(),
@@ -1509,6 +1510,9 @@ pub(crate) struct Core {
     pub(crate) content: Size,
     /// True if the fragment tree has a box with `position: sticky`.
     has_sticky: bool,
+    /// The last result of `move_boxes`. A script can read the boxes of many elements without a change between the
+    /// reads, and each walk visits each fragment.
+    sticky_memo: RefCell<Option<StickyMemo>>,
     /// The position options of the boxes with an anchor (`layout::anchor`): the ones of the last frame, and the ones of
     /// the last layout before a frame showed them.
     anchors: crate::layout::anchor::States,
@@ -1789,6 +1793,10 @@ struct ShapeImages<'a> {
 
 /// The rows of the images by their URLs and the bits of the threshold, with the number of the last layout pass that read them.
 type ShapeRowsCache = HashMap<(String, u32), (Rc<crate::shape::ImageRows>, u64)>;
+
+/// The inputs of a walk of `Core::move_boxes` that the fragment tree does not have (the viewport, the scroll offset of the
+/// viewport, and `fresh`), and its results. A change of the fragment tree or of a scroll offset of an element forgets it.
+type StickyMemo = ((Size, Point, bool), Rc<HashMap<NodeId, Point>>, bool);
 
 impl ShapeImages<'_> {
     fn get(&self, url: &str, threshold: f32, text: &mut dyn TextHost) -> Option<Rc<crate::shape::ImageRows>> {
@@ -3051,6 +3059,7 @@ impl Core {
         let patched = !self.layout_dirty && self.fragment.as_mut().is_some_and(|root| tree::patch_styles(root, &mut self.derived, pairs));
         if patched {
             self.paint_dirty = true;
+            self.sticky_memo.take();
             // A transform moves the scrollable overflow of its box, without a layout.
             // The boxes of `around` have the corners of their styles.
             if !self.around.is_empty() || pairs.iter().any(|p| [&p.0, &p.1].iter().any(|s| s.has_transform() || s.makes_space())) {
@@ -3154,6 +3163,7 @@ impl Core {
     pub(crate) fn scroll_node(&mut self, dom: &mut Dom, n: NodeId, to: Point) {
         if dom.scroll_offset(n) != to {
             dom.set_scroll_offset(n, to);
+            self.sticky_memo.take();
             self.paint_dirty = true;
             self.lazy.stale = true;
             if self.scrolled.add(Some(n)) {
@@ -3450,6 +3460,7 @@ impl Core {
             self.start_font(id);
         }
         self.paint_dirty = true;
+        self.sticky_memo.take();
         true
     }
 
@@ -3560,6 +3571,7 @@ impl Core {
         self.highlights = None;
         self.layout_count += 1;
         self.boxes.take();
+        self.sticky_memo.take();
     }
 
     /// Records the range of the scroll offset of each box below `f` whose content overflows, the empty range of a box
@@ -3611,7 +3623,7 @@ impl Core {
 
     /// Makes the offsets of the boxes with `position: sticky` current for the scroll offsets of now.
     /// Returns the sum of the sticky offsets that move each node. Paint and each read of a box position call it.
-    pub(crate) fn update_sticky(&self, dom: &Dom) -> HashMap<NodeId, Point> {
+    pub(crate) fn update_sticky(&self, dom: &Dom) -> Rc<HashMap<NodeId, Point>> {
         self.move_boxes(dom).0
     }
 
@@ -3624,12 +3636,21 @@ impl Core {
         self.new_anchors.as_ref().unwrap_or(&self.anchors).get(&n)?.style.clone()
     }
 
-    /// `layout::sticky::update` for the fragments of now.
-    fn move_boxes(&self, dom: &Dom) -> (HashMap<NodeId, Point>, bool) {
+    /// `layout::sticky::update` for the fragments of now. The walk gives the same result while the fragment tree, the
+    /// viewport, the scroll offsets, and the state of the position options stay: then the result of the last walk is
+    /// the result.
+    fn move_boxes(&self, dom: &Dom) -> (Rc<HashMap<NodeId, Point>>, bool) {
         match self.current_fragment(dom) {
             Some(f) if self.has_sticky => {
                 let size = Size::new(self.viewport.width, self.viewport.height);
-                crate::layout::sticky::update(f, size, self.scroll, &|n| dom.scroll_offset(n), self.new_anchors.is_some())
+                let fresh = self.new_anchors.is_some();
+                if let Some((_, shifts, misfit)) = self.sticky_memo.borrow().as_ref().filter(|m| m.0 == (size, self.scroll, fresh)) {
+                    return (shifts.clone(), *misfit);
+                }
+                let (shifts, misfit) = crate::layout::sticky::update(f, size, self.scroll, &|n| dom.scroll_offset(n), fresh);
+                let shifts = Rc::new(shifts);
+                *self.sticky_memo.borrow_mut() = Some(((size, self.scroll, fresh), shifts.clone(), misfit));
+                (shifts, misfit)
             }
             _ => Default::default(),
         }
@@ -4329,6 +4350,7 @@ impl Page {
             list: DisplayList::default(),
             content: Size::default(),
             has_sticky: false,
+            sticky_memo: RefCell::new(None),
             anchors: Default::default(),
             new_anchors: None,
             scroll: Point::default(),
