@@ -815,7 +815,7 @@ impl Page {
         // `window[i]` is the frame of the `iframe` element with the index `i` in tree order: the records of
         // this document get the order of their elements.
         let dom: &Dom = &self.dom;
-        let order = dom.composed_elements(dom.document(), |e| e.is_html("iframe"));
+        let order = crate::page::ElementList::get(&self.c.frame_elements, dom, |e| e.is_html("iframe"));
         let place = |f: &FrameRec| order.iter().position(|n| *n == f.element).unwrap_or(usize::MAX);
         let frames = &mut self.c.frames;
         let slots: Vec<usize> = (0..frames.len()).filter(|i| frames[*i].parent == me).collect();
