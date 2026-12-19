@@ -53,6 +53,7 @@ use crate::paint::{build, DisplayItem};
 use crate::scroll::{Around, Behavior, Intent};
 use crate::style::{ComputedStyle, Position};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// The kind of a text control. The host selects the layout of its on-screen keyboard from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -365,8 +366,11 @@ pub fn parse_key(text: &str) -> Option<(Key, Modifiers)> {
     Some((key, modifiers))
 }
 
+/// The names of the elements whose display items `Page::paint_controls` makes.
+pub(crate) const CONTROL_NAMES: [&str; 6] = ["input", "textarea", "progress", "meter", "video", "audio"];
+
 /// The box of an element on the screen.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct BoxGeom {
     /// The border box in the viewport, after all scroll offsets. With a transform, the box has the size of the
     /// layout, and its place is the top left corner of its bounds on the screen. Thus the place of a point in a
@@ -383,8 +387,20 @@ impl BoxGeom {
 }
 
 impl Page {
-    /// The first box of each element, in the coordinates of the viewport.
-    pub(crate) fn boxes(&self) -> HashMap<NodeId, BoxGeom> {
+    /// The first box of each element, in the coordinates of the viewport. The result stays for the same facts
+    /// (`Core::boxes_key`); a new style with a transform forgets it (`Core::patch_styles`).
+    pub(crate) fn boxes(&self) -> Rc<HashMap<NodeId, BoxGeom>> {
+        let Some(key) = self.c.boxes_key(&self.dom) else { return Rc::new(self.walk_boxes()) };
+        if let Some((_, boxes)) = self.c.boxes_memo.borrow().as_ref().filter(|m| m.0 == key) {
+            return boxes.clone();
+        }
+        let boxes = Rc::new(self.walk_boxes());
+        *self.c.boxes_memo.borrow_mut() = Some((key, boxes.clone()));
+        boxes
+    }
+
+    /// `boxes` without the memo: the walk over the fragment tree.
+    pub(crate) fn walk_boxes(&self) -> HashMap<NodeId, BoxGeom> {
         use build::Map;
         type Parent<'a> = Option<(&'a ComputedStyle, Rect)>;
         // `map` has the transforms of the boxes around `f`, and `space` is the nearest box that makes a space.
@@ -716,8 +732,7 @@ impl Page {
     /// Makes the display items of the text controls. `update` calls this before it builds the display list.
     pub(crate) fn paint_controls(&mut self) -> HashMap<NodeId, Vec<DisplayItem>> {
         // Most documents have no control: the table of the boxes is not necessary then.
-        let names = ["input", "textarea", "progress", "meter", "video", "audio"];
-        let controls = self.dom.composed_elements(self.dom.document(), |e| names.iter().any(|n| e.is_html(n)));
+        let controls = crate::page::ElementList::get(&self.c.controls, &self.dom, |e| CONTROL_NAMES.iter().any(|n| e.is_html(n)));
         if controls.is_empty() {
             self.input.reveal_caret &= self.editing_focus().is_some();
             self.c.text_ranges.clear();
