@@ -392,6 +392,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `tests/page_metrics.rs`). The time of a paint is the call of `Page::display_list`: a test that waits for an entry must call it. A new kind of
   `BoxContent` that shows something goes into `Search::replaced`. An event of the user goes through `events::fire_with`, `events::fire_made`, or
   `Page::tell`, which record it. A new field of `Metrics` that holds a node must be in `Metrics::nodes` and `Metrics::forget`.
+  After a new style without a layout, the walk runs again only if the style changed a fact that it reads: a new fact of a
+  style that `Search` reads goes into `metrics::reads_change`.
 - The Navigation API is done (`js/navigation.js`, `js/navigation.rs`, `navigate.rs`; `docs/browser-design.md`, section 9, "The Navigation
   API"; tests: `tests/navigation_api.rs`, `navigation.html` of `crates/gloria-ref/tests/chrome`). There is one session history: the page has it
   (`NavState`), and scripts read the copy `Core::history`. A script sees only the entries of `navigation::visible`. A new kind of
@@ -1036,7 +1038,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   each element on which it evaluates `:has()` (`ElementData::has_anchor`), and `HasFeatures` walks from the change
   to the marked ancestors and siblings (tests: `crates/gloria/tests/has_invalidation.rs`).
   `Page::check_incremental` compares the state of the page with an update from nothing, and
-  `crates/gloria/tests/incremental.rs` calls it after random changes. The times are in `docs/performance.md`
+  `crates/gloria/tests/incremental.rs` calls it after random changes. The page keeps the map of the boxes of
+  `Page::boxes` for one layout, one set of scroll offsets, and the transforms (`Core::boxes_key`; `Core::patch_styles`
+  forgets it), and the lists of controls and of `iframe` elements for one structure of the tree (`page::ElementList`).
+  New code that changes the fragments without a layout forgets `boxes_memo`. The times are in `docs/performance.md`
   (`cargo run --release -p gloria-ref --example update_time`).
 - Web fonts: the page loads the font file of an `@font-face` rule when text uses the face, and it gives the bytes to
   the host (`crates/gloria/src/font.rs`, `css/font_face.rs`; `TextHost::font_formats`, `add_font`, `remove_font`;
