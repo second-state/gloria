@@ -25,7 +25,11 @@ fn shadow_realm_ctor(vm: &mut Vm, _this: Value, _args: &[Value]) -> JsResult<Val
     }
     let default = vm.realm.intrinsics["ShadowRealmPrototype"];
     let proto = vm.proto_from_ctor(nt, default)?;
+    let outer = (vm.heap.realm_id, crate::module::active_referrer(vm));
     let id = vm.create_realm()?;
+    if let Some(modules) = vm.realm_modules(id) {
+        modules.outer = Some(outer);
+    }
     Ok(Value::obj(vm.heap.alloc_object(Value::obj(proto), ObjectKind::ShadowRealm(id))))
 }
 
@@ -108,9 +112,13 @@ fn shadow_realm_evaluate(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<V
         Err(ParseError::Unsupported(w)) => return vm.unsupported(&w),
     };
     // The code runs as an indirect eval: `var` makes a property of the global object, `let` and `const` are local.
+    // An `import()` in the code has the referrer of the realm.
+    let referrer = realm_referrer(vm, eval_realm);
+    let old_referrer = std::mem::replace(&mut vm.heap.referrer, referrer);
     let old_origin = std::mem::replace(&mut vm.heap.origin, (0, 0, true));
     let proto = crate::compiler::compile_program(&mut vm.heap, &program, src.as_str().into(), true);
     vm.heap.origin = old_origin;
+    vm.heap.referrer = old_referrer;
     let proto = match proto {
         Ok(p) => p,
         Err(w) => return vm.compile_failed(&w),
@@ -135,6 +143,11 @@ fn export_getter(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
     get_wrapped_value(vm, realm, value)
 }
 
+/// The referrer of the code of the realm of a ShadowRealm (`Modules::outer`).
+fn realm_referrer(vm: &mut Vm, realm: u16) -> std::rc::Rc<str> {
+    vm.realm_modules(realm).and_then(|m| m.outer.as_ref()).map(|(_, referrer)| referrer.clone()).unwrap_or_else(|| vm.heap.referrer.clone())
+}
+
 /// ShadowRealm.prototype.importValue ( specifier, exportName ).
 fn shadow_realm_import_value(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<Value> {
     let eval_realm = this_realm(vm, this)?;
@@ -143,8 +156,9 @@ fn shadow_realm_import_value(vm: &mut Vm, this: Value, args: &[Value]) -> JsResu
     if !export_name.is_string() {
         return vm.type_err("ShadowRealm.prototype.importValue requires a string as the export name");
     }
-    // The import runs in the realm of the ShadowRealm. That realm has its own module records.
-    let referrer = vm.heap.referrer.clone();
+    // The import runs in the realm of the ShadowRealm. That realm has its own module records. The referrer is the
+    // realm (ShadowRealmImportValue): the host gets the referrer of the code that made the ShadowRealm.
+    let referrer = realm_referrer(vm, eval_realm);
     let inner = vm.in_realm(eval_realm, |vm| crate::module::import_call(vm, &referrer, specifier, None, crate::ast::ImportPhase::Evaluation))?;
     let on_fulfilled = vm.make_native_closure("", 1, export_getter, vec![export_name]);
     let on_rejected = vm.realm.thrower;

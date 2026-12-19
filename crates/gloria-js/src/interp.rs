@@ -225,6 +225,14 @@ pub(crate) struct ParkedRealm {
 }
 
 impl ParkedRealm {
+    pub(crate) fn modules(&self) -> &crate::module::Modules {
+        &self.modules
+    }
+
+    pub(crate) fn modules_mut(&mut self) -> &mut crate::module::Modules {
+        &mut self.modules
+    }
+
     fn trace(&self, roots: &mut Vec<Value>) {
         self.realm.trace(roots);
         roots.extend(self.global_lex.values().map(|(v, _)| *v));
@@ -585,6 +593,14 @@ impl Vm {
             Some(p) => &p.realm,
             None => &self.realm,
         }
+    }
+
+    /// The module records of a realm, also of a realm that is not current. `None` for a realm that is gone.
+    pub(crate) fn realm_modules(&mut self, id: u16) -> Option<&mut crate::module::Modules> {
+        if id == self.heap.realm_id {
+            return Some(&mut self.modules);
+        }
+        self.realms.get_mut(id as usize)?.as_mut().map(ParkedRealm::modules_mut)
     }
 
     /// Run `f` with `id` as the current realm.

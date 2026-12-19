@@ -5992,6 +5992,10 @@ impl Page {
   with `*` or the origin of the document; this check is also for a module script with `src`. The next deferred
   script waits while the page loads the graph of a module script. An error of the load, the link, or the
   evaluation of a module script goes to `window.onerror`, as an error of a classic script does.
+  `importValue` of a `ShadowRealm` and `import()` in the code of its `evaluate` load through the module map of the
+  document that made the `ShadowRealm`, with the origin of that document (tests: `a_shadow_realm_imports_through_the_page`
+  in `crates/gloria/tests/dom_modules.rs`). A relative specifier resolves against the script that made the
+  `ShadowRealm`; the proposal for the HTML Standard uses the base URL of the document. Chrome has no `ShadowRealm`.
 - **Timers.** `setTimeout` and `setInterval` use `Clock`. `pump` runs the timers that are due, in the order of their times,
   and then the callbacks of `requestAnimationFrame`, before style and layout. `Pump::next_timer` includes them. A timer
   that is nested more than 5 levels has a delay of 4 ms or more. A delay is a whole number of milliseconds:

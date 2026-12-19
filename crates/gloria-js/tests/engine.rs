@@ -644,6 +644,41 @@ fn a_dynamic_import_waits_for_the_host() {
     assert!(matches!(r, Err(EngineError::Unsupported(_))), "{r:?}");
 }
 
+/// The imports of a ShadowRealm wait for the host too: `continue_module_loads` of the realm that made the ShadowRealm
+/// continues them. The referrer is the script that made the ShadowRealm, also for `importValue` in a later call and
+/// for `import()` in the code of `evaluate`.
+#[test]
+fn the_imports_of_a_shadow_realm_wait_for_the_host() {
+    let ready = Rc::new(RefCell::new(false));
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let (have, log) = (ready.clone(), asked.clone());
+    let mut e = Engine::new();
+    e.install_test_host();
+    e.set_module_loader(Box::new(move |specifier, referrer| {
+        log.borrow_mut().push(format!("{specifier} from {referrer}"));
+        if !*have.borrow() {
+            return Ok((specifier.to_string(), ModuleData::Pending));
+        }
+        Ok((specifier.to_string(), format!("export const v = '{specifier}';").into()))
+    }));
+    e.set_script_origin("maker.js", 0, 0);
+    e.eval_script("var r = new ShadowRealm(); var inner; r.evaluate(\"globalThis.inner = new ShadowRealm(); import('y').then((ns) => { globalThis.y = ns.v; }); 0\");").unwrap();
+    e.set_script_origin("caller.js", 0, 0);
+    e.eval_script("r.importValue('x', 'v').then((v) => print('got ' + v), (e) => print('failed ' + e.name)); r.evaluate(\"inner.importValue('z', 'v').then((v) => { globalThis.z = v; }); 0\");").unwrap();
+    e.run_jobs().unwrap();
+    assert!(e.take_output().is_empty());
+    assert!(e.vm().has_waiting_module_loads());
+    *ready.borrow_mut() = true;
+    e.vm().continue_module_loads().ok().unwrap();
+    e.run_jobs().unwrap();
+    assert_eq!(e.take_output(), ["got x"]);
+    assert_eq!(e.eval_script("r.evaluate('y + z')").unwrap(), "yz");
+    assert!(!e.vm().has_waiting_module_loads());
+    // The code of the inner ShadowRealm came from `evaluate`, which has the referrer of the outer realm.
+    let asked = asked.borrow();
+    assert!(asked.iter().all(|a| a.ends_with("from maker.js")), "{asked:?}");
+}
+
 #[test]
 fn a_module_of_start_module_reports_its_errors_through_the_promise() {
     let files = &[("bad", "export const a = 1;")];

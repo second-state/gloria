@@ -379,3 +379,33 @@ fn import_meta_of_a_frame_resolves_against_the_module_of_the_frame() {
         ]
     );
 }
+
+/// `importValue` of a ShadowRealm loads through the module loader of the page, with the module map and the origin of
+/// the document that made the ShadowRealm: a `blob:` URL of the document, a file, and a file relative to the script
+/// that made it. `import()` in the code of `evaluate` loads too. Chrome has no ShadowRealm.
+#[test]
+fn a_shadow_realm_imports_through_the_page() {
+    let mut h = empty();
+    h.net.respond("GET", &url("/m.js"), js("export const x = 'file';"));
+    h.net.respond("GET", &url("/lib/x.js"), js("export const x = 'lib';"));
+    h.net.respond("GET", &url("/lib/s.js"), js("globalThis.out = {}; globalThis.note = (k) => [(v) => { out[k] = v; }, (e) => { out[k] = String(e); }]; new ShadowRealm().importValue('./x.js', 'x').then(...note('relative'));"));
+    h.net.respond("GET", &url("/none.js"), ScriptedResponse::new(404, "text/plain", b""));
+    page(
+        &mut h,
+        "<script src=/lib/s.js></script><script>
+        const blob = URL.createObjectURL(new Blob(['export const x = 42;'], { type: 'text/javascript' }));
+        new ShadowRealm().importValue(blob, 'x').then(...note('blob'));
+        new ShadowRealm().importValue('/m.js', 'x').then(...note('file'));
+        new ShadowRealm().importValue('/none.js', 'x').then(...note('missing'));
+        globalThis.r = new ShadowRealm();
+        r.evaluate(`globalThis.got = 'waits'; import('/m.js').then((m) => { globalThis.got = m.x; }, (e) => { globalThis.got = String(e); }); 0`);
+        </script>",
+    );
+    for _ in 0..6 {
+        h.clock.advance(20.0);
+        h.settle();
+    }
+    let out = h.page.eval("JSON.stringify([out.relative, out.blob, out.file, out.missing.split(':')[0], r.evaluate('got')])").unwrap();
+    assert_eq!(out, r#"["lib",42,"file","TypeError","file"]"#);
+    h.page.take_log();
+}
