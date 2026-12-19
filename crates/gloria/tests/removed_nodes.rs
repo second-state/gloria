@@ -81,6 +81,7 @@ const CASES: &[Case] = &[
     Case { name: "the target of a fragment in a frame", html: "<iframe id=x srcdoc='<p id=t>a</p>'></iframe>", act: |h| { js(h, "x.contentWindow.location.hash = 't'; x.contentWindow.document.querySelector(':target').id"); }, node: "x" },
     Case { name: "a frame of a waiting traversal", html: "<iframe id=x srcdoc='<p>a</p>'></iframe>", act: |h| { js(h, "x.contentWindow.location.hash = 'a'; x.contentWindow.location.hash = 'b'; history.back(); x.contentWindow.history.back()"); }, node: "x" },
     Case { name: "a kept intrinsic width", html: "<table><tr><td><div id=x style='display: inline-flex'><span>a</span></div><td>b</table>", act: |h| { js(h, "document.querySelector('td + td').textContent = 'c'; document.body.offsetWidth"); }, node: "x" },
+    Case { name: "the target of an event", html: "<input id=x type=checkbox>", act: |h| h.click_id("x"), node: "x" },
     Case { name: "an access by a selector", html: "<p id=x class=k>a</p>", act: |h| { js(h, "document.getElementsByClassName('k').length; document.querySelectorAll('.k').length; document.evaluate('//p', document, null, 7).snapshotLength"); }, node: "x" },
 ];
 
@@ -180,4 +181,17 @@ fn a_large_document_goes_to_a_small_one() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The page records the times of an event of the user agent after its listeners (`metrics`). A script removes the target
+/// in the same task, and the task collects: the record must not keep an identity that the collector freed.
+#[test]
+fn the_target_of_an_event_goes_away_in_its_task() {
+    let mut h = empty();
+    h.page.load_html(&format!("<!doctype html>{PLAIN}<div id=host></div>"), &format!("{SITE}/"));
+    h.settle();
+    // Each safepoint collects with GLORIA_GC_STRESS: little garbage is sufficient.
+    let garbage = if std::env::var_os("GLORIA_GC_STRESS").is_some() { 100 } else { 1_000_000 };
+    js(&mut h, &format!("host.innerHTML = '<input type=checkbox id=c>'; c.click(); host.textContent = ''; for (let i = 0; i < {garbage}; i++) ({{ a: [i] }}); 0"));
+    go_on(&mut h);
 }

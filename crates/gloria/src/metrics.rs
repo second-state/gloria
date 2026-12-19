@@ -861,6 +861,9 @@ pub(crate) fn note_event(vm: &mut Dom, event: usize, start: f64, begin: f64, can
     if let Some(c) = crate::js::core(vm) {
         let finish = c.now();
         c.metrics.event(event, start, begin, finish, cancelable, node);
+        // The record is a root only from the start of the next task (`Page::held_nodes`). A listener or the script
+        // that dispatched the event can remove the target in this task, and the task can collect.
+        vm.document_data_mut().pinned.extend(node);
     }
 }
 
