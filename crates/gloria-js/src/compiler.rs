@@ -522,6 +522,7 @@ fn default_constructor(c: &Class) -> Function {
         uses_this: true,
         span: c.span,
         params_at: NO_PARENS,
+        names: Default::default(),
     }
 }
 

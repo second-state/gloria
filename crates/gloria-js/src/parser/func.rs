@@ -318,6 +318,7 @@ impl<'a> Parser<'a> {
             uses_this: inner.uses_this,
             span: (start, self.prev_end),
             params_at: p.pos,
+            names: Default::default(),
         }))
     }
 
@@ -483,6 +484,7 @@ impl<'a> Parser<'a> {
             uses_this: true,
             span,
             params_at: NO_PARENS,
+            names: Default::default(),
         })
     }
 
@@ -785,6 +787,7 @@ impl<'a> Parser<'a> {
             uses_this: state.uses_this,
             span: (start, self.prev_end),
             params_at: NO_PARENS,
+            names: Default::default(),
         })
     }
 

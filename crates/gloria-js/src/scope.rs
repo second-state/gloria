@@ -534,9 +534,8 @@ struct AllNames<'a>(&'a mut HashSet<Name>);
 
 impl Visitor for AllNames<'_> {
     fn ident(&mut self, name: &Name) {
-        if !self.0.contains(name) {
-            self.0.insert(name.clone());
-        }
+        // One hash: a clone of the `Rc` costs less than a second lookup.
+        self.0.insert(name.clone());
     }
     fn this(&mut self) {
         self.0.insert(THIS.into());
@@ -548,8 +547,25 @@ impl Visitor for AllNames<'_> {
         eval_names(self.0);
     }
     fn func(&mut self, f: &Rc<Function>) {
-        walk_function(self, f);
+        add_names(self.0, all_names(f));
     }
+}
+
+fn add_names(set: &mut HashSet<Name>, names: &HashSet<Name>) {
+    for n in names {
+        set.insert(n.clone());
+    }
+}
+
+/// All names that the function `f` and the functions in it mention. The function keeps the set: the compiler asks
+/// for the set of a function at each level around it (`captured_names`, `outer_names`), and without the kept set
+/// each question walks the full tree again.
+pub fn all_names(f: &Function) -> &HashSet<Name> {
+    f.names.get_or_init(|| {
+        let mut set = HashSet::new();
+        walk_function(&mut AllNames(&mut set), f);
+        set
+    })
 }
 
 /// Walk at the level of the function itself. When an inner function is found, collect all names it mentions.
@@ -561,7 +577,7 @@ impl Visitor for Captured<'_> {
         self.0.insert(EVAL_OWN.into());
     }
     fn func(&mut self, f: &Rc<Function>) {
-        walk_function(&mut AllNames(self.0), f);
+        add_names(self.0, all_names(f));
     }
 }
 
@@ -575,8 +591,7 @@ pub fn captured_names(f: &Function) -> HashSet<Name> {
 /// The names that a strict function can read from the functions around it, in a fixed order, or `None` if the
 /// function has a direct `eval`. Over-approximate: a name that only a block of the function declares is in the list.
 pub fn outer_names(f: &Function, is_decl: bool) -> Option<Vec<Name>> {
-    let mut set = HashSet::new();
-    walk_function(&mut AllNames(&mut set), f);
+    let mut set = all_names(f).clone();
     if set.contains(EVAL_ANY) {
         return None;
     }

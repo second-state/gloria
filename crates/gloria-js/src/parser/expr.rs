@@ -1917,6 +1917,7 @@ impl<'a> Parser<'a> {
             uses_this: inner.uses_this,
             span: (start, self.prev_end),
             params_at: NO_PARENS,
+            names: Default::default(),
         })))
     }
 

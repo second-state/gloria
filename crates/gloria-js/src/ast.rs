@@ -342,6 +342,8 @@ pub struct Function {
     /// The position of the `(` of the parameters. `NO_PARENS` for an arrow function, and for a function that has no
     /// text of its own (a field initializer, for example).
     pub params_at: u32,
+    /// All names that the function and the functions in it mention (`scope::all_names` fills it at its first call).
+    pub names: std::cell::OnceCell<std::collections::HashSet<Name>>,
 }
 
 /// See `Function::params_at`.
