@@ -3007,8 +3007,9 @@ impl Animator {
             (None, Some(el)) => Some(el.base.clone()),
             (None, None) => slot.filter(|s| s.display != Display::None).cloned().or_else(|| starting.map(Rc::new)),
         };
-        // Most elements with effects have only transitions.
-        let mut held = if before.is_some() && self.targets.contains_key(&node) { self.animated_now(node, t, &base, None) } else { Vec::new() };
+        // Most elements with effects have only transitions. These are the properties that the animations changed
+        // before the pass: an animation that the pass ends is one of them.
+        let ended = if before.is_some() && self.targets.contains_key(&node) { self.animated_now(node, t, &base, None) } else { Vec::new() };
         // An element without a box has no animations of `animation-name`. It has a box only while a transition
         // of `display` runs.
         let hidden = base.display == Display::None;
@@ -3124,15 +3125,16 @@ impl Animator {
         if let Some(before) = before {
             let discrete = base.transition_behavior.0.contains(&TransitionBehavior::AllowDiscrete);
             let has_running = self.owned.contains_key(&node);
-            if self.targets.contains_key(&node) {
-                held.extend(self.animated_now(node, t, &base, Some(source)));
-            }
+            let held = if self.targets.contains_key(&node) { self.animated_now(node, t, &base, Some(source)) } else { Vec::new() };
             // The properties with a `Value` come first, in their order; then the other properties.
             let others: &[Prop] = if discrete || has_running { Prop::ALL } else { &[] };
             for &p in ANIMATABLE.iter().chain(others.iter().filter(|p| !ANIMATABLE.contains(p))) {
                 let name = Name::Prop(p);
                 let running = if has_running { self.running(node, &name) } else { None };
-                if !transitionable(p) || (running.is_none() && p.same(&before, &base)) || held.contains(&p) {
+                // A transition does not start for a property that an animation changes, or changed until this pass. A
+                // running transition waits only while an animation changes the property: after that it must end at
+                // the value of the style, also if no later pass comes.
+                if !transitionable(p) || held.contains(&p) || (running.is_none() && (p.same(&before, &base) || ended.contains(&p))) {
                     continue;
                 }
                 self.change(node, name, running, (value_of(p, &before), value_of(p, &base)), &base, t);

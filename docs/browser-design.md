@@ -1657,6 +1657,8 @@ A property that is not in `ANIMATABLE` takes the value of the nearer keyframe (i
 `display`, `position`, and `float` in a keyframe are dropped. The delay (also negative), the iteration count (also
 a fraction and `infinite`), the direction, the fill mode, and the play state are those of CSS Animations Level 1.
 An animation wins over a transition of the same property, and the transition does not start while the animation runs.
+A transition that runs already waits while the animation changes the property. The cascade pass that ends the
+animation compares the end value of the transition with the value of the style, as it does without an animation.
 
 **The style slot.** The style slot of an element holds the style with the effects, and the children inherit from
 it. `getComputedStyle`, layout, and paint read the slot, so they see the animated values. The `Animator` keeps the

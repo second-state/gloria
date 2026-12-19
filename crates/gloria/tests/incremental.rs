@@ -1052,6 +1052,29 @@ fn animations_of_scripts() {
     }
 }
 
+/// A transition waits while an animation changes its property. The pass that ends the animation ends the transition
+/// too, if its end value is not the value of the style: no later pass does it. The transition has its effect on
+/// another element here, so the styles show if it runs.
+#[test]
+fn a_transition_after_the_animation_of_its_property() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>@keyframes k { to { color: red } } div { transition: color 500ms } .a { color: blue } .on { animation: k 2s }</style>
+         <div id=x>one</div><b id=n class=a>two</b>",
+    );
+    h.check("the load");
+    for script in [
+        "document.getElementById('x').className = 'a'",
+        "document.getAnimations()[0].effect.target = document.getElementById('n')",
+        "document.getElementById('x').className = 'on'",
+        "document.getElementById('x').className = ''",
+    ] {
+        h.page.eval(script).unwrap();
+        h.settle();
+        h.check(script);
+    }
+    assert_eq!(h.page.eval("document.getAnimations().length + ' ' + getComputedStyle(document.getElementById('n')).color").unwrap(), "0 rgb(0, 0, 255)");
+}
+
 /// A change of a canvas: a draw, a new size, a style, or a new canvas.
 const CANVAS_MUTATE: &str = r#"((op, a, b, c) => {
     const pick = (list, n) => list[n % list.length];
