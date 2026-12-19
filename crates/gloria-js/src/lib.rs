@@ -27,6 +27,7 @@ pub mod regexp;
 pub mod scope;
 pub mod slice;
 pub mod stack;
+pub mod snapshot;
 mod thread_code;
 pub mod unicode;
 pub mod value;

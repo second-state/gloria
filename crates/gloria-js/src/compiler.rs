@@ -255,6 +255,11 @@ impl LaterCode {
         self.code.get()
     }
 
+    /// The bytes of the record, without the code.
+    pub(crate) fn bytes(&self) -> usize {
+        std::mem::size_of::<LaterCode>() + std::mem::size_of_val(&self.outer[..])
+    }
+
     pub(crate) fn into_code(self) -> Option<Rc<FunctionProto>> {
         self.code.into_inner()
     }
@@ -1500,14 +1505,7 @@ impl<'h> Compiler<'h> {
         let positions = crate::bytecode::encode_positions(&fs.positions);
         let rare = RareConstants { bigints: fs.bigints, regexps: fs.regexps, eval_sites: fs.eval_sites };
         let rare_bytes = rare.bytes();
-        let bytes = std::mem::size_of::<FunctionProto>()
-            + std::mem::size_of_val(&code[..])
-            + std::mem::size_of_val(&caches[..])
-            + fs.nums.len() * 8
-            + rare_bytes
-            + fs.protos.len() * 8
-            + fs.upvals.len() * std::mem::size_of::<UpvalDesc>()
-            + positions.len();
+        let bytes = FunctionProto::bytes_of(code.len(), caches.len(), fs.nums.len(), rare_bytes, fs.protos.len(), fs.upvals.len(), positions.len());
         // A script can compile code without end (`eval`, `Function`). The count has the code while it lives.
         self.heap.charge(bytes);
         self.origin.count(bytes);
@@ -1582,7 +1580,7 @@ impl<'h> Compiler<'h> {
         fs.upvals = upvals;
         let mut p = self.finish(fs, f.name.as_deref().or(hint), f.params.len() as u16, params_before_default, f.kind, f.span, plain);
         let later = LaterCode { outer: outer.into(), name, kind: f.kind, is_decl, start: f.span.0, params_at: f.params_at, code: Default::default() };
-        let bytes = std::mem::size_of::<LaterCode>() + std::mem::size_of_val(&later.outer[..]);
+        let bytes = later.bytes();
         self.heap.charge(bytes);
         self.origin.count(bytes);
         p.bytes += bytes;

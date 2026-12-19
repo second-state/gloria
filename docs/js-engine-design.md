@@ -614,6 +614,48 @@ thread (`thread_code.rs`). The next engine of the thread copies the code into it
 - **The memory.** The table holds the code of the texts for the life of the thread: for the bindings of a document,
   1.5 MB of code (3843 functions) and 0.2 MB of names. The table is not in a heap, and no limit of a page has it.
 
+### The code from the build
+
+The first engine of a process does not parse or compile the bindings: the build of the host does it
+(`snapshot.rs`; `crates/gloria/build.rs`; the measurements are in `docs/plans/incremental-layout.md`, section 21).
+The tests are `tests/snapshot.rs`, `the_decoder_does_not_panic_for_bad_bytes` (`snapshot.rs`), and
+`the_snapshot_of_each_file_is_its_compile` and `the_first_install_compiles_no_file` of `gloria`.
+
+- **The build.** `build.rs` of `gloria` has `gloria-js` as a build dependency. It compiles each file of
+  `src/js/*.js` with `snapshot::encode` and writes the bytes to `OUT_DIR/bindings.snapshot`. `js/mod.rs` includes
+  them with `include_bytes!` and gives them to each engine (`Vm::set_code_snapshot`). Cargo runs the script again
+  when a file of `js/*.js`, `js/mod.rs`, or `gloria-js` changes, so the bytes always come from the engine and the
+  texts of the same build. The repository has no generated file.
+- **The bytes.** For each text: the list of the names, and the functions of the form of the table of the thread in
+  breadth-first order. The tag of an instruction is the index of its variant in the list of the macro `instrs!`.
+  Each number is little-endian with a fixed size, and no value is a `usize`. The decoder calculates
+  `FunctionProto::bytes` on the machine that runs it (`FunctionProto::bytes_of`, `LaterCode::bytes`). The compile
+  does not depend on the numbers of the names in the heap of the build: the test
+  `the_encoding_does_not_depend_on_the_heap` encodes the texts in two orders. Thus a build on one machine gives the
+  bytes for another one (an arm64 device, for example). A regular expression literal keeps its pattern and its
+  flags, and the decoder compiles the pattern again. A BigInt literal is hexadecimal text.
+- **The key.** The head has a format number and a fingerprint of the engine: a hash of the format, of the version of
+  `gloria-js`, of the lists of `instrs!` and `small_enums!`, and of the text that names the fields of the other records. The index has the
+  hash and the length of each text, and a hash of its bytes. The engine uses the code of a text only if each of them
+  matches (`snapshot::find`). Else it compiles the text, as before. A text with a direct `eval` has no code in the
+  bytes (`EvalSite` has scopes that the encoding does not have): `encode` gives an error, and `build.rs` prints it as
+  a warning.
+- **The lists.** The match of the encoder of an instruction has no `_` arm, the decoder makes each variant with its
+  fields, and the encoder of a function names each field of `FunctionProto`, `LaterCode`, and `RareConstants`. Thus a
+  new variant or a new field does not compile until the encoding has it. A change of the list changes the
+  fingerprint. A change of the meaning of a field that keeps its type does not change the fingerprint: the build
+  script then runs again with the new engine, because it depends on `gloria-js`.
+- **Bad bytes.** The decoder reads each value with a bounds check, and each count must fit into the bytes that
+  remain, so a bad count makes no large allocation. An index of a name, a value of an enum, a flag, a span, and the
+  structure of the tree of functions are checked; the number of the cache cells must not be larger than the number
+  of the instructions. A failed check gives `None`, never a panic. The decoder does not check the instructions
+  themselves (a register or a jump target): after the hash of the bytes matches, the code is the code of the
+  compiler of the same build. The test `the_decoder_does_not_panic_for_bad_bytes` gives the decoder 40000 changed
+  entries without the check of the hash.
+- **The table.** The decoded code goes into the table of the thread, and each engine copies it as before, with new
+  empty inline caches. `Vm::thread_code_compiles` counts the trusted texts that the engines of the thread compiled;
+  with the bytes of the build it stays 0.
+
 ### The cost and the limits
 
 The cost: one byte of each object (it was padding), one test of that byte in the slow paths of the property

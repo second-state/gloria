@@ -20,6 +20,10 @@ zune-bmp = "0.5"
 # The data tables of the encodings of the Encoding Standard that are not UTF-8, UTF-16, or windows-1252.
 encoding_rs = "0.8"
 
+# `build.rs` compiles the files of the bindings with the engine.
+[build-dependencies]
+gloria-js = { path = "../gloria-js" }
+
 [dev-dependencies]
 gloria-locale-data = { path = "../gloria-locale-data" }
 gloria-tzif = { path = "../gloria-tzif" }

@@ -1625,7 +1625,7 @@ and its own counters. The tests compare the copy of each file with a new compile
 71.5 %. Its parts: the collections of `js::run_parts` 24 %, the later functions 10 %, the copy of the code 8.5 %,
 and the run of the files and the interface objects of Rust 29 %. The collections are the next largest part.
 
-**A snapshot that the build makes (not done).** Step 3 does not help the first load of a process: the first engine
+**A snapshot that the build makes (done: section 21).** Step 3 does not help the first load of a process: the first engine
 still parses and compiles each file, about 250 M (the difference of a later load between step 2 and step 3). A
 snapshot would put the form of the table of the thread into the binary. It needs:
 
@@ -1677,3 +1677,108 @@ in a new thread (`FixedText`, 395 M for each load), less the samples of 150 late
 No part of this is a clear, small, and safe change. The parse and the compile need the snapshot of the build
 (above). The style sheet of the engine is a table of the thread, and a table of the process would need data that
 threads can share; it is about 5 M. The 14 M of the process are not split further.
+
+## 21. The code of the bindings from the build
+
+2026-12-19. After section 20, Gloria did about 290 M instructions of one-time work in the first load of a process.
+The parse (113 M) and the compile (98 M) of the files of `js/*.js` were the largest parts. The first use of Gloria is
+the first login page of a network after a device starts, so this work is on the path to that page. Now the build
+compiles the files, and the engines decode the code (js-engine-design.md, section 2c, "The code from the build").
+No engine parses or compiles the bindings at run time.
+
+**The two choices.**
+
+1. `build.rs` of `gloria`, with `gloria-js` as a build dependency, compiles the files and writes the bytes to
+   `OUT_DIR`. `js/mod.rs` includes them with `include_bytes!`.
+2. A generated file in the repository, and a test that fails when the file is not current (as `embedding_doc.rs`
+   does for the embedding guide).
+
+The decision is choice 1. The facts:
+
+- **The repository.** The bytes of the 32 files (933768 bytes of text) are 672036 bytes, 209616 bytes after
+  `gzip -9`. With choice 2, a change of a file of `js/*.js` changes the entry of that file, and a change of the
+  compiler or of `Instr` changes each entry. Git keeps each new version of the binary file. Two branches that change
+  files of `js/*.js` both change the one generated file, so their merge has a conflict that only a new run of the
+  generator solves. A change of the compiler needs a second step before its tests pass. Choice 1 has no generated
+  file, and the bytes always come from the engine and the texts of the same build.
+- **The build time** (measured with `cargo build --release -p gloria --timings`). The build script runs in 0.16 s
+  when it is started directly (1.7 G instructions: Cargo builds a build dependency without optimization in a release
+  build); in the build, its run is 0.6 s and its compile 0.4 s. After a change of one file of `js/*.js`, the build
+  compiles `gloria` again (41.4 s), as it did before, and runs the script first: 45.5 s in all. After a change of
+  `gloria-js`, Cargo compiles `gloria-js` a second time for the script, without optimization: 5.1 s, in parallel with
+  the optimized `gloria-js` (11.1 s). `gloria` then starts at 6.2 s, after the run of the script. Without the
+  script, it starts when the front end of the optimized `gloria-js` ends, at 5.6 s. Thus a clean build has one more
+  crate of 5 s on one core, and about 0.6 s more on the critical path.
+- **Cross-compilation.** The build script runs on the build machine. The encoding has no part that depends on the
+  machine: fixed little-endian sizes, no `usize`, the bytes of a function calculated by the decoder, and a compile
+  that does not depend on the numbers of the names in the heap (the test `the_encoding_does_not_depend_on_the_heap`).
+  A cross build of `gloria` for `x86_64-apple-darwin` on this arm64 machine compiles, and its build script runs
+  on the build machine. This machine cannot run the x86_64 tests (it has no Rosetta), so no test ran on a second
+  architecture.
+- **The dependencies.** `gloria-js` is a crate of the workspace. No third-party crate is new, and `Cargo.lock` does
+  not change.
+
+**The key and the fallback.** The bytes have a format number, a fingerprint of the engine (the list of the
+instructions and of the fields of the records, and the version of `gloria-js`), and for each text the hash and the
+length of the text and a hash of its bytes. If one of them does not match, the engine compiles the text as before.
+The test `the_first_install_compiles_no_file` of `gloria` loads a page in a new thread and checks that no engine of
+the thread compiled a file (`Vm::thread_code_compiles` is 0). `the_snapshot_of_each_file_is_its_compile` compares
+the decoded code of each file with a new compile, with the names of the heap, the bytes that each function holds,
+and the inline caches (none is filled).
+
+**The first loads.** The method of section 20: `layout_measure --loads N`, width 480, instructions retired, the
+median of three runs. Before is the build 52c68e0a. The later loads do not change (the differences are below the
+spread of 9 %).
+
+| Page | First load, before (M) | First load, after (M) | Difference | Later load, before (M) | Later load, after (M) | First load, before (ms) | First load, after (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `login.html` | 985 | 738 | −247 M (−25 %) | 125.8 | 120.5 | 97 | 74 |
+| `portal-fetch` | 865 | 617 | −248 M (−29 %) | 130.6 | 131.0 | 85 | 56 |
+| `portal-xhr` | 920 | 667 | −253 M (−28 %) | 128.2 | 129.3 | 78 | 56 |
+| `github-login` | 5344 | 5054 | −290 M (−5 %) | 4525 | 4510 | 461 | 410 |
+
+The times are the times of the first load of one run, with other work on the machine.
+
+**The parts that Gloria owns.** A scratch program (not in the repository) as in section 20: the text host
+`FixedText`, no `engine_setup`, `login.html`, the median of five runs of instructions retired.
+
+| Part | Before (M) | After (M) |
+|---|---:|---:|
+| A later load | 120.9 | 120.7 |
+| A load in a new thread | 394.6 | 148.8 |
+| The first install of a thread (a load in a new thread less a later load) | 273.6 | 28.2 |
+| The first load of the process | 407.9 | 157.4 |
+| The part of the process (the first load less a load in a new thread) | 13.3 | 8.6 |
+
+Thus the one-time work of Gloria goes from about 287 M to about 37 M. On the device, a first load is now about
+120 M plus 37 M plus the first work of the hosts of QingOS.
+
+**The decode.** A second scratch program puts all 32 files into the table of a new thread, ten times, and subtracts
+the start of an engine in a new thread (4.4 M). The median of three runs, for each thread:
+
+| Way to fill the table | M instructions |
+|---|---:|
+| Parse, compile, and keep (before) | 280 |
+| Decode from the bytes of the build (after) | 21 |
+| For comparison: the copy of the table into the heap of an engine | 15 |
+
+The decode is 7.5 % of the compile that it replaces. In the samples of the program (the decode and the start of the
+engines), the decoder of the functions and of the instructions has 38 %, the allocations 39 %, the two hashes (of the
+texts and of the bytes) 7 %, and the start of the engines 15 %.
+
+**The size of the binary.** The stripped binaries grow by 693728 bytes (the scratch program) and 710112 bytes
+(`layout_measure`): the 672036 bytes of the snapshot and the decoder. The texts stay in the binary: the engine needs them for
+the hash, for the functions that compile at their first call, and for `Function.prototype.toString`.
+
+**Not done.**
+
+- The engines could decode each text into their heap, without the table of the thread. This saves the 1.7 MB of the
+  table for each thread, but each later load then decodes (21 M) and does not copy (15 M): about 6 M more for each
+  later load (5 %).
+- A smaller encoding: the names are UTF-16, and each field has a fixed size. Variable-length numbers, or the DEFLATE
+  of `gloria`, would make the bytes smaller and the decode slower. Not measured.
+- The text of `Array.fromAsync` in the engine (`FROM_ASYNC`, 3.3 KB, not trusted) still compiles one time for each
+  thread: `Engine::new` runs it before a host can give bytes.
+
+**The checks.** `cargo test --release` of `gloria-js` (482 tests), `gloria` (3864 tests), and `gloria-ref` (83 tests)
+pass. Test262: 49081 of 49083 tests pass, pass to fail 0. Each run of `scripts/stack-probe.sh` ends with "ok".

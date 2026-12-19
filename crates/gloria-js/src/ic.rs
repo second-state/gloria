@@ -58,6 +58,11 @@ pub struct IcEntry {
 
 impl IcEntry {
     pub const EMPTY: IcEntry = IcEntry { shape: NONE, slot: 0, aux: NONE, epoch: 0 };
+
+    /// The entry has no shape.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.shape == NONE
+    }
 }
 
 /// Make the cache cells of a function with `sites` instructions that have a cell.

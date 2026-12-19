@@ -266,9 +266,9 @@ impl Vm {
         }
         // A guest realm can be the first one that asks. The code is not its memory: it stays after the realm.
         let guest = self.heap.enter_account(false);
-        let proto = match crate::thread_code::get(key) {
+        let proto = match crate::thread_code::get(key).or_else(|| self.decode_snapshot(src, trusted)) {
             // Another engine of the thread compiled the text (docs/js-engine-design.md, section 2c, "One compilation
-            // for each thread").
+            // for each thread"), or the snapshot of the host has its code ("The code from the build").
             Some(code) => Ok(code.copy_into(&mut self.heap)),
             None => {
                 let proto = self.compile_shared(src, trusted);
@@ -284,8 +284,33 @@ impl Vm {
         Ok(proto)
     }
 
+    /// Put the code of the trusted static text `src` from the snapshot of the host into the table of the thread, and
+    /// give it. `None` if the snapshot does not have the code of the text (docs/js-engine-design.md, section 2c, "The
+    /// code from the build").
+    fn decode_snapshot(&self, src: &'static str, trusted: bool) -> Option<Rc<crate::thread_code::ThreadCode>> {
+        if !trusted || self.code_snapshot.is_empty() {
+            return None;
+        }
+        let code = crate::snapshot::decode(self.code_snapshot, src)?;
+        Some(crate::thread_code::insert((src.as_ptr() as usize, src.len(), true), code))
+    }
+
+    /// Give the engine the code of the static texts of the host, from bytes that `snapshot::encode` made in the build
+    /// of the host. The engine then decodes the code of such a text, and does not parse or compile it. A text that the
+    /// bytes do not have, or bytes of another engine, give no error: the engine compiles the text (docs/js-engine-design.md,
+    /// section 2c, "The code from the build").
+    pub fn set_code_snapshot(&mut self, data: &'static [u8]) {
+        self.code_snapshot = data;
+    }
+
+    /// The number of trusted static texts that the engines of this thread compiled for the table of the thread. With a
+    /// snapshot of the build that has each text of the host, this is 0.
+    pub fn thread_code_compiles() -> usize {
+        crate::thread_code::compiles()
+    }
+
     /// Compile a static text of the host.
-    fn compile_shared(&mut self, src: &'static str, trusted: bool) -> JsResult<Rc<crate::bytecode::FunctionProto>> {
+    pub(crate) fn compile_shared(&mut self, src: &'static str, trusted: bool) -> JsResult<Rc<crate::bytecode::FunctionProto>> {
         self.next_trusted = trusted;
         let name = self.heap.script_name("");
         let proto = self.compile_source_at(crate::bytecode::SourceText::Static(src), Vec::new(), false, Some((name, 0, 0)));
@@ -299,7 +324,7 @@ impl Vm {
     /// (docs/js-engine-design.md, section 2c, "One compilation for each thread").
     pub fn keep_thread_code(&mut self, src: &'static str) -> JsResult<()> {
         let key = (src.as_ptr() as usize, src.len(), true);
-        if crate::thread_code::has(key) {
+        if crate::thread_code::has(key) || self.decode_snapshot(src, true).is_some() {
             return Ok(());
         }
         let guest = self.heap.enter_account(false);
@@ -322,6 +347,18 @@ impl Vm {
     pub fn compare_thread_code(&mut self, src: &'static str) -> Result<usize, String> {
         let key = (src.as_ptr() as usize, src.len(), true);
         let code = crate::thread_code::get(key).ok_or("no engine of the thread compiled the text")?;
+        self.compare_code(&code, src)
+    }
+
+    /// Compare the code of the static text `src` in the snapshot of this engine, after the copy into this engine, with
+    /// a new compile in this engine. Return the number of functions, or the first difference. A test uses it to find a
+    /// field that the encoding loses (docs/js-engine-design.md, section 2c, "The code from the build").
+    pub fn compare_snapshot_code(&mut self, src: &'static str) -> Result<usize, String> {
+        let code = crate::snapshot::decode(self.code_snapshot, src).ok_or("the snapshot does not have the text")?;
+        self.compare_code(&code, src)
+    }
+
+    fn compare_code(&mut self, code: &crate::thread_code::ThreadCode, src: &'static str) -> Result<usize, String> {
         let copy = code.copy_into(&mut self.heap);
         let new = self.compile_shared(src, true).map_err(|_| "the compile failed")?;
         let (a, b) = (crate::thread_code::describe(&self.heap, &copy), crate::thread_code::describe(&self.heap, &new));
