@@ -89,8 +89,8 @@ if (!window.__ready) {
     case 9: document.documentElement.setAttribute('style', pick(['', 'font-size:20px', 'font-size:12px', 'color:navy'], c)); break;
     case 10: if (e.querySelectorAll('*').length < 8) f.parentNode.insertBefore(e.cloneNode(true), f); break;
     case 11:
-        // The value of a `progress` or of a `meter` element is a number.
-        try { if (c % 2) e.value = pick(['', 'abc'], c >> 1); else e.checked = !e.checked; } catch (error) { if (!(error instanceof TypeError)) throw error; }
+        // The value of a `progress` or of a `meter` element is a number, and a script cannot set the value of a file control.
+        try { if (c % 2) e.value = pick(['', 'abc'], c >> 1); else e.checked = !e.checked; } catch (error) { if (!(error instanceof TypeError) && error.name !== 'InvalidStateError') throw error; }
         break;
     case 12:
         var spaces = ['urn:x', 'http://www.w3.org/1999/xlink'];
@@ -564,6 +564,171 @@ fn form_cases() {
             let mut h = common::harness(&format!("<!DOCTYPE html>{html}"));
             h.mutate_with(name, (seed + round * 1000) as u64 + 700, 40, MUTATE, &OPS);
         }
+    }
+}
+
+/// Pages for the kept box tree (`layout::tree::update`): each page has boxes that depend on other elements. The pages have
+/// no counters at the load, so the page builds only the changed subtrees until a change adds a counter.
+const BOX_CASES: &[(&str, &str)] = &[
+    (
+        "quotes and counters that come with a class",
+        "<style>.on::before { content: open-quote } .a::after { content: counter(c) } .b { counter-increment: c } q { quotes: '<' '>' }
+         .hl::after { content: close-quote }</style>
+         <div><p>one <q>two <q>three</q></q></p><p>four</p><span>five</span></div><section><i>six</i><b>seven</b></section>",
+    ),
+    (
+        "first letters and first lines",
+        "<style>.on::first-letter { font-size: 30px; float: left } div::first-line { color: red } .a::first-line { font-weight: bold }
+         .b::first-letter { color: blue }</style>
+         <div><p>one <b>two</b></p><p>three <span>four</span></p></div><section><p>five <i>six</i></p><span>seven</span></section>",
+    ),
+    (
+        "anonymous table boxes",
+        "<style>.on { display: table-cell } .a { display: table-row } .b { display: table } .hl { display: table-caption }</style>
+         <div><span>one</span><span style='display:table-cell'>two</span><span>three</span></div>
+         <table><caption>c</caption><tr><td>four<td>five</tr></table><div><p>six</p><p>seven</p></div>",
+    ),
+    (
+        "blocks in inline boxes",
+        "<style>.on { display: block } .a { display: inline } .b { display: inline-block } .hl { float: left }</style>
+         <p><span>one <b>two <i>three</i></b> four</span> five</p><div><em>six<div>seven</div>eight</em></div><section>nine <a>ten</a></section>",
+    ),
+    (
+        "ruby",
+        "<style>.on { display: ruby-text } .a { display: ruby } .b { display: ruby-base }</style>
+         <p><ruby>base<rt>top</rt>more<rp>(</rp><rt>top2</rt><rp>)</rp></ruby> after <span>x</span></p><div><span>y</span><b>z</b></div>",
+    ),
+    (
+        "the top layer",
+        "<style>.on { position: fixed } dialog { color: red }</style>
+         <dialog id=x>dialog <b>bold</b></dialog><div popover id=y>popover <i>i</i></div><p>text <button popovertarget=y>open</button></p><div>more</div>",
+    ),
+    (
+        "display contents",
+        "<style>.on { display: contents } .a { display: contents } .b { display: flex }</style>
+         <div class=a><p>one</p><span>two</span></div><ul><li>three</li><li class=a><b>four</b> five</li></ul><section><div>six <i>seven</i></div></section>",
+    ),
+    (
+        "shadow trees and slots",
+        "<style>.on { display: none } .a { color: red }</style>
+         <div id=h><span slot=s>one</span><b>two</b><i>three</i></div><p>four</p>
+         <script>var r = document.getElementById('h').attachShadow({ mode: 'open' });
+         r.innerHTML = '<p>head</p><slot name=s></slot><div><slot></slot></div><span>tail</span>';</script>",
+    ),
+    (
+        "details",
+        "<style>.on { display: block } summary { color: blue }</style>
+         <details><summary>s <b>b</b></summary><p>one</p><div>two</div></details><details open><summary>t</summary>three<p>four</p></details>",
+    ),
+    (
+        "form controls with inner boxes",
+        "<style>.on { appearance: none } .a { display: block }</style>
+         <select><option>a<option selected>b</select><select size=3><option>c<option>d<optgroup label=g><option>e</optgroup></select>
+         <button>press <b>me</b></button><input type=file><input type=range><input type=checkbox><input value=v placeholder=p>
+         <textarea>t</textarea><progress value=.5></progress><meter value=.3></meter><input type=button value=go>",
+    ),
+    (
+        "list markers",
+        "<style>.on { list-style-type: square } .a { list-style-position: inside } .b::marker { color: red } .hl { list-style: none }</style>
+         <ul><li>one<li>two<li>three <ul><li>four</ul></ul><div style='display:list-item'>five</div><p>six</p>",
+    ),
+    (
+        "column spans",
+        "<style>.cols { columns: 2 } .on { column-span: all } .a { break-before: column }</style>
+         <div class=cols><p>one</p><h2>two</h2><p>three</p><div><p>four</p><span>five</span></div></div><p>six</p>",
+    ),
+];
+
+/// Random changes in the pages of `BOX_CASES`: the kept box tree must be the tree of a new build after each update.
+#[test]
+fn the_kept_box_tree() {
+    for (seed, (name, html)) in BOX_CASES.iter().enumerate() {
+        for round in 0..3 * rounds() {
+            let mut h = common::harness(&format!("<!DOCTYPE html>{html}"));
+            h.mutate(name, (seed + round * 1000) as u64 + 1300, 40);
+            let mut h = common::harness(&format!("<!DOCTYPE html>{html}"));
+            h.mutate_with(name, (seed + round * 1000) as u64 + 1301, 30, MUTATE, &[0, 3, 4, 5, 6, 7, 10, 20, 20]);
+        }
+    }
+}
+
+/// Changes of the root element and of the body: the page builds the box tree from nothing for the root element.
+#[test]
+fn the_kept_box_tree_and_the_root() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>.on { overflow: hidden } .a { display: flex } html.b { writing-mode: vertical-rl } .c { display: none }
+         .d::before { content: 'x' }</style><div>one</div><p>two <b>three</b></p>",
+    );
+    h.check("the load");
+    for script in [
+        "document.body.className = 'on'",
+        "document.querySelector('p').className = 'a'",
+        "document.documentElement.className = 'a'",
+        "document.documentElement.className = 'b'",
+        "document.querySelector('div').textContent = 'four'",
+        "document.documentElement.className = ''",
+        "document.body.className = 'a d'",
+        "document.querySelector('b').className = 'c'",
+        "document.body.className = 'c'",
+        "document.body.className = ''",
+        "document.documentElement.className = 'd'",
+        "document.querySelector('p').remove()",
+        "document.body.appendChild(document.createElement('p')).textContent = 'five'",
+        "document.documentElement.lang = 'zh'",
+        "document.body.append('\u{4e2d}\u{6587}')",
+    ] {
+        h.page.eval(script).unwrap();
+        h.settle();
+        h.check(script);
+    }
+}
+
+/// The walk for a changed element takes the boxes of its children that did not change from the old tree. Each script
+/// changes the element around children whose boxes can depend on it: a first letter and a first line in a child, a
+/// table, a flex container, a shadow host, a `details` element, a moved child, a child in a new subtree, and a text in an
+/// option without a box (a `select` reads it).
+#[test]
+fn the_kept_boxes_of_children() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>.f::first-letter { font-size: 30px } .l::first-line { color: red; font-size: 20px } .t { display: table }
+         .x { display: flex } .r { display: ruby } .n { display: none } .s { display: contents } .h { height: 30px }</style>
+         <div id=a><div><p>x one</p></div><p>two</p></div><ul id=b><li>one</li><li>two</li><li>three</li></ul>
+         <div id=c><span>s</span><div>d</div><span>t</span></div><details id=d open><summary>s</summary><p>p</p></details>
+         <div id=e><b>b</b><div><i>i</i></div></div><select id=f><option style=display:none>1<b>a long text</b></option><option selected>2</option></select>",
+    );
+    h.check("the load");
+    for script in [
+        "a.className = 'f'",
+        "a.className = ''",
+        "a.className = 'l'",
+        "a.firstChild.className = 'h'",
+        "a.className = ''",
+        "b.className = 't'",
+        "b.className = 'x'",
+        "b.className = 'r'",
+        "b.className = ''",
+        "b.append(b.firstElementChild)",
+        "b.children[1].className = 'n'",
+        "b.className = 'f'",
+        "b.children[1].className = 's'",
+        "c.className = 'x'",
+        "c.className = ''",
+        "c.attachShadow({ mode: 'open' }).innerHTML = '<p>p</p><slot></slot>'",
+        "c.shadowRoot.firstChild.className = 'h'",
+        "d.removeAttribute('open')",
+        "d.setAttribute('open', '')",
+        "e.lastChild.append(e.firstChild)",
+        "e.prepend(e.lastChild.lastChild)",
+        "e.className = 's'",
+        "e.className = 'n'",
+        "e.className = ''",
+        "e.replaceChildren(document.createElement('div')); e.firstChild.innerHTML = '<p>new</p>'",
+        "f.querySelector('b').textContent = ''",
+        "f.querySelector('b').textContent = 'more text'",
+    ] {
+        h.page.eval(script).unwrap();
+        h.settle();
+        h.check(script);
     }
 }
 
@@ -1362,4 +1527,38 @@ fn kept_intrinsic_widths_that_read_the_state_around_the_box() {
         h.settle();
         h.check(script);
     }
+}
+
+/// A script holds the transitions of an element (`getAnimations`), and the element loses its box while they run. After
+/// they end, a new style of the element starts no transition from its starting style: the element has no box. The
+/// update from nothing found the held transitions and started them (`selector_cases`, seed 3122, with
+/// `GLORIA_INCREMENTAL_ROUNDS=10`).
+#[test]
+fn held_transitions_of_an_element_without_a_box() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>p { transition: all 400ms allow-discrete; width: 100px } @starting-style { p { opacity: 0; width: 50px } }</style><div><p>one</p></div>",
+    );
+    h.check("the load");
+    for (script, ms) in [
+        ("window.held = document.getAnimations(); document.querySelector('p').style.setProperty('display', 'none', 'important')", 0.0),
+        ("0", 450.0),
+        ("document.querySelector('p').className = 'x'", 0.0),
+    ] {
+        h.page.eval(script).unwrap();
+        h.clock.advance(ms);
+        h.settle();
+        h.check(&format!("{script}, {ms} ms"));
+    }
+    let state = h.page.eval("getComputedStyle(document.querySelector('p')).opacity + ' ' + document.getAnimations().length").unwrap();
+    assert_eq!(state, "1 0");
+}
+
+/// An option in an option is an option of the `select`. The `select` forgets it when the outer option goes away.
+#[test]
+fn an_option_in_an_option_goes_away() {
+    let mut h = common::harness("<!DOCTYPE html><select id=s size=3><option id=o>a</select><select><option id=b selected>b</select>");
+    h.settle();
+    let state = h.page.eval("o.append(b); const was = s.selectedIndex; o.remove(); was + ' ' + s.selectedIndex + ' ' + s.options.length").unwrap();
+    h.check("the removal of the outer option");
+    assert_eq!(state, "1 -1 0");
 }

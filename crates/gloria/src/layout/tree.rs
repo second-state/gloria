@@ -240,6 +240,11 @@ pub struct LayoutBox {
     /// Its intrinsic widths do not stay after the layout pass (`super::kept`). `mark_outside` sets it for the boxes
     /// around such a box.
     pub outside: bool,
+    /// The box itself has such content (`outside` without the boxes in it).
+    own_outside: bool,
+    /// The bytes that the box holds in the count of the layout pass besides `own_bytes`: the computed styles of its element
+    /// (`Builder::element`). The box tree stays between the passes, so a box that goes away takes them out of the count.
+    held: usize,
 }
 
 /// The children of a box. The boxes that the layout makes for the position options of an anchored box share the list
@@ -309,7 +314,7 @@ impl<'a> IntoIterator for &'a mut Kids {
 impl Drop for LayoutBox {
     /// Free the descendants with a list of work, not with recursion (see `Fragment`).
     fn drop(&mut self) {
-        super::meter::sub(self.own_bytes());
+        super::meter::sub(self.own_bytes() + self.held);
         if matches!(&self.children, Kids::Own(list) if list.is_empty()) {
             return;
         }
@@ -322,7 +327,7 @@ impl Drop for LayoutBox {
 
 impl LayoutBox {
     pub fn new(style: Rc<ComputedStyle>, node: Option<NodeId>, kind: BoxKind) -> LayoutBox {
-        let b = LayoutBox { style, node, kind, children: Vec::new().into(), control: None, fieldset: Fieldset::No, span: (1, 1), text_start: 0, hidden: None, cjk: false, cut: (false, false), order: 0, line: None, empty: None, outside: false };
+        let b = LayoutBox { style, node, kind, children: Vec::new().into(), control: None, fieldset: Fieldset::No, span: (1, 1), text_start: 0, hidden: None, cjk: false, cut: (false, false), order: 0, line: None, empty: None, outside: false, own_outside: false, held: 0 };
         // The layout pass that runs counts the bytes of its boxes (`super::meter`).
         super::meter::add(b.own_bytes());
         b
@@ -352,13 +357,14 @@ impl LayoutBox {
     /// The box with `outside`: a copy with another style must not have the kept intrinsic widths of its element.
     fn unkept(mut self) -> LayoutBox {
         self.outside = true;
+        self.own_outside = true;
         self
     }
 
     fn copy(&self, style: Rc<ComputedStyle>, children: Kids) -> LayoutBox {
         let empty = self.empty.as_ref().map(|e| Box::new(e.copy(style.clone(), Vec::new().into())));
         let (line, control) = (self.line.clone(), self.control.clone());
-        let b = LayoutBox { style, node: self.node, kind: self.kind.clone(), children, control, fieldset: self.fieldset, span: self.span, text_start: self.text_start, hidden: self.hidden.clone(), cjk: self.cjk, cut: self.cut, order: self.order, line, empty, outside: self.outside };
+        let b = LayoutBox { style, node: self.node, kind: self.kind.clone(), children, control, fieldset: self.fieldset, span: self.span, text_start: self.text_start, hidden: self.hidden.clone(), cjk: self.cjk, cut: self.cut, order: self.order, line, empty, outside: self.outside, own_outside: self.own_outside, held: 0 };
         super::meter::add(b.own_bytes());
         b
     }
@@ -470,13 +476,57 @@ pub fn build(dom: &Dom, resources: &dyn Resources) -> Option<LayoutBox> {
     build_all(dom, resources).map(|all| all.root)
 }
 
-/// The boxes of a document.
+/// The boxes of a document. The page keeps them between the layout passes, and `update` builds the boxes of the changed
+/// elements again.
 pub(crate) struct Boxes {
     pub root: LayoutBox,
     /// The boxes of the top layer, from the lowest one. The box of a backdrop is before the box of its element.
     pub top: Vec<LayoutBox>,
     /// The styles that the builder made for the boxes without an element.
     pub derived: Vec<Derived>,
+    facts: BuildFacts,
+}
+
+impl Boxes {
+    /// False if `update` builds the tree from nothing: then the page does not keep it.
+    pub(crate) fn can_update(&self) -> bool {
+        let f = &self.facts;
+        !(f.vertical || f.counters || f.cut || f.top || f.anchors || crate::css::math::has_anchor_functions())
+    }
+
+    /// Takes the nodes for which `keep` is false out of the boxes: the collector can free such a node, and a new node can
+    /// get its identity. The boxes of such nodes are in an element with a change of the tree, so `update` builds them
+    /// again.
+    pub(crate) fn forget_nodes(&mut self, keep: impl Fn(NodeId) -> bool) {
+        let mut work: Vec<&mut LayoutBox> = vec![&mut self.root];
+        work.extend(self.top.iter_mut());
+        while let Some(b) = work.pop() {
+            if b.node.is_some_and(|n| !keep(n)) {
+                b.node = None;
+            }
+            if let Some(e) = b.empty.as_deref_mut() {
+                work.push(e);
+            }
+            work.extend(b.children.iter_mut());
+        }
+    }
+}
+
+/// What the last build from nothing found. Each fact that is true makes `update` build the tree from nothing.
+#[derive(Clone, Copy, Default)]
+struct BuildFacts {
+    /// A box has a writing mode that is not `horizontal-tb` (`modes`).
+    vertical: bool,
+    /// A box shows a counter or a quotation mark: its text depends on the elements before it.
+    counters: bool,
+    /// The stack guard stopped the walk.
+    cut: bool,
+    /// An element is in the top layer: its boxes are not at its place in the tree.
+    top: bool,
+    /// The style sheets of the thread had an anchor function (`share`).
+    anchors: bool,
+    /// The largest depth of the walk (`depth_of`). A walk to this depth did not stop at the stack guard.
+    max_depth: usize,
 }
 
 /// The `order` of the first box of the top layer. A box of the document has a smaller number.
@@ -484,34 +534,540 @@ pub(crate) const TOP_ORDER: u32 = 1 << 31;
 
 pub(crate) fn build_all(dom: &Dom, resources: &dyn Resources) -> Option<Boxes> {
     let root = dom.root_element()?;
-    let builder = Builder {
-        dom,
-        resources,
-        counters: RefCell::new(Counters::default()),
-        derived: RefCell::new(Vec::new()),
-        waiting: RefCell::new(Vec::new()),
-        placed: Cell::new(None),
-        counted: Cell::new(false),
-    };
+    let builder = Builder::new(dom, resources);
     let mut boxes = builder.element(root);
     if boxes.is_empty() {
         return None;
     }
     let mut root = boxes.remove(0);
     let mode = crate::direction::principal_mode(dom);
-    modes(&mut root, mode, Some(mode), &mut builder.derived.borrow_mut());
+    let mut vertical = modes(&mut root, mode, Some(mode), &mut builder.derived.borrow_mut(), &|_| false);
     number(&mut root, 0);
     mark_outside(&mut root);
     share(&mut root);
+    let top_layer = !builder.waiting.borrow().is_empty();
     let mut top = builder.top_layer();
     let mut next = TOP_ORDER;
     for b in &mut top {
-        modes(b, mode, None, &mut builder.derived.borrow_mut());
+        vertical |= modes(b, mode, None, &mut builder.derived.borrow_mut(), &|_| false);
         next = number(b, next);
         mark_outside(b);
         share(b);
     }
-    Some(Boxes { root, top, derived: builder.derived.into_inner() })
+    let facts = BuildFacts {
+        vertical,
+        counters: builder.read_counters.get(),
+        cut: builder.cut.get(),
+        top: top_layer,
+        anchors: crate::css::math::has_anchor_functions(),
+        max_depth: builder.max_depth.get(),
+    };
+    let derived = builder.derived.into_inner();
+    let mut boxes = Boxes { root, top, derived, facts };
+    // Only a tree that stays needs the sweep. The boxes of a vertical tree have copies of the styles (`modes`).
+    if boxes.can_update() {
+        sweep(&boxes.root, &boxes.top, &mut boxes.derived);
+    }
+    Some(boxes)
+}
+
+/// The most elements whose boxes `update` builds again. With more, a build from nothing costs less.
+const MAX_TARGETS: usize = 256;
+
+/// The most rounds of `update`: a round that finds an element whose boxes cannot go into the place of its old box tries
+/// again with the element around it.
+const MAX_ROUNDS: usize = 8;
+
+/// The element whose boxes `update` builds again for a changed node.
+enum Owner {
+    /// The tree is new: the root element or the document changed.
+    All,
+    /// The node has no box and changes no box.
+    Nothing,
+    Element(NodeId),
+}
+
+fn owner(dom: &Dom, n: NodeId) -> Owner {
+    match dom.kind(n) {
+        NodeKind::Element => Owner::Element(n),
+        NodeKind::Document => Owner::All,
+        // The children of a shadow root are the children of its host in the flat tree.
+        NodeKind::Fragment => dom.shadow_host(n).map_or(Owner::Nothing, Owner::Element),
+        _ => dom.flat_parent_element(n).map_or(Owner::Nothing, Owner::Element),
+    }
+}
+
+/// The element around `n` whose box has the boxes of `n` as children: the nearest ancestor in the flat tree without
+/// `display: contents`.
+fn box_parent(dom: &Dom, n: NodeId) -> Option<NodeId> {
+    let mut p = dom.flat_parent_element(n)?;
+    while dom.style(p).is_some_and(|s| s.display == Display::Contents) {
+        p = dom.flat_parent_element(p)?;
+    }
+    Some(p)
+}
+
+/// True if the builder reads the children of the element for the box of the element, or puts boxes of the element into
+/// the boxes of its descendants. The boxes of its descendants are then not complete without the element.
+fn reads_descendants(dom: &Dom, n: NodeId) -> bool {
+    [Pseudo::FirstLetter, Pseudo::FirstLine].into_iter().any(|p| dom.pseudo_style(n, p).is_some()) || dom.is_html(n, "select")
+}
+
+/// True if the builder reads the children of the element for the place of each child box: the legend of a `fieldset`, and
+/// the pairs of a ruby container.
+fn arranges_children(dom: &Dom, n: NodeId) -> bool {
+    dom.is_html(n, "fieldset")
+        || dom.style(n).is_some_and(|s| {
+            matches!(s.display, Display::Ruby | Display::BlockRuby | Display::RubyBase | Display::RubyBaseContainer | Display::RubyText | Display::RubyTextContainer)
+        })
+}
+
+/// An element whose boxes `update` builds again, and the depth of the walk at the element.
+struct Target {
+    node: NodeId,
+    depth: usize,
+}
+
+/// What `targets` knows about the ancestors of an element in the flat tree.
+#[derive(Clone, Copy)]
+struct Ancestors {
+    /// They reach the root element, and each has a style without `display: none`: the element can have boxes.
+    shown: bool,
+    /// The outermost one whose boxes read their descendants (`reads_descendants`).
+    reader: Option<NodeId>,
+    /// The depth of the walk of the builder at the element, without the element (`depth_of`).
+    depth: usize,
+}
+
+/// The facts of the ancestors of `n`. `memo` keeps the facts of each element that the walk reaches, so the walks for many
+/// elements read each ancestor one time.
+fn ancestors(dom: &Dom, root: NodeId, memo: &mut HashMap<NodeId, Ancestors>, n: NodeId) -> Ancestors {
+    let mut chain = Vec::new();
+    let mut at = n;
+    let mut facts = loop {
+        if let Some(facts) = memo.get(&at) {
+            break *facts;
+        }
+        match dom.flat_parent_element(at) {
+            Some(p) => {
+                chain.push(at);
+                at = p;
+            }
+            None => {
+                let facts = Ancestors { shown: at == root, reader: None, depth: 0 };
+                memo.insert(at, facts);
+                break facts;
+            }
+        }
+    };
+    for &c in chain.iter().rev() {
+        facts = Ancestors {
+            shown: facts.shown && dom.style(at).is_some_and(|s| s.display != Display::None),
+            reader: facts.reader.or_else(|| reads_descendants(dom, at).then_some(at)),
+            depth: facts.depth + depth_of(dom, at),
+        };
+        memo.insert(c, facts);
+        at = c;
+    }
+    facts
+}
+
+/// The elements whose boxes `update` builds again for the elements `list`: the element itself, or an element around
+/// it whose boxes depend on it. No element is in another one. Also the elements around them. `None`: the root element
+/// must be built again.
+fn targets(dom: &Dom, root: NodeId, list: &[NodeId]) -> Option<(Vec<Target>, std::collections::HashSet<NodeId>)> {
+    let mut memo = HashMap::new();
+    let mut nodes = Vec::new();
+    let mut set = std::collections::HashSet::new();
+    for &n in list {
+        if n == root {
+            return None;
+        }
+        // An element that is not in the flat tree of the document has no box. An element in an element without a style or
+        // with `display: none` has no box too, but a reader around it can read it: a `select` reads the text of each
+        // option.
+        let facts = ancestors(dom, root, &mut memo, n);
+        let mut node = match facts.reader {
+            Some(r) if ancestors(dom, root, &mut memo, r).shown && dom.style(r).is_some_and(|s| s.display != Display::None) => r,
+            Some(_) => continue,
+            None if facts.shown => n,
+            None => continue,
+        };
+        // The legend of a `fieldset`, and the parts of a ruby container.
+        while let Some(p) = box_parent(dom, node).filter(|p| arranges_children(dom, *p)) {
+            node = p;
+        }
+        if node == root {
+            return None;
+        }
+        if set.insert(node) {
+            nodes.push(node);
+        }
+    }
+    // An element in another target needs no build of its own: `within` is true for an element in a target or below one.
+    let mut within: HashMap<NodeId, bool> = HashMap::new();
+    let mut out = Vec::new();
+    let mut around = std::collections::HashSet::new();
+    for node in nodes {
+        let mut chain = Vec::new();
+        let mut at = dom.flat_parent_element(node);
+        let mut inside = false;
+        while let Some(a) = at {
+            if let Some(known) = within.get(&a) {
+                inside = *known;
+                break;
+            }
+            chain.push(a);
+            at = dom.flat_parent_element(a);
+        }
+        for &a in chain.iter().rev() {
+            inside |= set.contains(&a);
+            within.insert(a, inside);
+        }
+        if inside {
+            continue;
+        }
+        let mut at = dom.flat_parent_element(node);
+        while let Some(a) = at.filter(|a| around.insert(*a)) {
+            at = dom.flat_parent_element(a);
+        }
+        out.push(Target { node, depth: ancestors(dom, root, &mut memo, node).depth });
+    }
+    Some((out, around))
+}
+
+/// The places of the boxes of the targets in the tree: for each target, the paths from the root box. A path has the index
+/// of each box in the children of its parent. The search goes only into the boxes of the elements `around` the targets
+/// and into the boxes without an element.
+fn find(root: &LayoutBox, targets: &[Target], around: &std::collections::HashSet<NodeId>) -> Vec<Vec<Vec<usize>>> {
+    let index: HashMap<NodeId, usize> = targets.iter().enumerate().map(|(i, t)| (t.node, i)).collect();
+    let mut out = vec![Vec::new(); targets.len()];
+    // A list of work, not recursion: the tree can be deep.
+    let mut work: Vec<(&LayoutBox, Vec<usize>)> = vec![(root, Vec::new())];
+    while let Some((b, path)) = work.pop() {
+        for (i, c) in b.children.iter().enumerate() {
+            let at = || path.iter().copied().chain([i]).collect::<Vec<usize>>();
+            match c.node {
+                Some(n) if index.contains_key(&n) => out[index[&n]].push(at()),
+                Some(n) if !around.contains(&n) => {}
+                _ => work.push((c, at())),
+            }
+        }
+    }
+    out
+}
+
+fn at<'b>(root: &'b LayoutBox, path: &[usize]) -> &'b LayoutBox {
+    path.iter().fold(root, |b, i| &b.children[*i])
+}
+
+fn at_mut<'b>(root: &'b mut LayoutBox, path: &[usize]) -> &'b mut LayoutBox {
+    path.iter().fold(root, |b, i| &mut b.children[*i])
+}
+
+/// Adds to `out` the elements of `list` and the elements around them in the flat tree: their boxes can be different.
+fn add_around(dom: &Dom, list: &[NodeId], out: &mut std::collections::HashSet<NodeId>) {
+    for &n in list {
+        let mut at = Some(n);
+        while let Some(a) = at.filter(|a| out.insert(*a)) {
+            at = dom.flat_parent_element(a);
+        }
+    }
+}
+
+/// True if the walk for the element can take the boxes of its children from the last build (`take_children`): the
+/// builder only puts the boxes of the children into the box of the element and into anonymous boxes. The other elements
+/// read or change the boxes of their children.
+fn reuses_children(dom: &Dom, n: NodeId) -> bool {
+    const OWN_CHILDREN: [&str; 13] = ["details", "select", "fieldset", "button", "textarea", "input", "legend", "option", "optgroup", "video", "audio", "object", "picture"];
+    // The children of a shadow host are the children of its shadow root, and a change of the slots is a change of the host.
+    !reads_descendants(dom, n)
+        && !arranges_children(dom, n)
+        && dom.shadow_root(n).is_none()
+        && dom.element(n).is_some_and(|e| e.name.ns == html5ever::ns!(html) && !OWN_CHILDREN.contains(&&*e.name.local))
+}
+
+/// Takes from the old box of `parent` the boxes of its children in the flat tree that are not `dirty`: each such child has
+/// one box with its node in the box of the parent or in an anonymous box there. Returns each box with its path in the box
+/// of the parent; an empty box takes its place.
+fn take_children(dom: &Dom, parent: NodeId, old: &mut LayoutBox, dirty: &std::collections::HashSet<NodeId>) -> Vec<(Vec<usize>, LayoutBox)> {
+    // A box with content from other elements in it (`LayoutBox::outside`: a first letter, a first line) can have had that
+    // content from the old style of the parent.
+    if old.outside {
+        return Vec::new();
+    }
+    let children: std::collections::HashSet<NodeId> = dom.flat_children(parent).filter(|c| dom.is_element(*c) && !dirty.contains(c)).collect();
+    if children.is_empty() {
+        return Vec::new();
+    }
+    // The places of the boxes of the children, and the number of boxes of each child.
+    let mut found: Vec<(Vec<usize>, NodeId)> = Vec::new();
+    let mut count: HashMap<NodeId, usize> = HashMap::new();
+    let mut work: Vec<(&LayoutBox, Vec<usize>)> = vec![(&*old, Vec::new())];
+    while let Some((b, path)) = work.pop() {
+        for (i, c) in b.children.iter().enumerate() {
+            let at = || path.iter().copied().chain([i]).collect::<Vec<usize>>();
+            match c.node {
+                None => work.push((c, at())),
+                Some(n) if children.contains(&n) => {
+                    // A part of an inline box, and a box on a first line, are not the box of the child alone.
+                    let alone = c.cut == (false, false) && c.line.is_none();
+                    *count.entry(n).or_default() += if alone { 1 } else { 2 };
+                    found.push((at(), n));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    found
+        .into_iter()
+        .filter(|(_, n)| count[n] == 1)
+        .map(|(path, _)| {
+            let place = at_mut(old, &path);
+            let empty = LayoutBox::new(place.style.clone(), None, BoxKind::Block);
+            (path, std::mem::replace(place, empty))
+        })
+        .collect()
+}
+
+/// True if the builder treats the two boxes of one element the same when it makes the children of the box around them:
+/// the anonymous boxes of tables, of inline content, and of flex and grid items. A part of an inline box with a block in
+/// it is not alone: the other boxes of the element can have other nodes.
+fn same_place(old: &LayoutBox, new: &LayoutBox) -> bool {
+    old.cut == (false, false)
+        && new.cut == (false, false)
+        && std::mem::discriminant(&old.kind) == std::mem::discriminant(&new.kind)
+        && old.node == new.node
+        && old.style.display == new.style.display
+        && old.is_inline_level() == new.is_inline_level()
+        && old.is_out_of_flow() == new.is_out_of_flow()
+        && old.is_floating() == new.is_floating()
+        && old.is_table_part() == new.is_table_part()
+        && old.is_collapsible_space() == new.is_collapsible_space()
+}
+
+/// Builds the boxes of the elements whose boxes can be different again, and puts them into the places of their old boxes
+/// (docs/browser-design.md, section 6, "The box tree between passes"). `changed` has the changed nodes: the nodes of the
+/// changes of the tree, and the elements with a new style. Returns false if the tree must be built from nothing; the tree
+/// can then have new boxes in some places.
+pub(crate) fn update(boxes: &mut Boxes, dom: &Dom, resources: &dyn Resources, changed: &[NodeId]) -> bool {
+    let facts = boxes.facts;
+    if !boxes.can_update() {
+        return false;
+    }
+    let Some(root) = dom.root_element().filter(|r| boxes.root.node == Some(*r)) else { return false };
+    let mut list: Vec<NodeId> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for &n in changed {
+        if !crate::dom::is_live(dom, n) {
+            continue;
+        }
+        match owner(dom, n) {
+            Owner::All => return false,
+            Owner::Nothing => {}
+            Owner::Element(e) => {
+                if seen.insert(e) {
+                    list.push(e);
+                }
+            }
+        }
+    }
+    // The changed elements and the elements around them: a later round keeps the changed elements of the earlier ones.
+    let mut dirty = std::collections::HashSet::new();
+    for _ in 0..MAX_ROUNDS {
+        add_around(dom, &list, &mut dirty);
+        let Some((targets, around)) = targets(dom, root, &list) else { return false };
+        if targets.len() > MAX_TARGETS {
+            return false;
+        }
+        if targets.is_empty() {
+            return true;
+        }
+        let places = find(&boxes.root, &targets, &around);
+        let builder = Builder::new(dom, resources);
+        let mut again = Vec::new();
+        let mut built = Vec::new();
+        let mut failed = Vec::new();
+        // The boxes that the walk takes from the old tree: the path of the box of the target, the path in that box, and the
+        // node of the box.
+        let mut taken: Vec<(Vec<usize>, Vec<usize>, NodeId)> = Vec::new();
+        let mut taken_nodes = std::collections::HashSet::new();
+        for (t, places) in targets.iter().zip(places) {
+            // An element with more than one box, or without a box: the element around it has them.
+            let [path] = <[Vec<usize>; 1]>::try_from(places).unwrap_or_else(|_| [Vec::new()]);
+            // An element without a box of its own (`display: contents` or `none`) can have had boxes in the box around it.
+            if path.is_empty() || dom.style(t.node).is_none_or(|s| matches!(s.display, Display::None | Display::Contents)) {
+                again.push(box_parent(dom, t.node));
+                continue;
+            }
+            if reuses_children(dom, t.node) {
+                for (rel, b) in take_children(dom, t.node, at_mut(&mut boxes.root, &path), &dirty) {
+                    let n = b.node.expect("the box of a child has its node");
+                    taken.push((path.clone(), rel, n));
+                    taken_nodes.insert(n);
+                    builder.reuse.borrow_mut().insert(n, b);
+                }
+            }
+            builder.depth.set(t.depth);
+            let mut new = builder.element(t.node);
+            // A counter, an element of the top layer, or a deeper tree than the last build: a build from nothing.
+            if builder.read_counters.get() || !builder.waiting.borrow().is_empty() || builder.cut.get() || builder.max_depth.get() > facts.max_depth {
+                return false;
+            }
+            match new.pop() {
+                Some(mut b) if new.is_empty() && same_place(at(&boxes.root, &path), &b) => {
+                    // The boxes that the walk took have the same content as in the last build.
+                    let kept = |c: &LayoutBox| c.node.is_some_and(|n| taken_nodes.contains(&n));
+                    if modes(&mut b, Mode::Htb, None, &mut builder.derived.borrow_mut(), &kept) {
+                        return false;
+                    }
+                    mark_outside_with(&mut b, &kept);
+                    built.push((path, b));
+                }
+                other => {
+                    failed.extend(other);
+                    failed.append(&mut new);
+                    again.push(box_parent(dom, t.node));
+                }
+            }
+        }
+        if !again.is_empty() {
+            // The boxes that the walk took go back into the old tree.
+            let mut back = std::mem::take(&mut *builder.reuse.borrow_mut());
+            let mut work: Vec<&mut LayoutBox> = built.iter_mut().map(|(_, b)| b).chain(failed.iter_mut()).collect();
+            while let Some(b) = work.pop() {
+                for c in b.children.iter_mut() {
+                    match c.node {
+                        Some(n) if taken_nodes.contains(&n) => {
+                            let empty = LayoutBox::new(c.style.clone(), None, BoxKind::Block);
+                            back.insert(n, std::mem::replace(c, empty));
+                        }
+                        _ => work.push(c),
+                    }
+                }
+            }
+            for (p, rel, n) in &taken {
+                let Some(b) = back.remove(n) else { return false };
+                *at_mut(at_mut(&mut boxes.root, p), rel) = b;
+            }
+            // The next round drops each element that is in the element around it.
+            list = targets.iter().map(|t| t.node).collect();
+            for p in again {
+                let Some(p) = p else { return false };
+                if !list.contains(&p) {
+                    list.push(p);
+                }
+            }
+            continue;
+        }
+        // A box of a node that went away can have the identity of a new node: no place can be in another one.
+        built.sort_by(|a, b| a.0.cmp(&b.0));
+        if built.windows(2).any(|w| w[1].0.starts_with(&w[0].0)) {
+            return false;
+        }
+        for (path, b) in built.iter_mut() {
+            std::mem::swap(at_mut(&mut boxes.root, path), b);
+        }
+        // The old boxes go away before the records of their styles.
+        let paths: Vec<Vec<usize>> = built.into_iter().map(|(path, _)| path).collect();
+        for path in &paths {
+            for len in (0..path.len()).rev() {
+                let b = at_mut(&mut boxes.root, &path[..len]);
+                b.outside = b.own_outside || b.line.is_some() || b.children.iter().any(|c| c.outside);
+            }
+        }
+        number(&mut boxes.root, 0);
+        boxes.derived.extend(builder.derived.into_inner());
+        sweep(&boxes.root, &boxes.top, &mut boxes.derived);
+        return true;
+    }
+    false
+}
+
+/// Removes the records whose style no box has: the records of old boxes, and the records that the builder made for no box.
+/// A record can be made from the style of an earlier record: that record stays too.
+fn sweep(root: &LayoutBox, top: &[LayoutBox], derived: &mut Vec<Derived>) {
+    let mut used: std::collections::HashSet<*const ComputedStyle> = std::collections::HashSet::new();
+    let mut work: Vec<&LayoutBox> = vec![root];
+    work.extend(top);
+    while let Some(b) = work.pop() {
+        used.insert(Rc::as_ptr(&b.style));
+        if let Some(line) = &b.line {
+            used.insert(Rc::as_ptr(&line.style));
+        }
+        work.extend(b.empty.as_deref());
+        work.extend(b.children.iter());
+    }
+    let mut keep = vec![false; derived.len()];
+    for (i, d) in derived.iter().enumerate().rev() {
+        if used.contains(&Rc::as_ptr(&d.style)) {
+            keep[i] = true;
+            used.insert(Rc::as_ptr(&d.from));
+        }
+    }
+    let mut keep = keep.into_iter();
+    derived.retain(|_| keep.next().unwrap_or(false));
+}
+
+/// The bytes that the boxes and the records of a tree hold in the count of a layout pass, for `Page::check_incremental`.
+/// The shares of the lists of a style change when other styles share them, so the bytes of two equal trees can be
+/// different; the page must count the bytes of its own tree.
+pub(crate) fn bytes(boxes: &Boxes) -> usize {
+    let mut sum: usize = boxes.derived.iter().map(|d| d.bytes).sum();
+    let mut work: Vec<&LayoutBox> = vec![&boxes.root];
+    work.extend(&boxes.top);
+    while let Some(b) = work.pop() {
+        sum += b.own_bytes() + b.held;
+        work.extend(b.empty.as_deref());
+        work.extend(b.children.iter());
+    }
+    sum
+}
+
+/// Compares two box trees, for `Page::check_incremental`. Returns the first difference.
+pub(crate) fn compare(a: &Boxes, b: &Boxes) -> Result<(), String> {
+    fn line(l: &Option<Box<OnLine>>) -> Option<(&ComputedStyle, Option<&str>)> {
+        l.as_ref().map(|l| (&*l.style, l.text.as_ref().map(|t| t.text.as_str())))
+    }
+    /// The name of the first field that is different.
+    fn one(x: &LayoutBox, y: &LayoutBox) -> Option<&'static str> {
+        let fields = [
+            ("node", x.node == y.node),
+            ("kind", x.kind == y.kind),
+            ("style", *x.style == *y.style),
+            ("control", x.control == y.control),
+            ("fieldset", x.fieldset == y.fieldset),
+            ("span", x.span == y.span),
+            ("text_start", x.text_start == y.text_start),
+            ("hidden", x.hidden == y.hidden),
+            ("cjk", x.cjk == y.cjk),
+            ("cut", x.cut == y.cut),
+            ("order", x.order == y.order),
+            ("line", line(&x.line) == line(&y.line)),
+            ("empty", x.empty.is_some() == y.empty.is_some()),
+            ("outside", x.outside == y.outside),
+            ("own_outside", x.own_outside == y.own_outside),
+            ("children", x.children.len() == y.children.len()),
+            ("shared", matches!(x.children, Kids::Shared(_)) == matches!(y.children, Kids::Shared(_))),
+        ];
+        fields.into_iter().find(|(_, same)| !same).map(|(name, _)| name)
+    }
+    let mut work: Vec<(&LayoutBox, &LayoutBox)> = vec![(&a.root, &b.root)];
+    work.extend(a.top.iter().zip(&b.top));
+    if a.top.len() != b.top.len() {
+        return Err("the number of boxes of the top layer is different".to_string());
+    }
+    while let Some((x, y)) = work.pop() {
+        if let Some(field) = one(x, y) {
+            let show = |b: &LayoutBox| format!("{:?} {:?} order {} children {}", b.kind, b.node, b.order, b.children.len());
+            return Err(format!("the field {field} of a kept box is different from a new build: {} and {}", show(x), show(y)));
+        }
+        work.extend(x.children.iter().zip(y.children.iter()));
+    }
+    if a.derived.len() != b.derived.len() {
+        return Err(format!("the kept box tree has {} styles without an element, and a new build {}", a.derived.len(), b.derived.len()));
+    }
+    Ok(())
 }
 
 /// The box of a text control alone, for a new layout of its content (`super::relayout_control`). Its text box gets the
@@ -520,15 +1076,7 @@ pub(crate) fn build_all(dom: &Dom, resources: &dyn Resources) -> Option<Boxes> {
 pub(crate) fn text_control_box(dom: &Dom, resources: &dyn Resources, node: NodeId, derived: &[Derived]) -> Option<LayoutBox> {
     let name = ["input", "textarea"].into_iter().find(|name| dom.is_html(node, name))?;
     let style = dom.style(node)?;
-    let builder = Builder {
-        dom,
-        resources,
-        counters: RefCell::new(Counters::default()),
-        derived: RefCell::new(Vec::new()),
-        waiting: RefCell::new(Vec::new()),
-        placed: Cell::new(None),
-        counted: Cell::new(false),
-    };
+    let builder = Builder::new(dom, resources);
     let mut b = builder.special(node, name, style)?;
     if !matches!(b.control, Some(Control::TextInput { cols: Some(_) } | Control::TextArea { .. })) {
         return None;
@@ -546,26 +1094,36 @@ pub(crate) fn text_control_box(dom: &Dom, resources: &dyn Resources, node: NodeI
 /// of a block with a `::first-line` style (`LayoutBox::line`) has such content too. Lists of work, not recursion: the
 /// tree can be deep.
 fn mark_outside(root: &mut LayoutBox) {
+    mark_outside_with(root, &|_| false);
+}
+
+/// The same, for a box whose boxes for which `kept` is true have their flags already: the walk does not go into them.
+fn mark_outside_with(root: &mut LayoutBox, kept: &dyn Fn(&LayoutBox) -> bool) {
+    let own = |b: &LayoutBox, top: bool| if !top && kept(b) { b.outside } else { b.own_outside || b.line.is_some() };
     // Most trees have no such box. A walk that only reads finds that with less work than the walk below.
-    let mut work: Vec<&LayoutBox> = vec![root];
+    let mut work: Vec<(&LayoutBox, bool)> = vec![(root, true)];
     let mut found = false;
-    while let Some(b) = work.pop() {
-        if b.outside || b.line.is_some() {
+    while let Some((b, top)) = work.pop() {
+        if own(b, top) {
             found = true;
             break;
         }
-        work.extend(b.children.iter());
+        if top || !kept(b) {
+            work.extend(b.children.iter().map(|c| (c, false)));
+        }
     }
     if !found {
         return;
     }
     // The boxes in the order of a walk from the root, each with the index of its parent and its own flag.
     let mut list: Vec<(usize, bool)> = Vec::new();
-    let mut work: Vec<(&LayoutBox, usize)> = vec![(root, 0)];
-    while let Some((b, parent)) = work.pop() {
+    let mut work: Vec<(&LayoutBox, usize, bool)> = vec![(root, 0, true)];
+    while let Some((b, parent, top)) = work.pop() {
         let at = list.len();
-        list.push((parent, b.outside || b.line.is_some()));
-        work.extend(b.children.iter().rev().map(|c| (c, at)));
+        list.push((parent, own(b, top)));
+        if top || !kept(b) {
+            work.extend(b.children.iter().rev().map(|c| (c, at, false)));
+        }
     }
     // A parent comes before its children.
     for i in (1..list.len()).rev() {
@@ -575,10 +1133,12 @@ fn mark_outside(root: &mut LayoutBox) {
         }
     }
     let mut flags = list.into_iter().map(|(_, flag)| flag);
-    let mut work: Vec<&mut LayoutBox> = vec![root];
-    while let Some(b) = work.pop() {
+    let mut work: Vec<(&mut LayoutBox, bool)> = vec![(root, true)];
+    while let Some((b, top)) = work.pop() {
         b.outside = flags.next().unwrap_or(true);
-        work.extend(b.children.iter_mut().rev());
+        if top || !kept(b) {
+            work.extend(b.children.iter_mut().rev().map(|c| (c, false)));
+        }
     }
 }
 
@@ -607,8 +1167,11 @@ fn number(root: &mut LayoutBox, mut next: u32) -> u32 {
 /// and makes the boxes of the orthogonal flows. `principal` is the principal writing mode of the document: the
 /// writing mode of the root box. A tree in which each box has `horizontal-tb` does not change. `forced` is the
 /// writing mode that `root` must have; without it, the box has the writing mode of its style. `derived` gets the new
-/// styles that `patch_styles` makes again.
-fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>, derived: &mut Vec<Derived>) {
+/// styles that `patch_styles` makes again. The walk does not go into the boxes for which `kept` is true: boxes of the last
+/// build in a context with `horizontal-tb`. Returns true if a box has a writing mode that is not `horizontal-tb`, or is in
+/// a formatting context with such a mode.
+fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>, derived: &mut Vec<Derived>, kept: &dyn Fn(&LayoutBox) -> bool) -> bool {
+    let mut vertical = false;
     // The copies of the styles. The key has the address of a style; the copy keeps that style, so the address
     // is not used again.
     let mut copies: HashMap<(*const ComputedStyle, Mode), Rc<ComputedStyle>> = HashMap::new();
@@ -636,6 +1199,7 @@ fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>, derived: &
             None if container && b.node.is_some() => Mode::of(style.writing_mode),
             None => outer,
         };
+        vertical |= own != Mode::Htb || outer != Mode::Htb;
         let combine = outer.is_vertical()
             && style.text_combine_upright == TextCombine::All
             && matches!(&b.kind, BoxKind::Text(t) if !t.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C')));
@@ -672,8 +1236,9 @@ fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>, derived: &
             // The table reads the cell. The content of the cell is the orthogonal flow.
             b.style = logical(&style, outer);
             let anon = Rc::new(ComputedStyle::anonymous(&style, Display::Block));
-            super::meter::add(super::meter::STYLE + std::mem::size_of::<Derived>());
-            derived.push(Derived { from: style.clone(), style: anon.clone(), marker: None, part: DerivedPart::Anonymous });
+            let bytes = super::meter::STYLE + std::mem::size_of::<Derived>();
+            super::meter::add(bytes);
+            derived.push(Derived { from: style.clone(), style: anon.clone(), marker: None, part: DerivedPart::Anonymous, bytes });
             let mut inner = LayoutBox::new(logical(&anon, own), None, BoxKind::Block);
             inner.children = b.children.take().into();
             let mut facade = LayoutBox::new(logical(&anon, outer), None, BoxKind::Orthogonal);
@@ -695,10 +1260,11 @@ fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>, derived: &
             empty.control = b.control.clone();
             b.empty = Some(Box::new(empty));
         }
-        for c in &mut b.children {
+        for c in b.children.iter_mut().filter(|c| own != Mode::Htb || !kept(c)) {
             work.push((c, own, None));
         }
     }
+    vertical
 }
 
 /// Lets the layout copy the boxes that can have position options (`super::anchor`).
@@ -727,6 +1293,14 @@ pub(crate) struct Derived {
     /// For the style of a marker box: the style of `::marker`, if the list item has one.
     marker: Option<Option<Rc<ComputedStyle>>>,
     part: DerivedPart,
+    /// The bytes that the record and its style hold in the count of the layout pass.
+    bytes: usize,
+}
+
+impl Drop for Derived {
+    fn drop(&mut self) {
+        super::meter::sub(self.bytes);
+    }
 }
 
 /// What a box without an element is.
@@ -886,6 +1460,54 @@ struct Builder<'a> {
     placed: Cell<Option<NodeId>>,
     /// `content_parts` read a counter or the depth of the quotation marks: values of other elements.
     counted: Cell<bool>,
+    /// The same, for each box that the builder made: it stays true.
+    read_counters: Cell<bool>,
+    /// The bytes of the styles that `open_element` counted for the element whose boxes are not complete
+    /// (`LayoutBox::held`).
+    pending: Cell<usize>,
+    /// The depth of the element that the walk is at, and the largest depth (`depth_of`).
+    depth: Cell<usize>,
+    max_depth: Cell<usize>,
+    /// The stack guard stopped the walk: the tree has no boxes below some element.
+    cut: Cell<bool>,
+    /// The boxes of the last build that `update` gives the walk for elements whose boxes stay the same (`element`).
+    reuse: RefCell<HashMap<NodeId, LayoutBox>>,
+}
+
+impl<'a> Builder<'a> {
+    fn new(dom: &'a Dom, resources: &'a dyn Resources) -> Builder<'a> {
+        Builder {
+            dom,
+            resources,
+            counters: RefCell::new(Counters::default()),
+            derived: RefCell::new(Vec::new()),
+            waiting: RefCell::new(Vec::new()),
+            placed: Cell::new(None),
+            counted: Cell::new(false),
+            read_counters: Cell::new(false),
+            pending: Cell::new(0),
+            depth: Cell::new(0),
+            max_depth: Cell::new(0),
+            cut: Cell::new(false),
+            reuse: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// Records that a box reads a value of other elements: a counter, or the depth of the quotation marks.
+    fn read_counter(&self) {
+        self.counted.set(true);
+        self.read_counters.set(true);
+    }
+}
+
+/// The depth that an element adds to the walk of the builder. The frames of `details_children` and of a list box make the
+/// stack of these two deeper for each level.
+fn depth_of(dom: &Dom, node: NodeId) -> usize {
+    if dom.is_html(node, "details") || dom.is_html(node, "select") {
+        3
+    } else {
+        1
+    }
 }
 
 /// The text of a button that is an `input` element. `None` for each other element.
@@ -1137,18 +1759,18 @@ impl Builder<'_> {
                 ContentItem::Text(t) => t.clone(),
                 ContentItem::Alt(_) => continue,
                 ContentItem::Counter(name, ty) => {
-                    self.counted.set(true);
+                    self.read_counter();
                     counter_text(&find, ty, counters.value(name))
                 }
                 ContentItem::Counters(name, separator, ty) => {
-                    self.counted.set(true);
+                    self.read_counter();
                     match counters.map.get(name).filter(|s| !s.is_empty()) {
                         Some(stack) => stack.iter().map(|c| counter_text(&find, ty, c.0)).collect::<Vec<_>>().join(separator),
                         None => counter_text(&find, ty, 0),
                     }
                 }
                 ContentItem::OpenQuote | ContentItem::NoOpenQuote => {
-                    self.counted.set(true);
+                    self.read_counter();
                     counters.quotes += 1;
                     match item {
                         ContentItem::OpenQuote => style.quotes.mark(counters.quotes - 1, true).to_string(),
@@ -1156,7 +1778,7 @@ impl Builder<'_> {
                     }
                 }
                 ContentItem::CloseQuote | ContentItem::NoCloseQuote => {
-                    self.counted.set(true);
+                    self.read_counter();
                     // A closing mark without an open quotation shows nothing.
                     if counters.quotes == 0 {
                         continue;
@@ -1231,7 +1853,7 @@ impl Builder<'_> {
                         match bullet {
                             Some(b) => Marker::Bullet(b),
                             None => {
-                                self.counted.set(true);
+                                self.read_counter();
                                 let find = |name: &str| self.resources.counter_style(self.dom, node, name);
                                 Marker::Text(marker_text(&find, ty, n))
                             }
@@ -1295,7 +1917,7 @@ impl Builder<'_> {
                     let style = initial.as_ref().unwrap_or(style);
                     let mut b = LayoutBox::new(style.clone(), None, kind_for(style.display));
                     // The style of the letter belongs to a box around it.
-                    b.outside = true;
+                    b.own_outside = true;
                     let inner = self.anonymous(style, Display::Inline);
                     let mut letter = LayoutBox::new(inner, c.node, BoxKind::Text(shown_text(&first, style)));
                     letter.text_start = base + start as u32;
@@ -1343,8 +1965,9 @@ impl Builder<'_> {
         // The page keeps the style and its record with the fragment tree.
         // The style has the groups of `from`, and the box of a `fieldset` has copies of them.
         let groups = if part != DerivedPart::Anonymous { style.group_bytes() } else { 0 };
-        super::meter::add(super::meter::STYLE + std::mem::size_of::<Derived>() + groups);
-        self.derived.borrow_mut().push(Derived { from: from.clone(), style: style.clone(), marker, part });
+        let bytes = super::meter::STYLE + std::mem::size_of::<Derived>() + groups;
+        super::meter::add(bytes);
+        self.derived.borrow_mut().push(Derived { from: from.clone(), style: style.clone(), marker, part, bytes });
         style
     }
 
@@ -1405,17 +2028,37 @@ impl Builder<'_> {
     fn element(&self, node: NodeId) -> Vec<LayoutBox> {
         // The stack is low (`gloria_js::guard`): the element and its descendants get no box.
         // The same if the layout pass holds more than its limit (`super::meter`).
-        if crate::guard::stack_low() || super::meter::over() {
+        if crate::guard::stack_low() {
+            self.cut.set(true);
             return Vec::new();
         }
-        match self.open_element(node) {
+        if super::meter::over() {
+            return Vec::new();
+        }
+        if let Some(b) = self.reuse.borrow_mut().remove(&node) {
+            return vec![b];
+        }
+        let depth = self.depth.get();
+        self.depth.set(depth + depth_of(self.dom, node));
+        self.max_depth.set(self.max_depth.get().max(self.depth.get()));
+        let outer = self.pending.replace(0);
+        let mut boxes = match self.open_element(node) {
             Start::Done(boxes) => boxes,
             Start::Contents(style) => self.children(node, &style),
             Start::Open(open) => {
                 let children = self.children(node, &open.b.style);
                 self.close_element(node, open, children)
             }
+        };
+        self.depth.set(depth);
+        // The first box of the element holds the styles of the element. No result of the pass holds the styles of an
+        // element without a box.
+        let own = self.pending.replace(outer);
+        match boxes.iter_mut().find(|b| b.node == Some(node)) {
+            Some(first) => first.held += own,
+            None => super::meter::sub(own),
         }
+        boxes
     }
 
     /// The boxes of the elements of the top layer that the walk of the tree found. The boxes of an element can
@@ -1454,7 +2097,9 @@ impl Builder<'_> {
         // The page keeps the styles of the element and of its pseudo-elements with the results of the pass.
         let pseudos: usize =
             Pseudo::ALL.iter().filter_map(|p| dom.pseudo_style(node, *p)).map(|s| super::meter::STYLE + s.list_bytes()).sum();
-        super::meter::add(super::meter::STYLE + style.list_bytes() + pseudos);
+        let bytes = super::meter::STYLE + style.list_bytes() + pseudos;
+        super::meter::add(bytes);
+        self.pending.set(bytes);
         if style.display == Display::None {
             return Start::Done(Vec::new());
         }
@@ -1531,7 +2176,7 @@ impl Builder<'_> {
                 ListStylePosition::Outside => LayoutBox::new(marker_style, None, BoxKind::Marker(marker)),
                 ListStylePosition::Inside => self.inside_marker(marker, &marker_style),
             };
-            mark.outside = counted;
+            mark.own_outside = counted;
             children.insert(0, mark);
         }
         if b.fieldset != Fieldset::No && matches!(b.kind, BoxKind::Block | BoxKind::Flex | BoxKind::Grid) {
@@ -1695,7 +2340,7 @@ impl Builder<'_> {
                 }
                 let counted = self.counted.replace(false);
                 let parts = self.content_parts(items, ps, node);
-                b.outside = self.counted.replace(counted);
+                b.own_outside = self.counted.replace(counted);
                 for part in parts {
                     match part {
                         Part::Text(text) => {

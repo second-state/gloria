@@ -347,6 +347,22 @@ fn a_style_query_reads_the_custom_properties_of_the_container() {
     check(&mut page(), rows);
 }
 
+/// An element in an element with `display: none` has no style slot: the page makes its style for a script, with the
+/// style queries of the elements around it, also of the elements without a slot. The cases of the last column have the
+/// results of Chrome.
+#[test]
+fn a_style_query_in_an_element_without_a_box() {
+    let css = "#a{--k:3}#e{width:1px}@container style(--k: 3){#e{width:10px}}@container style(--j: 2){#e{height:5px}}";
+    let rows = [
+        ("<div id=a style=display:none><div id=b><div id=e></div></div></div>", "cs('e','width') + cs('e','height')", "10pxauto"),
+        ("<div id=a><div id=b style=display:none><div id=e></div></div></div>", "cs('e','width') + cs('e','height')", "10pxauto"),
+        ("<div id=a style=display:none><div id=b style=--j:2><div id=e></div></div></div>", "cs('e','width') + cs('e','height')", "10px5px"),
+        ("<div id=a style=display:none><div id=b style=--k:4><div id=e></div></div></div>", "cs('e','width')", "1px"),
+    ];
+    let rows = rows.iter().map(|(html, js, want)| (format!("t({}, {}, {})", quote(css), quote(html), quote(js)), want.to_string()));
+    check(&mut page(), rows);
+}
+
 #[test]
 fn the_container_the_units_and_the_containment_are_as_in_chrome() {
     let rows = CASES.iter().map(|(css, html, js, want)| (format!("t({}, {}, {})", quote(css), quote(html), quote(js)), want.to_string()));

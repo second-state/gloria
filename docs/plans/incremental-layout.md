@@ -1948,3 +1948,108 @@ The numbers, with the method above (millions of instructions for one round; befo
 The gain is 2.5 % to 5.8 % on `hn`, `sina-news`, and the `hover` of `bbc-news` and `login.html`, and under 2 % on the
 other rows. A sample of `hn` `color` after the change gives `Builder::facts` 24 % of the samples of the build, and the walks themselves (`children`, `collect`, `inline`) stay. The rest of the display list is
 the cost of the items: the decorations, the backgrounds, and the copies of the text.
+
+## 23. The box tree between passes (O5, step 1)
+
+2026-12-19. The base is ba0de0fe. O5, step 1: the page keeps the box tree, and a layout pass builds again only the boxes
+of the elements that a change can reach. The layout results do not stay (that is step 2). The design is in
+`docs/browser-design.md`, section 6, "The box tree between passes".
+
+**What changed.**
+
+1. `Core::kept_boxes` holds the box tree of the last pass. The changed nodes come from the style log
+   (`dom::StyleLog::boxes`: each element with another style object, also with the same values) and from the changes of
+   the tree (`Core::note_box_changes`).
+2. `tree::update` maps the changed nodes to elements (`tree::targets`). An element under a reader of its descendants
+   (`::first-letter`, `::first-line`, `select`) gives the outermost reader, and the child of a `fieldset` or of a ruby
+   container gives its parent. `tree::find` finds the one box of each element, the builder walks the element again,
+   and the new box takes the place of the old one if it is one box of the same kind, `display`, and level
+   (`same_place`). Else the next round walks the element around it, for at most 8 rounds.
+3. The walk takes the box of each child that did not change from the old box (`take_children`), if the child has one
+   box that is not a part of an inline box, and if the parent reads and changes no boxes of its children
+   (`reuses_children`, `LayoutBox::outside`). Without this, a change of one item of a long list built the boxes of all
+   items again: `hn` `append` was 3 % slower than before the change, not faster.
+4. The tree is built from nothing if a counter or a quotation mark shows, an element is in the top layer, a box is
+   vertical, the sheets have an anchor function, the stack guard stopped the walk, the root or `lang` changed, or the
+   rules, the base URL, the viewport, the fonts, the images, or the scroll bars changed. A page with such a tree does
+   not keep it, and it does not sweep the records of its derived styles.
+5. Each box holds the bytes of the styles of its element (`LayoutBox::held`; with `own_outside`, a box is 16 bytes
+   larger), and each record of a derived style holds its bytes. The kept tree is in the layout limit
+   (`Core::boxes_charge`). The meter does not count the styles of an element without a box now.
+6. `Page::forget_removed_nodes` takes the nodes that left the document out of the boxes (`Boxes::forget_nodes`), and a
+   new engine drops the tree.
+
+**The checks.** `Page::check_incremental` brings the kept tree up to date and compares it with a build of the current
+styles (`tree::compare`), and the bytes of each tree with the count of the page. New tests: `the_kept_box_tree` (12
+pages with random changes: counters, first letters and lines, anonymous table and inline boxes, ruby, the top layer,
+`display: contents`, shadow trees and slots, `details`, form controls, list markers, column spans),
+`the_kept_box_tree_and_the_root`, `the_kept_boxes_of_children` (`tests/incremental.rs`), and
+`the_kept_box_tree_after_a_collection` (`tests/removed_nodes.rs`). The random tests found these errors in the first
+versions:
+
+- A child box in a first letter of the old style of its parent stayed (`css_survey_review.rs`): now a box with
+  `outside` gives no child box.
+- A grid with size containment lost its `empty` box: the update ran no `modes` for the new boxes.
+- An inline box with a block in it has more than one box: the old part stayed (`batched_tree_changes`).
+- `targets` walked the ancestors of each node: `nested_containers_have_a_limit_of_work` found the square time.
+- The first check compared the kept tree with the tree of the page after the update from nothing. That tree waits
+  for the styles of a change without a layout (`patch_styles`), so the check had false differences.
+
+`cargo test --release` of `gloria` (3873 tests) and `gloria-ref` (83 tests) pass, and each of the 360 lines of
+`scripts/stack-probe.sh` ends with "ok". `selector_cases` fails at seed 3122 with `GLORIA_INCREMENTAL_ROUNDS=10` (a
+style slot of discrete transitions): ba0de0fe has the same failure.
+
+**The numbers.** The method of section 17 with the same number of rounds in the two builds: width 480,
+`layout_measure --only CHANGE --rounds N`, the instructions of the process less the instructions with 0 rounds,
+divided by N. The mean of two runs. Millions of instructions for one round:
+
+| Page | Change | Before | After | Difference |
+|---|---|---:|---:|---:|
+| `hn` | `height` | 21.4 | 16.9 | −20.8 % |
+| `hn` | `append` | 23.7 | 19.7 | −16.9 % |
+| `hn` | `remove` | 23.7 | 19.9 | −16.1 % |
+| `hn` | `color` | 2.97 | 2.95 | −1.0 % |
+| `hn` | `full` | 117 | 118 | +1.0 % |
+| `bbc-news` | `height` | 66.7 | 58.5 | −12.3 % |
+| `bbc-news` | `append` | 72.8 | 64.6 | −11.3 % |
+| `bbc-news` | `remove` | 75.5 | 67.2 | −11.0 % |
+| `bbc-news` | `color` | 19.7 | 20.0 | +1.9 % |
+| `bbc-news` | `full` | 171 | 172 | +0.7 % |
+| `sina-news` | `height` | 135 | 137 | +1.4 % |
+| `sina-news` | `append` | 159 | 160 | +1.1 % |
+| `sina-news` | `remove` | 156 | 159 | +1.8 % |
+| `sina-news` | `color` | 13.8 | 13.5 | −1.6 % |
+| `sina-news` | `full` | 571 | 575 | +0.8 % |
+| `wikipedia-article` | `height` | 81.4 | 82.5 | +1.4 % |
+| `wikipedia-article` | `append` | 98.1 | 99.0 | +0.8 % |
+| `wikipedia-article` | `remove` | 98.2 | 98.8 | +0.6 % |
+| `wikipedia-article` | `color` | 6.71 | 6.71 | −0.1 % |
+| `wikipedia-article` | `full` | 485 | 480 | −1.2 % |
+| `mdn-article` | `height` | 823 | 824 | +0.1 % |
+| `mdn-article` | `append` | 973 | 981 | +0.8 % |
+| `mdn-article` | `remove` | 969 | 978 | +0.9 % |
+| `mdn-article` | `color` | 158 | 158 | 0.0 % |
+| `mdn-article` | `full` | 2732 | 2727 | −0.2 % |
+| `github-login` | `height` | 10.5 | 10.5 | 0.0 % |
+| `github-login` | `append` | 16.7 | 16.8 | +0.5 % |
+| `github-login` | `remove` | 16.3 | 16.4 | +0.5 % |
+| `github-login` | `color` | 1.61 | 1.62 | +0.9 % |
+| `github-login` | `full` | 80.7 | 80.6 | −0.2 % |
+| `login.html` | `height` | 3.70 | 3.38 | −8.8 % |
+| `login.html` | `append` | 4.15 | 3.92 | −5.7 % |
+| `login.html` | `remove` | 3.76 | 3.52 | −6.3 % |
+| `login.html` | `color` | 0.591 | 0.595 | +0.6 % |
+| `login.html` | `full` | 6.05 | 6.06 | +0.2 % |
+
+The two runs of a row are within 1 % (`sina-news` `full`: 1.5 %), so a difference under 1 % is noise. The first load of
+`login.html` (`--loads 1` less `--loads 0`) has two modes in both builds, about 927 and about 982 millions of
+instructions; the smallest of 12 runs is 927.0 before and 912.1 after. `update_time` (three runs, microseconds):
+`login.html` `class` 206 before, 183 after; the generated page `class (pad)` 10806 to 12214 before, 8827 to 9249 after;
+the other cells are within the noise.
+
+**What the numbers say.** The gain is 11 % to 21 % on `hn` and `bbc-news` and 6 % to 9 % on `login.html`. The other
+four pages build the tree from nothing in each pass, and the bookkeeping costs them up to 2 %: `sina-news` and
+`wikipedia-article` show counters (`ol` lists), the document of `mdn-article` shows counters and has a vertical box, and
+the sheets of `github-login` have an anchor function. The layout is the larger part of each pass that remains (sections
+17 and 18), so step 2 (the results of `layout_box`) is the next large gain. A page with an `ol` list can keep its tree
+only after the counters get a mark for the scope of each counter.

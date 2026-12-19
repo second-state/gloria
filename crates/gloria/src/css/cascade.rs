@@ -960,6 +960,7 @@ impl RuleSet {
                 continue;
             }
             cx.matcher.set_ancestors(dom, node);
+            cx.set_levels_with(dom, node, Some(out));
             cx.hidden_style(dom, node, out, None);
         }
     }
@@ -981,10 +982,16 @@ impl RuleSet {
             (cx.ctx.cqw, cx.ctx.cqh) = (cx.ctx.vw, cx.ctx.vh);
             if let Some(top) = todo.last() {
                 cx.matcher.set_ancestors(dom, *top);
+                cx.set_levels(dom, *top);
             }
             for node in todo.iter().rev() {
                 if !cx.hidden_style(dom, *node, known, animator) {
                     break;
+                }
+                // The element is a container for the queries of its descendants.
+                if cx.levels.on {
+                    let style = known[node].clone();
+                    cx.push_level(*node, &style);
                 }
                 cx.matcher.enter(dom, *node);
             }
@@ -1719,8 +1726,10 @@ impl<'a> Cx<'a> {
                     }
                 };
                 fill(&mut style);
-                // An element that had no style, or no box, starts its transitions from its starting style.
-                let starting = (self.has_starting && !had_box && style.has_transitions() && (again.is_some() || !animator.has_base(who))).then(|| {
+                // An element that had no style, or no box, starts its transitions from its starting style. An element
+                // that has no box now either starts no transition: an animation of a script that it still has, also a
+                // finished one, brings it here.
+                let starting = (self.has_starting && !had_box && style.display != Display::None && style.has_transitions() && (again.is_some() || !animator.has_base(who))).then(|| {
                     self.starting = true;
                     let decls = self.collect(dom, node, None);
                     self.starting = false;
@@ -2351,6 +2360,11 @@ impl<'a> Cx<'a> {
 
     /// Makes the list of the ancestors for a root of a partial pass.
     fn set_levels(&mut self, dom: &Dom, node: NodeId) {
+        self.set_levels_with(dom, node, None);
+    }
+
+    /// The same, with the styles of the elements without a style slot (`hidden_style`) in `known`.
+    fn set_levels_with(&mut self, dom: &Dom, node: NodeId, known: Option<&HashMap<NodeId, Rc<ComputedStyle>>>) {
         if !self.levels.on {
             return;
         }
@@ -2362,7 +2376,7 @@ impl<'a> Cx<'a> {
         let mut path: Vec<(NodeId, Rc<ComputedStyle>)> = Vec::new();
         let mut at = parent;
         while let Some(n) = at {
-            path.extend(dom.style(n).map(|s| (n, s.clone())));
+            path.extend(known.and_then(|k| k.get(&n)).or_else(|| dom.style(n)).map(|s| (n, s.clone())));
             at = dom.flat_parent_element(n);
         }
         for (n, style) in path.into_iter().rev() {

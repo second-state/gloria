@@ -890,13 +890,14 @@ its value: the page lays out only the content of the control again (`Core::relay
 of the task: 32 for each new style (`STEPS_PER_STYLE`), and 16 for each fragment and for each question for the
 widths of a content (`STEPS_PER_BOX`, `work::boxes`). `Core::measure_text` counts the text of a text control.
 
-**What is not incremental.** Layout is for the full document when it runs, but it keeps the intrinsic widths of the
-boxes that did not change (section 6, "The intrinsic widths between passes"). The display list is for the full
+**What is not incremental.** Layout is for the full document when it runs, but it keeps the box tree (section 6, "The
+box tree between passes") and the intrinsic widths of the boxes that did not change (section 6, "The intrinsic widths
+between passes"). The display list is for the full
 document, and the dirty region is the full viewport. There is no style sharing.
 
 **The check.** `Page::check_incremental` (for tests) computes all styles, the layout, and the display list again
-from nothing and compares them with the state of the page, and each kept intrinsic width with the width of that
-update. `crates/gloria/tests/incremental.rs` makes random
+from nothing and compares them with the state of the page, the kept box tree with the new box tree, and each kept
+intrinsic width with the width of that update. `crates/gloria/tests/incremental.rs` makes random
 changes on each page of `crates/gloria-ref/pages` and `crates/gloria/tests/pages` and on small pages for each kind
 of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the search longer.
 
@@ -1862,6 +1863,61 @@ with the role `first-line` and without a node; its background and its decoration
 `text-wrap-style: balance` does not balance a paragraph whose first line has a style.
 
 A box has a `ComputedStyle`, an optional `NodeId`, a kind, and children.
+
+### The box tree between passes
+
+The page keeps the box tree of the last layout pass (`Core::kept_boxes`). The next pass builds again only the boxes of
+the elements that can have other boxes (`tree::update`), and it lays out the full tree.
+
+**The changed nodes.** Two lists give them. `Core::note_box_changes` reads the changes of the tree (`dom::Change`): the
+node of an attribute, a text, a value, a slot assignment, or a custom element, the element of a state that the box tree
+reads (not the hover, active, or focus state), and the parent of a child that came or went. A change of `class`, `id`,
+or `style` gives only new styles. `DomTree::set_style` and `set_pseudo_style` record each element that gets another
+style object (`dom::StyleLog::boxes`), also a style with the same values: the boxes hold the style objects, and
+`tree::patch_styles` finds a fragment by the address of its style.
+
+**The elements that the builder walks again.** `tree::targets` maps each changed node to an element: a text to its
+parent in the flat tree, and a shadow root to its host. An element below an element whose boxes read their descendants
+(`::first-letter`, `::first-line`, `select`) gives the outermost such element. A `fieldset` and a ruby container read
+the places of their children: their children give them. An element in another such element needs no walk of its own.
+`tree::find` finds the box of each element in the tree. The builder walks the element again only if its old box is one
+box and its new boxes are one box of the same kind, `display`, and level (`same_place`): then the anonymous boxes around
+it stay correct. A part of an inline box with a block in it is not alone. Else the walk is for the element around it in
+the flat tree, without `display: contents`, and so on for at most 8 rounds. The walk takes the box of each child
+from the old box if the child and its subtree did not change, the child has one box, and the box is not a part of an
+inline box (`take_children`); the walk does not go into that child. Some elements read or change the boxes of their
+children (`reuses_children`): a shadow host, the elements of `reads_descendants` and `arranges_children`, and the form
+controls, `details`, `legend`, and the media elements. A box with content from other elements in it (`outside`: a first
+letter or a first line, also of the old style) gives no child box either. Their walk builds all boxes again. A child
+that came from another place is a changed node too, because the tree forgets the changes in its subtree. The new box
+takes the place of the old one; then `outside` of the boxes on the path and the `order` of all boxes are new, and the records of the styles without an
+element of the old boxes go away (`sweep`).
+
+**The tree from nothing.** The pass builds the tree from nothing in these cases, and then it does not keep a tree whose
+build found one of the first five:
+
+| Case | Reason |
+|---|---|
+| A counter or a quotation mark shows (`Builder::read_counter`) | The text depends on all elements before the box |
+| An element is in the top layer | Its boxes are not at its place in the tree |
+| A box has a writing mode that is not `horizontal-tb` (`modes`) | The boxes have copies of the styles |
+| The style sheets have an anchor function | The boxes of the anchors have two parents (`share`) |
+| The stack guard stopped the walk, or a new walk goes deeper than the last build | The tree would be different |
+| The root element or the document changed, `lang` changed, the list of changes is not known | Each box can be different |
+| A full pass of the cascade, a new viewport or device, new fonts, a new image, a scroll bar that takes space, other rules or another base URL | The same as for the kept intrinsic widths |
+| More than 256 elements to walk, or more than 4096 new style objects | A build from nothing costs less |
+
+**The memory.** Each box holds the bytes of the computed styles of its element (`LayoutBox::held`), and each record of a
+style without an element holds its bytes (`Derived::bytes`). They give the bytes back to the meter when they go away. A
+layout pass counts the kept tree in its meter, and `Core::boxes_charge` holds its bytes after the pass. A refused pass
+drops the tree. The tree is not a root of the collector: `Page::forget_removed_nodes` takes the nodes that left the
+document out of the boxes. A new document drops the tree.
+
+**The check.** `Page::check_incremental` brings the kept tree up to date and compares it with a build of the styles of the
+update from nothing (`tree::compare`), and the bytes of each tree with the count of the page. The tree of the page is
+not the reference: after a change without a layout it waits for the next pass. The cases of `the_kept_box_tree` in
+`crates/gloria/tests/incremental.rs` have each kind of box that depends on other elements, and
+`the_kept_boxes_of_children` changes the element around children that the walk takes.
 
 ### The fragment tree
 

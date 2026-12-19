@@ -91,6 +91,11 @@ pub(crate) fn sub(bytes: usize) {
     });
 }
 
+/// The bytes that the pass holds now.
+pub(crate) fn held() -> usize {
+    STATE.with(|s| s.get().held)
+}
+
 /// True if the pass held more than its limit at some time. The result of such a pass is not used.
 #[inline]
 pub(crate) fn over() -> bool {

@@ -82,6 +82,7 @@ const CASES: &[Case] = &[
     Case { name: "a frame of a waiting traversal", html: "<iframe id=x srcdoc='<p>a</p>'></iframe>", act: |h| { js(h, "x.contentWindow.location.hash = 'a'; x.contentWindow.location.hash = 'b'; history.back(); x.contentWindow.history.back()"); }, node: "x" },
     Case { name: "a kept intrinsic width", html: "<table><tr><td><div id=x style='display: inline-flex'><span>a</span></div><td>b</table>", act: |h| { js(h, "document.querySelector('td + td').textContent = 'c'; document.body.offsetWidth"); }, node: "x" },
     Case { name: "the target of an event", html: "<input id=x type=checkbox>", act: |h| h.click_id("x"), node: "x" },
+    Case { name: "a kept box", html: "<div><p id=x>a <b>b</b></p><span id=s>c</span></div>", act: |h| { js(h, "s.textContent = 'd'; document.body.offsetWidth; x.querySelector('b').textContent = 'e'"); }, node: "x" },
     Case { name: "an access by a selector", html: "<p id=x class=k>a</p>", act: |h| { js(h, "document.getElementsByClassName('k').length; document.querySelectorAll('.k').length; document.evaluate('//p', document, null, 7).snapshotLength"); }, node: "x" },
 ];
 
@@ -158,6 +159,27 @@ fn the_page_goes_on_after_a_removal_and_a_collection() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The kept box tree is not a root of the collector: after a removal and a collection, new nodes get the identities of the
+/// removed nodes, and the kept boxes must not take them for the old nodes.
+#[test]
+fn the_kept_box_tree_after_a_collection() {
+    for how in ["x.remove()", "x.parentNode.textContent = ''", "x.querySelector('b').remove(); x.remove()"] {
+        let mut h = empty();
+        h.page.load_html(&format!("<!doctype html>{PLAIN}<div><p id=x>a <b>b</b></p><span id=s>c</span></div><section><p>f</p></section>"), &format!("{SITE}/"));
+        h.settle();
+        js(&mut h, "s.textContent = 'd'; document.body.offsetWidth");
+        h.settle();
+        js(&mut h, &format!("{{ const x = document.getElementById('x'); {how}; }} document.body.offsetWidth"));
+        h.page.pump();
+        h.page.gc();
+        js(&mut h, "for (let i = 0; i < 50; i++) { const e = document.createElement(i % 2 ? 'p' : 'b'); e.append('n'); document.querySelector('section').append(e); }");
+        h.settle();
+        if let Err(e) = h.page.check_incremental() {
+            panic!("{how}: {e}");
+        }
+    }
 }
 
 /// A new document has a new heap: an identity of the old heap names another object there, or nothing.
