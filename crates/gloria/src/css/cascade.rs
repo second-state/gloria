@@ -1719,8 +1719,10 @@ impl<'a> Cx<'a> {
                     }
                 };
                 fill(&mut style);
-                // An element that had no style, or no box, starts its transitions from its starting style.
-                let starting = (self.has_starting && !had_box && style.has_transitions() && (again.is_some() || !animator.has_base(who))).then(|| {
+                // An element that had no style, or no box, starts its transitions from its starting style. An element
+                // that has no box now either starts no transition: an animation of a script that it still has, also a
+                // finished one, brings it here.
+                let starting = (self.has_starting && !had_box && style.display != Display::None && style.has_transitions() && (again.is_some() || !animator.has_base(who))).then(|| {
                     self.starting = true;
                     let decls = self.collect(dom, node, None);
                     self.starting = false;

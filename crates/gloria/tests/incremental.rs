@@ -1525,3 +1525,27 @@ fn kept_intrinsic_widths_that_read_the_state_around_the_box() {
         h.check(script);
     }
 }
+
+/// A script holds the transitions of an element (`getAnimations`), and the element loses its box while they run. After
+/// they end, a new style of the element starts no transition from its starting style: the element has no box. The
+/// update from nothing found the held transitions and started them (`selector_cases`, seed 3122, with
+/// `GLORIA_INCREMENTAL_ROUNDS=10`).
+#[test]
+fn held_transitions_of_an_element_without_a_box() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>p { transition: all 400ms allow-discrete; width: 100px } @starting-style { p { opacity: 0; width: 50px } }</style><div><p>one</p></div>",
+    );
+    h.check("the load");
+    for (script, ms) in [
+        ("window.held = document.getAnimations(); document.querySelector('p').style.setProperty('display', 'none', 'important')", 0.0),
+        ("0", 450.0),
+        ("document.querySelector('p').className = 'x'", 0.0),
+    ] {
+        h.page.eval(script).unwrap();
+        h.clock.advance(ms);
+        h.settle();
+        h.check(&format!("{script}, {ms} ms"));
+    }
+    let state = h.page.eval("getComputedStyle(document.querySelector('p')).opacity + ' ' + document.getAnimations().length").unwrap();
+    assert_eq!(state, "1 0");
+}
