@@ -1566,6 +1566,14 @@ fn walk_below(vm: &Vm, n: NodeId, mut visit: impl FnMut(NodeId, &Node)) {
     }
 }
 
+/// True if a style slot gets another style object: the setters of the styles record only such a change (`StyleLog`).
+fn other_style(old: Option<&Rc<ComputedStyle>>, new: Option<&Rc<ComputedStyle>>) -> bool {
+    match (old, new) {
+        (Some(a), Some(b)) => !Rc::ptr_eq(a, b),
+        (a, b) => a.is_some() != b.is_some(),
+    }
+}
+
 #[inline]
 fn node_mut(vm: &mut Vm, n: NodeId) -> &mut Node {
     crate::work::node();
@@ -3098,12 +3106,16 @@ pub trait DomTree {
         node(self.vm(), n).style.as_ref()
     }
     fn set_style(&mut self, n: NodeId, style: Option<Rc<ComputedStyle>>) {
-        let doc = self.document_of(n);
-        if self.doc_data(doc).style_log.on {
+        // Only another style object can change the layout. The log is in the document: most calls do not read it.
+        let (doc, other) = {
+            let old = node(self.vm(), n);
+            (old.document.unwrap_or(n), other_style(old.style.as_ref(), style.as_ref()))
+        };
+        if other && self.doc_data(doc).style_log.on {
             let changed = match (&node(self.vm(), n).style, &style) {
                 // A full pass of the cascade makes equal styles: the comparison is faster than `same_layout`.
-                (Some(a), Some(b)) => !Rc::ptr_eq(a, b) && **a != **b && !a.same_layout(b),
-                (a, b) => a.is_some() != b.is_some(),
+                (Some(a), Some(b)) => **a != **b && !a.same_layout(b),
+                _ => true,
             };
             if changed {
                 self.doc_data_mut(doc).style_log.add(n);
@@ -3115,12 +3127,18 @@ pub trait DomTree {
         node(self.vm(), n).pseudo_styles.as_ref()?[pseudo as usize].as_ref()
     }
     fn set_pseudo_style(&mut self, n: NodeId, pseudo: Pseudo, style: Option<Rc<ComputedStyle>>) {
-        let doc = self.document_of(n);
-        if self.doc_data(doc).style_log.on {
+        // The cascade calls this for each pseudo-element of each element, and most have no style: such a call does
+        // not read the log.
+        let (doc, other) = {
+            let old = node(self.vm(), n);
+            let slot = old.pseudo_styles.as_ref().and_then(|list| list[pseudo as usize].as_ref());
+            (old.document.unwrap_or(n), other_style(slot, style.as_ref()))
+        };
+        if other && self.doc_data(doc).style_log.on {
             // The box of a pseudo-element has no element: the boxes around it have its intrinsic widths.
             let changed = match (self.pseudo_style(n, pseudo), &style) {
-                (Some(a), Some(b)) => !Rc::ptr_eq(a, b) && **a != **b,
-                (a, b) => a.is_some() != b.is_some(),
+                (Some(a), Some(b)) => **a != **b,
+                _ => true,
             };
             if changed {
                 self.doc_data_mut(doc).style_log.add(n);
