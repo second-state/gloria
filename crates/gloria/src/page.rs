@@ -3669,7 +3669,8 @@ impl Core {
                     if !c.pseudo
                         && old.same_layout(&new)
                         && (!self.has_anchors() || old.same_transforms(&new))
-                        && !crate::layout::transform_moves_boxes(dom, c.node, &old, &new, &mut room) =>
+                        && !crate::layout::transform_moves_boxes(dom, c.node, &old, &new, &mut room)
+                        && !c.pseudo_paint.iter().any(|(old, new)| crate::layout::transform_in_columns(dom, Some(c.node), old, new, &mut room)) =>
                 {
                     c.pseudo_paint.push((old, new));
                     Some(c.pseudo_paint)

@@ -3340,11 +3340,15 @@ impl Animator {
                 restyle_readers(dom, node.node);
             }
             // A filter that becomes `none`, or the reverse, changes the containing blocks: `same_layout` is false.
-            // The box of a pseudo-element has no descendants that a transform can move.
+            // The box of a pseudo-element has no descendants that a transform can move, but the columns do not break
+            // it with a transform.
             if matches!(d, Damage::Paint | Damage::Inherit)
                 && old.same_layout(&new)
-                && !(node.part == Part::Element
-                    && crate::layout::transform_moves_boxes(dom, node.node, &old, &new, &mut room))
+                && !(if node.part == Part::Element {
+                    crate::layout::transform_moves_boxes(dom, node.node, &old, &new, &mut room)
+                } else {
+                    crate::layout::transform_in_columns(dom, Some(node.node), &old, &new, &mut room)
+                })
             {
                 patches.push((old, new));
                 damage = damage.max(Damage::Paint);

@@ -742,6 +742,40 @@ fn the_facts_of_the_paint_follow_the_changes() {
     }
 }
 
+/// The columns do not break a box with a transform, so a transform that comes or goes in a multi-column container
+/// needs a layout: from the style, from an animation, and for a pseudo-element.
+#[test]
+fn a_transform_in_columns() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>body { margin: 0; font: 20px/20px monospace } .m { columns: 2; width: 400px } p { margin: 0 }
+         .t::before { content: 'aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk'; display: block } .on::before { transform: rotate(10deg) }
+         @keyframes k { from { transform: none } to { transform: rotate(40deg) } } .run::before { animation: k 100ms 50ms }</style>
+         <div class=m><p>aaaa bbbb cccc</p><section id=s><p>dddd eeee ffff gggg hhhh iiii jjjj kkkk llll mmmm nnnn</p></section></div>
+         <div class=m><div id=t class=t></div><p>aaaa</p></div>",
+    );
+    h.check("the load");
+    for script in [
+        "document.getElementById('s').style.transform = 'rotate(10deg)'",
+        "document.getElementById('s').style.transform = ''",
+        "document.getElementById('s').style.perspective = '100px'",
+        "document.getElementById('s').style.perspective = ''",
+        "document.getElementById('t').className = 't on'",
+        "document.getElementById('t').className = 't'",
+    ] {
+        h.page.eval(script).unwrap();
+        h.settle();
+        h.check(script);
+    }
+    for script in ["document.getElementById('t').className = 't run'", "document.getElementById('s').animate({ transform: ['none', 'rotate(40deg)'] }, { duration: 100, delay: 50 })"] {
+        h.page.eval(script).unwrap();
+        for _ in 0..4 {
+            h.settle();
+            h.check(script);
+            h.clock.advance(60.0);
+        }
+    }
+}
+
 /// A cell with another writing mode than its table has two boxes without an element: they get the new style too.
 #[test]
 fn a_vertical_cell() {
