@@ -606,10 +606,13 @@ thread (`thread_code.rs`). The next engine of the thread copies the code into it
   `LaterCode::name` are the other fields with an `Atom`. `Vm::compare_thread_code` compares a copy with a new compile
   in the same heap, with the names of the heap. A field that the copy does not change keeps an index of the list,
   which is another name in the heap, so the comparison finds it.
+- **All files at the first install.** The first install of a thread puts each file of the bindings into the table,
+  also the files that only a worker uses (`keep_all_files` in `crates/gloria/src/js/mod.rs`, `Vm::keep_thread_code`).
+  Thus the start of a worker or of a document does not depend on what an earlier page of the thread did, and a
+  script cannot measure it. The only file that a document does not run is `scope.js`: its compile adds about 2 M
+  instructions to the first load. The test is `the_first_install_keeps_each_file` of `gloria`.
 - **The memory.** The table holds the code of the texts for the life of the thread: for the bindings of a document,
   1.5 MB of code (3843 functions) and 0.2 MB of names. The table is not in a heap, and no limit of a page has it.
-- **What a script can see.** A worker starts faster if an earlier worker of the thread compiled the files that only
-  a worker uses. Thus a page can learn that an earlier page of the thread started a worker.
 
 ### The cost and the limits
 

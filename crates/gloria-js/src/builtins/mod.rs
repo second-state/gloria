@@ -293,6 +293,28 @@ impl Vm {
         proto
     }
 
+    /// Put the code of the static trusted text `src` into the table of the thread, if it is not there, and do not run
+    /// it. A host calls this for each text of its bindings at its first install, so that the start of an engine (a
+    /// worker, for example) does not depend on the texts that earlier engines of the thread used
+    /// (docs/js-engine-design.md, section 2c, "One compilation for each thread").
+    pub fn keep_thread_code(&mut self, src: &'static str) -> JsResult<()> {
+        let key = (src.as_ptr() as usize, src.len(), true);
+        if crate::thread_code::has(key) {
+            return Ok(());
+        }
+        let guest = self.heap.enter_account(false);
+        let proto = self.compile_shared(src, true);
+        self.heap.enter_account(guest);
+        let proto = proto?;
+        crate::thread_code::keep(key, &self.heap, &proto);
+        Ok(())
+    }
+
+    /// The table of the thread has the code of the static trusted text `src`.
+    pub fn has_thread_code(src: &'static str) -> bool {
+        crate::thread_code::has((src.as_ptr() as usize, src.len(), true))
+    }
+
     /// Compare the code of the static text `src` that another engine of the thread compiled, after the copy into
     /// this engine, with a new compile in this engine. Return the number of functions, or the first difference. A test
     /// uses it to find an `Atom` that the copy does not change (docs/js-engine-design.md, section 2c, "One

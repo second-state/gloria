@@ -34,6 +34,11 @@ pub(crate) fn get(key: Key) -> Option<Rc<ThreadCode>> {
     CODE.with(|c| c.borrow().get(&key).cloned())
 }
 
+/// The table of the thread has the code of the text `key`.
+pub(crate) fn has(key: Key) -> bool {
+    CODE.with(|c| c.borrow().contains_key(&key))
+}
+
 /// Keep the code `root` of the text `key`, which the heap `heap` compiled, for the next engines of this thread.
 pub(crate) fn keep(key: Key, heap: &Heap, root: &FunctionProto) {
     let code = ThreadCode::new(heap, root);

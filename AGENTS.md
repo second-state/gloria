@@ -270,7 +270,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   - The engines of a thread compile each file one time: the next engine copies the code into its heap
     (`crates/gloria-js/src/thread_code.rs`; `docs/js-engine-design.md`, section 2c, "One compilation for each thread").
     A new field with an `Atom` in `FunctionProto`, `LaterCode`, or an `Instr` variant must change in the copy
-    (`Instr::map_atoms`); the test `the_copy_of_each_file_is_its_compile` finds one that does not.
+    (`Instr::map_atoms`); the test `the_copy_of_each_file_is_its_compile` finds one that does not. The first install puts
+    each file of `PARTS` and `WORKER_PARTS` into the table (`keep_all_files`), so that the start of a worker does not
+    tell a page what an earlier page did.
   - The first empty document of a page gets its bindings at its first task (`Page::bindings`; tests:
     `tests/first_document.rs`, which count `work::installs`). A new part of `Page::pump` that runs a task in each
     document skips a document without bindings (`Page::bare`), or each load installs the bindings two times.

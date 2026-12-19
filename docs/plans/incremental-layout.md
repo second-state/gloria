@@ -1614,7 +1614,12 @@ and its own counters. The tests compare the copy of each file with a new compile
 - The cost for the first load: the table copies the code one time. 20 extra copies (with their drop) added 279 M,
   thus about 14 M for one copy (1 % of a first load).
 - The memory: the table holds 1.5 MB of code (3843 functions) and 0.2 MB of names for the bindings of a document,
-  for the life of the thread. A worker adds its files when it starts.
+  for the life of the thread.
+- The first version filled the table with the files that an engine ran. Then the first worker of a thread compiled
+  `scope.js`, the one file that only a worker uses, and a page could measure if an earlier page of the thread had
+  started a worker. Now the first install puts each file of the bindings into the table. 500 extra compiles of
+  `scope.js` (with the copy for the table) added 929 M to a first load, thus the full table costs about 2 M more
+  (0.2 % of a first load).
 
 **Where a later load goes now.** The samples of later loads of `login.html` after step 3 (124 M): the install is
 71.5 %. Its parts: the collections of `js::run_parts` 24 %, the later functions 10 %, the copy of the code 8.5 %,
