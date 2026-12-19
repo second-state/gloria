@@ -1138,6 +1138,7 @@ frame_core! {
     scope_rules: Scopes = Scopes::default(),
     containers: crate::css::container::Containers = Default::default(),
     bars: crate::bars::Bars = Default::default(),
+    bars_stale: bool = false,
     looks: crate::bars::Looks = Default::default(),
     style_fonts: Rc<Vec<crate::font::LoadedFace>> = Default::default(),
     control_items: HashMap<NodeId, Vec<DisplayItem>> = HashMap::new(),
@@ -1663,6 +1664,8 @@ pub(crate) struct Core {
     pub(crate) containers: crate::css::container::Containers,
     /// The space of the scroll bars with a style of the page, and the styles of their parts (`crate::bars`).
     pub(crate) bars: crate::bars::Bars,
+    /// A transform changed without a layout: the fragment tree can have other bars than `bars` (`Core::layout_pass`).
+    bars_stale: bool,
     pub(crate) looks: crate::bars::Looks,
     /// The fonts of the document at the last pass of the cascade for the full document.
     style_fonts: Rc<Vec<crate::font::LoadedFace>>,
@@ -3263,6 +3266,8 @@ impl Core {
                 if let Some(root) = &mut self.fragment {
                     root.compute_overflow();
                 }
+                // A scroll bar that takes space comes or goes with the overflow: the next layout pass looks.
+                self.bars_stale = true;
                 self.measure_content(dom);
                 self.scroll_to(self.scroll.x, self.scroll.y);
             }
@@ -3567,7 +3572,6 @@ impl Core {
         // A scroll can take away the room of a position option. A layout that is not current can have nodes that the
         // collector freed: the pass does not read it.
         self.layout_dirty = self.layout_dirty || (self.has_anchors() && self.move_boxes(dom).1);
-        let laid_out = self.layout_dirty;
         // The scroll bars that take space (`crate::bars`): the layout runs again after a bar comes or goes.
         let styled_bars = self.scrollbars && rules.has_bars(&self.scope_rules);
         if !styled_bars && !self.bars.is_empty() {
@@ -3576,6 +3580,18 @@ impl Core {
         }
         self.bars.begin();
         let mut bar_passes = 0;
+        // A transform moved the scrollable overflow of a box, and the fragment tree is current: it says which bars
+        // show now, as it does after a layout.
+        if std::mem::take(&mut self.bars_stale) && styled_bars && !self.layout_dirty && !self.layout_refused {
+            if let Some(f) = &self.fragment {
+                if self.bars.settle(dom, f) {
+                    self.layout_dirty = true;
+                    self.clear_kept();
+                    bar_passes += 1;
+                }
+            }
+        }
+        let laid_out = self.layout_dirty;
         // A font of a `data:` URL arrives in the pass that finds its text: then layout runs again.
         let mut passes = 0;
         while passes < 3 + bar_passes {
@@ -4817,6 +4833,7 @@ impl Page {
             scope_rules: Scopes::default(),
             containers: Default::default(),
             bars: Default::default(),
+            bars_stale: false,
             looks: Default::default(),
             style_fonts: Default::default(),
             control_items: HashMap::new(),

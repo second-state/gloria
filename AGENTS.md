@@ -790,7 +790,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - The scroll bars with a style of the page (`::-webkit-scrollbar` and its parts with their states) are done
   (`crates/gloria/src/bars.rs`; `docs/browser-design.md`, section 6, "Overflow and scrolling"; tests:
   `crates/gloria/tests/scrollbar_parts.rs`). They take space: `BoxFrag::border` has it, so code that paints a border or a
-  background reads `BoxFrag::own_border`. The styles of the parts have no slot (`bars::Look`). `::details-content` has a slot and a
+  background reads `BoxFrag::own_border`. The styles of the parts have no slot (`bars::Look`). A new property that moves the scrollable overflow
+  without a layout must set `bars_stale` in `Core::patch_styles`, as a transform does. `::details-content` has a slot and a
   box: code that needs the style that a node inherits asks `DomTree::details_content` first.
 - Quirks mode is done as in Chrome (`crates/gloria/src/layout/quirks.rs`, `layout/inline/quirk.rs`, `css/quirks.rs`;
   `docs/browser-design.md`, section 6, "Quirks mode"; tests: `crates/gloria/tests/quirks.rs`, `quirks-*.html` of

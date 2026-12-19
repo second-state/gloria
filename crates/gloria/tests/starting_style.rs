@@ -245,6 +245,26 @@ fn an_element_without_a_transition_of_display_loses_its_box_immediately() {
     assert_eq!(log(&mut h), [] as [&str; 0]);
 }
 
+/// The pass that ends the transition of `display` takes the box away, so the element has no effect: the other
+/// transitions that the pass started do not show in its style.
+#[test]
+fn an_element_that_loses_its_transition_of_display_has_the_style_of_the_cascade() {
+    let mut h = page(&format!(
+        "<style>#a{{transition:display 200ms allow-discrete 100ms}}#a.off{{display:none}}</style><span id=a>a</span>{LOG}"
+    ));
+    h.page.pump();
+    set_class(&mut h, "a", "off");
+    step(&mut h, 16.0);
+    assert!(has_box(&h, "a"));
+    eval(&mut h, "document.getElementById('a').setAttribute('style', 'transition: color 1s; color: green')");
+    let pump = h.page.pump();
+    assert!(!has_box(&h, "a"));
+    assert_eq!(computed(&mut h, "a", "color"), "rgb(0, 128, 0)");
+    assert_eq!(eval(&mut h, "document.getAnimations().length"), "0");
+    assert_eq!(pump.next_timer, None);
+    h.page.check_incremental().unwrap();
+}
+
 #[test]
 fn a_change_back_keeps_the_box_and_reverses_the_other_transitions() {
     let mut h = page(&format!(
