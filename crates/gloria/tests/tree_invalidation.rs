@@ -298,6 +298,41 @@ fn structural_pseudo_classes_at_each_place() {
     assert_eq!(h.page.eval("getComputedStyle(document.getElementById('only')).fontSize").unwrap(), "30px");
 }
 
+/// A structural pseudo-class at the left of a sibling combinator: a child that comes or goes changes the match of
+/// the pseudo-class at a sibling, and the run of sibling combinators starts at that sibling, not at the place.
+#[test]
+fn a_structural_pseudo_class_at_the_left_of_a_sibling_combinator() {
+    let list = |start: &str| format!("<ul id=list>{start}{}</ul>", items("<li>x</li>"));
+    let mut h = page("li:first-child + li { color: red }", &list("<li id=a>a</li><li id=b>b</li><li id=c>c</li>"));
+    assert_eq!((color(&mut h, "#b"), color(&mut h, "#c")), (RED.to_string(), BLACK.to_string()));
+    let made = script(&mut h, "document.getElementById('a').remove()");
+    few(made, "a removal of the first child");
+    assert_eq!((color(&mut h, "#b"), color(&mut h, "#c")), (BLACK.to_string(), RED.to_string()));
+    let made = script(&mut h, "document.getElementById('list').prepend(document.createElement('li'))");
+    few(made, "an insertion at the start");
+    assert_eq!((color(&mut h, "#b"), color(&mut h, "#c")), (RED.to_string(), BLACK.to_string()));
+
+    // The pseudo-class reads each child after the place, and the subject has another key.
+    let mut h = page(".x:nth-child(odd) + .y { color: red }", &list("<li id=a>a</li><li class=x>b</li><li class=y id=c>c</li>"));
+    assert_eq!(color(&mut h, "#c"), BLACK);
+    let made = script(&mut h, "document.getElementById('a').remove()");
+    few(made, "a removal before an odd child");
+    assert_eq!(color(&mut h, "#c"), RED);
+    let made = script(&mut h, "document.getElementById('list').prepend(document.createElement('li'))");
+    few(made, "an insertion before an odd child");
+    assert_eq!(color(&mut h, "#c"), BLACK);
+
+    // A general sibling combinator reaches each later sibling with the key of the subject.
+    let mut h = page(".x:first-child ~ .z b { color: red }", &list("<li class=x id=a>a</li><li>b</li><li class=z id=z><b>z</b></li>"));
+    assert_eq!(color(&mut h, "#z b"), RED);
+    let made = script(&mut h, "const e = document.createElement('li'); e.id = 'new'; document.getElementById('list').prepend(e)");
+    few(made, "an insertion before the first child");
+    assert_eq!(color(&mut h, "#z b"), BLACK);
+    let made = script(&mut h, "document.getElementById('new').remove()");
+    few(made, "a removal before the first child");
+    assert_eq!(color(&mut h, "#z b"), RED);
+}
+
 /// A selector that reads the value of a control does not reach the children of an element that is not a control.
 #[test]
 fn a_value_selector_and_a_list() {

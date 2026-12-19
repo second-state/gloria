@@ -24,6 +24,8 @@
 //! the run. This is the sibling invalidation set of Blink. A structural pseudo-class reads the siblings on one side
 //! (`Side`): a child that comes or goes changes its match only at the children on the other side of the place, and of
 //! these only at the children that match the key of its compound selector.
+//! A child whose match of a structural pseudo-class at the left of a combinator changes is a change at that child: the
+//! runs start again at it.
 //!
 //! The form owners: when an element comes or goes in a document with a `form` attribute, only a control whose `form`
 //! attribute names an id of the subtree of the element, and a form whose id is such a name or the value of a `form`
@@ -850,17 +852,23 @@ impl Invalidation {
             if distance > features.run_reach {
                 break;
             }
-            // `Some(true)`: a run reaches the descendants of the sibling too.
-            let mut hit = None;
-            for run in &features.runs {
-                if run.reach >= distance && hit != Some(true) && (run.down || hit.is_none()) && run.key.as_ref().is_none_or(|k| k.matches(dom, n)) {
-                    hit = Some(run.down);
-                }
-            }
-            if let Some(down) = hit {
-                self.roots.push((n, down));
-            }
+            self.sibling(dom, features, n, distance);
             distance += 1;
+        }
+    }
+
+    /// Adds the root for the sibling `n` if a run of sibling combinators reaches it. `distance` is the number of
+    /// siblings from the change to `n`: 1 for the first later sibling.
+    fn sibling(&mut self, dom: &Dom, features: &Features, n: NodeId, distance: u32) {
+        // `Some(true)`: a run reaches the descendants of the sibling too.
+        let mut hit = None;
+        for run in &features.runs {
+            if run.reach >= distance && hit != Some(true) && (run.down || hit.is_none()) && run.key.as_ref().is_none_or(|k| k.matches(dom, n)) {
+                hit = Some(run.down);
+            }
+        }
+        if let Some(down) = hit {
+            self.roots.push((n, down));
         }
     }
 
@@ -1004,13 +1012,18 @@ impl Invalidation {
             };
             let (previous, next) = place.map_or((None, None), |p| (element_at(p.before, true), element_at(p.after, false)));
             let mut after = false;
+            // The number of siblings from the last change to the child: the place, or a child whose match of a
+            // structural pseudo-class at the left of a combinator changed. A run of sibling combinators starts there.
+            let mut distance: Option<u32> = None;
             for c in dom.children(parent).filter(|c| dom.is_element(*c)) {
-                after |= Some(c) == next;
-                if place.is_some_and(|p| p.child == Some(c)) {
-                    continue;
+                if Some(c) == next {
+                    after = true;
+                    distance = Some(1);
                 }
                 let mut reach = all;
-                for ((key, side), r) in features.structural.iter().filter(|_| place.is_some()) {
+                // The child that came has a new style without the rules of the place.
+                let came = place.is_some_and(|p| p.child == Some(c));
+                for ((key, side), r) in features.structural.iter().filter(|_| place.is_some() && !came) {
                     let reached = match side {
                         Side::Next => Some(c) == next,
                         Side::Later => after,
@@ -1023,13 +1036,20 @@ impl Invalidation {
                         reach = *r;
                     }
                 }
-                if reach != Reach::None {
+                if reach != Reach::None && !came {
                     self.roots.push((c, reach == Reach::Subtree));
                 }
+                // With `all`, each child has a root for its subtree.
+                if all == Reach::Subtree {
+                    continue;
+                }
+                if let Some(d) = distance.filter(|d| *d <= features.run_reach && !came) {
+                    self.sibling(dom, features, c, d);
+                }
+                distance = if reach == Reach::Subtree { Some(1) } else { distance.map(|d| d.saturating_add(1)) };
             }
-        }
-        // Sibling combinators: the later siblings of the place.
-        if let Some(p) = place.filter(|_| all != Reach::Subtree) {
+        } else if let Some(p) = place {
+            // Sibling combinators: the later siblings of the place.
             self.siblings(dom, features, p.after);
         }
     }
