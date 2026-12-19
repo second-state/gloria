@@ -726,6 +726,71 @@ fn the_kept_boxes_of_children() {
         "f.querySelector('b').textContent = ''",
         "f.querySelector('b').textContent = 'more text'",
 
+/// A radio button gives its validity to each button of its group, and a button of the group can be in another
+/// `fieldset`. A form that loses its id loses the controls whose `form` attribute names it. No rule changes a
+/// property that the elements inherit, so each element needs its own new style.
+#[test]
+fn the_groups_around_the_radio_buttons_of_a_group() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>fieldset:invalid { border: 2px solid } form:valid { margin: 3px }</style>
+         <form id=x><fieldset><input type=radio name=r required></fieldset></form><div id=x></div><input type=radio name=r form=x checked>
+         <form id=y><fieldset><input type=radio name=q required></fieldset><fieldset><input type=radio name=q id=q></fieldset></form>",
+    );
+    h.check("the load");
+    for script in [
+        // The other button of the group is in the first `fieldset` of its form.
+        "document.getElementById('q').checked = true",
+        "document.getElementById('q').checked = false",
+        // The checked button with `form=x` leaves the group of the first form, and it comes back.
+        "document.querySelector('form').removeAttribute('id')",
+        "document.querySelector('form').id = 'x'",
+        "document.querySelector('form').id = 'z'",
+    ] {
+        h.page.eval(script).unwrap();
+        h.settle();
+        h.check(script);
+    }
+}
+
+/// The value of a `textarea` is the text of its child text nodes only. The value of an `option` is the text of each
+/// node below it, so a change of the text in an element of an `option` changes the validity of its `select`.
+#[test]
+fn the_text_below_a_textarea_and_below_an_option() {
+    let mut h = common::harness("<!DOCTYPE html><style>:invalid { color: red }</style><textarea required id=t></textarea><select required><option id=o></option><option>two</select>");
+    h.check("the load");
+    for script in [
+        "t.appendChild(document.createElement('b')).appendChild(document.createTextNode('text'))",
+        "if (t.value !== '' || t.defaultValue !== '' || !t.matches(':invalid')) throw new Error('value ' + t.value)",
+        "t.firstChild.firstChild.data = 'more'",
+        "t.insertBefore(document.createTextNode('a'), t.firstChild); t.appendChild(document.createTextNode('b'))",
+        "if (t.value !== 'ab' || t.defaultValue !== 'ab' || t.textContent !== 'amoreb') throw new Error('value ' + t.value)",
+        "o.appendChild(document.createElement('b'))",
+        "o.firstChild.appendChild(document.createTextNode('text'))",
+        "o.firstChild.firstChild.data = ''",
+        "o.firstChild.firstChild.data = 'x'",
+        "o.firstChild.removeChild(o.firstChild.firstChild)",
+        "o.firstChild.appendChild(document.createElement('i')).textContent = 'y'",
+        "o.firstChild.removeChild(o.firstChild.firstChild)",
+        "o.appendChild(document.createElement('i')).textContent = 'z'",
+        "o.removeChild(o.lastChild)",
+    ] {
+        h.page.eval(&format!("var t = document.getElementById('t'), o = document.getElementById('o'); {script}")).unwrap();
+        h.settle();
+        h.check(script);
+    }
+}
+
+/// The focus brings the caret of an empty `textarea` into view. The placeholder moves with that scroll offset in the
+/// same paint.
+#[test]
+fn a_placeholder_follows_the_scroll_to_the_caret() {
+    let mut h = common::harness("<!DOCTYPE html><style>textarea { width: 60px; height: 30px; font: 10px/40px monospace }</style><textarea placeholder='one\ntwo'></textarea>");
+    h.check("the load");
+    h.key("Tab");
+    h.settle();
+    h.check("the focus");
+}
+
 /// A form that loses its id loses the controls whose `form` attribute names it. The form is not in the table of
 /// the ids after the change.
 #[test]
@@ -854,6 +919,7 @@ fn known_changes() {
     ] {
         h.page.eval(script).unwrap();
         h.settle();
+        eprintln!("{:?}", h.page.eval("[].map.call(document.querySelectorAll('fieldset'), function (f) { return getComputedStyle(f).borderTopStyle + f.matches(':invalid'); }).join()"));
         h.check(script);
     }
 }
@@ -915,6 +981,7 @@ fn the_facts_of_the_paint_follow_the_changes() {
     ] {
         h.page.eval(script).unwrap();
         h.settle();
+        eprintln!("{:?}", h.page.eval("[].map.call(document.querySelectorAll('fieldset'), function (f) { return getComputedStyle(f).borderTopStyle + f.matches(':invalid'); }).join()"));
         h.check(script);
     }
 }
@@ -1537,6 +1604,7 @@ fn kept_intrinsic_widths_that_read_the_state_around_the_box() {
     for script in ["w.className = 'fixed'", "w.className = ''", "w.className = 'fixed'"] {
         h.page.eval(script).unwrap();
         h.settle();
+        eprintln!("{:?}", h.page.eval("[].map.call(document.querySelectorAll('fieldset'), function (f) { return getComputedStyle(f).borderTopStyle + f.matches(':invalid'); }).join()"));
         h.check(script);
     }
 }

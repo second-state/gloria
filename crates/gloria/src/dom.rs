@@ -3327,7 +3327,7 @@ pub trait DomTree {
 
     /// The value of a form control. An `input` has its changed value, or its `value` attribute after the value
     /// sanitization algorithm of its type (`forms::value` gives the value of a script). A `textarea` has its
-    /// changed value or its text content. A `select` has the value of its first selected option.
+    /// changed value or the text of its child text nodes. A `select` has the value of its first selected option.
     /// An `option` has its `value` attribute or its text.
     fn control_value(&self, n: NodeId) -> String {
         let Some(e) = self.element(n) else { return String::new() };
@@ -3335,7 +3335,12 @@ pub trait DomTree {
             return v.clone();
         }
         if e.is_html("textarea") {
-            lines(self.text_content(n))
+            // The child text content (HTML Standard, section 4.10.11): the text of a descendant element is not a part.
+            let text = self.children(n).filter_map(|c| match &node(self.vm(), c).data {
+                NodeData::Text(t) => Some(t.as_str()),
+                _ => None,
+            });
+            lines(text.collect())
         } else if e.is_html("select") {
             options::selected(self.vm(), n).map(|o| self.control_value(o)).unwrap_or_default()
         } else if e.is_html("option") {
