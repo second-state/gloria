@@ -1,7 +1,7 @@
 //! Measures the time of a full layout and the time of an update after small changes that scripts and users make
 //! often. The numbers are the input of `docs/plans/incremental-layout.md`.
 //!
-//! `cargo run --release -p gloria-ref --example layout_measure -- [--width N]... [--only CHANGE] [--seconds S] (PAGE.html | --replay DIR | --portal)...`
+//! `cargo run --release -p gloria-ref --example layout_measure -- [--width N]... [--only CHANGE] [--seconds S] [--rounds N] (PAGE.html | --replay DIR | --portal)...`
 //!
 //! The default widths are 480 and 1280, and the height is 800. The Text interface is `CosmicText`. The clock does
 //! not move in the measurement, so no timer and no animation runs. Each change has rounds: a round makes the
@@ -27,7 +27,9 @@
 //! - `clock`: a script changes the text of a small `span` in the deepest block element (a clock).
 //!
 //! `--only CHANGE` runs only one change for `--seconds S` (default 2), so that a profiler (`/usr/bin/sample`) sees
-//! only its work. For each page and width the program prints a line `split` too: the time of `layout::tree::build` and of
+//! only its work. `--rounds N` runs exactly N rounds after the four first rounds: two runs with different N give the
+//! instructions of one round (`/usr/bin/time -l`, "instructions retired"), a number that the load of the machine does
+//! not change. For each page and width the program prints a line `split` too: the time of `layout::tree::build` and of
 //! `layout::layout_document` for the current tree, called directly. These two do not have the images of the page
 //! (`NoResources`), so an image without a size in its attributes has no size there.
 
@@ -147,6 +149,9 @@ struct Config {
     only: Option<String>,
     /// The time of the rounds of one change (`--seconds S`, default 2).
     seconds: f64,
+    /// The exact number of rounds of each change (`--rounds N`), so that two builds do the same work. A count of the
+    /// instructions of the process (`/usr/bin/time -l`) then does not depend on the load of the machine.
+    rounds: Option<u32>,
 }
 
 impl Config {
@@ -177,7 +182,11 @@ fn measure(page: &mut Page, config: &Config, mut round: impl FnMut(&mut Page, u3
     let start = Instant::now();
     let mut i = 0;
     let max = if config.only.is_some() { u32::MAX } else { 400 };
-    while i < max && (i < 12 || start.elapsed().as_secs_f64() < config.seconds) {
+    let more = |i: u32| match config.rounds {
+        Some(n) => i < n,
+        None => i < max && (i < 12 || start.elapsed().as_secs_f64() < config.seconds),
+    };
+    while more(i) {
         let (t, b, s) = step(page, i);
         if i % 2 == 0 {
             times.push(t);
@@ -186,6 +195,9 @@ fn measure(page: &mut Page, config: &Config, mut round: impl FnMut(&mut Page, u3
         i += 1;
     }
     times.sort_by(f64::total_cmp);
+    if times.is_empty() {
+        times.push(0.0);
+    }
     Measure { median: times[times.len() / 2], min: times[0], rounds: times.len(), boxes: counts.0, styles: counts.1 }
 }
 
@@ -428,7 +440,7 @@ fn run(source: &Source, width: f32, config: &Config) {
 fn main() {
     let mut widths = Vec::new();
     let mut sources = Vec::new();
-    let mut config = Config { only: None, seconds: 2.0 };
+    let mut config = Config { only: None, seconds: 2.0, rounds: None };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -437,6 +449,7 @@ fn main() {
             "--portal" => sources.push(Source::Portal),
             "--only" => config.only = args.next(),
             "--seconds" => config.seconds = args.next().and_then(|s| s.parse().ok()).expect("--seconds S"),
+            "--rounds" => config.rounds = Some(args.next().and_then(|s| s.parse().ok()).expect("--rounds N")),
             _ => sources.push(Source::File(arg)),
         }
     }
