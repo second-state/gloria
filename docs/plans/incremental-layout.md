@@ -1441,3 +1441,103 @@ millions of instructions for one round, the method above:
 
 The `discourse-login` runs differ by 7 % before the change. `full`, `height`, `color`, and `type` of `hn` and
 `login.html` are within 0.7 % of the numbers before.
+
+## 19. The first load: one install of the bindings
+
+2026-12-19. Section 18, recommendation 1, has two steps for the first load. This section has the result of the first
+step and the design of the second step, with the measured split of an install. The second step needs a large
+change of the engine, so it is not done.
+
+**Step 1: the first empty document gets its bindings when it is used.** `Page::new` makes the engine of its empty
+document without the bindings, and the first task in that document installs them (`Page::bindings`): a script of
+`Page::eval`, an event, or a callback. A navigation before such a task makes the engine of the new document with the
+bindings, as before, so a load installs the bindings one time. The event dispatch (`Page::dispatch_event`,
+`dispatch_window_event`), the `MediaQueryList` update, and the `visualViewport` events of `Page::pump` skip the
+document while it has no bindings: no script ran in it, so no listener and no object can see them. Without these
+three, the first `pump` before the response installed the bindings (the `MediaQueryList` update runs in the first
+frame of each document). A later install gets the settings of the host at that time, as a new document does: with
+`Page::set_touch_points(1)` before the first script, the empty document has `TouchEvent` now; before, it had the
+setting of the time of `Page::new`.
+
+The tests are `crates/gloria/tests/first_document.rs`. The new counter `work::installs` counts the calls of
+`js::install`. A load with `Page::load_html`, a navigation, and a navigation whose response comes after 20 frames
+with taps, a resize, and `Page::set_viewport` install the bindings one time. A host that calls the setters, the
+input events, `Page::find`, the clipboard functions, and `pump` on the empty document installs nothing. A script of
+`Page::eval` in the empty document sees the window, the interfaces, and the events that the host dispatches after
+the script; a second script installs nothing more. A frame without a source still has an empty document with its
+bindings.
+
+**Method.** The method of section 18, "The first load": `layout_measure --loads N`, width 480, instructions retired
+(`/usr/bin/time -l`), the median of three runs. Before is the build 1dd6ecf0, after is the build of step 1. A first
+load is I(1) − I(0), and I(0) (only the Text interface) differs by up to 96 M between runs; thus a first load has a
+spread of about 15 %. A later load is (I(11) − I(1)) / 10; its three runs are within 2 %. The time is the time of the
+first load of one run, with other work on the machine.
+
+| Page | First load, before (M) | First load, after (M) | Later load, before (M) | Later load, after (M) | Later load, difference | First load, before (ms) | First load, after (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `login.html` | 1717 | 1142 | 1108 | 568 | −540 M (−49 %) | 145 | 109 |
+| `portal-fetch` | 1516 | 1113 | 1122 | 577 | −545 M (−49 %) | 138 | 97 |
+| `portal-xhr` | 1580 | 1107 | 1118 | 574 | −544 M (−49 %) | 146 | 99 |
+| `github-login` | 6241 | 5796 | 5663 | 5126 | −537 M (−9 %) | 514 | 476 |
+
+One install is thus about 540 M instructions. On the device (5 to 10 times slower), a later load of `portal-fetch`
+goes from 0.7 to 1.5 s to about 0.4 to 0.8 s by the ratio of the instructions.
+
+**The split of an install.** The samples of later loads after step 1 (`--loads 2000`, 6 seconds of `/usr/bin/sample`).
+A sample counts for the outermost function of each class on its stack. `parse` is `parser::parse_eval`; `parse and
+compile` is `Vm::compile_source_at` (the parse is in it); `later functions` is `compiler::compile_later` in the
+install (the first call of a function of the bindings parses the function again and compiles it); `collections` is
+`Vm::collect_after` in `run_parts`. The rest runs the files and the Rust part of `js::install` (the interface objects).
+
+| Page | Install, part of a later load | Parse and compile | Parse | Compile | Later functions | Collections | Rest |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `login.html` | 92 % | 82.5 % | 35.3 % | 47.2 % | 2.5 % | 6.3 % | 8.7 % |
+| `portal-fetch` | 90 % | 83.9 % | 35.8 % | 48.1 % | 2.4 % | 6.1 % | 7.6 % |
+
+The percentages after the first column are parts of the install. Thus of the 568 M of a later load of `login.html`,
+the parse and the compile of the files of `js/*.js` are about 430 M, and the instantiation (the run of the files,
+the later functions, and the collections) is about 90 M.
+
+**Step 2: compile the bindings one time for the thread (design, not done).** `Vm::shared_code` keeps the compiled
+program of each file for one engine. Each engine, thus each load and each worker, parses and compiles all files
+again. The code cannot go to another engine as it is:
+
+- An `Atom` is the number of an interned name in the table of one heap. The instructions (28 of the 142 variants of
+  `Instr` have an `Atom`: `LoadStr`, the property and the variable instructions), `FunctionProto::name`,
+  `LaterCode::outer` and `LaterCode::name`, and the scopes of `EvalSite` have such numbers. The same text gives other
+  numbers in another heap, because the host and the scripts intern names in another order.
+- `FunctionProto::caches` has the inline caches. An entry names a shape and an epoch of one heap. An entry of heap A
+  that is read in heap B can match a shape of B with other properties: a property read gives a wrong value. The
+  caches must never go from one heap to another.
+- `Origin` counts the bytes of the code in the counters of one heap (`CodeCounters`), and `LaterCode::code` keeps the
+  code of a later function for the realms of one heap.
+
+The options, with the measured parts:
+
+1. **Keep the parse result for the thread.** The AST has no value of a heap (`ast::Name` is `Rc<str>`, a string
+   literal is UTF-16), and `parse_eval` does not read the heap. A table of the thread (key: the address and the
+   length of the static text) keeps the `Program` of each file, and `compile_source_at` uses it for a trusted
+   shared text. Gain: the parse, 35 % of an install, about 185 M of each later load. Cost: the AST of all files
+   (688 KB of text) stays in memory for the life of the thread, also the bodies of the functions that compile at
+   their first call; its size is not measured. The change of the engine is small.
+2. **A form of the code without the heap, and a copy into each heap.** After the first engine compiles a file, the
+   engine makes a form of the program in which each `Atom` is an index into a list of strings of the program, with
+   no caches and no counters. A table of the thread keeps this form. A new engine interns the strings of the list
+   (one call for each name), copies the tree of functions with the numbers of its own heap, makes new cells for the
+   caches, and counts the bytes in its own counters. The later functions stay later: the copy has an empty
+   `LaterCode::code`, and the first call compiles the function in the heap that calls it, as now. Gain: the parse
+   and the compile, 83 % of an install, about 430 M of each later load, less the cost of the copy (the code of the
+   page has 381 KB of instructions, 197 KB of constants, and 454 KB of function records: docs/performance.md, "The
+   size of a new document"; the cost of the copy is not measured). A later load of `login.html` goes from 568 M to
+   about 140 M plus the copy; a worker starts faster too (most of its start is the same parse and compile). The
+   first load of the process still compiles one time. Cost: a function that maps each variant of `Instr` and each
+   other structure with an `Atom` in both directions. The match must have no `_` arm, so that the compiler stops a
+   new variant with an `Atom` that the map does not know. A wrong map gives the trusted code a wrong property name,
+   so the change needs a test that compares the two forms of each file (the copy and a new compile give the same
+   instructions after the map), and the checks of the engine (Test262 and `GLORIA_GC_STRESS=1`).
+3. **A snapshot that the build makes.** It removes the first compile of the process too, but it needs a stable
+   format of the code and a build step. Not now.
+
+**Recommendation.** Do option 2, with its comparison test, as its own plan. Option 1 saves less than one half of
+option 2, and it keeps memory that is not measured. Measure the cost of the copy first: if it is above 10 % of the
+parse and compile, find the large parts before the map is written.
