@@ -949,4 +949,20 @@ mod tests {
         }
         assert!(e.vm().compile_shared_code().unwrap() > 3000);
     }
+
+    /// The engine does not parse the bodies of the inner functions of a file at its load (docs/js-engine-design.md,
+    /// section 2c, "The bodies of inner functions"). This test parses each file in full, so it finds each syntax
+    /// error, and it checks the names that the parser collected from each skipped body.
+    #[test]
+    fn each_file_of_the_bindings_parses_in_full() {
+        let prelude = [("prelude.js", super::PRELUDE)];
+        let mut skipped = 0;
+        for (name, text) in super::PARTS.iter().chain(super::WORKER_PARTS).chain(&prelude) {
+            match gloria_js::parser::check_skipped_bodies(text) {
+                Ok(n) => skipped += n,
+                Err(e) => panic!("{name}: {e}"),
+            }
+        }
+        assert!(skipped > 3000, "{skipped}");
+    }
 }

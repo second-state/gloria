@@ -314,6 +314,9 @@ pub struct Lexer<'a> {
     html: bool,
     /// This line has only white space and comments until now. `-->` is a comment only in this state.
     line_start: bool,
+    /// An identifier or a private name without escapes and with only ASCII characters has no value (`Val::None`):
+    /// the reader takes its text from the source. This saves an allocation for each name (`parser/skip.rs`).
+    pub(crate) bare: bool,
 }
 
 fn hex_val(b: u8) -> Option<u32> {
@@ -388,6 +391,7 @@ impl<'a> Lexer<'a> {
             pos: 0,
             html: html_comments,
             line_start: true,
+            bare: false,
         };
         // A first line that starts with `#!` is a comment.
         if src.starts_with("#!") {
@@ -682,6 +686,13 @@ impl<'a> Lexer<'a> {
         let name: Name = if self.b(0) != b'\\' && self.b(0) < 0x80 && self.pos > name_start {
             if self.src.as_bytes()[name_start].is_ascii_digit() {
                 return err(start, "invalid identifier");
+            }
+            if self.bare {
+                let mut t = self.tok(kind, start, nl, Val::None);
+                if kind == Tk::Ident {
+                    t.kw = Kw::of(&self.src[name_start..self.pos]);
+                }
+                return Ok(t);
             }
             Rc::from(&self.src[name_start..self.pos])
         } else {

@@ -515,6 +515,10 @@ impl Visitor for OtherArgumentsUse {
     fn func(&mut self, f: &Rc<Function>) {
         if f.kind == FunctionKind::Arrow {
             walk_function(self, f);
+            // The parser did not read the body: each mention of `arguments` counts.
+            if f.body_skipped && (all_names(f).contains("arguments") || all_names(f).contains(EVAL_ANY)) {
+                self.0 = true;
+            }
         }
     }
 }
@@ -566,6 +570,13 @@ pub fn all_names(f: &Function) -> &HashSet<Name> {
         walk_function(&mut AllNames(&mut set), f);
         set
     })
+}
+
+/// Give the function `f`, whose body the parser skipped, its names: the names of the body, and the names that its
+/// name and its parameters mention.
+pub fn set_skipped_names(f: &Function, mut body: HashSet<Name>) {
+    walk_function(&mut AllNames(&mut body), f);
+    let _ = f.names.set(body);
 }
 
 /// Walk at the level of the function itself. When an inner function is found, collect all names it mentions.

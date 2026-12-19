@@ -255,7 +255,7 @@ impl LaterCode {
 }
 
 /// A function with less text than this compiles with the code around it: its code is not larger than a `LaterCode`.
-const LATER_TEXT: u32 = 40;
+pub(crate) const LATER_TEXT: u32 = 40;
 
 /// Compile the function `f`, which has a `LaterCode`. The second call of this function gives the same result.
 pub(crate) fn compile_later(heap: &mut Heap, f: &FunctionProto) -> R<Rc<FunctionProto>> {
@@ -271,8 +271,7 @@ pub(crate) fn compile_later(heap: &mut Heap, f: &FunctionProto) -> R<Rc<Function
         start: later.start,
         params_at: later.params_at,
     };
-    // The first parse accepted the text. Thus an error is a limit of the nesting: the stack is low.
-    let Ok(tree) = crate::parser::parse_function_at(&f.origin.source, &at) else { return Err(TOO_DEEP.into()) };
+    let tree = parse_again(&f.origin.source, &at)?;
     let names = later.outer.iter().map(|(n, k)| (heap.atom_to_rust(*n).into(), *k)).collect();
     let trusted = std::mem::replace(&mut heap.compile_trusted, f.trusted);
     let mut c = Compiler { heap, funcs: Vec::new(), eval_site: None, dyn_depth: 0, origin: f.origin.clone(), argc_read: false, outer: None };
@@ -292,6 +291,21 @@ pub(crate) fn compile_later(heap: &mut Heap, f: &FunctionProto) -> R<Rc<Function
     }
     debug_assert!(p.upvals.len() == f.upvals.len() && p.length == f.length);
     Ok(later.code.get_or_init(|| p).clone())
+}
+
+/// Parse a function of a trusted text of the host again (`parser::parse_function_at`). The first parse of the text
+/// skipped the bodies of the inner functions, so it did not find a syntax error in them: the test of the host that
+/// calls `parser::check_skipped_bodies` finds it. Thus an error is a limit of the nesting (the stack is low), or an
+/// error of the host.
+fn parse_again(source: &str, at: &crate::parser::FunctionAt) -> R<Rc<Function>> {
+    match crate::parser::parse_function_at(source, at, true) {
+        Ok(tree) => Ok(tree),
+        // The parser gives this message for the limit of the nesting and of the stack (`Parser::enter`).
+        Err(crate::parser::ParseError::Syntax { message, pos, .. }) if message != TOO_DEEP => {
+            Err(format!("internal error: a syntax error in the trusted text at {pos}: {message}"))
+        }
+        Err(_) => Err(TOO_DEEP.into()),
+    }
 }
 
 pub struct Compiler<'h> {
@@ -523,6 +537,7 @@ fn default_constructor(c: &Class) -> Function {
         span: c.span,
         params_at: NO_PARENS,
         names: Default::default(),
+        body_skipped: false,
     }
 }
 
@@ -1583,6 +1598,9 @@ impl<'h> Compiler<'h> {
         if let Some(idx) = self.function_later(f, hint, is_decl)? {
             return Ok(idx);
         }
+        if f.body_skipped {
+            return self.function_parsed_again(f, hint, is_decl);
+        }
         let (early_start, mapped_args) = self.function_start(f, is_decl)?;
         let (param_names, length) = self.function_params(f, mapped_args)?;
         self.function_decls(f, param_names, early_start)?;
@@ -1592,6 +1610,22 @@ impl<'h> Compiler<'h> {
             _ => self.stmts_disposing(&f.body)?,
         }
         self.function_end(f, hint, length)
+    }
+
+    /// The parser did not read the body of `f` (`parser::EvalOuter::skip_bodies`), and the function must compile now:
+    /// parse it again, and compile the result.
+    #[inline(never)]
+    fn function_parsed_again(&mut self, f: &Function, hint: Option<&str>, is_decl: bool) -> R<u32> {
+        let at = crate::parser::FunctionAt {
+            name: f.name.clone(),
+            kind: f.kind,
+            is_async: f.is_async,
+            is_generator: f.is_generator,
+            start: f.span.0,
+            params_at: f.params_at,
+        };
+        let tree = parse_again(&self.origin.source, &at)?;
+        self.function(&tree, hint, is_decl)
     }
 
     /// The start of a function: its state, the name of a function expression, `this`, `new.target`, `arguments`,

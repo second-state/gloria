@@ -6125,7 +6125,9 @@ global scope of a worker (`WORKER_OPERATIONS`).
 The documents of a heap share the compiled code of the bindings, and most functions compile at their first call
 (js-engine-design.md, section 2c, "One compilation for all realms"). The objects, the variables, and the template
 objects belong to one document. `tests/realm_size.rs` has limits for the bytes of a new document, a frame, and a
-worker.
+worker. The engine does not parse the bodies of the inner functions of a file at its load (js-engine-design.md,
+section 2c, "The bodies of inner functions"). Thus a syntax error in such a body does not stop the load: the test
+`each_file_of_the_bindings_parses_in_full` (`js/mod.rs`) parses each file in full, and it fails.
 
 The first empty document of a page (the one that `Page::new` makes) gets its bindings when something needs them
 (`Page::bindings`): the first task in it, for example a script of `Page::eval`, an event that a host dispatches, or

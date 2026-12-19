@@ -190,8 +190,11 @@ impl<'a> Parser<'a> {
         self.enter()?;
         let mut b = self.function_start(FnSig { name, kind, is_async, is_gen, start });
         self.parse_params(kind, &mut b.p)?;
+        if let Some(names) = self.skip_body(start)? {
+            return self.function_end(b, Vec::new(), Some(names));
+        }
         match self.parse_function_body(b.p.simple) {
-            Ok(body) => self.function_end(b, body),
+            Ok(body) => self.function_end(b, body, None),
             Err(e) => Err(e),
         }
     }
@@ -214,6 +217,7 @@ impl<'a> Parser<'a> {
         let saved_track = std::mem::take(&mut self.track);
         let old_in = std::mem::replace(&mut self.allow_in, true);
         self.push_scope(true);
+        self.fn_depth += 1;
         FnBuild { sig, outer: Outer { f: outer, track: saved_track, allow_in: old_in }, p: Params::default() }
     }
 
@@ -282,7 +286,7 @@ impl<'a> Parser<'a> {
 
     /// Check the names of the parameters, put the state of the outer function back, and make the function.
     #[inline(never)]
-    fn function_end(&mut self, b: FnBuild, body: Vec<Stmt>) -> R<Rc<Function>> {
+    fn function_end(&mut self, b: FnBuild, body: Vec<Stmt>, body_names: Option<HashSet<Name>>) -> R<Rc<Function>> {
         let FnBuild { sig, outer, p } = b;
         let FnSig { name, kind, is_async, is_gen, start } = sig;
         // The body can make the function strict. Thus the names are checked again here.
@@ -299,11 +303,12 @@ impl<'a> Parser<'a> {
         }
 
         self.pop_scope();
+        self.fn_depth -= 1;
         self.allow_in = outer.allow_in;
         self.track = outer.track;
         let inner = std::mem::replace(&mut self.f, outer.f);
         self.leave();
-        Ok(Rc::new(Function {
+        let f = Rc::new(Function {
             name: name.map(|n| n.0),
             kind,
             is_async,
@@ -319,7 +324,12 @@ impl<'a> Parser<'a> {
             span: (start, self.prev_end),
             params_at: p.pos,
             names: Default::default(),
-        }))
+            body_skipped: body_names.is_some(),
+        });
+        if let Some(names) = body_names {
+            crate::scope::set_skipped_names(&f, names);
+        }
+        Ok(f)
     }
 
     /// A function body in `{ ... }`. `simple` tells if the parameters are simple.
@@ -485,6 +495,7 @@ impl<'a> Parser<'a> {
             span,
             params_at: NO_PARENS,
             names: Default::default(),
+            body_skipped: false,
         })
     }
 
@@ -788,6 +799,7 @@ impl<'a> Parser<'a> {
             span: (start, self.prev_end),
             params_at: NO_PARENS,
             names: Default::default(),
+            body_skipped: false,
         })
     }
 

@@ -538,9 +538,10 @@ its place in the text. `Vm::push_frame`, the one place that starts a function, c
 
 - `parser::parse_function_at` parses the function again, and the compiler gets the variables from the `LaterCode`,
   in the same order. The closure gets the code, and the `LaterCode` keeps it for the other closures and realms.
-- The first parse reads the full text, so it finds each syntax error at the load. An error of the compiler shows
-  at the first call only: `Vm::compile_shared_code` compiles each function, and the test
-  `each_function_of_the_bindings_compiles` of `gloria` calls it for each file.
+- The first parse does not read the bodies of these functions ("The bodies of inner functions" below), so a syntax
+  error in such a body and an error of the compiler show at the first call only. The test
+  `each_file_of_the_bindings_parses_in_full` of `gloria` parses each file in full, and the test
+  `each_function_of_the_bindings_compiles` compiles each function (`Vm::compile_shared_code`).
 - These functions compile at once: a program and the functions directly in it (a file of the bindings is one function
   that the host calls), a function with a direct `eval`, a function in a default value of a parameter, a function
   that is not strict, and a function with less than 40 bytes of text.
@@ -554,6 +555,33 @@ its place in the text. `Vm::push_frame`, the one place that starts a function, c
   10 microseconds more (the mean of all functions). This also tells a frame of another origin which bindings the
   page used. The clock of a script has steps of 0.1 ms (docs/browser-design.md, section 9, "The precision of time").
 - Scripts of a page compile at once. Their text is in the heap, and their functions are visible.
+
+**The bodies of inner functions.** For a shared text, the parser does not read the body of a function in a
+function (`parser::EvalOuter::skip_bodies`, `parser/skip.rs`). It reads the tokens of the body to its `}`, and it
+collects each identifier that is not after `.` or `?.`, the private names, and the marks of `this`, `super`,
+`new.target`, and a direct `eval`. The compiler needs only these names before the first call: they tell which
+variables of the outer functions go into boxes (`scope::captured_names`) and which variables the `LaterCode` lists
+(`scope::outer_names`). `Function::body_skipped` marks such a function, and `Function::names` has the names.
+
+- The set has more names than the body mentions (property keys, labels, names that the body declares again). More
+  names give more boxes and more upvalues, never a wrong variable. A missing name gives a wrong variable: the
+  later compile takes the name as a global name.
+- The rule for `/` looks at the token before it: after a name, a literal, `)`, `]`, `}`, `++`, or `--`, it is a
+  division; else it starts a regular expression literal. This rule is wrong for some texts (`if (a) /b/.test(c)`).
+  Thus the engine skips bodies only in texts of the host, which are fixed: `parser::check_skipped_bodies` compares
+  the parse with a full parse (the same functions, and each name of a full body is in the set of its skipped body),
+  and a host calls it in a test for each text.
+- The parser reads the full body of a function directly in the program, of a function that is not strict, of an
+  arrow function without braces, and of a function with less than 40 bytes of text (it reads the tokens, then
+  goes back). If the compiler cannot make a `LaterCode` for a skipped function (a direct `eval`, a function in a
+  default value of a parameter), it parses the function again and compiles it at once (`function_parsed_again`).
+- The lexer gives no value for a plain name while it reads a skipped body (`Lexer::bare`), and the set uses the
+  hash function of the engine: the text is trusted.
+- The first call parses the function again with the same rule: the bodies of the functions in it are skipped.
+
+Each function keeps the set of all names that it and its inner functions mention (`scope::all_names`). The
+compiler asks for the set at each level around a function. Without the kept set, each question walked the full tree
+again: an install walked each file three times.
 
 ### The cost and the limits
 

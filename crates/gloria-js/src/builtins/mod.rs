@@ -201,6 +201,7 @@ impl Vm {
             no_arguments: site.flags & EVAL_NO_ARGUMENTS != 0,
             private_names: site.private_names.clone(),
             lone_surrogates,
+            skip_bodies: false,
         };
         let program = match parse_eval(src, &outer) {
             Ok(p) => p,
@@ -304,7 +305,9 @@ impl Vm {
             None if self.frames.is_empty() => Some((self.heap.referrer.clone(), self.heap.origin.0, self.heap.origin.1)),
             None => None,
         };
-        let program = match parse_eval(&src, &EvalOuter { lone_surrogates, ..EvalOuter::default() }) {
+        // The trusted texts of the host are fixed, and a test of the host parses each one in full.
+        let skip_bodies = self.next_trusted && matches!(src, crate::bytecode::SourceText::Static(_));
+        let program = match parse_eval(&src, &EvalOuter { lone_surrogates, skip_bodies, ..EvalOuter::default() }) {
             Ok(p) => p,
             Err(ParseError::Syntax { message, pos, .. }) => return Err(self.syntax_error_at(&message, &src, pos, site.clone())),
             Err(ParseError::Unsupported(w)) => return self.unsupported(&w),

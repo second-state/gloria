@@ -263,6 +263,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
     (`docs/js-engine-design.md`, section 2c, "One compilation for all realms"; `FunctionProto::later`). A file is one function
     that the host calls: keep this form. `crates/gloria/tests/realm_size.rs` has limits for the bytes of a new document;
     `cargo run --release -p gloria-ref --example realm_size` shows the parts (`docs/performance.md`, "The size of a new document").
+  - The engine does not parse the bodies of the inner functions of a file at its load: it reads their tokens and collects
+    their names (`parser/skip.rs`; `docs/js-engine-design.md`, section 2c, "The bodies of inner functions"). A syntax error
+    in such a body fails the test `each_file_of_the_bindings_parses_in_full`, not the load. Do not write `/` after `)` or
+    `}` as the start of a regular expression literal in `js/*.js`: the test reports it.
   - The first empty document of a page gets its bindings at its first task (`Page::bindings`; tests:
     `tests/first_document.rs`, which count `work::installs`). A new part of `Page::pump` that runs a task in each
     document skips a document without bindings (`Page::bare`), or each load installs the bindings two times.
