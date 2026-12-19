@@ -679,9 +679,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `tests/dom_review.rs` has the attack tests of a review of XPath, the resource timing, the hit list, `showPicker`, and `formdata`.
 - Rust code that reads a node after a task holds it (`Page::holding`): the actions of a listener run other tasks, and the collector
   can free a removed node. `Page::dispatch_event` holds its target.
-- A new list of the page that keeps a node after a task must be in `held_nodes` of `page.rs`. A table of the styles that can have
+- A new list of the page that keeps a node after a task must be in `held_nodes` of `page.rs`: `Core::held_nodes` (or
+  `FrameCore::held_nodes`) for a list of `Core`, which is then a root while a task runs (`page::task_roots`), and `Page::held_nodes`
+  for a list of the `Page`, whose code pins a node that it records in a task (`DocumentData::pinned`). A table of the styles that can have
   each element of a document is not a root: it asks `dom::is_live` before it reads a node (`css/container.rs`). `tests/removed_nodes.rs`
-  removes a node of each kind and collects: add a case for a new feature that keeps a node.
+  removes a node of each kind and collects: add a case for a new feature that keeps a node, and a script to `SAME_TASK` if a script
+  can make the page hold the node.
 - The hit test is the paint builder with a `HitState` (`paint::build::hit_test`, `hit_list`; `docs/browser-design.md`,
   section 7; tests: `crates/gloria/tests/elements_from_point.rs`). `elementsFromPoint` reads each layer of the same walk
   (`Core::hit_list`), so a new thing that the pointer can hit needs no other code. The owner of a pseudo-element gets the point.

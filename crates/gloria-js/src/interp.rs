@@ -358,6 +358,8 @@ pub struct Vm {
     pub(crate) handles: crate::host::Handles,
     /// One value of the host for its native functions (`Vm::set_host_state`).
     pub(crate) host_state: Option<Box<dyn std::any::Any>>,
+    /// The function of the host that adds roots to a collection (`set_roots_hook`).
+    pub(crate) roots_hook: Option<crate::host::RootsHook>,
 }
 
 /// The kinds of a resource of a `using` declaration: `using`, `await using` with an async method, and
@@ -473,6 +475,7 @@ impl Vm {
             zones: Default::default(),
             handles: Default::default(),
             host_state: None,
+            roots_hook: None,
         };
         crate::builtins::install(&mut vm);
         vm
@@ -1766,6 +1769,9 @@ impl Vm {
         }
         roots.extend(self.kept_alive.values().copied());
         self.handles.trace(&mut roots);
+        if let Some(hook) = self.roots_hook {
+            hook(self, &mut roots);
+        }
         roots.extend(self.intl.symbols().map(Value::sym));
         if all_realms {
             for p in self.realms.iter().flatten() {

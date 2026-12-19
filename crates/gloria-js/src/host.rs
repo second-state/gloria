@@ -81,6 +81,9 @@ impl Handles {
 /// (`Vm::set_import_meta_hook`).
 pub type ImportMetaHook = fn(&mut Vm, ObjId, &str) -> JsResult<()>;
 
+/// A function of the host that adds roots to a collection (`Vm::set_roots_hook`).
+pub type RootsHook = fn(&Vm, &mut Vec<Value>);
+
 /// The function that makes code from a string (`CodeString`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CodeMaker {
@@ -227,6 +230,14 @@ impl Vm {
     /// The GC does not look into it: a JavaScript value in it must be a `Handle`.
     pub fn set_host_state(&mut self, state: Box<dyn Any>) {
         self.host_state = Some(state);
+    }
+
+    /// Sets a function that adds roots to each collection. The host state is not in the heap, and the GC does not look
+    /// into it. A host that keeps many values there, in lists that change often, gives them to the GC with this
+    /// function: a handle for each value costs more. The engine calls the function at the start of each collection. The
+    /// function must not need a value that the collection can free.
+    pub fn set_roots_hook(&mut self, hook: RootsHook) {
+        self.roots_hook = Some(hook);
     }
 
     pub fn host_state<T: Any>(&self) -> Option<&T> {

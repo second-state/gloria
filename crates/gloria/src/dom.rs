@@ -1391,6 +1391,7 @@ pub fn install(vm: &mut Vm) {
     frames.insert(current, FrameEntry { document: NodeId(0), js: None, core: Box::default() });
     vm.set_host_state(Box::new(DomState { document: NodeId(0), frames, current, version: 0, state_changes: 0, structure_version: 0, range_edits: 0, names_version: 0, has_named: false, live, has_shadow: false, has_checked: false, has_options: false, base_moved: false, radio_groups: Default::default(), has_inert: false, node_proto, touch_points: 0, secure: false, js: None, page: None }));
     vm.set_realm_hooks(Some(gloria_js::RealmHooks { entered: realm_entered, freed: realm_freed }));
+    vm.set_roots_hook(crate::page::task_roots);
     let mut data = DocumentData::new(true, "text/html");
     data.shown = true;
     let document = alloc(vm, None, NodeData::Document(Box::new(data)));
