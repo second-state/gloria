@@ -790,6 +790,11 @@ pub(crate) struct StyleLog {
     pub nodes: Vec<NodeId>,
     /// The list had no room: each element can have a new style.
     pub full: bool,
+    /// The page keeps the box tree of the document (`layout::tree::update`): the setters record each element with another
+    /// style, also a style that needs no layout, because the boxes hold the styles.
+    pub boxes_on: bool,
+    pub boxes: Vec<NodeId>,
+    pub boxes_full: bool,
 }
 
 impl StyleLog {
@@ -801,6 +806,19 @@ impl StyleLog {
             self.nodes.push(n);
         } else {
             self.full = true;
+        }
+    }
+
+    fn add_box(&mut self, n: NodeId) {
+        if self.boxes.len() == Self::MAX {
+            // Changes without layout can give new styles to the same elements many times.
+            self.boxes.sort_unstable_by_key(|n| n.0);
+            self.boxes.dedup();
+        }
+        if self.boxes.len() < Self::MAX {
+            self.boxes.push(n);
+        } else {
+            self.boxes_full = true;
         }
     }
 }
@@ -2210,6 +2228,11 @@ pub(crate) fn viewport_tag_changed(vm: &Vm) -> bool {
     })
 }
 
+/// True if the next `take_changes` can have a removal of a node.
+pub(crate) fn changes_remove(vm: &Vm) -> bool {
+    vm.document_data().changes.as_ref().is_none_or(|list| list.iter().any(|c| matches!(c, Change::Remove { .. })))
+}
+
 /// True if the next `take_changes` gives `None`.
 pub(crate) fn changes_unknown(vm: &Vm) -> bool {
     vm.document_data().changes.is_none()
@@ -3121,6 +3144,10 @@ pub trait DomTree {
                 self.doc_data_mut(doc).style_log.add(n);
             }
         }
+        // The boxes hold the style object: another object, also with the same values, needs new boxes.
+        if other && self.doc_data(doc).style_log.boxes_on {
+            self.doc_data_mut(doc).style_log.add_box(n);
+        }
         node_mut(self.vm_mut(), n).style = style;
     }
     fn pseudo_style(&self, n: NodeId, pseudo: Pseudo) -> Option<&Rc<ComputedStyle>> {
@@ -3143,6 +3170,9 @@ pub trait DomTree {
             if changed {
                 self.doc_data_mut(doc).style_log.add(n);
             }
+        }
+        if other && self.doc_data(doc).style_log.boxes_on {
+            self.doc_data_mut(doc).style_log.add_box(n);
         }
         let styles = &mut node_mut(self.vm_mut(), n).pseudo_styles;
         if style.is_some() || styles.is_some() {

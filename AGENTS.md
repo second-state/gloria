@@ -1020,6 +1020,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   intrinsic widths of the boxes that did not change (`layout/kept.rs`; `docs/browser-design.md`, section 6, "The intrinsic
   widths between passes"): a new input of an intrinsic width that is not in the boxes below the element must be in
   `LayoutCx::context`, clear the table (`Core::clear_kept`), or set `LayoutBox::outside` or `LayoutCx::unkept`.
+  The page keeps the box tree and builds again only the boxes of the changed elements (`tree::update`;
+  `docs/browser-design.md`, section 6, "The box tree between passes"). A new input of the builder that is not the
+  element, its style, or its subtree must give `tree::targets` the element that reads it (as for `::first-letter`), make
+  `Boxes::can_update` false, or call `Core::clear_kept`. A box that the builder makes for an element and that has no node
+  of that element must make `same_place` false (as for the parts of an inline box). An element whose box reads or
+  changes the boxes of its children goes into `reuses_children`.
   A new property of `ComputedStyle` counts as a layout property until it is in the list of `same_layout`.
   A new value of a text control without `field-sizing: content` lays out only the content of the control
   (`Core::relayout_controls`), so the size and the baselines of such a control must not come from its value.

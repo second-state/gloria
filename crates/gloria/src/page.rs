@@ -996,6 +996,28 @@ impl KeptFacts {
     }
 }
 
+/// The nodes whose boxes can be different from the boxes of the kept box tree, from the changes of the tree
+/// (`tree::update`). The elements with a new style are in the style log of the document (`dom::StyleLog`).
+#[derive(Default)]
+pub(crate) struct BoxChanges {
+    nodes: Vec<NodeId>,
+    /// Each node can be different.
+    all: bool,
+}
+
+impl BoxChanges {
+    /// The most nodes in the list. With more, a new box tree costs less.
+    const MAX: usize = 1024;
+
+    fn add(&mut self, n: NodeId) {
+        if self.nodes.len() < Self::MAX {
+            self.nodes.push(n);
+        } else {
+            self.all = true;
+        }
+    }
+}
+
 /// Declares the part of `Core` that belongs to one document. Each frame has one. The fields of the frame of the
 /// current realm are in `Core`; `Core::swap_frame` exchanges them with a `FrameCore` (see `dom::FrameEntry`).
 macro_rules! frame_core {
@@ -1076,6 +1098,12 @@ frame_core! {
     canvas_seen: u64 = 0,
     fragment: Option<Fragment> = None,
     derived: Vec<tree::Derived> = Vec::new(),
+    kept_boxes: Option<tree::Boxes> = None,
+    boxes_bytes: usize = 0,
+    boxes_charge: Option<crate::budget::Charge> = None,
+    box_changes: BoxChanges = BoxChanges::default(),
+    box_facts: Option<(Rc<RuleSet>, String)> = None,
+    boxes_version: u64 = 0,
     layout_charge: Option<crate::budget::Charge> = None,
     widths: crate::layout::kept::KeptWidths = Default::default(),
     kept_facts: Option<KeptFacts> = None,
@@ -1558,9 +1586,21 @@ pub(crate) struct Core {
     /// The same number for the bytes of the canvases of the foreign documents (`crate::canvas::Budget`).
     pub(crate) canvas_collect_over_foreign: usize,
     pub(crate) fragment: Option<Fragment>,
-    /// The styles of the fragments without an element (`tree::Derived`).
+    /// The styles of the fragments without an element (`tree::Derived`), if the page does not keep the box tree.
     derived: Vec<tree::Derived>,
-    /// The bytes of `fragment` and `derived`, and the bytes of `list`, in the budget of the layout.
+    /// The box tree of the last layout pass, with the styles of its boxes without an element. It stays between the passes
+    /// (`tree::update`; docs/browser-design.md, section 6, "The box tree between passes").
+    kept_boxes: Option<tree::Boxes>,
+    /// The bytes of `kept_boxes` in the count of a layout pass, and in the budget of the layout.
+    boxes_bytes: usize,
+    boxes_charge: Option<crate::budget::Charge>,
+    /// The nodes of the changes of the tree since the last update of `kept_boxes`.
+    box_changes: BoxChanges,
+    /// The rules and the base URL that the kept box tree read (`PageResources`). Another value builds the tree from nothing.
+    box_facts: Option<(Rc<RuleSet>, String)>,
+    /// The `tree_changes` of the document at the last walk of `Page::forget_removed_nodes` over `kept_boxes`.
+    boxes_version: u64,
+    /// The bytes of `fragment`, and the bytes of `list`, in the budget of the layout.
     layout_charge: Option<crate::budget::Charge>,
     /// The intrinsic widths that stay between the layout passes, the facts that they read, and their bytes in the budget
     /// of the layout (`layout::kept`).
@@ -2405,6 +2445,8 @@ impl Core {
             } else {
                 self.image_urls.insert(target, ImageState::Failed);
                 self.image_done.push((target.to_string(), false));
+                // The box of the element shows that the image is broken.
+                self.clear_kept();
             }
         } else {
             self.image_urls.insert(target, ImageState::Loading);
@@ -3196,7 +3238,11 @@ impl Core {
         if pairs.is_empty() {
             return;
         }
-        let patched = !self.layout_dirty && self.fragment.as_mut().is_some_and(|root| tree::patch_styles(root, &mut self.derived, pairs));
+        let derived = match &mut self.kept_boxes {
+            Some(b) => &mut b.derived,
+            None => &mut self.derived,
+        };
+        let patched = !self.layout_dirty && self.fragment.as_mut().is_some_and(|root| tree::patch_styles(root, derived, pairs));
         if patched {
             self.paint_dirty = true;
             self.sticky_memo.take();
@@ -3375,11 +3421,13 @@ impl Core {
         // The changes of the document since the last call say which elements need new styles.
         let changes = crate::dom::take_changes(dom);
         self.forget_kept(dom, changes.as_deref());
+        self.note_box_changes(dom, changes.as_deref());
         // A new viewport or new fonts clear the kept widths before the cascade: then it records no style.
         if self.kept_facts.as_ref().is_some_and(|f| f.device != self.device() || f.quirks != self.quirks || !Rc::ptr_eq(&f.fonts, self.fonts.loaded())) {
             self.clear_kept();
         }
         dom.document_data_mut().style_log.on = !self.widths.is_empty();
+        dom.document_data_mut().style_log.boxes_on = self.kept_boxes.is_some();
         // A new viewport can select other image sources.
         let reselect = std::mem::take(&mut self.reselect);
         if reselect || changes.as_ref().is_none_or(|c| c.iter().any(invalidate::changes_resources)) {
@@ -3438,9 +3486,10 @@ impl Core {
         if self.style_dirty {
             self.style_dirty = false;
             self.style_version += 1;
-            // The fragment tree keeps the old styles in memory. All styles are new after this pass, and layout
-            // runs after it, so the old results go away first.
+            // The fragment tree and the box tree keep the old styles in memory. All styles are new after this pass, and
+            // layout runs after it, so the old results go away first.
             self.drop_layout();
+            self.drop_boxes();
             self.animator.sync(self.script_clock(), self.time_origin);
             crate::layout::meter::begin(self.style_room(dom, foreign));
             self.style_fonts = self.fonts.loaded().clone();
@@ -3505,7 +3554,7 @@ impl Core {
     }
 
     /// Makes the fragment tree for the styles of now. Returns false if it is current.
-    fn layout_pass(&mut self, dom: &mut Dom, rules: &RuleSet, foreign: bool) -> bool {
+    fn layout_pass(&mut self, dom: &mut Dom, rules: &Rc<RuleSet>, foreign: bool) -> bool {
         // A scroll can take away the room of a position option. A layout that is not current can have nodes that the
         // collector freed: the pass does not read it.
         self.layout_dirty = self.layout_dirty || (self.has_anchors() && self.move_boxes(dom).1);
@@ -3529,14 +3578,38 @@ impl Core {
             // The old results go away first: the memory holds one fragment tree at a time.
             self.drop_layout();
             let direction = crate::direction::principal(dom);
-            self.kept_for_pass(dom, direction);
-            // The table is in the count of the pass, with the entries that the pass adds.
+            let log = self.kept_for_pass(dom, direction);
+            let changed = self.box_update_list(rules, log);
+            if changed.is_none() || self.kept_boxes.as_ref().is_some_and(|b| !b.can_update()) {
+                // The old tree goes away before the count starts.
+                self.drop_boxes();
+                self.box_facts = Some((rules.clone(), self.base_url.clone()));
+            }
+            // The table and the box tree are in the count of the pass, with the entries that the pass adds.
             self.kept_charge = None;
+            self.boxes_charge = None;
             crate::layout::meter::begin(self.layout_held.room(foreign));
-            crate::layout::meter::add(self.widths.bytes());
+            crate::layout::meter::add(self.widths.bytes() + self.boxes_bytes);
             let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device(), rules, scopes: &self.scope_rules, bars: &self.bars.space };
             let size = Size::new(self.viewport.width, self.viewport.height);
-            let boxes = tree::build_all(dom, &resources);
+            let mut boxes = self.kept_boxes.take();
+            let start = crate::layout::meter::held();
+            if let Some(b) = boxes.as_mut() {
+                if tree::update(b, dom, &resources, changed.as_deref().unwrap_or_default()) {
+                    self.boxes_bytes = (self.boxes_bytes + crate::layout::meter::held()).saturating_sub(start);
+                } else {
+                    // The count loses the bytes of the old tree, also the bytes that its boxes do not give back.
+                    drop(boxes.take());
+                    let freed = start.saturating_sub(crate::layout::meter::held());
+                    crate::layout::meter::sub(self.boxes_bytes.saturating_sub(freed));
+                    self.boxes_bytes = 0;
+                }
+            }
+            if boxes.is_none() {
+                let start = crate::layout::meter::held();
+                boxes = tree::build_all(dom, &resources);
+                self.boxes_bytes = crate::layout::meter::held().saturating_sub(start);
+            }
             let dom_now: &Dom = dom;
             let anchors = crate::layout::anchor::AnchorInput {
                 scroll: self.scroll,
@@ -3548,11 +3621,18 @@ impl Core {
             let kept = Some(&mut self.widths);
             let fragment = boxes.as_ref().map(|b| crate::layout::layout_document_kept(&b.root, &b.top, self.hosts.text.get_mut().as_mut(), Canvas { viewport: size, direction, quirks: self.quirks }, &anchors, &|url, threshold, text| shapes.get(url, threshold, text), kept));
             self.shape_rows.retain(|_, r| r.1 == self.layout_count);
-            // The box tree goes away before the count ends: the count is then the bytes of the results.
-            let derived = boxes.map(|b| b.derived);
+            if boxes.as_ref().is_some_and(|b| !b.can_update()) {
+                // The next pass builds such a tree from nothing: it goes away before the count ends. The styles without an
+                // element stay with the fragment tree.
+                let tree::Boxes { derived, .. } = boxes.take().expect("a box tree");
+                self.derived = derived;
+                self.boxes_bytes = 0;
+            }
             let (bytes, over) = crate::layout::meter::end();
             if over {
-                drop((fragment, derived));
+                drop((fragment, boxes));
+                self.derived = Vec::new();
+                self.boxes_bytes = 0;
                 self.refuse_layout(dom);
                 break;
             }
@@ -3560,10 +3640,17 @@ impl Core {
             self.containers.layout_changed();
             let kept_bytes = self.widths.bytes();
             self.kept_charge = Some(crate::budget::Charge::force(&self.layout_held, kept_bytes, foreign));
-            self.layout_charge = Some(crate::budget::Charge::force(&self.layout_held, bytes.saturating_sub(kept_bytes), foreign));
-            // The setters of the styles record the elements with a new layout while the table has entries.
-            dom.document_data_mut().style_log.on = !self.widths.is_empty();
-            self.derived = derived.unwrap_or_default();
+            self.boxes_charge = Some(crate::budget::Charge::force(&self.layout_held, self.boxes_bytes, foreign));
+            self.layout_charge = Some(crate::budget::Charge::force(&self.layout_held, bytes.saturating_sub(kept_bytes + self.boxes_bytes), foreign));
+            // The setters of the styles record the elements with a new layout while the table has entries, and each element
+            // with another style while the page keeps the box tree.
+            self.kept_boxes = boxes;
+            if self.kept_boxes.is_none() {
+                self.drop_boxes();
+            }
+            let log = &mut dom.document_data_mut().style_log;
+            log.on = !self.widths.is_empty();
+            log.boxes_on = self.kept_boxes.is_some();
             self.fragment = fragment;
             if let Some(f) = &self.fragment {
                 // `store_rects` writes layout slots, not the tree: the version is the same.
@@ -3606,7 +3693,7 @@ impl Core {
         let (mut added, mut removed, mut fonts, mut old) = (0, 0, Vec::new(), Vec::new());
         let mut done = true;
         for &n in &nodes {
-            let b = tree::text_control_box(dom, &resources, n, &self.derived);
+            let b = tree::text_control_box(dom, &resources, n, self.kept_boxes.as_ref().map_or(&self.derived, |b| &b.derived));
             let frag = b.as_ref().and_then(|_| crate::layout::control_fragment(root, n));
             let Some((b, frag)) = b.as_ref().zip(frag) else {
                 done = false;
@@ -3742,6 +3829,90 @@ impl Core {
         self.widths.clear();
         self.kept_facts = None;
         self.kept_charge = None;
+        self.drop_boxes();
+    }
+
+    /// Frees the kept box tree: the next layout pass builds it from nothing.
+    fn drop_boxes(&mut self) {
+        self.kept_boxes = None;
+        self.boxes_bytes = 0;
+        self.boxes_charge = None;
+        self.box_changes = BoxChanges::default();
+        self.box_facts = None;
+    }
+
+    /// Brings the kept box tree up to date for `Page::check_incremental` and takes it out of the page. Returns the tree and
+    /// its bytes, or `None` if the next layout pass builds the tree from nothing.
+    fn current_boxes(&mut self, dom: &mut Dom) -> Option<(tree::Boxes, usize)> {
+        let rules = self.rules.clone()?;
+        let direction = crate::direction::principal(dom);
+        let log = self.kept_for_pass(dom, direction);
+        let changed = self.box_update_list(&rules, log)?;
+        let mut boxes = self.kept_boxes.take()?;
+        crate::layout::meter::begin(usize::MAX);
+        crate::layout::meter::add(self.boxes_bytes);
+        let start = crate::layout::meter::held();
+        let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device(), rules: &rules, scopes: &self.scope_rules, bars: &self.bars.space };
+        let updated = tree::update(&mut boxes, dom, &resources, &changed);
+        let bytes = (self.boxes_bytes + crate::layout::meter::held()).saturating_sub(start);
+        crate::layout::meter::end();
+        updated.then_some((boxes, bytes))
+    }
+
+    /// Builds the box tree of the current styles from nothing, outside of a layout pass, for `Page::check_incremental`.
+    fn build_boxes(&self, dom: &Dom) -> Option<tree::Boxes> {
+        let rules = self.rules.as_ref()?;
+        let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device(), rules, scopes: &self.scope_rules, bars: &self.bars.space };
+        tree::build_all(dom, &resources)
+    }
+
+    /// The changed nodes for `tree::update`, from the changes of the tree and from the style log (`kept_for_pass`). `None`:
+    /// the box tree must be built from nothing.
+    fn box_update_list(&mut self, rules: &Rc<RuleSet>, log: Option<Vec<NodeId>>) -> Option<Vec<NodeId>> {
+        let changes = std::mem::take(&mut self.box_changes);
+        let same = self.box_facts.as_ref().is_some_and(|(r, base)| Rc::ptr_eq(r, rules) && *base == self.base_url);
+        self.box_facts = Some((rules.clone(), self.base_url.clone()));
+        let mut log = log.filter(|_| same && !changes.all && self.kept_boxes.is_some())?;
+        log.extend(changes.nodes);
+        Some(log)
+    }
+
+    /// Records the nodes of the changes of the tree whose boxes can be different (`tree::update`). `None`: each node can
+    /// be different.
+    fn note_box_changes(&mut self, dom: &Dom, changes: Option<&[dom::Change]>) {
+        if self.kept_boxes.is_none() {
+            return;
+        }
+        let Some(changes) = changes else {
+            self.box_changes.all = true;
+            return;
+        };
+        // The states that only selectors read: a new style of the element is in the style log.
+        let selectors = ElementState::HOVER.0 | ElementState::ACTIVE.0 | ElementState::FOCUS.0 | ElementState::FOCUS_VISIBLE.0 | ElementState::FOCUS_WITHIN.0;
+        for change in changes {
+            match change {
+                // The box tree reads the language of the ancestors of a text (`Builder::is_cjk`).
+                dom::Change::Attr { name, .. } if &**name == "lang" || &**name == "xml:lang" => self.box_changes.all = true,
+                // These attributes change only the styles.
+                dom::Change::Attr { ns, name, .. } if ns.is_empty() && matches!(&**name, "class" | "id" | "style") => {}
+                dom::Change::Attr { node, .. } | dom::Change::Text(node) | dom::Change::Value(node) | dom::Change::Flat(node) | dom::Change::Custom(node) => {
+                    self.box_changes.add(*node)
+                }
+                dom::Change::State { node, old } => {
+                    if dom::is_live(dom, *node) && (old.0 ^ dom.state(*node).0) & !selectors != 0 {
+                        self.box_changes.add(*node);
+                    }
+                }
+                // A node that comes from another place lost the changes in its subtree (`dom::forget_changes`): its boxes
+                // are new too.
+                dom::Change::Insert { parent, child } => {
+                    self.box_changes.add(*parent);
+                    self.box_changes.add(*child);
+                }
+                dom::Change::Remove { parent, .. } => self.box_changes.add(*parent),
+                dom::Change::Restyle(_) | dom::Change::Sheets(_) => {}
+            }
+        }
     }
 
     /// Removes the kept intrinsic widths that the changes of the tree can make wrong: the widths of the elements of
@@ -3771,8 +3942,10 @@ impl Core {
 
     /// Prepares the kept intrinsic widths for a layout pass: it removes the widths of the elements whose style changed,
     /// and all of them if a fact of the document changed.
-    fn kept_for_pass(&mut self, dom: &mut Dom, direction: crate::style::Direction) {
+    /// Returns the elements with another style for the kept box tree, or `None` if each element can have another style.
+    fn kept_for_pass(&mut self, dom: &mut Dom, direction: crate::style::Direction) -> Option<Vec<NodeId>> {
         let log = std::mem::take(&mut dom.document_data_mut().style_log);
+        let boxes = (log.boxes_on && !log.boxes_full).then_some(log.boxes);
         let facts = KeptFacts { device: self.device(), quirks: self.quirks, direction, fonts: self.fonts.loaded().clone() };
         if log.full || self.kept_facts.as_ref().is_some_and(|f| !f.same(&facts)) {
             self.clear_kept();
@@ -3781,6 +3954,7 @@ impl Core {
             self.widths.forget_around(dom, live, &mut HashSet::new());
         }
         self.kept_facts = Some(facts);
+        boxes
     }
 
     /// Frees the results of the last layout pass, and gives their bytes back to the budget.
@@ -4593,6 +4767,12 @@ impl Page {
             canvas_collect_over_foreign: crate::canvas::MAX_PAGE_BYTES / 4,
             fragment: None,
             derived: Vec::new(),
+            kept_boxes: None,
+            boxes_bytes: 0,
+            boxes_charge: None,
+            box_changes: BoxChanges::default(),
+            box_facts: None,
+            boxes_version: 0,
             layout_charge: None,
             widths: Default::default(),
             kept_facts: None,
@@ -5290,6 +5470,15 @@ impl Page {
             self.c.widths.retain(|n| dom::is_live(dom, n));
             self.c.widths.version = version;
         }
+        // The kept box tree is not a root of the collector too.
+        if self.c.kept_boxes.is_some() && self.c.boxes_version != version && dom::changes_remove(dom) {
+            if let Some(b) = self.c.kept_boxes.as_mut().filter(|b| b.can_update()) {
+                b.forget_nodes(|n| dom::is_live(dom, n) && dom.in_document(n));
+            } else {
+                self.c.drop_boxes();
+            }
+        }
+        self.c.boxes_version = version;
         if let Some(n) = select {
             self.dom.set_state(n, ElementState::PICKER_OPEN, false);
         }
@@ -7342,6 +7531,8 @@ impl Page {
         }
         // The update from nothing computes each intrinsic width again. Each width that the page kept must be the same.
         let kept: Vec<_> = self.c.widths.entries().collect();
+        // The update from nothing builds the box tree again. The kept box tree must be the same.
+        let kept_boxes = self.c.current_boxes(&mut self.dom);
         self.c.clear_kept();
         self.c.style_dirty = true;
         self.c.containers = Default::default();
@@ -7374,6 +7565,18 @@ impl Page {
             if new.is_some_and(|new| (new.0.to_bits(), new.1.to_bits()) != (old.0.to_bits(), old.1.to_bits())) {
                 let name = self.dom.element(node).map(|e| format!("<{} id={:?} class={:?}>", e.name.local, e.id(), e.classes())).unwrap_or_default();
                 return Err(format!("the kept intrinsic widths of {name} are wrong: {old:?}, not {new:?} ({key:?})"));
+            }
+        }
+        if let Some((boxes, bytes)) = kept_boxes {
+            let Some(new) = &self.c.kept_boxes else { return Err("the page keeps a box tree that a new build does not keep".to_string()) };
+            // The tree of the page can wait for the styles of a change without a layout (`patch_styles`): a build of the
+            // current styles is the reference.
+            let fresh = self.c.build_boxes(&self.dom).ok_or("a new build of the box tree failed")?;
+            tree::compare(&boxes, &fresh)?;
+            for (what, held, tree) in [("kept", bytes, &boxes), ("new", self.c.boxes_bytes, new)] {
+                if held != tree::bytes(tree) {
+                    return Err(format!("the {what} box tree has {} bytes, and the count of the page is {held}", tree::bytes(tree)));
+                }
             }
         }
         Ok(())
