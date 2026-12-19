@@ -14,6 +14,7 @@ thread_local! {
     static ITEMS: Cell<u64> = const { Cell::new(0) };
     static WORKER_STEPS: Cell<u64> = const { Cell::new(0) };
     static HITS: Cell<u64> = const { Cell::new(0) };
+    static INSTALLS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// A function read a node of a DOM tree.
@@ -82,6 +83,12 @@ pub(crate) fn hit() {
     HITS.with(|c| c.set(c.get().wrapping_add(1)));
 }
 
+/// The page put the bindings into the realm of a document (`js::install`).
+#[inline]
+pub(crate) fn install() {
+    INSTALLS.with(|c| c.set(c.get().wrapping_add(1)));
+}
+
 /// The number of reads of a node of a DOM tree on this thread.
 pub fn nodes() -> u64 {
     NODES.with(Cell::get)
@@ -116,6 +123,11 @@ pub fn styles() -> u64 {
 /// The number of tests on this thread that found the element at a point (`hit`).
 pub fn hits() -> u64 {
     HITS.with(Cell::get)
+}
+
+/// The number of times on this thread that the page put the bindings into the realm of a document (`install`).
+pub fn installs() -> u64 {
+    INSTALLS.with(Cell::get)
 }
 
 /// The units of work of the loops that call `items` on this thread.

@@ -6127,6 +6127,16 @@ The documents of a heap share the compiled code of the bindings, and most functi
 objects belong to one document. `tests/realm_size.rs` has limits for the bytes of a new document, a frame, and a
 worker.
 
+The first empty document of a page (the one that `Page::new` makes) gets its bindings when something needs them
+(`Page::bindings`): the first task in it, for example a script of `Page::eval`, an event that a host dispatches, or
+a callback of the page. A page that navigates before that installs the bindings one time for each load, not two
+times. The parts of `Page::pump` that only tell objects of the bindings about a change (`MediaQueryList`,
+`visualViewport`) and `Page::dispatch_event` do nothing in that document: no script ran in it, so no object and no
+listener can get the change. The bindings that a later install makes are the bindings of a new document at that
+time (for example `TouchEvent` follows `Page::set_touch_points`). The tests are `tests/first_document.rs`; they count
+the installs with `gloria::work::installs`. A new part of `pump` that runs a task in each document must not run it
+in that document, or each load installs the bindings two times again.
+
 **Rule 2: a native function does not trust a value from the bindings for a decision of security.** The identity
 of the caller comes from `page::Core`, not from an argument (`Hub::owned`, `Hub::accept`, `End::claim`,
 `frames::can_read`). `$.netStart` checks the method, the header names, the header values, and the scheme of the
