@@ -144,7 +144,8 @@ fn touched(vm: &Vm, parent: NodeId, child: NodeId) -> Option<(NodeId, Vec<NodeId
         return None;
     }
     let select = select_around(vm, parent).filter(|s| !multiple(vm, *s))?;
-    let options = if option { vec![child] } else { vm.select_options(child) };
+    // An option in an option is an option of the `select` too (`each_option`).
+    let options: Vec<NodeId> = option.then_some(child).into_iter().chain(each_option(vm, child)).collect();
     (!options.is_empty()).then_some((select, options))
 }
 

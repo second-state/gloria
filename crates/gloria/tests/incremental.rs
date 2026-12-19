@@ -1552,3 +1552,13 @@ fn held_transitions_of_an_element_without_a_box() {
     let state = h.page.eval("getComputedStyle(document.querySelector('p')).opacity + ' ' + document.getAnimations().length").unwrap();
     assert_eq!(state, "1 0");
 }
+
+/// An option in an option is an option of the `select`. The `select` forgets it when the outer option goes away.
+#[test]
+fn an_option_in_an_option_goes_away() {
+    let mut h = common::harness("<!DOCTYPE html><select id=s size=3><option id=o>a</select><select><option id=b selected>b</select>");
+    h.settle();
+    let state = h.page.eval("o.append(b); const was = s.selectedIndex; o.remove(); was + ' ' + s.selectedIndex + ' ' + s.options.length").unwrap();
+    h.check("the removal of the outer option");
+    assert_eq!(state, "1 -1 0");
+}
