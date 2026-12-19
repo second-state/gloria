@@ -202,12 +202,12 @@ pub struct LayoutCx<'a> {
     /// The intrinsic widths of a box for its content-box height, if that height is definite and has an effect, and for the
     /// state of the layout around it (`context`). The first flag is true for a result that must not stay after the pass,
     /// and the second one for a result that read the state of the layout around the box.
-    intrinsic: HashMap<IntrinsicKey, ((f32, f32), bool, bool)>,
+    intrinsic: gloria_js::heap::FastMap<IntrinsicKey, ((f32, f32), bool, bool)>,
     /// The intrinsic widths that stay between the passes (`kept`). `None`: the pass keeps no result.
     kept: Option<&'a mut kept::KeptWidths>,
     /// The box that has the entries of an element and a kind of box in `kept` in this pass. A null pointer: two boxes
     /// have them, and the element has no entry.
-    owners: HashMap<(crate::dom::NodeId, u8), *const LayoutBox>,
+    owners: gloria_js::heap::FastMap<(crate::dom::NodeId, u8), *const LayoutBox>,
     /// True if the intrinsic width in work read a state of the layout that is not in its key: the result does not stay.
     unkept: std::cell::Cell<bool>,
     /// True if the intrinsic width in work read the state of the layout around its box (`context`). A result that did
@@ -320,9 +320,9 @@ impl<'a> LayoutCx<'a> {
             metrics: HashMap::new(),
             widths: HashMap::new(),
             widths_bytes: 0,
-            intrinsic: HashMap::new(),
+            intrinsic: Default::default(),
             kept: None,
-            owners: HashMap::new(),
+            owners: Default::default(),
             unkept: std::cell::Cell::new(false),
             reads: std::cell::Cell::new(false),
             height_readers: HashMap::new(),

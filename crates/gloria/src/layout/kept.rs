@@ -12,7 +12,8 @@
 //! A box whose content comes from other elements (`LayoutBox::outside`) has no entry.
 
 use crate::dom::{Dom, DomTree, NodeId};
-use std::collections::{HashMap, HashSet};
+use gloria_js::heap::FastMap;
+use std::collections::HashSet;
 
 /// The inputs of an intrinsic width that are not in the boxes below the element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -28,14 +29,26 @@ pub(crate) struct Key {
 /// The min-content and the max-content widths.
 type Widths = (f32, f32);
 
-/// The bytes of the list of an element in the table, and of one entry in it.
-const NODE_BYTES: usize = std::mem::size_of::<(NodeId, Vec<(Key, Widths)>)>() + 8 + super::meter::BLOCK;
+/// The entries of one element. Most elements have one: it needs no block of memory.
+struct List {
+    first: (Key, Widths),
+    more: Vec<(Key, Widths)>,
+}
+
+impl List {
+    fn bytes(&self) -> usize {
+        NODE_BYTES + self.more.capacity() * ENTRY_BYTES
+    }
+}
+
+/// The bytes of an element in the table, and of one more entry for it.
+const NODE_BYTES: usize = std::mem::size_of::<(NodeId, List)>() + 8;
 const ENTRY_BYTES: usize = std::mem::size_of::<(Key, Widths)>();
 
 /// The kept intrinsic widths of the elements of one document.
 #[derive(Default)]
 pub(crate) struct KeptWidths {
-    entries: HashMap<NodeId, Vec<(Key, Widths)>>,
+    entries: FastMap<NodeId, List>,
     bytes: usize,
     /// The version of the tree (`DocumentData::tree_changes`) at the last removal of the nodes that left the document
     /// (`Page::forget_removed_nodes`).
@@ -53,22 +66,26 @@ impl KeptWidths {
     }
 
     pub(crate) fn get(&self, node: NodeId, key: &Key) -> Option<(f32, f32)> {
-        self.entries.get(&node)?.iter().find(|(k, _)| k == key).map(|(_, v)| *v)
+        let list = self.entries.get(&node)?;
+        std::iter::once(&list.first).chain(&list.more).find(|(k, _)| k == key).map(|(_, v)| *v)
     }
 
     /// Adds an entry. The layout pass that runs counts its bytes.
     pub(crate) fn put(&mut self, node: NodeId, key: Key, value: (f32, f32)) {
-        let mut added = 0;
-        let list = self.entries.entry(node).or_insert_with(|| {
-            added = NODE_BYTES;
-            Vec::new()
-        });
-        let before = list.capacity();
-        match list.iter_mut().find(|(k, _)| *k == key) {
-            Some(entry) => entry.1 = value,
-            None => list.push((key, value)),
-        }
-        added += (list.capacity() - before) * ENTRY_BYTES;
+        let added = match self.entries.get_mut(&node) {
+            None => {
+                self.entries.insert(node, List { first: (key, value), more: Vec::new() });
+                NODE_BYTES
+            }
+            Some(list) => {
+                let before = list.bytes();
+                match std::iter::once(&mut list.first).chain(&mut list.more).find(|(k, _)| *k == key) {
+                    Some(entry) => entry.1 = value,
+                    None => list.more.push((key, value)),
+                }
+                list.bytes() - before
+            }
+        };
         self.bytes += added;
         super::meter::add(added);
     }
@@ -76,7 +93,7 @@ impl KeptWidths {
     /// Removes the entries of an element.
     pub(crate) fn forget(&mut self, node: NodeId) {
         if let Some(list) = self.entries.remove(&node) {
-            let bytes = NODE_BYTES + list.capacity() * ENTRY_BYTES;
+            let bytes = list.bytes();
             self.bytes -= bytes;
             // In a pass: the entry goes away in the pass.
             super::meter::sub(bytes);
@@ -84,7 +101,7 @@ impl KeptWidths {
     }
 
     pub(crate) fn clear(&mut self) {
-        self.entries = HashMap::new();
+        self.entries = FastMap::default();
         self.bytes = 0;
     }
 
@@ -94,7 +111,7 @@ impl KeptWidths {
         self.entries.retain(|n, list| {
             let kept = keep(*n);
             if !kept {
-                bytes -= NODE_BYTES + list.capacity() * ENTRY_BYTES;
+                bytes -= list.bytes();
             }
             kept
         });
@@ -103,7 +120,7 @@ impl KeptWidths {
 
     /// All entries, for the check of `Page::check_incremental`.
     pub(crate) fn entries(&self) -> impl Iterator<Item = (NodeId, Key, (f32, f32))> + '_ {
-        self.entries.iter().flat_map(|(n, list)| list.iter().map(|(k, v)| (*n, *k, *v)))
+        self.entries.iter().flat_map(|(n, list)| std::iter::once(&list.first).chain(&list.more).map(|(k, v)| (*n, *k, *v)))
     }
 
     /// Removes the entries of the nodes of `nodes` and of their ancestors. The boxes of an element are below its
