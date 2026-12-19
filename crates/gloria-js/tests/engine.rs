@@ -679,6 +679,40 @@ fn the_imports_of_a_shadow_realm_wait_for_the_host() {
     assert!(asked.iter().all(|a| a.ends_with("from maker.js")), "{asked:?}");
 }
 
+/// A load of a ShadowRealm that waits for the host keeps its realm, also when no script refers to the ShadowRealm
+/// object. The realm of a ShadowRealm keeps the realm that made it: the load of a nested ShadowRealm continues
+/// after a collection, also when the middle realm has no other live object.
+#[test]
+fn a_waiting_load_keeps_the_realm_of_its_shadow_realm() {
+    let ready = Rc::new(RefCell::new(false));
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let (have, log) = (ready.clone(), asked.clone());
+    let mut e = Engine::new();
+    e.install_test_host();
+    e.set_module_loader(Box::new(move |specifier, _referrer| {
+        log.borrow_mut().push(format!("{specifier} {}", *have.borrow()));
+        if !*have.borrow() {
+            return Ok((specifier.to_string(), ModuleData::Pending));
+        }
+        Ok((specifier.to_string(), format!("export const v = '{specifier}';").into()))
+    }));
+    e.eval_script("new ShadowRealm().importValue('x', 'v').then((v) => print('got ' + v), (e) => print('failed ' + e.name));").unwrap();
+    e.eval_script("new ShadowRealm().evaluate(\"new ShadowRealm().evaluate('import(`y`).then(() => 0); 0'); 0\");").unwrap();
+    e.run_jobs().unwrap();
+    for _ in 0..3 {
+        e.vm().gc();
+    }
+    assert!(e.vm().has_waiting_module_loads());
+    *ready.borrow_mut() = true;
+    e.vm().continue_module_loads().ok().unwrap();
+    e.run_jobs().unwrap();
+    assert_eq!(e.take_output(), ["got x"]);
+    assert!(!e.vm().has_waiting_module_loads());
+    let mut asked = asked.borrow().clone();
+    asked.sort();
+    assert_eq!(asked, ["x false", "x true", "y false", "y true"]);
+}
+
 #[test]
 fn a_module_of_start_module_reports_its_errors_through_the_promise() {
     let files = &[("bad", "export const a = 1;")];
