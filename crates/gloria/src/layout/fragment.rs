@@ -160,6 +160,25 @@ pub struct BoxFrag {
     pub slice: Option<Box<Slice>>,
     /// A short name for the layout tree dump: `flex`, `table`, `cell`, and so on.
     pub role: &'static str,
+    /// The facts that the build of a display list read for the box (`paint::build::Facts`).
+    pub(crate) paint: PaintMemo,
+}
+
+/// The facts that one build of a display list read for a box, with the number of that build. Each paint phase walks
+/// the boxes again, and the walks of one build read the facts one time. A copy of a fragment has no facts.
+#[derive(Default)]
+pub(crate) struct PaintMemo(pub(crate) std::cell::Cell<Option<(u64, crate::paint::build::Facts)>>);
+
+impl Clone for PaintMemo {
+    fn clone(&self) -> PaintMemo {
+        PaintMemo::default()
+    }
+}
+
+impl std::fmt::Debug for PaintMemo {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("PaintMemo")
+    }
 }
 
 impl BoxFrag {

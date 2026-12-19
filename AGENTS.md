@@ -701,6 +701,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - The hit test is the paint builder with a `HitState` (`paint::build::hit_test`, `hit_list`; `docs/browser-design.md`,
   section 7; tests: `crates/gloria/tests/elements_from_point.rs`). `elementsFromPoint` reads each layer of the same walk
   (`Core::hit_list`), so a new thing that the pointer can hit needs no other code. The owner of a pseudo-element gets the point.
+  The builder walks each box one time for each paint phase: code of a walk that reads `stacks`, the clip decision, or the
+  scroll offset of a box calls `Builder::facts`, which reads them one time in a build (`BoxFrag::paint`).
 - Bidirectional text is done (`crates/gloria/src/bidi/`, `direction.rs`, `layout/inline.rs`; `docs/browser-design.md`,
   section 6, "Inline layout", has the rules and what is not done for `direction: rtl`). `bidi` is UAX 9 of Unicode
   17.0.0; `scripts/gen-bidi-tables.py` writes `bidi/tables.rs`, and `tests/bidi_conformance.rs` runs the two test files

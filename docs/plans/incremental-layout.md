@@ -1896,3 +1896,55 @@ Upper bound: most of the 57 % to 86 % above. The risk is in step 3: each input t
 Two smaller steps without this risk: a text item with a shared string (`Rc<str>`) in place of a copy (about 5 % of the
 display list on `hn`; it changes `DisplayItem`, a type of the host interface), and one read of the clip, the scroll
 offset, and `stacks` for each box in a pass in place of one for each phase.
+
+**The second small step: one read for each box in a build.** The base is 1f3bab5f. The builder walks the children of a
+box one time for each of the three paint phases (`Builder::children`), and `collect` walks them one more time to find
+the stacking contexts. Each walk read `ComputedStyle::stacks`, the clip decision, the scroll offset, and the map of the
+text controls again. Now the first walk of a build reads these facts of a box (`paint::build::Facts`), and the box keeps
+them with the number of the build (`BoxFrag::paint`). The other walks of the build compare the number and use them. Each
+build and each hit test gets a new number (`next_build`), so a new style or a new scroll offset without a layout gives
+new facts at the next build. A copy of a fragment has no facts. `BoxFrag` is 24 bytes larger, and the layout meter
+counts them.
+
+A first version kept the facts in a map of the builder (key: the address of the style, the node, `inline`). It made
+`hn` `color` 15 % slower: it filled the map again in each build, and a lookup cost more than the reads.
+
+The test `the_facts_of_the_paint_follow_the_changes` of `tests/incremental.rs` changes the scroll offset of an element,
+`opacity`, `isolation`, `z-index`, and `overflow` without a layout. With a check that does not compare the number of the
+build, it fails at the first scroll. `cargo test --release` of `gloria` (3869 tests) and `gloria-ref` (83 tests) pass.
+
+The numbers, with the method above (millions of instructions for one round; before is 1f3bab5f; the two runs are within
+2 %):
+
+| Page | Change | Before | After | Difference |
+|---|---|---:|---:|---:|
+| `hn` | `color` | 3.06 | 2.98 | −2.5 % |
+| `bbc-news` | `color` | 20.3 | 19.9 | −1.7 % |
+| `sina-news` | `color` | 14.3 | 13.8 | −3.7 % |
+| `wikipedia-article` | `color` | 6.75 | 6.73 | −0.4 % |
+| `mdn-article` | `color` | 159 | 159 | −0.1 % |
+| `github-login` | `color` | 1.63 | 1.61 | −0.8 % |
+| `login.html` | `color` | 0.601 | 0.591 | −1.8 % |
+| `hn` | `type` | 3.26 | 3.17 | −2.7 % |
+| `bbc-news` | `type` | 12.8 | 12.8 | −0.4 % |
+| `sina-news` | `type` | 13.6 | 13.1 | −3.9 % |
+| `github-login` | `type` | 5.78 | 5.80 | +0.4 % |
+| `login.html` | `type` | 1.06 | 1.06 | −0.5 % |
+| `hn` | `hover` | 2.30 | 2.21 | −3.9 % |
+| `bbc-news` | `hover` | 34.0 | 32.9 | −3.1 % |
+| `sina-news` | `hover` | 18.9 | 17.8 | −5.8 % |
+| `wikipedia-article` | `hover` | 14.1 | 14.1 | −0.4 % |
+| `mdn-article` | `hover` | 92.6 | 91.9 | −0.7 % |
+| `github-login` | `hover` | 1.70 | 1.70 | −0.5 % |
+| `login.html` | `hover` | 0.286 | 0.272 | −5.0 % |
+| `hn` | `height` | 21.5 | 21.4 | −0.3 % |
+| `bbc-news` | `height` | 67.0 | 66.9 | −0.2 % |
+| `sina-news` | `height` | 135 | 135 | +0.1 % |
+| `wikipedia-article` | `height` | 81.4 | 81.4 | 0.0 % |
+| `mdn-article` | `height` | 828 | 825 | −0.4 % |
+| `github-login` | `height` | 10.5 | 10.5 | +0.1 % |
+| `login.html` | `height` | 3.73 | 3.74 | +0.3 % |
+
+The gain is 2.5 % to 5.8 % on `hn`, `sina-news`, and the `hover` of `bbc-news` and `login.html`, and under 2 % on the
+other rows. A sample of `hn` `color` after the change gives `Builder::facts` 24 % of the samples of the build, and the walks themselves (`children`, `collect`, `inline`) stay. The rest of the display list is
+the cost of the items: the decorations, the backgrounds, and the copies of the text.

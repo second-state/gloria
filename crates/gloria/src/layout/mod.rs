@@ -421,6 +421,7 @@ pub(crate) fn layout_document_kept(
             order: 0,
             slice: None,
             role: "viewport",
+            paint: Default::default(),
         },
     );
     view.children.push(frag);
@@ -670,6 +671,7 @@ impl<'a> LayoutCx<'a> {
                 order: b.order,
                 slice: None,
                 role,
+                paint: Default::default(),
             },
         )
     }

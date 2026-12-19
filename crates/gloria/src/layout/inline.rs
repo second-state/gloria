@@ -1639,6 +1639,7 @@ fn inline_box(b: &LayoutBox, border: Edges, padding: Edges) -> BoxFrag {
         order: b.order,
         slice: None,
         role: "inline",
+        paint: Default::default(),
     }
 }
 

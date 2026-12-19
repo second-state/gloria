@@ -219,6 +219,7 @@ impl Gaps {
                 order: 0,
                 slice: None,
                 role: ROLE,
+                paint: Default::default(),
             },
         ))
     }

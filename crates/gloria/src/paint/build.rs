@@ -162,6 +162,24 @@ struct Builder<'a> {
     late_parts: Vec<*const Fragment>,
     /// The number of items of the boxes with a reflection.
     reflected: usize,
+    /// The number of this build. A box keeps the facts of the last build that read them (`Builder::facts`).
+    build: u64,
+}
+
+/// What the walks read from the style and from the node of a box. The builder walks the children of a box one time
+/// for each paint phase, and one more time to find the stacking contexts: a box reads its facts one time in a build.
+#[derive(Clone, Copy)]
+pub(crate) struct Facts {
+    /// True if the parent stacking context paints the box in z order: the box is positioned or makes a stacking context.
+    separate: bool,
+    /// True if the box makes a stacking context (`ComputedStyle::stacks`).
+    stacks: bool,
+    /// True if the box clips its content (`Builder::clip_of`).
+    clips: bool,
+    /// The scroll offset of the element.
+    scroll: Point,
+    /// True if the box is a text control with items of the page.
+    control: bool,
 }
 
 struct Space {
@@ -362,7 +380,7 @@ pub(crate) fn hit_list(root: &Fragment, input: &PaintInput, x: f32, y: f32) -> (
 }
 
 fn run_hit<'f>(root: &'f Fragment, input: &'f PaintInput<'f>, state: HitState<'f>) -> Option<HitState<'f>> {
-    let mut b = Builder { input, owners: None, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new(), reflected: 0 };
+    let mut b = Builder { input, owners: None, items: Vec::new(), hit: Some(state), mask: None, room: usize::MAX, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new(), reflected: 0, build: next_build() };
     b.context(root, Point::default(), true);
     b.hit
 }
@@ -671,7 +689,7 @@ pub fn build(root: &Fragment, input: &PaintInput) -> DisplayList {
 /// layout limit"). Returns the list and the bytes of the items of the document. `None`: the items need more
 /// bytes. The builder stops soon after it knows this.
 pub(crate) fn build_within(root: &Fragment, input: &PaintInput, room: usize) -> Option<(DisplayList, usize)> {
-    let mut b = Builder { input, owners: None, items: Vec::new(), hit: None, mask: None, room, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new(), reflected: 0 };
+    let mut b = Builder { input, owners: None, items: Vec::new(), hit: None, mask: None, room, bytes: 0, seen: 0, text: TextShapes::new(), space: None, planes: None, late_parts: Vec::new(), reflected: 0, build: next_build() };
     b.context(root, Point::default(), true);
     if b.full() {
         return None;
@@ -856,6 +874,16 @@ fn fieldset_box(f: &Fragment, b: &BoxFrag, legend: Rect) -> (Fragment, Point) {
     (Fragment::new_box(rect, own), Point::new(rect.x, rect.y))
 }
 
+/// A new number for a build of a display list or for a hit test. No two builds of a thread get the same number, and
+/// a fragment tree stays on one thread.
+fn next_build() -> u64 {
+    thread_local!(static BUILDS: Cell<u64> = const { Cell::new(0) });
+    BUILDS.with(|b| {
+        b.set(b.get() + 1);
+        b.get()
+    })
+}
+
 /// A clip that keeps `rect` without `gap`: one polygon that goes around the two rectangles (the even-odd rule).
 fn clip_around(rect: Rect, gap: Rect) -> DisplayItem {
     let around = |r: Rect| {
@@ -864,10 +892,6 @@ fn clip_around(rect: Rect, gap: Rect) -> DisplayItem {
     };
     let points = around(rect).into_iter().chain(around(gap)).collect();
     DisplayItem::PushClipPolygon { points, even_odd: true }
-}
-
-fn is_separate(b: &BoxFrag) -> bool {
-    b.style.is_positioned() || b.style.stacks(b.inline)
 }
 
 /// The radii of the border box. A percentage is a fraction of the size of the box. Radii that overlap get smaller.
@@ -1112,9 +1136,27 @@ impl<'a> Builder<'a> {
     fn scroll_of(&self, f: &Fragment) -> Point {
         match f.as_box() {
             Some(b) if b.role == "viewport" => self.input.scroll,
-            Some(b) => b.node.map(|n| self.input.dom.scroll_offset(n)).unwrap_or_default(),
+            Some(b) => self.facts(b).scroll,
             None => Point::default(),
         }
+    }
+
+    /// The facts of a box. The first walk of the build that visits the box reads them, and the other walks use them.
+    fn facts(&self, b: &BoxFrag) -> Facts {
+        if let Some((_, facts)) = b.paint.0.get().filter(|(build, _)| *build == self.build) {
+            return facts;
+        }
+        let style = &b.style;
+        let stacks = style.stacks(b.inline);
+        let facts = Facts {
+            separate: style.is_positioned() || stacks,
+            stacks,
+            clips: (style.clips_overflow() || style.containment(b.inline).has(Contain::PAINT)) && !b.inline,
+            scroll: b.node.map(|n| self.input.dom.scroll_offset(n)).unwrap_or_default(),
+            control: b.node.is_some_and(|n| self.input.controls.contains_key(&n)),
+        };
+        b.paint.0.set(Some((self.build, facts)));
+        facts
     }
 
     /// Records a fragment for the hit test if the point is in the rectangle.
@@ -1165,11 +1207,8 @@ impl<'a> Builder<'a> {
     /// The clip of a box for its content, in page coordinates: the padding box, or the edge that
     /// `overflow-clip-margin` gives to `overflow: clip` and to paint containment (CSS Overflow 4, section 3.2).
     fn clip_of(&self, f: &Fragment, pos: Point) -> Option<BoxClip> {
-        let b = f.as_box()?;
+        let b = f.as_box().filter(|b| self.facts(b).clips)?;
         let contained = b.style.containment(b.inline).has(Contain::PAINT);
-        if !(b.style.clips_overflow() || contained) || b.inline {
-            return None;
-        }
         let border_box = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
         let radii = border_radii(&b.style, &border_box);
         let (padding_box, inner) = (border_box.inset(&b.border), radii.shrink(&b.border));
@@ -1542,7 +1581,7 @@ impl<'a> Builder<'a> {
     fn collect_list<'f>(&self, children: &'f [Fragment], pos: Point, child_off: Point, viewport: bool, clips: &mut Vec<BoxClip>, out: &mut Vec<Entry<'f>>) {
         for c in children {
             match c.as_box() {
-                Some(b) if is_separate(b) => {
+                Some(b) if self.facts(b).separate => {
                     if b.sticky.is_hidden() {
                         continue;
                     }
@@ -1551,7 +1590,7 @@ impl<'a> Builder<'a> {
                     let off = if fixed { pos } else { child_off };
                     // Each box of the top layer is a stacking context over the document.
                     let top = viewport && b.order >= crate::layout::tree::TOP_ORDER;
-                    let real = top || b.style.stacks(b.inline);
+                    let real = top || self.facts(b).stacks;
                     let z = if top { i32::MAX } else { b.style.z_index.unwrap_or(0) };
                     out.push(Entry { frag: c, off, clips: clips.clone(), z, order: b.order, real, parts: false });
                     if !real {
@@ -1588,7 +1627,7 @@ impl<'a> Builder<'a> {
         if crate::guard::stack_low() || self.full() {
             return;
         }
-        if let Some((b, items)) = f.as_box().and_then(|b| Some((b, self.input.controls.get(&b.node?)?))) {
+        if let Some((b, items)) = f.as_box().filter(|b| self.facts(b).control).and_then(|b| Some((b, self.input.controls.get(&b.node?)?))) {
             // A text control: its text, its selection, and its caret come from the page, not from its children.
             if phase == Phase::Inline && b.style.visibility == Visibility::Visible && self.hit.is_none() {
                 let border_box = Rect::new(pos.x, pos.y, f.rect.width, f.rect.height);
@@ -1726,7 +1765,7 @@ impl<'a> Builder<'a> {
                     }
                 }
                 FragKind::Box(b) => {
-                    if is_separate(b) {
+                    if self.facts(b).separate {
                         continue;
                     }
                     if b.style.is_floating() {
@@ -1760,7 +1799,7 @@ impl<'a> Builder<'a> {
                 FragKind::Text(t) => self.text(c, t, cpos),
                 FragKind::Line => self.inline(c, cpos),
                 FragKind::Box(b) => {
-                    if is_separate(b) {
+                    if self.facts(b).separate {
                         continue;
                     }
                     if b.inline {
