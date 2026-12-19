@@ -1426,7 +1426,12 @@
     get type() { $.attr(this, 'id'); return 'textarea'; },
     get value() { return $.control(this, 'value'); },
     set value(v) { $.setControl(this, 'value', v === null ? '' : str(v)); },
-    get defaultValue() { return textOf(this); },
+    // The child text content: the value does not read the text of a descendant element.
+    get defaultValue() {
+      let text = '';
+      for (let c = firstOf(this); c !== null; c = nextOf(c)) if ($.kind(c) === 3) text += dataOf(c);
+      return text;
+    },
     set defaultValue(v) { setTextOf(node(this), str(v)); },
     get textLength() { return $.control(this, 'value').length; },
   });

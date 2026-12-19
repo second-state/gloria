@@ -913,8 +913,12 @@ impl Invalidation {
             node = select;
         }
         if crate::forms::is_radio(dom, node) {
+            // Each button of the group has the validity of the group, and a button can be in another `fieldset`.
             for r in crate::forms::radio_group(dom, node) {
                 self.element(dom, features, r, reach);
+                if r != node {
+                    self.groups(dom, features, dom.parent_element(r));
+                }
             }
         }
         self.element(dom, features, node, reach);
@@ -963,9 +967,20 @@ impl Invalidation {
         // The parent: `:empty`, the value of a `textarea` is its text, and the options of a `select` give its value.
         let value = dom.is_html(parent, "textarea") || dom.is_html(parent, "select") || dom.is_html(parent, "optgroup");
         self.element(dom, features, parent, if value { features.empty.max(features.value) } else { features.empty });
+        // The text of an `option` is its value: the text of each node below it, also in an element.
+        if features.validity != Reach::None {
+            let mut cur = Some(parent);
+            while let Some(p) = cur.filter(|p| !dom.is_html(*p, "select")) {
+                if dom.is_html(p, "option") {
+                    self.validity(dom, features, p);
+                    break;
+                }
+                cur = dom.parent_element(p);
+            }
+        }
         let Some(forms) = forms else {
-            // The text of an `option` is its value, and the text of a `textarea` is its default value.
-            if dom.is_html(parent, "option") || dom.is_html(parent, "textarea") {
+            // The text of the child text nodes of a `textarea` is its default value.
+            if dom.is_html(parent, "textarea") {
                 self.validity(dom, features, parent);
             }
             return;
@@ -1060,12 +1075,18 @@ impl Invalidation {
         }
     }
 
-    /// Adds the roots for the radio buttons of the document with the name `name`.
+    /// Adds the roots for the radio buttons of the document with the name `name`, for their forms, and for the
+    /// `fieldset` elements around them: a button came into a group or went out of it, so the validity of each
+    /// group with this name can be different.
     fn radios(&mut self, dom: &Dom, features: &Features, document: NodeId, name: &str) {
         use crate::dom::{in_doc, indexed, Table};
         for r in indexed(dom, document, Table::Name, name) {
             if in_doc(dom, r) && crate::forms::is_radio(dom, r) {
                 self.element(dom, features, r, features.validity);
+                if let Some(form) = crate::forms::form_owner(dom, r) {
+                    self.element(dom, features, form, features.validity);
+                }
+                self.groups(dom, features, dom.parent_element(r));
             }
         }
     }
