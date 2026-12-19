@@ -13,6 +13,8 @@ struct Dom {
     list_proto: Handle,
     /// The number of nodes that exist. `Drop` of a node decreases it.
     live: Rc<Cell<usize>>,
+    /// Nodes that the host holds outside of the heap, without a handle. The roots hook gives them to the GC.
+    held: Vec<Value>,
 }
 
 /// The host data of a node. The values refer to other nodes and to functions in the same heap.
@@ -170,6 +172,16 @@ fn remove_listeners(vm: &mut Vm, this: Value, _args: &[Value]) -> JsResult<Value
     Ok(Value::UNDEFINED)
 }
 
+/// The host records a node in a list of its state. The list is not in the heap.
+fn hold(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Value> {
+    vm.host_state_mut::<Dom>().unwrap().held.push(args[0]);
+    Ok(Value::UNDEFINED)
+}
+
+fn held_roots(vm: &Vm, roots: &mut Vec<Value>) {
+    roots.extend(vm.host_state::<Dom>().unwrap().held.iter().copied());
+}
+
 /// Make an engine with the host classes. Return the engine and the counter of the live nodes.
 fn engine() -> (Engine, Rc<Cell<usize>>) {
     let mut e = Engine::new();
@@ -192,12 +204,14 @@ fn engine() -> (Engine, Rc<Cell<usize>>) {
 
     let document = vm.new_object();
     vm.method(document, "createElement", 1, create_element);
+    vm.method(document, "hold", 1, hold);
     let global = vm.realm.global;
     vm.data(global, "document", Value::obj(document), gloria_js::heap::WC);
     vm.data(global, "Node", Value::obj(node_proto), gloria_js::heap::WC);
 
-    let state = Dom { node_proto: vm.root(Value::obj(node_proto)), list_proto: vm.root(Value::obj(list_proto)), live: live.clone() };
+    let state = Dom { node_proto: vm.root(Value::obj(node_proto)), list_proto: vm.root(Value::obj(list_proto)), live: live.clone(), held: Vec::new() };
     vm.set_host_state(Box::new(state));
+    vm.set_roots_hook(held_roots);
     (e, live)
 }
 
@@ -366,4 +380,22 @@ fn a_weak_reference_of_the_host() {
     let [kept, lost] = weak.map(|h| vm.handle_value(h));
     assert!(vm.weak_target(kept).is_some());
     assert!(vm.weak_target(lost).is_none());
+}
+
+#[test]
+fn the_roots_hook_keeps_a_node_of_the_host_state() {
+    let (mut e, live) = engine();
+    eval(&mut e, JUNK);
+    // The script has no reference to the node after the call, and it collects before its end.
+    eval(&mut e, "document.hold(document.createElement('held')); junk(); junk()");
+    e.gc();
+    assert_eq!(live.get(), 1);
+    let node = e.vm().host_state::<Dom>().unwrap().held[0];
+    let name = e.vm().eval_source("(function () { return this.nodeName; })", false).unwrap();
+    let r = e.call(name, node, &[]).unwrap();
+    assert_eq!(e.vm().to_rust_string(r).unwrap(), "held");
+
+    e.vm().host_state_mut::<Dom>().unwrap().held.clear();
+    e.gc();
+    assert_eq!(live.get(), 0);
 }

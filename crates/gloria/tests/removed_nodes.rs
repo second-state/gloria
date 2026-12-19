@@ -81,6 +81,7 @@ const CASES: &[Case] = &[
     Case { name: "the target of a fragment in a frame", html: "<iframe id=x srcdoc='<p id=t>a</p>'></iframe>", act: |h| { js(h, "x.contentWindow.location.hash = 't'; x.contentWindow.document.querySelector(':target').id"); }, node: "x" },
     Case { name: "a frame of a waiting traversal", html: "<iframe id=x srcdoc='<p>a</p>'></iframe>", act: |h| { js(h, "x.contentWindow.location.hash = 'a'; x.contentWindow.location.hash = 'b'; history.back(); x.contentWindow.history.back()"); }, node: "x" },
     Case { name: "a kept intrinsic width", html: "<table><tr><td><div id=x style='display: inline-flex'><span>a</span></div><td>b</table>", act: |h| { js(h, "document.querySelector('td + td').textContent = 'c'; document.body.offsetWidth"); }, node: "x" },
+    Case { name: "the target of an event", html: "<input id=x type=checkbox>", act: |h| h.click_id("x"), node: "x" },
     Case { name: "an access by a selector", html: "<p id=x class=k>a</p>", act: |h| { js(h, "document.getElementsByClassName('k').length; document.querySelectorAll('.k').length; document.evaluate('//p', document, null, 7).snapshotLength"); }, node: "x" },
 ];
 
@@ -179,5 +180,109 @@ fn a_large_document_goes_to_a_small_one() {
             failed.push(case.name);
         }
     }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+
+/// The content of `host` with the element `c`, and a script that makes the page hold `c`.
+const SAME_TASK: &[(&str, &str)] = &[
+    ("<input type=checkbox id=c>", "c.click()"),
+    ("<a id=c href='#x'>a</a>", "c.click()"),
+    ("<form id=c action='/b'><button>go</button></form>", "c.requestSubmit()"),
+    ("<form action='/b'><button id=c>go</button></form>", "c.click()"),
+    ("<form><input id=c required></form>", "c.reportValidity()"),
+    ("<input id=c value=abc>", "c.focus(); c.select()"),
+    ("<input id=c>", "c.value = 'abc'; c.setSelectionRange(1, 2)"),
+    ("<input id=c type=file>", "c.click()"),
+    ("<input id=c type=date>", "try { c.showPicker() } catch (e) {}"),
+    ("<select id=c><option>a<option>b</select>", "c.selectedIndex = 1"),
+    ("<img id=c>", "c.src = '/i.png'"),
+    ("<img id=c loading=lazy src='/i.png'>", "c.offsetWidth"),
+    ("<p id=c></p>", "const s = document.createElement('script'); s.src = '/a.js'; c.append(s)"),
+    ("<p id=c></p>", "const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/a.css'; c.append(l)"),
+    ("<style id=c>p { color: red }</style>", "c.sheet.insertRule('b {}'); getComputedStyle(c).color"),
+    ("<p id=c>a</p>", "c.animate([{ opacity: 0 }, { opacity: 1 }], 1000)"),
+    ("<p id=c style='transition: opacity 1s'>a</p>", "getComputedStyle(c).opacity; c.style.opacity = '0'; getComputedStyle(c).opacity"),
+    ("<div id=c style='overflow: auto; height: 20px'><p style='height: 100px'>a</p></div>", "c.scrollTop = 10"),
+    ("<p style='height: 3000px'></p><p id=c>a</p>", "c.scrollIntoView()"),
+    ("<p id=c>a</p>", "location.hash = 'c'"),
+    ("<dialog id=c><button>a</button></dialog>", "c.showModal()"),
+    ("<div id=c popover>a</div>", "c.showPopover()"),
+    ("<details id=c><summary>s</summary>a</details>", "c.open = true"),
+    ("<video id=c></video>", "c.src = '/v.gm'; c.play().catch(() => {})"),
+    ("<iframe id=c srcdoc='<p>a</p>'></iframe>", "c.src = '/f'"),
+    ("<p id=c>abc</p>", "getSelection().selectAllChildren(c)"),
+    ("<div id=c contenteditable>abc</div>", "c.focus(); document.execCommand('insertText', false, 'x')"),
+    ("<p id=c>a</p>", "c.requestFullscreen().catch(() => {})"),
+    ("<p id=c>a</p>", "try { c.setPointerCapture(1) } catch (e) {}"),
+    ("<canvas id=c></canvas>", "c.getContext('2d').fillRect(0, 0, 1, 1)"),
+    ("<svg id=c><rect width=5 height=5 /></svg>", "c.getBoundingClientRect()"),
+    ("<div id=c></div>", "c.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>'; c.append('a'); c.offsetWidth"),
+    ("<p id=c>abc</p>", "const r = new Range(); r.selectNodeContents(c); CSS.highlights.set('h', new Highlight(r)); c.offsetWidth"),
+];
+
+/// Garbage that makes the task collect. Each safepoint collects with GLORIA_GC_STRESS: little garbage is sufficient.
+fn garbage() -> String {
+    let count = if std::env::var_os("GLORIA_GC_STRESS").is_some() { 100 } else { 1_000_000 };
+    format!("for (let i = 0; i < {count}; i++) ({{ a: [i] }});")
+}
+
+fn host_page() -> Harness {
+    let mut h = page_of(&Case { name: "", html: "<div id=host></div>", act: nothing, node: "" }, false);
+    h.settle();
+    h
+}
+
+/// Runs each step on one page, because a new page for each step needs much time with GLORIA_GC_STRESS. A step that
+/// fails, a step that leaves the page without the element `host` (a navigation), and a page with many elements give
+/// the next step a new page.
+/// The result has the names of the steps that failed.
+fn on_one_page<T: Copy + std::fmt::Debug>(steps: impl Iterator<Item = T>, run: impl Fn(&mut Harness, T)) -> Vec<String> {
+    let (mut page, mut failed) = (None::<Harness>, Vec::new());
+    for step in steps {
+        let usable = |h: &mut Harness| h.page.eval("String(!!document.getElementById('host') && document.getElementsByTagName('*').length < 1500)").is_ok_and(|r| r == "true");
+        let mut h = page.take().unwrap_or_else(host_page);
+        if !usable(&mut h) {
+            h = host_page();
+        }
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run(&mut h, step);
+            h
+        }));
+        match result {
+            Ok(h) => page = Some(h),
+            Err(_) => failed.push(format!("{step:?}")),
+        }
+    }
+    failed
+}
+
+/// A script makes the page hold a node, removes the node, and makes garbage, all in one task. The lists of the page
+/// must be roots in the task (`page::task_roots`), or the end of the task reads a slot that the collector freed.
+#[test]
+fn a_held_node_goes_away_in_its_task() {
+    let removals = ["host.textContent = ''", "c.remove()", "document.documentElement.remove()"];
+    let steps = SAME_TASK.iter().flat_map(|case| removals.iter().map(move |how| (*case, *how)));
+    let failed = on_one_page(steps, |h, ((html, script), how)| {
+        js(h, &format!("host.innerHTML = {html:?}; {{ const c = document.getElementById('c'); try {{ {script}; }} finally {{ {how}; }} }} {} 0", garbage()));
+        go_on(h);
+    });
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// A listener of an event of the user removes the target and makes garbage in the task of the event.
+#[test]
+fn a_listener_removes_the_target_of_the_user() {
+    let controls = ["<input id=c value=abc>", "<button id=c>a</button>", "<a id=c href='#x'>a</a>", "<input id=c type=checkbox>", "<select id=c><option>a<option>b</select>", "<div id=c contenteditable>abc</div>"];
+    let events = ["pointerdown", "mousedown", "focus", "pointerup", "mouseup", "click", "keydown", "beforeinput", "input", "keyup"];
+    let steps = controls.iter().flat_map(|html| events.iter().map(move |event| (*html, *event)));
+    let failed = on_one_page(steps, |h, (html, event)| {
+        js(h, &format!("host.innerHTML = {html:?}; document.getElementById('c').addEventListener('{event}', () => {{ host.textContent = ''; {} }}); 0", garbage()));
+        h.settle();
+        h.click_id("c");
+        h.text("k");
+        h.key("Enter");
+        go_on(h);
+    });
     assert!(failed.is_empty(), "{failed:#?}");
 }

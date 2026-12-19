@@ -3328,10 +3328,12 @@ impl Core {
     /// element gets its style in one more pass.
     ///
     /// The work counts as steps of the task: a script can change a style and read the layout in a loop.
+    #[inline(never)]
     pub(crate) fn update_layout(&mut self, dom: &mut Dom) {
         // `pump` and a native function of a script call this function at different depths of the stack. The page
         // keeps the styles and the boxes of each call, so the depth at which the guard stops a deep tree must not
-        // depend on the caller (`crate::guard::fixed_depth`).
+        // depend on the caller (`crate::guard::fixed_depth`). The function is not inline: `fixed_depth` reads the
+        // stack in this frame, and the frame of a caller has another size.
         crate::guard::fixed_depth(|| self.update_layout_now(dom));
     }
 
@@ -4910,17 +4912,10 @@ impl Page {
 
     /// The nodes that the page holds outside of the heap. The GC must keep them while a script runs.
     fn held_nodes(&self) -> Vec<NodeId> {
-        let c = &self.c;
-        let mut held = held_nodes(&c.scripts, &c.doc_sheets, &c.image_waiters, &c.resource_events, &c.actions, &c.dynamic_scripts, &c.animator, [&c.scrolled, &c.scroll_ends]);
-        held.extend(c.motion.nodes());
-        held.extend(c.svgs.borrow().nodes());
+        let mut held = self.c.held_nodes();
         held.extend(self.input.nodes());
-        held.extend(c.target);
-        held.extend(c.fullscreen.nodes());
         held.extend(self.dnd.iter().flat_map(|d| d.nodes()));
         held.extend(self.file_requests.iter().filter(|r| !r.old_heap).map(|r| r.node));
-        held.extend(self.c.resource_dispatch.iter().map(|(n, _)| *n));
-        held.extend(c.metrics.nodes());
         // The submit button of a form submission that waits.
         held.extend(self.later.iter().filter(|l| self.shown_document(l.frame).is_some_and(|d| d.0 == l.asker.doc)).filter_map(|l| l.request.start.source));
         held
@@ -7826,6 +7821,49 @@ pub(crate) fn held_nodes(
     held.extend(animator.nodes());
     held.extend(scrolled.iter().flat_map(|s| &s.order).flatten());
     held
+}
+
+impl FrameCore {
+    /// The nodes that the lists of a frame hold whose realm is not the current realm.
+    pub(crate) fn held_nodes(&self) -> Vec<NodeId> {
+        let mut held = held_nodes(&self.scripts, &self.doc_sheets, &self.image_waiters, &self.resource_events, &self.actions, &self.dynamic_scripts, &self.animator, [&self.scrolled, &self.scroll_ends]);
+        held.extend(self.motion.nodes());
+        held.extend(self.metrics.nodes());
+        held.extend(self.target);
+        held
+    }
+}
+
+impl Core {
+    /// The nodes that the lists of the state of the page hold, for the document of the current frame.
+    pub(crate) fn held_nodes(&self) -> Vec<NodeId> {
+        let mut held = held_nodes(&self.scripts, &self.doc_sheets, &self.image_waiters, &self.resource_events, &self.actions, &self.dynamic_scripts, &self.animator, [&self.scrolled, &self.scroll_ends]);
+        held.extend(self.motion.nodes());
+        // A collection does not come while the store is in use: a paint runs no script.
+        if let Ok(svgs) = self.svgs.try_borrow() {
+            held.extend(svgs.nodes());
+        }
+        held.extend(self.target);
+        held.extend(self.fullscreen.nodes());
+        held.extend(self.resource_dispatch.iter().map(|(n, _)| *n));
+        held.extend(self.metrics.nodes());
+        held
+    }
+}
+
+/// Adds the nodes that the lists of the page hold to the roots of a collection (`Vm::set_roots_hook`), while a task
+/// runs. A native function records a node in such a list in the middle of a task: the target of an event for its
+/// times, the element of a transition, the target of a fragment. The script can remove the node in the same task,
+/// and the task can collect before its end, where `Page::forget_removed_nodes` reads each list. Between two tasks,
+/// the lists have only nodes that are in a document, and `Page::pin_held_nodes` adds the lists of the `Page`.
+pub(crate) fn task_roots(vm: &Vm, roots: &mut Vec<Value>) {
+    let Some(state) = vm.host_state::<dom::DomState>() else { return };
+    // The heap of a worker has no node: in its task, the lists of the page name the nodes of another heap.
+    let Some(c) = state.page.as_deref().filter(|c| c.worker_id == 0) else { return };
+    roots.extend(c.held_nodes().into_iter().map(|n| n.value()));
+    for entry in state.frames.values() {
+        roots.extend(entry.core.held_nodes().into_iter().map(|n| n.value()));
+    }
 }
 
 /// The handler for the promise of a module script that is rejected: the page reports the error as it reports an

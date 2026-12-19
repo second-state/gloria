@@ -385,11 +385,17 @@ impl Vm {
     pub fn set_host_state(&mut self, state: Box<dyn Any>);
     pub fn host_state<T: Any>(&self) -> Option<&T>;
     pub fn host_state_mut<T: Any>(&mut self) -> Option<&mut T>;
+    pub fn set_roots_hook(&mut self, hook: fn(&Vm, &mut Vec<Value>));
 }
 ```
 
 The engine holds one value of the host. The native functions of the host read it (the prototypes of the classes,
 the document). The GC does not look into it. Thus a JavaScript value in the host state is a `Handle`.
+
+A host that keeps many values in lists of its state, and that changes the lists often, sets a roots hook. The engine
+calls the hook at the start of each collection, and the hook adds the values to the roots. The page gives the nodes
+of its lists in this way while a task runs (`page::task_roots`). The test is `the_roots_hook_keeps_a_node_of_the_host_state`
+of `tests/host.rs`.
 
 ### Handles
 
