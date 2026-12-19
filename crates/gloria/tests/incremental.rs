@@ -1026,6 +1026,39 @@ fn a_transform_in_columns() {
     }
 }
 
+/// A transform moves the scrollable overflow of a scroll container without a layout. A scroll bar with a style of the
+/// page takes space, so the layout runs if the bar comes or goes: from the style and from an animation.
+#[test]
+fn a_transform_in_a_box_with_scroll_bars_that_take_space() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>body { margin: 0; font: 16px/16px monospace } section { width: 90px; height: 50px; overflow: auto } p { margin: 0 }
+         section::-webkit-scrollbar { width: 9px; height: 5px }</style>
+         <section><p id=p>one</p></section><section><p id=q style='transform: translateY(1px)'>two</p></section>",
+    );
+    h.check("the load");
+    let width = |h: &mut Harness| h.page.eval("document.getElementById('p').getBoundingClientRect().width").unwrap();
+    assert_eq!(width(&mut h), "90");
+    for (script, wanted) in [
+        ("document.getElementById('p').style.transform = 'translateY(10px)'", "90"),
+        ("document.getElementById('p').style.transform = 'translateY(40px)'", "81"),
+        ("document.getElementById('p').style.transform = 'translateY(10px)'", "90"),
+        ("document.getElementById('p').style.transform = 'translateY(40px)'", "81"),
+        ("document.getElementById('p').style.transform = ''", "90"),
+    ] {
+        h.page.eval(script).unwrap();
+        h.settle();
+        assert_eq!(width(&mut h), wanted, "{script}");
+        h.check(script);
+    }
+    let script = "document.getElementById('q').animate({ transform: ['translateY(1px)', 'translateY(81px)'] }, { duration: 100, delay: 50 })";
+    h.page.eval(script).unwrap();
+    for _ in 0..4 {
+        h.settle();
+        h.check(script);
+        h.clock.advance(60.0);
+    }
+}
+
 /// The paint finds the `mask`, `clipPath`, and `filter` elements of a box, and the elements that a drawing uses
 /// from another place of the document, by their ids. An id changes no style here, and the display list still changes.
 #[test]
