@@ -409,3 +409,31 @@ fn a_shadow_realm_imports_through_the_page() {
     assert_eq!(out, r#"["lib",42,"file","TypeError","file"]"#);
     h.page.take_log();
 }
+
+/// `import.meta` of a module of a ShadowRealm has no object of the realm of the document. With a function of the
+/// document, the code of the ShadowRealm makes a function that runs with the global object of the document.
+#[test]
+fn import_meta_of_a_shadow_realm_has_no_function_of_the_document() {
+    let mut h = empty();
+    let module = "let reached = 'none';
+        for (const k of Reflect.ownKeys(import.meta)) {
+            const v = import.meta[k];
+            if (typeof v === 'function') reached = v.constructor('return typeof document')();
+            else if (typeof v === 'object' && v !== null) reached = 'object';
+        }
+        export const x = [import.meta.url, typeof import.meta.resolve, reached, Object.getPrototypeOf(import.meta) === null, typeof document].join(' ');";
+    h.net.respond("GET", &url("/meta.js"), js(module));
+    page(
+        &mut h,
+        "<script>globalThis.out = 'waits'; new ShadowRealm().importValue('/meta.js', 'x').then((v) => { out = v; }, (e) => { out = String(e); });</script>
+         <script type=module>globalThis.own = typeof import.meta.resolve + ' ' + import.meta.resolve('./a.js');</script>",
+    );
+    for _ in 0..6 {
+        h.clock.advance(20.0);
+        h.settle();
+    }
+    assert_eq!(h.page.eval("out").unwrap(), format!("{} undefined none true undefined", url("/meta.js")));
+    // A module of the document has `resolve`.
+    assert_eq!(h.page.eval("own").unwrap(), format!("function {}", url("/a.js")));
+    h.page.take_log();
+}

@@ -117,6 +117,40 @@ fn sibling_combinators_in_lists() {
     assert_eq!(color(&mut h, "#i0 u"), RED);
 }
 
+/// A run of sibling combinators in a list or in a parent rule, at the left of a sibling combinator: the run outside
+/// of the list starts at the sibling that the run in the list reaches.
+#[test]
+fn a_sibling_run_in_a_list_continues_outside_of_the_list() {
+    let body = format!("<ul id=list>{}<li id=p>p</li><li id=q>q</li><li id=r>r</li><li id=s>s</li>{}</ul>", items("<li>x</li>"), "<li>x</li>".repeat(100));
+    let class = |h: &mut Harness, id: &str, name: &str, subject: &str, want: &str| {
+        let made = script(h, &format!("document.getElementById('{id}').className = '{name}'"));
+        few(made, &format!("the class {name:?} of {id}"));
+        assert_eq!(color(h, subject), want, "the class {name:?} of {id}");
+    };
+    // A change of a class, without an insertion.
+    let mut h = page(".a + li { & + li { color: red } }", &body);
+    class(&mut h, "p", "a", "#r", RED);
+    assert_eq!(color(&mut h, "#s"), BLACK);
+    class(&mut h, "p", "", "#r", BLACK);
+
+    let mut h = page(":is(.a + li) + li { color: red }", &body);
+    insert_and_remove(&mut h, Some("p"), "#q");
+    class(&mut h, "p", "a", "#r", RED);
+
+    // The list is in the middle of the run outside, and a second list is in the first list.
+    let mut h = page(".k + :not(:is(.a + li) + li) + li { color: red }", &body);
+    assert_eq!(color(&mut h, "#s"), BLACK);
+    class(&mut h, "q", "k", "#s", RED);
+    class(&mut h, "p", "a", "#s", BLACK);
+    class(&mut h, "p", "", "#s", RED);
+
+    // A general sibling combinator in the list: the run reaches each later sibling with the key of the subject.
+    let mut h = page(".a ~ .m { & + .t b { color: red } }", &body.replace("<li id=s>s</li>", "<li id=s class=t><b>s</b></li>"));
+    class(&mut h, "r", "m", "#s b", BLACK);
+    class(&mut h, "p", "a", "#s b", RED);
+    class(&mut h, "p", "", "#s b", BLACK);
+}
+
 /// An item with a control in a document with a `form` attribute (the list of `discourse-login`).
 #[test]
 fn an_item_with_a_control_next_to_a_form_reference() {
@@ -168,6 +202,24 @@ fn an_id_that_a_form_attribute_names() {
     few(made, "a new form attribute");
     assert_eq!(color(&mut h, ".second"), RED);
     assert_eq!(color(&mut h, "main > form"), BLACK);
+}
+
+/// A tree with more ids than a change keeps (`dom::form_names`): each control and each form can change.
+#[test]
+fn a_tree_with_many_ids_that_a_form_attribute_names() {
+    let ids: String = (0..100).map(|i| format!("<i id=n{i}>i</i>")).collect();
+    let mut h = page("form:invalid { color: red }", &format!("<div id=box>{ids}<form id=f>one</form></div><form id=f class=two>two</form><input form=f required>"));
+    assert_eq!(color(&mut h, ".two"), BLACK);
+    script(&mut h, "globalThis.box = document.getElementById('box'); box.remove()");
+    assert_eq!(color(&mut h, ".two"), RED);
+    script(&mut h, "document.querySelector('main').prepend(box)");
+    assert_eq!(color(&mut h, ".two"), BLACK);
+    // A long id is more text than a change keeps.
+    script(&mut h, "box.replaceChildren(box.lastElementChild); box.firstElementChild.id = 'g'.repeat(10000); document.querySelector('input').setAttribute('form', 'g'.repeat(10000))");
+    assert_eq!(color(&mut h, ".two"), BLACK);
+    assert_eq!(color(&mut h, "#box form"), RED);
+    script(&mut h, "box.remove(); document.querySelector('.two').id = 'g'.repeat(10000)");
+    assert_eq!(color(&mut h, ".two"), RED);
 }
 
 /// A form in a form: a control belongs to the nearest form.
@@ -296,6 +348,41 @@ fn structural_pseudo_classes_at_each_place() {
     let made = script(&mut h, "document.getElementById('one').lastElementChild.remove()");
     few(made, "the removal of the second child");
     assert_eq!(h.page.eval("getComputedStyle(document.getElementById('only')).fontSize").unwrap(), "30px");
+}
+
+/// A structural pseudo-class at the left of a sibling combinator: a child that comes or goes changes the match of
+/// the pseudo-class at a sibling, and the run of sibling combinators starts at that sibling, not at the place.
+#[test]
+fn a_structural_pseudo_class_at_the_left_of_a_sibling_combinator() {
+    let list = |start: &str| format!("<ul id=list>{start}{}</ul>", items("<li>x</li>"));
+    let mut h = page("li:first-child + li { color: red }", &list("<li id=a>a</li><li id=b>b</li><li id=c>c</li>"));
+    assert_eq!((color(&mut h, "#b"), color(&mut h, "#c")), (RED.to_string(), BLACK.to_string()));
+    let made = script(&mut h, "document.getElementById('a').remove()");
+    few(made, "a removal of the first child");
+    assert_eq!((color(&mut h, "#b"), color(&mut h, "#c")), (BLACK.to_string(), RED.to_string()));
+    let made = script(&mut h, "document.getElementById('list').prepend(document.createElement('li'))");
+    few(made, "an insertion at the start");
+    assert_eq!((color(&mut h, "#b"), color(&mut h, "#c")), (RED.to_string(), BLACK.to_string()));
+
+    // The pseudo-class reads each child after the place, and the subject has another key.
+    let mut h = page(".x:nth-child(odd) + .y { color: red }", &list("<li id=a>a</li><li class=x>b</li><li class=y id=c>c</li>"));
+    assert_eq!(color(&mut h, "#c"), BLACK);
+    let made = script(&mut h, "document.getElementById('a').remove()");
+    few(made, "a removal before an odd child");
+    assert_eq!(color(&mut h, "#c"), RED);
+    let made = script(&mut h, "document.getElementById('list').prepend(document.createElement('li'))");
+    few(made, "an insertion before an odd child");
+    assert_eq!(color(&mut h, "#c"), BLACK);
+
+    // A general sibling combinator reaches each later sibling with the key of the subject.
+    let mut h = page(".x:first-child ~ .z b { color: red }", &list("<li class=x id=a>a</li><li>b</li><li class=z id=z><b>z</b></li>"));
+    assert_eq!(color(&mut h, "#z b"), RED);
+    let made = script(&mut h, "const e = document.createElement('li'); e.id = 'new'; document.getElementById('list').prepend(e)");
+    few(made, "an insertion before the first child");
+    assert_eq!(color(&mut h, "#z b"), BLACK);
+    let made = script(&mut h, "document.getElementById('new').remove()");
+    few(made, "a removal before the first child");
+    assert_eq!(color(&mut h, "#z b"), RED);
 }
 
 /// A selector that reads the value of a control does not reach the children of an element that is not a control.

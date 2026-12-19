@@ -21,14 +21,18 @@
 //! change at an element, or a child that comes or goes, changes the match of a run only at the later siblings that the
 //! run reaches: the number of its `+` combinators, or all with a `~`. Of these, only the siblings that match the key of
 //! the compound selector at the right end of the run get new styles, and their descendants only if a combinator follows
-//! the run. This is the sibling invalidation set of Blink. A structural pseudo-class reads the siblings on one side
+//! the run. A run at the right end of a selector of a list (`:is(.a + li) + li`, a parent rule) makes the run around the
+//! list longer by its reach. This is the sibling invalidation set of Blink. A structural pseudo-class reads the siblings on one side
 //! (`Side`): a child that comes or goes changes its match only at the children on the other side of the place, and of
 //! these only at the children that match the key of its compound selector.
+//! A child whose match of a structural pseudo-class at the left of a combinator changes is a change at that child: the
+//! runs start again at it.
 //!
 //! The form owners: when an element comes or goes in a document with a `form` attribute, only a control whose `form`
 //! attribute names an id of the subtree of the element, and a form whose id is such a name or the value of a `form`
 //! attribute of the subtree, can get another form owner or other controls (`dom::form_names`). A control without a
-//! `form` attribute has its form owner among its ancestors.
+//! `form` attribute has its form owner among its ancestors. A subtree with more names than a change keeps gives new
+//! styles to all elements.
 
 use super::select::{Impl, PseudoClass};
 use crate::dom::{Change, Dom, DomTree, ElementState, FormName, NodeId};
@@ -83,7 +87,8 @@ pub(crate) struct Features {
     /// `:out-of-range`).
     validity: Reach,
     /// The lists of parent rules that `scan` read (`PseudoClass::Nested`), with the largest reach: many rules share one.
-    nested: HashMap<*const selectors::SelectorList<Impl>, Reach>,
+    /// The second number is the result of `scan` for the list.
+    nested: HashMap<*const selectors::SelectorList<Impl>, (Reach, u32)>,
     /// A selector has `:dir()`: a text or a value can change the directionality of an element with `dir=auto`.
     dir: bool,
     /// What the arguments of `:has()` read. `None` if no selector has `:has()`.
@@ -104,6 +109,8 @@ pub(crate) struct Features {
     /// While `scan` runs: the key of the current compound selector, if it has a structural pseudo-class or a list. The
     /// rightmost compound selector of a list matches the same element, so it gets this key if it has none.
     nth: Option<Key>,
+    /// While `scan` runs: the largest result of `scan` for a selector of a list of the current compound selector.
+    lists: u32,
 }
 
 /// True if a selector can have a state or a `:has()` at the left of a combinator. The test looks one level into
@@ -175,7 +182,8 @@ impl Side {
 /// A run of sibling combinators: the later siblings whose match it can change when an element at its left changes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Run {
-    /// The number of later siblings that the run reaches: the number of its `+` combinators. `u32::MAX` if it has `~`.
+    /// The number of later siblings that the run reaches: the number of its `+` combinators, with the runs at the
+    /// right end of the lists of its compound selectors (`:is(.a + li) + li` reaches 2). `u32::MAX` if one has `~`.
     reach: u32,
     /// The key of the compound selector at the right end of the run.
     key: Option<Key>,
@@ -413,7 +421,14 @@ impl Features {
     }
 
     /// `reach` is the reach of the rightmost compound selector: `Element` if it matches the subject of the rule.
-    fn scan(&mut self, selector: &Selector<Impl>, mut reach: Reach) {
+    /// The result is the number of earlier siblings of an element that its match of the selector reads: the reach of
+    /// the run of sibling combinators at the right end of the selector. `component` keeps the largest one in `lists`.
+    fn scan(&mut self, selector: &Selector<Impl>, mut reach: Reach) -> u32 {
+        let outer_lists = self.lists;
+        // The result, and true while the current compound selector is in the run at the right end of the selector.
+        let (mut tail, mut leading) = (0u32, true);
+        // The number of siblings from the right end of the current run to the current compound selector.
+        let mut at = 0u32;
         // The rightmost compound selector matches the element of the compound selector around the list.
         let outer = self.here.clone();
         let outer_nth = self.nth.take();
@@ -440,12 +455,22 @@ impl Features {
             };
             nth_carry = None;
             let mut bar = false;
+            self.lists = 0;
             for component in &mut iter {
                 bar |= matches!(component, Component::PseudoElement(super::select::PseudoElement::Bar(_)));
                 // The states after a part of a scroll bar are not the states of an element (`crate::bars`).
                 if !bar {
                     self.component(component, reach);
                 }
+            }
+            // A run in a list of this compound selector continues the current run: a change at the left end of the
+            // inner run changes the match of the list, and thus the match of the current run at its right end.
+            let far = at.saturating_add(self.lists);
+            if let Some(run) = &mut run {
+                run.reach = run.reach.max(far);
+            }
+            if leading {
+                tail = tail.max(far);
             }
             let combinator = iter.next_sequence();
             match combinator {
@@ -455,7 +480,8 @@ impl Features {
                         let compound: Vec<&Component<Impl>> = start.clone().collect();
                         Run { reach: 0, key: Key::of(&compound), down: reach == Reach::Subtree }
                     });
-                    run.reach = if c == Combinator::NextSibling { run.reach.saturating_add(1) } else { u32::MAX };
+                    at = if c == Combinator::NextSibling { at.saturating_add(1) } else { u32::MAX };
+                    run.reach = run.reach.max(at);
                 }
                 // The compound selector at the left of a pseudo-element matches the same element.
                 Some(Combinator::PseudoElement) => {}
@@ -464,6 +490,8 @@ impl Features {
                         self.run_reach = self.run_reach.max(run.reach);
                         self.runs.insert(run);
                     }
+                    at = 0;
+                    leading = false;
                 }
             }
             match combinator {
@@ -479,18 +507,22 @@ impl Features {
         }
         self.here = outer;
         self.nth = outer_nth;
+        self.lists = outer_lists;
+        tail
     }
 
     /// Scans a list whose selectors can match elements that are not the subject and not the element of the current
     /// compound selector: its states have no keys.
-    fn scan_own(&mut self, list: &[Selector<Impl>], reach: Reach) {
+    fn scan_own(&mut self, list: &[Selector<Impl>], reach: Reach) -> u32 {
         let (here, subject) = (self.here.take(), self.subject.take());
         self.own_list += 1;
+        let mut tail = 0;
         for s in list {
-            self.scan(s, reach);
+            tail = tail.max(self.scan(s, reach));
         }
         self.own_list -= 1;
         (self.here, self.subject) = (here, subject);
+        tail
     }
 
     fn attr(&mut self, name: &str, reach: Reach) {
@@ -514,17 +546,17 @@ impl Features {
             Component::AttributeOther(a) => self.attr(&a.local_name.0, reach),
             Component::Negation(list) | Component::Is(list) | Component::Where(list) => {
                 for s in list.slice() {
-                    self.scan(s, reach);
+                    self.lists = self.lists.max(self.scan(s, reach));
                 }
             }
             // `:host(S)` and `::slotted(S)`: the compound selector `S` matches the element that the outer
             // compound selector matches.
             Component::Host(None) => {}
-            Component::Host(Some(s)) => self.scan(s, reach),
+            Component::Host(Some(s)) => self.lists = self.lists.max(self.scan(s, reach)),
             // The compound selector of `::slotted()` has no key of its own: `here` is the key of the slot.
             Component::Slotted(s) => {
                 let here = self.here.take();
-                self.scan(s, reach);
+                self.lists = self.lists.max(self.scan(s, reach));
                 self.here = here;
             }
             Component::Part(_) => {
@@ -535,18 +567,23 @@ impl Features {
             Component::Nth(nth) => raise(self.structural.entry((self.nth.clone(), Side::of(nth))).or_default(), reach),
             Component::Empty => raise(&mut self.empty, reach),
             // An ancestor of the host changes: the host and its shadow tree are below that ancestor.
-            Component::NonTSPseudoClass(PseudoClass::HostContext(list)) => self.scan_own(list.0.slice(), Reach::Subtree),
+            Component::NonTSPseudoClass(PseudoClass::HostContext(list)) => {
+                self.scan_own(list.0.slice(), Reach::Subtree);
+            }
             Component::NonTSPseudoClass(PseudoClass::Nested(list)) => {
-                let seen = self.nested.entry(std::rc::Rc::as_ptr(&list.0)).or_default();
-                if *seen < reach {
-                    *seen = reach;
+                let id = std::rc::Rc::as_ptr(&list.0);
+                let seen = self.nested.entry(id).or_default();
+                if seen.0 < reach {
+                    seen.0 = reach;
                     if crate::guard::stack_low() {
                         self.unknown = true;
                         return;
                     }
                     // The list is scanned one time for each reach, so its states have no keys.
-                    self.scan_own(list.0.slice(), reach);
+                    let tail = self.scan_own(list.0.slice(), reach);
+                    self.nested.insert(id, (reach, tail));
                 }
+                self.lists = self.lists.max(self.nested[&id].1);
             }
             Component::NonTSPseudoClass(pc) => self.pseudo_class(pc, reach),
             Component::Has(list) => self.has(list, reach),
@@ -850,17 +887,23 @@ impl Invalidation {
             if distance > features.run_reach {
                 break;
             }
-            // `Some(true)`: a run reaches the descendants of the sibling too.
-            let mut hit = None;
-            for run in &features.runs {
-                if run.reach >= distance && hit != Some(true) && (run.down || hit.is_none()) && run.key.as_ref().is_none_or(|k| k.matches(dom, n)) {
-                    hit = Some(run.down);
-                }
-            }
-            if let Some(down) = hit {
-                self.roots.push((n, down));
-            }
+            self.sibling(dom, features, n, distance);
             distance += 1;
+        }
+    }
+
+    /// Adds the root for the sibling `n` if a run of sibling combinators reaches it. `distance` is the number of
+    /// siblings from the change to `n`: 1 for the first later sibling.
+    fn sibling(&mut self, dom: &Dom, features: &Features, n: NodeId, distance: u32) {
+        // `Some(true)`: a run reaches the descendants of the sibling too.
+        let mut hit = None;
+        for run in &features.runs {
+            if run.reach >= distance && hit != Some(true) && (run.down || hit.is_none()) && run.key.as_ref().is_none_or(|k| k.matches(dom, n)) {
+                hit = Some(run.down);
+            }
+        }
+        if let Some(down) = hit {
+            self.roots.push((n, down));
         }
     }
 
@@ -998,6 +1041,10 @@ impl Invalidation {
                 match name {
                     FormName::Owner(name) => self.form_name(dom, features, document, &name),
                     FormName::Radio(name) => self.radios(dom, features, document, &name),
+                    FormName::Many => {
+                        self.full = true;
+                        return;
+                    }
                 }
             }
         }
@@ -1019,13 +1066,18 @@ impl Invalidation {
             };
             let (previous, next) = place.map_or((None, None), |p| (element_at(p.before, true), element_at(p.after, false)));
             let mut after = false;
+            // The number of siblings from the last change to the child: the place, or a child whose match of a
+            // structural pseudo-class at the left of a combinator changed. A run of sibling combinators starts there.
+            let mut distance: Option<u32> = None;
             for c in dom.children(parent).filter(|c| dom.is_element(*c)) {
-                after |= Some(c) == next;
-                if place.is_some_and(|p| p.child == Some(c)) {
-                    continue;
+                if Some(c) == next {
+                    after = true;
+                    distance = Some(1);
                 }
                 let mut reach = all;
-                for ((key, side), r) in features.structural.iter().filter(|_| place.is_some()) {
+                // The child that came has a new style without the rules of the place.
+                let came = place.is_some_and(|p| p.child == Some(c));
+                for ((key, side), r) in features.structural.iter().filter(|_| place.is_some() && !came) {
                     let reached = match side {
                         Side::Next => Some(c) == next,
                         Side::Later => after,
@@ -1038,13 +1090,20 @@ impl Invalidation {
                         reach = *r;
                     }
                 }
-                if reach != Reach::None {
+                if reach != Reach::None && !came {
                     self.roots.push((c, reach == Reach::Subtree));
                 }
+                // With `all`, each child has a root for its subtree.
+                if all == Reach::Subtree {
+                    continue;
+                }
+                if let Some(d) = distance.filter(|d| *d <= features.run_reach && !came) {
+                    self.sibling(dom, features, c, d);
+                }
+                distance = if reach == Reach::Subtree { Some(1) } else { distance.map(|d| d.saturating_add(1)) };
             }
-        }
-        // Sibling combinators: the later siblings of the place.
-        if let Some(p) = place.filter(|_| all != Reach::Subtree) {
+        } else if let Some(p) = place {
+            // Sibling combinators: the later siblings of the place.
             self.siblings(dom, features, p.after);
         }
     }

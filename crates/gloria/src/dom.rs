@@ -582,11 +582,19 @@ pub(crate) enum FormName {
     Owner(String),
     /// The name of a radio button: the buttons with this name can be in another group.
     Radio(String),
+    /// The subtree has more names than a change keeps: each control and each form can change.
+    Many,
 }
+
+/// The largest number of names that `form_names` gives, and the largest number of their bytes. A script controls the
+/// names, and the list of the changes of a document keeps them.
+const MAX_FORM_NAMES: usize = 64;
+const MAX_FORM_NAME_BYTES: usize = 4096;
 
 /// The names of the element `n` and of its descendants that can change a form owner or a radio button group: the
 /// ids and the values of the `form` attributes (only if the document has an element with a `form` attribute), and
 /// the names of the radio buttons. A control without a `form` attribute has its form owner among its ancestors.
+/// Above the limits, the walk stops, and the result is one `FormName::Many`.
 pub(crate) fn form_names(vm: &Vm, n: NodeId) -> Vec<FormName> {
     let mut names = Vec::new();
     if !vm.is_element(n) {
@@ -599,20 +607,29 @@ pub(crate) fn form_names(vm: &Vm, n: NodeId) -> Vec<FormName> {
     if !refs && !radios {
         return names;
     }
-    let mut add = |name: FormName| {
-        if !names.contains(&name) {
-            names.push(name);
+    // The list is short, so the search in it is a small amount of work for each element.
+    let mut bytes = 0;
+    let mut add = |name: &str, radio: bool| {
+        let known = names.iter().any(|known| matches!(known, FormName::Owner(k) if !radio && k == name) || matches!(known, FormName::Radio(k) if radio && k == name));
+        if !known {
+            bytes += name.len();
+            names.push(if radio { FormName::Radio(name.to_string()) } else { FormName::Owner(name.to_string()) });
         }
+        names.len() <= MAX_FORM_NAMES && bytes <= MAX_FORM_NAME_BYTES
     };
     for d in std::iter::once(n).chain(vm.descendants(n)) {
         let Some(e) = vm.element(d) else { continue };
+        let mut room = true;
         if refs {
             for name in [e.attr("id"), e.attr("form")].into_iter().flatten() {
-                add(FormName::Owner(name.to_string()));
+                room &= add(name, false);
             }
         }
         if let Some(name) = e.attr("name").filter(|name| radios && !name.is_empty() && crate::forms::is_radio(vm, d)) {
-            add(FormName::Radio(name.to_string()));
+            room &= add(name, true);
+        }
+        if !room {
+            return vec![FormName::Many];
         }
     }
     names
