@@ -3206,9 +3206,12 @@ impl Animator {
         }
         let out = self.compose(node, t, None).unwrap_or_else(|| (*base).clone());
         if hidden && out.display == Display::None {
-            // No transition of `display` keeps the box: the element has no effects, and no event tells it.
+            // No transition of `display` keeps the box: the element has no effects, and no event tells it. Its
+            // style is the style of the cascade, as in a pass that finds the element without effects: a transition
+            // that this pass started must not show in it.
             self.events.truncate(mark);
             self.drop_part(node);
+            return (*base).clone();
         } else if !self.targets.contains_key(&node) && !self.owned.contains_key(&node) {
             self.elements.remove(&node);
         }
