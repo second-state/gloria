@@ -107,6 +107,22 @@ fn a_checked_radio_button_with_a_form_attribute_keeps_the_changes_of_ids_linear(
 }
 
 #[test]
+fn a_tree_with_many_ids_keeps_a_short_list_of_names() {
+    // A tree that comes or goes in a document with a `form` attribute gives its ids to the change (`dom::form_names`).
+    // The list has a limit, so the walk for the names stops early, and a script cannot make the list of the changes
+    // large. The other parts of a removal read each node one more time in such a document; the walk for the names
+    // read each node two times.
+    let tree = "var box = document.createElement('div'); for (var i = 0; i < N; i++) { var e = document.createElement('i'); e.id = 'x' + i; box.appendChild(e); } b.appendChild(box)";
+    let reference = format!("b.innerHTML = '<input form=nope>'; {tree}");
+    let n = 8000;
+    let (plain, named) = (work(n, tree, "box.remove()"), work(n, &reference, "box.remove()"));
+    if !stress() {
+        assert!(named < plain + n as u64 * 3 / 2, "the removal of {n} ids: {plain} without a `form` attribute, {named} with one");
+    }
+    linear(2000, &reference, "for (var i = 0; i < 8; i++) { box.remove(); b.appendChild(box); }");
+}
+
+#[test]
 fn a_form_with_many_controls_keeps_the_insertions_linear() {
     // Each read of a property of a form (`f.appendChild`) looks for a control with that name or id.
     let form = "var f = b.appendChild(document.createElement('form'))";

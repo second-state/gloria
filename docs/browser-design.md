@@ -6028,6 +6028,8 @@ impl Page {
   document that made the `ShadowRealm`, with the origin of that document (tests: `a_shadow_realm_imports_through_the_page`
   in `crates/gloria/tests/dom_modules.rs`). A relative specifier resolves against the script that made the
   `ShadowRealm`; the proposal for the HTML Standard uses the base URL of the document. Chrome has no `ShadowRealm`.
+  `import.meta` of a module of a `ShadowRealm` has only `url`. It has no `resolve`: that function is an object of the
+  realm of the document, and its constructor gives the code of the `ShadowRealm` the global object of the document.
 - **Timers.** `setTimeout` and `setInterval` use `Clock`. `pump` runs the timers that are due, in the order of their times,
   and then the callbacks of `requestAnimationFrame`, before style and layout. `Pump::next_timer` includes them. A timer
   that is nested more than 5 levels has a delay of 4 ms or more. A delay is a whole number of milliseconds:
