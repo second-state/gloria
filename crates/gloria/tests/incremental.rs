@@ -1075,6 +1075,32 @@ fn a_transition_after_the_animation_of_its_property() {
     assert_eq!(h.page.eval("document.getAnimations().length + ' ' + getComputedStyle(document.getElementById('n')).color").unwrap(), "0 rgb(0, 0, 255)");
 }
 
+/// The same when the animation ends with the time: no change of the document gives the element a cascade pass then.
+#[test]
+fn a_transition_after_the_end_of_the_animation_of_its_property() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>@keyframes k { to { color: red } } div { transition: color 500ms, width 500ms; width: 100px } .a { color: blue } .on { animation: k 100ms; width: 200px }</style>
+         <div id=x>one</div><b id=n class=a>two</b>",
+    );
+    h.check("the load");
+    for script in [
+        "document.getElementById('x').className = 'a'",
+        "document.getAnimations()[0].effect.target = document.getElementById('n')",
+        "document.getElementById('x').className = 'on'",
+    ] {
+        h.page.eval(script).unwrap();
+        h.settle();
+        h.check(script);
+    }
+    for _ in 0..4 {
+        h.clock.advance(60.0);
+        h.settle();
+        h.check("60 ms");
+    }
+    // The transition of the color ended with a `transitioncancel` event, and a new one started at the value of that time.
+    assert_eq!(h.page.eval("document.getAnimations().map(a => a.transitionProperty + ' ' + a.effect.target.id).join()").unwrap(), "width x,color x");
+}
+
 /// A change of a canvas: a draw, a new size, a style, or a new canvas.
 const CANVAS_MUTATE: &str = r#"((op, a, b, c) => {
     const pick = (list, n) => list[n % list.length];

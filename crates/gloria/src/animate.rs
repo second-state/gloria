@@ -1925,6 +1925,9 @@ struct Element {
     stale: bool,
     /// `None`: the element has no `!important` declaration.
     important: Option<Box<Important>>,
+    /// The properties whose transitions waited in the last cascade pass because an animation changed the property.
+    /// When the animation stops, `tick` asks for a cascade pass, which compares the transition with the style.
+    waits: Vec<Prop>,
     /// The memory of the large values of custom properties that the effects of the element hold, in the layout budget.
     _texts: Option<Charge>,
 }
@@ -3023,7 +3026,7 @@ impl Animator {
             }
             None => {
                 self.next_order += 1;
-                self.elements.insert(node, Element { base: base.clone(), pass, order: self.next_order, customs: Vec::new(), shown: None, stale: false, important, _texts: None });
+                self.elements.insert(node, Element { base: base.clone(), pass, order: self.next_order, customs: Vec::new(), shown: None, stale: false, important, waits: Vec::new(), _texts: None });
             }
         }
 
@@ -3128,16 +3131,23 @@ impl Animator {
             let held = if self.targets.contains_key(&node) { self.animated_now(node, t, &base, Some(source)) } else { Vec::new() };
             // The properties with a `Value` come first, in their order; then the other properties.
             let others: &[Prop] = if discrete || has_running { Prop::ALL } else { &[] };
+            let mut waits = Vec::new();
             for &p in ANIMATABLE.iter().chain(others.iter().filter(|p| !ANIMATABLE.contains(p))) {
                 let name = Name::Prop(p);
                 let running = if has_running { self.running(node, &name) } else { None };
                 // A transition does not start for a property that an animation changes, or changed until this pass. A
                 // running transition waits only while an animation changes the property: after that it must end at
                 // the value of the style, also if no later pass comes.
+                if running.is_some() && held.contains(&p) {
+                    waits.push(p);
+                }
                 if !transitionable(p) || held.contains(&p) || (running.is_none() && (p.same(&before, &base) || ended.contains(&p))) {
                     continue;
                 }
                 self.change(node, name, running, (value_of(p, &before), value_of(p, &base)), &base, t);
+            }
+            if let Some(el) = self.elements.get_mut(&node) {
+                el.waits = waits;
             }
             // The custom properties: the ones that `transition-property` names, and the ones with a transition.
             let mut names: Vec<Rc<str>> = Vec::new();
@@ -3313,6 +3323,20 @@ impl Animator {
                 continue;
             }
             let node = *node;
+            // The animation of a property stopped, and a transition of the property waited for that.
+            if let Some(base) = self.elements.get(&node).filter(|el| !el.waits.is_empty()).map(|el| el.base.clone()) {
+                let held = self.animated_now(node, t, &base, None);
+                let running = |p: Prop| self.running(node, &Name::Prop(p)).is_some();
+                let mut waits = self.elements.get(&node).map_or_else(Vec::new, |el| el.waits.clone());
+                waits.retain(|p| running(*p));
+                if waits.iter().any(|p| !held.contains(p)) {
+                    waits.retain(|p| held.contains(p));
+                    crate::dom::request_restyle(dom, node.node);
+                }
+                if let Some(el) = self.elements.get_mut(&node) {
+                    el.waits = waits;
+                }
+            }
             // A custom property that changed gives the element and its descendants new styles: the cascade runs.
             if self.elements.get(&node).is_some_and(|el| !el.customs.is_empty()) {
                 let effects = self.compose_custom(node, t, None);
