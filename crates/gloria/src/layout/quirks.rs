@@ -73,6 +73,9 @@ impl LayoutCx<'_> {
     /// The height of the containing block for the things that read no base from a box around it: the limits of a
     /// replaced element, the offsets of a relative box, and `stretch`.
     pub(super) fn real_base(&self, height: Option<f32>) -> Option<f32> {
+        if height.is_some() {
+            self.read_context();
+        }
         height.filter(|_| !self.base_passed)
     }
 

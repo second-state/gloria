@@ -1278,3 +1278,20 @@ fn kept_intrinsic_widths_and_resources() {
     h.settle();
     h.check("a text after the resources");
 }
+
+/// The intrinsic widths of a table in a flex item read that it is in an item (`table::outward`). A box around it that
+/// stops to shrink to fit asks for them only from the layout of the flex container: the kept widths of the first
+/// state must not come back.
+#[test]
+fn kept_intrinsic_widths_that_read_the_state_around_the_box() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>.fixed { width: 300px }</style>
+         <div id=w style='display: inline-block'><div style='display: flex'><div><table style='width: 50%'><tr><td style='width: 70%'>some words in a cell<td>x</table></div></div></div>",
+    );
+    h.check("the load");
+    for script in ["w.className = 'fixed'", "w.className = ''", "w.className = 'fixed'"] {
+        h.page.eval(script).unwrap();
+        h.settle();
+        h.check(script);
+    }
+}

@@ -25,14 +25,17 @@ pub(crate) struct Key {
     pub context: u64,
 }
 
+/// The min-content and the max-content widths.
+type Widths = (f32, f32);
+
 /// The bytes of the list of an element in the table, and of one entry in it.
-const NODE_BYTES: usize = std::mem::size_of::<(NodeId, Vec<(Key, (f32, f32))>)>() + 8 + super::meter::BLOCK;
-const ENTRY_BYTES: usize = std::mem::size_of::<(Key, (f32, f32))>();
+const NODE_BYTES: usize = std::mem::size_of::<(NodeId, Vec<(Key, Widths)>)>() + 8 + super::meter::BLOCK;
+const ENTRY_BYTES: usize = std::mem::size_of::<(Key, Widths)>();
 
 /// The kept intrinsic widths of the elements of one document.
 #[derive(Default)]
 pub(crate) struct KeptWidths {
-    entries: HashMap<NodeId, Vec<(Key, (f32, f32))>>,
+    entries: HashMap<NodeId, Vec<(Key, Widths)>>,
     bytes: usize,
     /// The version of the tree (`DocumentData::tree_changes`) at the last removal of the nodes that left the document
     /// (`Page::forget_removed_nodes`).
@@ -73,7 +76,10 @@ impl KeptWidths {
     /// Removes the entries of an element.
     pub(crate) fn forget(&mut self, node: NodeId) {
         if let Some(list) = self.entries.remove(&node) {
-            self.bytes -= NODE_BYTES + list.capacity() * ENTRY_BYTES;
+            let bytes = NODE_BYTES + list.capacity() * ENTRY_BYTES;
+            self.bytes -= bytes;
+            // In a pass: the entry goes away in the pass.
+            super::meter::sub(bytes);
         }
     }
 
