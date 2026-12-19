@@ -1887,10 +1887,10 @@ the flat tree, without `display: contents`, and so on for at most 8 rounds. The 
 from the old box if the child and its subtree did not change, the child has one box, and the box is not a part of an
 inline box (`take_children`); the walk does not go into that child. Some elements read or change the boxes of their
 children (`reuses_children`): a shadow host, the elements of `reads_descendants` and `arranges_children`, and the form
-controls, `details`, `legend`, and the media elements. Their walk builds all boxes again. A child that came from
-another place is a changed node too, because the tree forgets the changes in its subtree. The new box takes the place
-of the old one;
-then `outside` of the boxes on the path and the `order` of all boxes are new, and the records of the styles without an
+controls, `details`, `legend`, and the media elements. A box with content from other elements in it (`outside`: a first
+letter or a first line, also of the old style) gives no child box either. Their walk builds all boxes again. A child
+that came from another place is a changed node too, because the tree forgets the changes in its subtree. The new box
+takes the place of the old one; then `outside` of the boxes on the path and the `order` of all boxes are new, and the records of the styles without an
 element of the old boxes go away (`sweep`).
 
 **The tree from nothing.** The pass builds the tree from nothing in these cases, and then it does not keep a tree whose
@@ -1913,9 +1913,11 @@ layout pass counts the kept tree in its meter, and `Core::boxes_charge` holds it
 drops the tree. The tree is not a root of the collector: `Page::forget_removed_nodes` takes the nodes that left the
 document out of the boxes. A new document drops the tree.
 
-**The check.** `Page::check_incremental` brings the kept tree up to date and compares it with the tree of the update from
-nothing (`tree::compare`), and the bytes of each tree with the count of the page. The cases of `the_kept_box_tree` in
-`crates/gloria/tests/incremental.rs` have each kind of box that depends on other elements.
+**The check.** `Page::check_incremental` brings the kept tree up to date and compares it with a build of the styles of the
+update from nothing (`tree::compare`), and the bytes of each tree with the count of the page. The tree of the page is
+not the reference: after a change without a layout it waits for the next pass. The cases of `the_kept_box_tree` in
+`crates/gloria/tests/incremental.rs` have each kind of box that depends on other elements, and
+`the_kept_boxes_of_children` changes the element around children that the walk takes.
 
 ### The fragment tree
 
