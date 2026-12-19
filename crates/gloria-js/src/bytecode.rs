@@ -646,6 +646,20 @@ pub fn lookup_position(table: &[u8], pc: u32) -> Option<u32> {
 }
 
 impl FunctionProto {
+    /// The bytes that a function with these parts holds (`FunctionProto::bytes`), without its `LaterCode`. The
+    /// arguments are the numbers of the instructions, the cache entries, the numbers, the bytes of the rare
+    /// constants, the inner functions, the upvalues, and the bytes of the position table.
+    pub(crate) fn bytes_of(code: usize, caches: usize, nums: usize, rare: usize, protos: usize, upvals: usize, positions: usize) -> usize {
+        std::mem::size_of::<FunctionProto>()
+            + code * std::mem::size_of::<Instr>()
+            + caches * std::mem::size_of::<std::cell::Cell<crate::ic::IcEntry>>()
+            + nums * 8
+            + rare
+            + protos * 8
+            + upvals * std::mem::size_of::<UpvalDesc>()
+            + positions
+    }
+
     /// The position in the source text of the code of the instruction `pc`.
     pub fn position(&self, pc: u32) -> u32 {
         lookup_position(&self.positions, pc).unwrap_or(self.span.0)

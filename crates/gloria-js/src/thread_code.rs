@@ -21,12 +21,20 @@ pub(crate) type Key = (usize, usize, bool);
 /// The code of one text without the values of a heap.
 pub(crate) struct ThreadCode {
     /// The tree of functions. Each `Atom` in it is an index into `names`.
-    root: Rc<FunctionProto>,
-    names: Box<[Rc<[u16]>]>,
+    pub(crate) root: Rc<FunctionProto>,
+    pub(crate) names: Box<[Rc<[u16]>]>,
 }
 
 thread_local! {
     static CODE: RefCell<HashMap<Key, Rc<ThreadCode>>> = RefCell::new(HashMap::new());
+    /// The number of trusted static texts that the engines of this thread compiled for the table.
+    static COMPILES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The number of trusted static texts that the engines of this thread compiled for the table, not decoded from a
+/// snapshot (`snapshot.rs`).
+pub(crate) fn compiles() -> usize {
+    COMPILES.with(|c| c.get())
 }
 
 /// The code of the text `key`, if an engine of this thread compiled it.
@@ -41,12 +49,21 @@ pub(crate) fn has(key: Key) -> bool {
 
 /// Keep the code `root` of the text `key`, which the heap `heap` compiled, for the next engines of this thread.
 pub(crate) fn keep(key: Key, heap: &Heap, root: &FunctionProto) {
-    let code = ThreadCode::new(heap, root);
-    CODE.with(|c| c.borrow_mut().insert(key, Rc::new(code)));
+    if key.2 {
+        COMPILES.with(|c| c.set(c.get() + 1));
+    }
+    insert(key, ThreadCode::new(heap, root));
+}
+
+/// Keep the code `code` of the text `key` for the next engines of this thread.
+pub(crate) fn insert(key: Key, code: ThreadCode) -> Rc<ThreadCode> {
+    let code = Rc::new(code);
+    CODE.with(|c| c.borrow_mut().insert(key, code.clone()));
+    code
 }
 
 impl ThreadCode {
-    fn new(heap: &Heap, root: &FunctionProto) -> ThreadCode {
+    pub(crate) fn new(heap: &Heap, root: &FunctionProto) -> ThreadCode {
         // The index of each `Atom` of the heap in `names`, or `u32::MAX`.
         let mut index: Vec<u32> = Vec::new();
         let mut names: Vec<Rc<[u16]>> = Vec::new();
@@ -167,10 +184,10 @@ pub(crate) fn describe(heap: &Heap, root: &FunctionProto) -> String {
     let name = |a: Atom| heap.atom_to_rust(a);
     let mut work = vec![root];
     while let Some(p) = work.pop() {
-        let _ = writeln!(out, "function {:?} {:?} regs {} params {} length {} flags {:?} args {} {:?} templates {} caches {}",
+        let _ = writeln!(out, "function {:?} {:?} regs {} params {} length {} flags {:?} args {} {:?} templates {} caches {} filled {} bytes {}",
             name(p.name), p.span, p.nregs, p.nparams, p.length,
             (p.strict, p.trusted, p.is_arrow, p.is_generator, p.is_async, p.is_ctor, p.is_class_ctor, p.is_derived),
-            p.needs_args, p.argc_reg, p.ntemplates, p.caches.len());
+            p.needs_args, p.argc_reg, p.ntemplates, p.caches.len(), p.caches.iter().filter(|c| !c.get().is_empty()).count(), p.bytes);
         for i in p.code.iter() {
             let mut i = *i;
             let mut names = Vec::new();

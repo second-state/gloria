@@ -342,6 +342,8 @@ pub struct Vm {
     templates: HashMap<(u32, u32, u16), Value>,
     /// The code that all realms share, by the address, the length, and the trust of its static text (`Vm::shared_code`).
     pub(crate) shared_code: HashMap<(usize, usize, bool), Rc<FunctionProto>>,
+    /// The code of the static texts of the host, from its build (`Vm::set_code_snapshot`). Empty: none.
+    pub(crate) code_snapshot: &'static [u8],
     /// The values of the legacy static properties of RegExp (`RegExp.$1`, `RegExp.lastMatch`, ...).
     pub(crate) regexp_legacy: crate::builtins::regexp::LegacyStatics,
     /// The module records and the module loader of the host.
@@ -464,6 +466,7 @@ impl Vm {
             global_lex: HashMap::new(),
             templates: HashMap::new(),
             shared_code: HashMap::new(),
+            code_snapshot: &[],
             later_calls: Default::default(),
             regexp_legacy: Default::default(),
             modules: Default::default(),

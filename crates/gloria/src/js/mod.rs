@@ -72,6 +72,9 @@ pub(crate) fn count_css(vm: &mut Vm, bytes: usize) -> JsResult<()> {
 }
 
 static PRELUDE: &str = include_str!("prelude.js");
+/// The code of each file of `js/*.js`, which `build.rs` compiles (docs/js-engine-design.md, section 2c, "The code from
+/// the build"). No engine parses or compiles the files.
+static SNAPSHOT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bindings.snapshot"));
 /// The parts of the bindings after the prelude. Each one is a function of the internal functions, the functions
 /// that Rust calls, and the values that the prelude shares.
 static PARTS: &[(&str, &str)] = &[("dom.js", include_str!("dom.js")), ("streams.js", include_str!("streams.js")), ("compression.js", include_str!("compression.js")), ("net.js", include_str!("net.js")), ("common.js", include_str!("common.js")), ("indexeddb.js", include_str!("indexeddb.js")), ("trusted.js", include_str!("trusted.js")), ("platform.js", include_str!("platform.js")), ("crypto.js", include_str!("crypto.js")), ("sockets.js", include_str!("sockets.js")), ("state.js", include_str!("state.js")), ("navigation.js", include_str!("navigation.js")), ("globals.js", include_str!("globals.js")), ("cross.js", include_str!("cross.js")), ("documents.js", include_str!("documents.js")), ("highlight.js", include_str!("highlight.js")), ("xpath.js", include_str!("xpath.js")), ("transfer.js", include_str!("transfer.js")), ("editing.js", include_str!("editing.js")), ("touch.js", include_str!("touch.js")), ("custom.js", include_str!("custom.js")), ("popover.js", include_str!("popover.js")), ("sanitizer.js", include_str!("sanitizer.js")), ("shadow.js", include_str!("shadow.js")), ("canvas.js", include_str!("canvas.js")), ("media.js", include_str!("media.js")), ("svg.js", include_str!("svg.js")), ("fonts.js", include_str!("fonts.js")), ("animations.js", include_str!("animations.js")), ("worker.js", include_str!("worker.js"))];
@@ -897,6 +900,7 @@ pub fn install(vm: &mut Vm) -> Result<(), String> {
 
 /// Evaluates the prelude and the parts after it, and keeps the state of the bindings.
 fn run_parts(vm: &mut Vm, anchor: ObjId, internal: ObjId, protos: HashMap<&'static str, ObjId>, elements: HashMap<&'static str, ObjId>, trampoline: Value, parts: &[(&str, &'static str)]) -> Result<(), String> {
+    vm.set_code_snapshot(SNAPSHOT);
     // The native functions that the prelude calls at its start need the state of the bindings.
     let svg_elements = SVG_ELEMENTS.iter().filter_map(|(local, name)| Some((*local, *protos.get(name)?))).collect();
     dom::state_mut(vm).js = Some(Box::new(Js { protos, elements, svg_elements, hooks: internal, trampoline, observing: false, custom: false, names: (u64::MAX, Vec::new()) }));
@@ -997,6 +1001,44 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    /// The build compiles each file of the bindings (`build.rs`), so the first install of a thread decodes the code
+    /// and compiles no file (docs/js-engine-design.md, section 2c, "The code from the build").
+    #[test]
+    fn the_first_install_compiles_no_file() {
+        std::thread::spawn(|| {
+            let hosts = crate::page::Hosts { text: Box::new(crate::host::FixedText::new()), network: Box::new(crate::host::ScriptedNetwork::new()), clock: Box::new(crate::host::ManualClock::new()), entropy: Box::new(crate::host::TestEntropy::new()) };
+            let mut page = crate::page::Page::new(hosts, crate::page::Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
+            page.load_html("<!doctype html><p>text</p><script>new Worker('data:text/javascript,postMessage(1)')</script>", "http://site.test/");
+            for _ in 0..5 {
+                page.pump();
+            }
+            let prelude = [("prelude.js", super::PRELUDE)];
+            for (name, text) in super::PARTS.iter().chain(super::WORKER_PARTS).chain(&prelude) {
+                assert!(gloria_js::Vm::has_thread_code(text), "{name}");
+            }
+            assert_eq!(gloria_js::Vm::thread_code_compiles(), 0);
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// The code of each file in the snapshot of the build is the code of a new compile. This test finds a field that
+    /// the encoding loses, and an `Atom` that the decoder does not change.
+    #[test]
+    fn the_snapshot_of_each_file_is_its_compile() {
+        let prelude = [("prelude.js", super::PRELUDE)];
+        let mut e = gloria_js::Engine::new();
+        e.vm().set_code_snapshot(super::SNAPSHOT);
+        let mut count = 0;
+        for (name, text) in super::PARTS.iter().chain(super::WORKER_PARTS).chain(&prelude) {
+            match e.vm().compare_snapshot_code(text) {
+                Ok(n) => count += n,
+                Err(e) => panic!("{name}: {e}"),
+            }
+        }
+        assert!(count > 1000, "{count}");
     }
 
     /// The engines of a thread compile the bindings one time, and the next engine copies the code into its heap
