@@ -1418,3 +1418,26 @@ tree, the layout, and the display list of a login page are less than 1 % of its 
    can share one map for one layout and one set of scroll offsets: up to 23 % of `type` on `hn` and 18 % on
    `sina-news`. The search of the paint metrics can skip the subtrees that did not change: up to 30 % of `color`.
    The display list stays the largest part of these changes; a partial display list is part of O6.
+
+**One hit test for a pointer move.** A pointer move tested the point before its events (their target) and again in
+its default action (the hover state). Each test walks the fragments in paint order. Now the default action uses the
+first result if no listener changed a fact that the test reads (`Core::hit_facts`: the version of the tree and of the
+states, the layout, the styles, the scroll offsets, and the visual viewport). The test
+`a_pointer_move_tests_the_point_again_only_after_a_change` (`crates/gloria/tests/elements_from_point.rs`) counts the
+tests with the new counter `work::hits`: 2 before and 1 after for a move whose listeners change nothing, and 2 after
+a listener changes the layout, a style, the scroll offset of an element or of the viewport, or the tree. `hover`,
+millions of instructions for one round, the method above:
+
+| Page | Before | After | Difference |
+|---|---:|---:|---:|
+| `hn` | 4.195 | 2.552 | −39 % |
+| `bbc-news` | 40.29 | 37.55 | −7 % |
+| `sina-news` | 33.97 | 25.71 | −24 % |
+| `wikipedia-article` | 37.06 | 33.16 | −11 % |
+| `mdn-article` | 164.9 | 142.6 | −14 % |
+| `github-login` | 2.081 | 1.874 | −10 % |
+| `discourse-login` | 32.3 | 31.3 | −3 % |
+| `login.html` | 0.435 | 0.298 | −31 % |
+
+The `discourse-login` runs differ by 7 % before the change. `full`, `height`, `color`, and `type` of `hn` and
+`login.html` are within 0.7 % of the numbers before.

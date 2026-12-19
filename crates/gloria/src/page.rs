@@ -681,6 +681,17 @@ impl ImageUrls {
     }
 }
 
+/// What a hit test reads besides the point (`Core::hit_facts`).
+#[derive(PartialEq)]
+pub(crate) struct HitFacts {
+    version: u64,
+    layout: u64,
+    styles: u64,
+    scrolls: u64,
+    scroll: Point,
+    view: crate::visual::View,
+}
+
 /// A box on the path from the viewport to a point.
 struct Hit {
     node: Option<NodeId>,
@@ -1508,6 +1519,8 @@ pub(crate) struct Core {
     pub(crate) svgs: RefCell<crate::svg::inline::Store>,
     /// A number that grows when a pass of the cascade can change a style.
     pub(crate) style_version: u64,
+    /// A number that grows with each change of the scroll offset of an element (`scroll_node`).
+    pub(crate) scroll_moves: u64,
     /// The work of the hit tests in drawings since the last hit test of a script, in steps of a task.
     pub(crate) hit_steps: std::cell::Cell<u64>,
     /// The `use` element that the last hit test found, and the link around the shape at the point in the copy.
@@ -3254,6 +3267,7 @@ impl Core {
     pub(crate) fn scroll_node(&mut self, dom: &mut Dom, n: NodeId, to: Point) {
         if dom.scroll_offset(n) != to {
             dom.set_scroll_offset(n, to);
+            self.scroll_moves += 1;
             self.sticky_memo.take();
             self.paint_dirty = true;
             self.lazy.stale = true;
@@ -4091,9 +4105,17 @@ impl Core {
         Some((value, steps))
     }
 
+    /// The facts besides the point that a hit test reads: the tree and the states of its elements, the layout, the
+    /// styles, the scroll offsets, and the visual viewport. Two tests at one point with the same facts find the same
+    /// element.
+    pub(crate) fn hit_facts(&self, dom: &Dom) -> HitFacts {
+        HitFacts { version: dom.version(), layout: self.layout_count, styles: self.style_version, scrolls: self.scroll_moves, scroll: self.scroll, view: self.view() }
+    }
+
     /// The boxes at a point of the viewport, from the viewport box to the box that is painted last at the point.
     /// The search follows the paint order (`paint::build::hit_test`).
     fn hit_path(&self, dom: &Dom, x: f32, y: f32) -> Vec<Hit> {
+        crate::work::hit();
         self.with_hit_input(dom, false, |root, input| {
             let (path, shape, visited) = crate::paint::build::hit_path(root, input, x, y);
             self.hit_steps.set(self.hit_steps.get() + visited);
@@ -4500,6 +4522,7 @@ impl Page {
             next_request,
             svgs: RefCell::default(),
             style_version: 0,
+            scroll_moves: 0,
             hit_steps: Default::default(),
             copied_link: Default::default(),
             ink: RefCell::default(),
@@ -7499,12 +7522,15 @@ impl Page {
         match event {
             InputEvent::PointerMove { x, y } => {
                 let hit = self.element_at(x, y);
+                let facts = self.c.hit_facts(&self.dom);
                 let pressed = self.dom.document_data().active.is_some();
                 self.fire_mouse(hit, "move", Point::new(x, y), PointerButton::Primary, pressed);
                 self.update_layout();
                 // ==== default action ====
                 if !self.start_drag(Point::new(x, y)) {
-                    self.pointer_move_default(x, y);
+                    // The hit test is a walk of the boxes: if the listeners changed nothing that it reads, its result stays.
+                    let known = (self.c.hit_facts(&self.dom) == facts).then_some(hit);
+                    self.pointer_move_at(x, y, known);
                 }
             }
             InputEvent::PointerLeave => {
