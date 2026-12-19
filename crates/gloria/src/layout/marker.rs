@@ -76,6 +76,7 @@ pub(super) fn fragment(rect: Rect, style: &Rc<ComputedStyle>, content: BoxConten
             order: 0,
             slice: None,
             role: "marker",
+            paint: Default::default(),
         })),
         Vec::new(),
     )

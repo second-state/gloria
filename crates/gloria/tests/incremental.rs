@@ -716,6 +716,32 @@ fn the_kept_boxes_and_elements_follow_the_changes() {
     h.check("the text in a control");
 }
 
+/// A box keeps what the paint read from its style and from its element for one build of the display list only: a change
+/// without layout gives the box a new stacking context, a new clip, or a new scroll offset.
+#[test]
+fn the_facts_of_the_paint_follow_the_changes() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>#s { overflow: auto; height: 60px } #r { position: relative; background: lime } #z { position: absolute; top: 0; background: red }</style>
+         <div id=s><p id=r>a<p>1<p>2<p>3<p>4</div><div id=z>z</div>",
+    );
+    h.check("the load");
+    for script in [
+        "document.getElementById('s').scrollTop = 30",
+        "document.getElementById('r').style.opacity = '0.5'",
+        "document.getElementById('s').scrollTop = 10",
+        "document.getElementById('r').style.opacity = ''",
+        "document.getElementById('s').style.isolation = 'isolate'",
+        "document.getElementById('z').style.zIndex = '-1'",
+        "document.getElementById('s').style.overflow = 'clip'",
+        "document.getElementById('s').style.overflow = 'auto'",
+        "document.getElementById('s').scrollTop = 0",
+    ] {
+        h.page.eval(script).unwrap();
+        h.settle();
+        h.check(script);
+    }
+}
+
 /// A cell with another writing mode than its table has two boxes without an element: they get the new style too.
 #[test]
 fn a_vertical_cell() {

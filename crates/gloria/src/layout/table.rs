@@ -523,6 +523,7 @@ fn part(b: &LayoutBox, rect: Rect, role: &'static str) -> Fragment {
             order: b.order,
             slice: None,
             role,
+            paint: Default::default(),
         },
     )
 }

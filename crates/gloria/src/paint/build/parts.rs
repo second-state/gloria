@@ -310,6 +310,7 @@ impl Builder<'_> {
             order: 0,
             slice: None,
             role: "scrollbar",
+            paint: Default::default(),
         };
         let f = Fragment::new_box(Rect::new(0.0, 0.0, rect.width, rect.height), b);
         self.decorations(&f, Point::new(rect.x, rect.y));
