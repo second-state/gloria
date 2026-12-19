@@ -15,6 +15,7 @@ thread_local! {
     static WORKER_STEPS: Cell<u64> = const { Cell::new(0) };
     static HITS: Cell<u64> = const { Cell::new(0) };
     static INSTALLS: Cell<u64> = const { Cell::new(0) };
+    static SEARCHES: Cell<u64> = const { Cell::new(0) };
 }
 
 /// A function read a node of a DOM tree.
@@ -89,6 +90,12 @@ pub(crate) fn install() {
     INSTALLS.with(|c| c.set(c.get().wrapping_add(1)));
 }
 
+/// The page walked the fragment tree for the paint metrics (`metrics::Search`).
+#[inline]
+pub(crate) fn search() {
+    SEARCHES.with(|c| c.set(c.get().wrapping_add(1)));
+}
+
 /// The number of reads of a node of a DOM tree on this thread.
 pub fn nodes() -> u64 {
     NODES.with(Cell::get)
@@ -128,6 +135,11 @@ pub fn hits() -> u64 {
 /// The number of times on this thread that the page put the bindings into the realm of a document (`install`).
 pub fn installs() -> u64 {
     INSTALLS.with(Cell::get)
+}
+
+/// The number of walks of the fragment tree for the paint metrics on this thread (`search`).
+pub fn searches() -> u64 {
+    SEARCHES.with(Cell::get)
 }
 
 /// The units of work of the loops that call `items` on this thread.

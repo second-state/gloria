@@ -3202,6 +3202,9 @@ impl Core {
             self.sticky_memo.take();
             // A transform moves the scrollable overflow of its box, without a layout.
             // The boxes of `around` have the corners of their styles.
+            if pairs.iter().any(|p| crate::metrics::reads_change(&p.0, &p.1)) {
+                self.metrics.restyled = true;
+            }
             // `Page::boxes` reads the transforms and the motion paths.
             if !self.around.is_empty() || pairs.iter().any(|p| [&p.0, &p.1].iter().any(|s| s.has_transform() || s.makes_space() || s.in_space)) {
                 self.boxes_memo.take();

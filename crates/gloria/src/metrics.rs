@@ -13,7 +13,7 @@ use crate::layout::tree::ImageInfo;
 use crate::page::Core;
 use crate::paint::build::Map;
 use crate::script_time::whole_steps;
-use crate::style::{BgImage, Contain, Direction, ObjectFit, Overflow, Position, Visibility};
+use crate::style::{BgImage, ComputedStyle, Contain, Direction, ObjectFit, Overflow, Position, Visibility};
 use std::collections::{HashMap, HashSet};
 
 /// The events with entries (Event Timing, section 3.1, "Events exposed"), in the order of `performance.eventCounts` of Chrome.
@@ -151,6 +151,10 @@ pub(crate) struct Metrics {
     frame: Option<Box<Frame>>,
     /// The state of the document at the last search (`Core::paint_state`).
     seen: Option<(u64, u64, u64)>,
+    /// The layout, the images, and the scroll offsets at the last search (`Core::walk_state`).
+    walked: Option<(u64, u64, u64, Point)>,
+    /// A new style without a layout changed a fact that the search reads (`reads_change`), after the last search.
+    pub restyled: bool,
     events: Vec<EventRecord>,
     counts: [u32; EVENTS.len()],
     interactions: u32,
@@ -178,6 +182,8 @@ impl Default for Metrics {
             last_input: None,
             frame: None,
             seen: None,
+            walked: None,
+            restyled: false,
             events: Vec::new(),
             counts: [0; EVENTS.len()],
             interactions: 0,
@@ -375,6 +381,11 @@ impl Core {
         (self.layout_count, self.style_version, self.metrics.files.len() as u64)
     }
 
+    /// What the search reads besides the styles: the layout, the images, and the scroll offsets.
+    fn walk_state(&self) -> (u64, u64, u64, Point) {
+        (self.layout_count, self.metrics.files.len() as u64, self.scroll_moves, self.scroll)
+    }
+
     /// The host took the paint: its facts become entries.
     pub(crate) fn give_frame(&mut self, dom: &mut Dom) {
         let (taken, ms) = self.presented.taken.get();
@@ -466,6 +477,13 @@ impl Core {
         if !shifts && m.first_contentful && m.frame.is_none() && m.seen == Some(state) {
             return;
         }
+        // Only new styles without a layout changed, and none changed a fact that the search reads: the search finds
+        // what the last search found, and the host took that paint.
+        let walk = self.walk_state();
+        if !shifts && m.first_contentful && m.frame.is_none() && !m.restyled && m.walked == Some(walk) {
+            self.metrics.seen = Some(state);
+            return;
+        }
         let Some(root) = &self.fragment else { return };
         let mut search = Search::new(self, dom);
         search.run(root);
@@ -481,6 +499,8 @@ impl Core {
         let frame = Frame { number, paint: now, painted: painted || contentful || has_color, contentful, texts: texts.into_keys().collect(), images, largest: candidate, shift, places };
         self.metrics.frame = Some(Box::new(frame));
         self.metrics.seen = Some(state);
+        self.metrics.walked = Some(walk);
+        self.metrics.restyled = false;
     }
 }
 
@@ -535,6 +555,7 @@ impl<'a> Search<'a> {
     }
 
     fn run(&mut self, root: &'a Fragment) {
+        crate::work::search();
         let start = At { view: Point::default(), layout: Point::default(), clip: self.view, map: Map::None, block: None, moved: false, viewport: false };
         // For each open fragment: the children that the walk did not see, and their state.
         let mut open = vec![(std::slice::from_ref(root).iter(), start)];
@@ -724,6 +745,17 @@ impl<'a> Search<'a> {
         }
         moved
     }
+}
+
+/// True if the search can find another text or image for a box or a text with the style `new` than with the style
+/// `old`: the facts of the style that `Search` reads. `measure_paint` asks this only after the first contentful paint and
+/// without an observer of the layout shifts: then the decorations of a box (`decorated`) do not change a result. A new
+/// style that needs a layout is not a question: the layout count changes.
+pub(crate) fn reads_change(old: &ComputedStyle, new: &ComputedStyle) -> bool {
+    let facts = |s: &ComputedStyle| (s.opacity <= 0.0, s.visibility, s.font_size <= 0.0, s.glyph_color().is_transparent(), s.object_fit);
+    // A transform moves the boxes in the viewport (`Map::enter`).
+    let moves = |s: &ComputedStyle| s.has_transform() || s.makes_space() || s.in_space;
+    facts(old) != facts(new) || old.background_image != new.background_image || moves(old) || moves(new)
 }
 
 /// True if a box shows a background, a border, or a shadow.

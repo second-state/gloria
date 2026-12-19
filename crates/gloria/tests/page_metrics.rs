@@ -121,6 +121,36 @@ fn the_largest_content_is_a_block_of_text_or_an_image() {
     assert_eq!(take(&mut h), "");
 }
 
+/// A new style without a new layout can show a text: a color that is not transparent, `visibility: visible`, or an
+/// opacity above 0. The search runs again only for such a style, for a scroll, a new layout, or a new image
+/// (`metrics::reads_change`).
+#[test]
+fn a_new_style_shows_a_text_that_did_not_show() {
+    let mut h = open(&format!(
+        "{LOG}{LARGEST}<div style='font: 20px/20px x'><p id=a style='margin: 0'>hi</p><p id=b style='margin: 0; color: transparent'>a long hidden text</p>
+         <p id=c style='margin: 0; visibility: hidden'>a longer hidden text here</p><p id=d style='margin: 0; opacity: 0'>the longest hidden text of all</p>
+         <p id=e style='margin: 0; position: absolute; top: 400px'>a text below the viewport, very long</p></div>"
+    ));
+    show(&mut h);
+    assert_eq!(take(&mut h), "a 400  true false a");
+    let searches = gloria::work::searches();
+    h.page.eval("a.style.color = 'red'; a.style.backgroundColor = 'yellow'").unwrap();
+    show(&mut h);
+    assert_eq!(take(&mut h), "");
+    assert_eq!(gloria::work::searches(), searches, "a new color of a text that shows changes nothing that the search reads");
+    for (script, entry) in [
+        ("b.style.color = 'black'", "b 3600  true false b"),
+        ("c.style.visibility = 'visible'", "c 5000  true false c"),
+        ("d.style.opacity = '1'", "d 6000  true false d"),
+        // A scroll shows a text. The search runs after the next new style.
+        ("scrollTo(0, 200); a.style.color = 'blue'", "e 7200  true false e"),
+    ] {
+        h.page.eval(script).unwrap();
+        show(&mut h);
+        assert_eq!(take(&mut h), entry, "{script}");
+    }
+}
+
 #[test]
 fn an_image_has_at_most_its_natural_size() {
     let mut h = open(&format!("{LOG}{LARGEST}<img id=a src=a.png width=300 height=200>"));
