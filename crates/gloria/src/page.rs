@@ -1058,6 +1058,7 @@ frame_core! {
     viewport: Viewport = Viewport { width: 300.0, height: 150.0, device_pixel_ratio: 1.0 },
     url: String = String::new(),
     base_url: String = String::new(),
+    url_memo: RefCell<crate::navigate::UrlMemo> = Default::default(),
     title: String = String::new(),
     quirks: QuirksMode = QuirksMode::NoQuirks,
     slots: Vec<SheetSlot> = Vec::new(),
@@ -1497,6 +1498,8 @@ pub(crate) struct Core {
     pub(crate) pinch: crate::visual::Pinch,
     pub(crate) url: String,
     pub(crate) base_url: String,
+    /// The full URLs of the references of the styles (`navigate::UrlMemo`).
+    url_memo: RefCell<crate::navigate::UrlMemo>,
     pub(crate) title: String,
     ua_sheet: Rc<Stylesheet>,
     quirks: QuirksMode,
@@ -2607,11 +2610,10 @@ impl Core {
 
     /// The full URL of an image of a style, and the image if it is complete.
     pub(crate) fn style_image(&self, url: &str) -> Option<(String, ImageInfo)> {
-        let url = resolve(&self.base_url, url);
-        match self.image_urls.get(&url) {
-            Some(ImageState::Ready(info)) => Some((url, *info)),
+        crate::navigate::UrlMemo::with(&self.url_memo, &self.base_url, url, |url| match self.image_urls.get(url) {
+            Some(ImageState::Ready(info)) => Some((url.to_string(), *info)),
             _ => None,
-        }
+        })
     }
 
     /// True if the image at `url` is of another origin, and the document must not read it.
@@ -4038,10 +4040,10 @@ impl Core {
 
     /// The decoded image of a URL of the document.
     fn image_info(&self, url: &str) -> Option<ImageInfo> {
-        match self.image_urls.get(&resolve(&self.base_url, url)) {
+        crate::navigate::UrlMemo::with(&self.url_memo, &self.base_url, url, |url| match self.image_urls.get(url) {
             Some(ImageState::Ready(info)) => Some(*info),
             _ => None,
-        }
+        })
     }
 
     /// Calls `f` with the geometry of an SVG element, the outermost SVG element around it, the content box of that
@@ -4510,6 +4512,7 @@ impl Page {
             spares: Vec::new(),
             url: String::new(),
             base_url: String::new(),
+            url_memo: Default::default(),
             title: String::new(),
             ua_sheet: ua::sheet(),
             quirks: QuirksMode::NoQuirks,
@@ -6857,9 +6860,12 @@ impl Page {
                 let base = &core.base_url;
                 let urls = &core.image_urls;
                 let pictures = RefCell::new(&mut core.pictures);
-                let background = |u: &str| match urls.get(&resolve(base, u)) {
-                    Some(ImageState::Ready(info)) => Some(*info),
-                    _ => None,
+                let memo = &core.url_memo;
+                let background = |u: &str| {
+                    crate::navigate::UrlMemo::with(memo, base, u, |full| match urls.get(full) {
+                        Some(ImageState::Ready(info)) => Some(*info),
+                        _ => None,
+                    })
                 };
                 let (svgs, ratio) = (&core.svgs, core.viewport.device_pixel_ratio * view.detail());
                 let image_size = |id: ImageId| svgs.borrow().natural(id).or_else(|| pictures.borrow().size(id.0));
