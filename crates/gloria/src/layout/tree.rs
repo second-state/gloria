@@ -684,12 +684,15 @@ fn targets(dom: &Dom, root: NodeId, list: &[NodeId]) -> Option<(Vec<Target>, std
             return None;
         }
         // An element that is not in the flat tree of the document has no box. An element in an element without a style or
-        // with `display: none` has no box too.
+        // with `display: none` has no box too, but a reader around it can read it: a `select` reads the text of each
+        // option.
         let facts = ancestors(dom, root, &mut memo, n);
-        if !facts.shown {
-            continue;
-        }
-        let mut node = facts.reader.unwrap_or(n);
+        let mut node = match facts.reader {
+            Some(r) if ancestors(dom, root, &mut memo, r).shown && dom.style(r).is_some_and(|s| s.display != Display::None) => r,
+            Some(_) => continue,
+            None if facts.shown => n,
+            None => continue,
+        };
         // The legend of a `fieldset`, and the parts of a ruby container.
         while let Some(p) = box_parent(dom, node).filter(|p| arranges_children(dom, *p)) {
             node = p;

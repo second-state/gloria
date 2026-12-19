@@ -685,7 +685,8 @@ fn the_kept_box_tree_and_the_root() {
 
 /// The walk for a changed element takes the boxes of its children that did not change from the old tree. Each script
 /// changes the element around children whose boxes can depend on it: a first letter and a first line in a child, a
-/// table, a flex container, a shadow host, a `details` element, a moved child, and a child in a new subtree.
+/// table, a flex container, a shadow host, a `details` element, a moved child, a child in a new subtree, and a text in an
+/// option without a box (a `select` reads it).
 #[test]
 fn the_kept_boxes_of_children() {
     let mut h = common::harness(
@@ -693,7 +694,7 @@ fn the_kept_boxes_of_children() {
          .x { display: flex } .r { display: ruby } .n { display: none } .s { display: contents } .h { height: 30px }</style>
          <div id=a><div><p>x one</p></div><p>two</p></div><ul id=b><li>one</li><li>two</li><li>three</li></ul>
          <div id=c><span>s</span><div>d</div><span>t</span></div><details id=d open><summary>s</summary><p>p</p></details>
-         <div id=e><b>b</b><div><i>i</i></div></div>",
+         <div id=e><b>b</b><div><i>i</i></div></div><select id=f><option style=display:none>1<b>a long text</b></option><option selected>2</option></select>",
     );
     h.check("the load");
     for script in [
@@ -722,6 +723,8 @@ fn the_kept_boxes_of_children() {
         "e.className = 'n'",
         "e.className = ''",
         "e.replaceChildren(document.createElement('div')); e.firstChild.innerHTML = '<p>new</p>'",
+        "f.querySelector('b').textContent = ''",
+        "f.querySelector('b').textContent = 'more text'",
     ] {
         h.page.eval(script).unwrap();
         h.settle();
