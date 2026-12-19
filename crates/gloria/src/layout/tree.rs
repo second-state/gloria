@@ -562,12 +562,13 @@ pub(crate) fn build_all(dom: &Dom, resources: &dyn Resources) -> Option<Boxes> {
         anchors: crate::css::math::has_anchor_functions(),
         max_depth: builder.max_depth.get(),
     };
-    let mut derived = builder.derived.into_inner();
-    // The boxes of a vertical tree have copies of the styles (`modes`), and the tree does not stay.
-    if !vertical {
-        sweep(&root, &top, &mut derived);
+    let derived = builder.derived.into_inner();
+    let mut boxes = Boxes { root, top, derived, facts };
+    // Only a tree that stays needs the sweep. The boxes of a vertical tree have copies of the styles (`modes`).
+    if boxes.can_update() {
+        sweep(&boxes.root, &boxes.top, &mut boxes.derived);
     }
-    Some(Boxes { root, top, derived, facts })
+    Some(boxes)
 }
 
 /// The most elements whose boxes `update` builds again. With more, a build from nothing costs less.
