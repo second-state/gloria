@@ -1448,6 +1448,11 @@ impl Store {
         fits.then_some(filter)
     }
 
+    /// True if a request since the start of the paint looked for an element of the page by its id.
+    pub(crate) fn found_ids(&self) -> bool {
+        !self.ids.0.is_empty()
+    }
+
     /// The `mask` or the `clipPath` element with this id in the tree of the element `owner`.
     pub(crate) fn cover(&mut self, dom: &Dom, id: &str, name: &str, owner: Option<NodeId>) -> Option<NodeId> {
         self.ids.get(dom, tree_of(dom, owner), id).filter(|n| is_svg(dom, *n, name))

@@ -776,6 +776,28 @@ fn a_transform_in_columns() {
     }
 }
 
+/// The paint finds the `mask`, `clipPath`, and `filter` elements of a box, and the elements that a drawing uses
+/// from another place of the document, by their ids. An id changes no style here, and the display list still changes.
+#[test]
+fn the_paint_follows_the_ids() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>.box { width: 48px; height: 48px; background: blue }</style><p id=first>text</p>
+         <svg width=0 height=0><mask id=m><circle cx=24 cy=24 r=12 fill=white /></mask><clipPath id=c><path d='M0 0H48L0 48z'/></clipPath>
+         <filter id=f><feOffset dx=8 dy=8 /></filter><symbol id=s viewBox='0 0 4 4'><rect width=2 height=2 /></symbol></svg>
+         <div class=box style='mask: url(#m)'></div><div class=box style='clip-path: url(#c)'></div><div class=box style='filter: url(#f)'></div>
+         <svg width=48 height=48><use href='#s'/></svg>",
+    );
+    h.check("the load");
+    for id in ["m", "c", "f", "s"] {
+        // The first element with the id is not the element of the drawing now.
+        for script in [format!("document.getElementById('first').id = '{id}'"), format!("document.getElementById('{id}').id = 'first'")] {
+            h.page.eval(&script).unwrap();
+            h.settle();
+            h.check(&script);
+        }
+    }
+}
+
 /// A cell with another writing mode than its table has two boxes without an element: they get the new style too.
 #[test]
 fn a_vertical_cell() {
