@@ -3256,6 +3256,11 @@ impl Core {
         // The changes of the document since the last call say which elements need new styles.
         let changes = crate::dom::take_changes(dom);
         self.forget_kept(dom, changes.as_deref());
+        // A new viewport or new fonts clear the kept widths before the cascade: then it records no style.
+        if self.kept_facts.as_ref().is_some_and(|f| f.device != self.device() || f.quirks != self.quirks || !Rc::ptr_eq(&f.fonts, self.fonts.loaded())) {
+            self.clear_kept();
+        }
+        dom.document_data_mut().style_log.on = !self.widths.is_empty();
         // A new viewport can select other image sources.
         let reselect = std::mem::take(&mut self.reselect);
         if reselect || changes.as_ref().is_none_or(|c| c.iter().any(invalidate::changes_resources)) {

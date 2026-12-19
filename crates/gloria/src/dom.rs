@@ -3098,7 +3098,8 @@ pub trait DomTree {
         let doc = self.document_of(n);
         if self.doc_data(doc).style_log.on {
             let changed = match (&node(self.vm(), n).style, &style) {
-                (Some(a), Some(b)) => !Rc::ptr_eq(a, b) && !a.same_layout(b),
+                // A full pass of the cascade makes equal styles: the comparison is faster than `same_layout`.
+                (Some(a), Some(b)) => !Rc::ptr_eq(a, b) && **a != **b && !a.same_layout(b),
                 (a, b) => a.is_some() != b.is_some(),
             };
             if changed {
