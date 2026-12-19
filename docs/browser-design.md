@@ -8220,6 +8220,14 @@ The bindings are native functions on the prototypes of the node classes (`crates
 source that the engine evaluates when it makes a document (`js/prelude.js`). The state that a native function needs
 from the page is `page::Core`; it is in the host state of the VM while a task runs.
 
+The lists of `page::Core` hold nodes outside of the heap: the elements with animations, the targets of the event
+records, the scripts that wait, and the others of `Core::held_nodes`. While a task runs, they are roots of each
+collection (`page::task_roots`, the roots hook of the engine). Thus a native function can record a node in such a
+list, and the script can remove the node and collect in the same task. At the end of the task,
+`Page::forget_removed_nodes` takes the nodes that left the document out of the lists. The lists of the `Page` itself
+(the input, the drag) are not in the host state: `Page::pin_held_nodes` pins them at the start of each task, and the
+code that records such a node in a task pins it (`DocumentData::pinned`). The tests are `tests/removed_nodes.rs`.
+
 The tests: `crates/gloria/tests/dom_*.rs` (`dom_heap`, `dom_smoke`, `dom_scripts`, `dom_interaction`) and
 `crates/gloria-ref/tests/script_page.rs`. All tests of `gloria` and `gloria-ref` pass with `GLORIA_GC_STRESS=1`.
 
