@@ -1058,6 +1058,7 @@ frame_core! {
     viewport: Viewport = Viewport { width: 300.0, height: 150.0, device_pixel_ratio: 1.0 },
     url: String = String::new(),
     base_url: String = String::new(),
+    url_memo: RefCell<crate::navigate::UrlMemo> = Default::default(),
     title: String = String::new(),
     quirks: QuirksMode = QuirksMode::NoQuirks,
     slots: Vec<SheetSlot> = Vec::new(),
@@ -1087,6 +1088,9 @@ frame_core! {
     content: Size = Size::default(),
     has_sticky: bool = false,
     sticky_memo: RefCell<Option<StickyMemo>> = RefCell::new(None),
+    boxes_memo: RefCell<Option<BoxesMemo>> = RefCell::new(None),
+    controls: RefCell<ElementList> = Default::default(),
+    frame_elements: RefCell<ElementList> = Default::default(),
     anchors: crate::layout::anchor::States = Default::default(),
     new_anchors: Option<crate::layout::anchor::States> = None,
     scroll: Point = Point::default(),
@@ -1497,6 +1501,8 @@ pub(crate) struct Core {
     pub(crate) pinch: crate::visual::Pinch,
     pub(crate) url: String,
     pub(crate) base_url: String,
+    /// The full URLs of the references of the styles (`navigate::UrlMemo`).
+    url_memo: RefCell<crate::navigate::UrlMemo>,
     pub(crate) title: String,
     ua_sheet: Rc<Stylesheet>,
     quirks: QuirksMode,
@@ -1574,6 +1580,13 @@ pub(crate) struct Core {
     /// The last result of `move_boxes`. A script can read the boxes of many elements without a change between the
     /// reads, and each walk visits each fragment.
     sticky_memo: RefCell<Option<StickyMemo>>,
+    /// The last result of `Page::boxes`, for the facts of `Core::boxes_key`. `paint_controls` and each `box_of` read
+    /// it, and a walk visits each fragment.
+    pub(crate) boxes_memo: RefCell<Option<BoxesMemo>>,
+    /// The form controls and the media elements of the document (`Page::paint_controls`).
+    pub(crate) controls: RefCell<ElementList>,
+    /// The `iframe` elements of the document (`Page::sync_frames`).
+    pub(crate) frame_elements: RefCell<ElementList>,
     /// The position options of the boxes with an anchor (`layout::anchor`): the ones of the last frame, and the ones of
     /// the last layout before a frame showed them.
     anchors: crate::layout::anchor::States,
@@ -1858,6 +1871,30 @@ type ShapeRowsCache = HashMap<(String, u32), (Rc<crate::shape::ImageRows>, u64)>
 /// The inputs of a walk of `Core::move_boxes` that the fragment tree does not have (the viewport, the scroll offset of the
 /// viewport, and `fresh`), and its results. A change of the fragment tree or of a scroll offset of an element forgets it.
 type StickyMemo = ((Size, Point, bool), Rc<HashMap<NodeId, Point>>, bool);
+
+/// The facts besides the fragment tree that `Page::boxes` reads (`Core::boxes_key`), and its result.
+pub(crate) type BoxesMemo = ((u64, u64, Point, Size, bool), Rc<HashMap<NodeId, crate::input::BoxGeom>>);
+
+/// The elements of the composed tree of a document that one test selects, for one version of the structure of the
+/// tree (`ElementList::get`). The test must read only facts that do not change while the node lives (its name).
+#[derive(Default)]
+pub(crate) struct ElementList {
+    key: Option<(NodeId, u64)>,
+    nodes: Rc<[NodeId]>,
+}
+
+impl ElementList {
+    /// The elements of the document that `test` selects. Only an insertion or a removal of a node changes them, and the
+    /// walk visits each node of the document: a paint and each change of an attribute ask for them.
+    pub(crate) fn get(list: &RefCell<ElementList>, dom: &Dom, test: impl Fn(&dom::ElementData) -> bool) -> Rc<[NodeId]> {
+        let key = Some((dom.document(), dom.structure_version()));
+        let mut list = list.borrow_mut();
+        if list.key != key {
+            *list = ElementList { key, nodes: dom.composed_elements(dom.document(), test).into() };
+        }
+        list.nodes.clone()
+    }
+}
 
 impl ShapeImages<'_> {
     fn get(&self, url: &str, threshold: f32, text: &mut dyn TextHost) -> Option<Rc<crate::shape::ImageRows>> {
@@ -2607,11 +2644,10 @@ impl Core {
 
     /// The full URL of an image of a style, and the image if it is complete.
     pub(crate) fn style_image(&self, url: &str) -> Option<(String, ImageInfo)> {
-        let url = resolve(&self.base_url, url);
-        match self.image_urls.get(&url) {
-            Some(ImageState::Ready(info)) => Some((url, *info)),
+        crate::navigate::UrlMemo::with(&self.url_memo, &self.base_url, url, |url| match self.image_urls.get(url) {
+            Some(ImageState::Ready(info)) => Some((url.to_string(), *info)),
             _ => None,
-        }
+        })
     }
 
     /// True if the image at `url` is of another origin, and the document must not read it.
@@ -3166,6 +3202,13 @@ impl Core {
             self.sticky_memo.take();
             // A transform moves the scrollable overflow of its box, without a layout.
             // The boxes of `around` have the corners of their styles.
+            if pairs.iter().any(|p| crate::metrics::reads_change(&p.0, &p.1)) {
+                self.metrics.restyled = true;
+            }
+            // `Page::boxes` reads the transforms and the motion paths.
+            if !self.around.is_empty() || pairs.iter().any(|p| [&p.0, &p.1].iter().any(|s| s.has_transform() || s.makes_space() || s.in_space)) {
+                self.boxes_memo.take();
+            }
             if !self.around.is_empty() || pairs.iter().any(|p| [&p.0, &p.1].iter().any(|s| s.has_transform() || s.makes_space())) {
                 if let Some(root) = &mut self.fragment {
                     root.compute_overflow();
@@ -3804,6 +3847,13 @@ impl Core {
         self.move_boxes(dom).0
     }
 
+    /// The facts that `Page::boxes` reads besides the fragment tree and the transforms: the layout, the scroll offsets,
+    /// the viewport, and the state of the position options. `None` if the fragment tree is not current.
+    pub(crate) fn boxes_key(&self, dom: &Dom) -> Option<(u64, u64, Point, Size, bool)> {
+        self.current_fragment(dom)?;
+        Some((self.layout_count, self.scroll_moves, self.scroll, Size::new(self.viewport.width, self.viewport.height), self.new_anchors.is_some()))
+    }
+
     fn has_anchors(&self) -> bool {
         self.new_anchors.is_some() || !self.anchors.is_empty()
     }
@@ -4038,10 +4088,10 @@ impl Core {
 
     /// The decoded image of a URL of the document.
     fn image_info(&self, url: &str) -> Option<ImageInfo> {
-        match self.image_urls.get(&resolve(&self.base_url, url)) {
+        crate::navigate::UrlMemo::with(&self.url_memo, &self.base_url, url, |url| match self.image_urls.get(url) {
             Some(ImageState::Ready(info)) => Some(*info),
             _ => None,
-        }
+        })
     }
 
     /// Calls `f` with the geometry of an SVG element, the outermost SVG element around it, the content box of that
@@ -4510,6 +4560,7 @@ impl Page {
             spares: Vec::new(),
             url: String::new(),
             base_url: String::new(),
+            url_memo: Default::default(),
             title: String::new(),
             ua_sheet: ua::sheet(),
             quirks: QuirksMode::NoQuirks,
@@ -4554,6 +4605,9 @@ impl Page {
             content: Size::default(),
             has_sticky: false,
             sticky_memo: RefCell::new(None),
+            boxes_memo: RefCell::new(None),
+            controls: Default::default(),
+            frame_elements: Default::default(),
             anchors: Default::default(),
             new_anchors: None,
             scroll: Point::default(),
@@ -5680,6 +5734,10 @@ impl Page {
 
         let engine = new_engine(&mut self.c, &mut self.engine_setup, self.step_budget, self.heap_limit);
         self.dom = Doc(Some(engine));
+        // The kept results have nodes of the old engine, and the versions of the new engine start again.
+        self.c.boxes_memo.take();
+        self.c.controls.take();
+        self.c.frame_elements.take();
         self.bare = false;
         self.dom.document_data_mut().csp = self.c.csp.clone();
         let mut parser = DocumentParser::new(&self.dom, spare.unwrap_or_else(|| Box::new(Vm::new())));
@@ -6857,9 +6915,12 @@ impl Page {
                 let base = &core.base_url;
                 let urls = &core.image_urls;
                 let pictures = RefCell::new(&mut core.pictures);
-                let background = |u: &str| match urls.get(&resolve(base, u)) {
-                    Some(ImageState::Ready(info)) => Some(*info),
-                    _ => None,
+                let memo = &core.url_memo;
+                let background = |u: &str| {
+                    crate::navigate::UrlMemo::with(memo, base, u, |full| match urls.get(full) {
+                        Some(ImageState::Ready(info)) => Some(*info),
+                        _ => None,
+                    })
                 };
                 let (svgs, ratio) = (&core.svgs, core.viewport.device_pixel_ratio * view.detail());
                 let image_size = |id: ImageId| svgs.borrow().natural(id).or_else(|| pictures.borrow().size(id.0));
@@ -7269,6 +7330,16 @@ impl Page {
         self.update();
         let dirty = self.c.dirty;
         let incremental = snapshot(self);
+        // The results that the page keeps between updates must be the results of a new walk.
+        if *self.boxes() != self.walk_boxes() {
+            return Err("the kept boxes of the elements are different from a new walk".to_string());
+        }
+        for (list, names) in [(&self.c.controls, &crate::input::CONTROL_NAMES[..]), (&self.c.frame_elements, &["iframe"][..])] {
+            let test = |e: &dom::ElementData| names.iter().any(|n| e.is_html(n));
+            if *ElementList::get(list, &self.dom, test) != *self.dom.composed_elements(self.dom.document(), test) {
+                return Err(format!("the kept elements {names:?} are different from a new walk"));
+            }
+        }
         // The update from nothing computes each intrinsic width again. Each width that the page kept must be the same.
         let kept: Vec<_> = self.c.widths.entries().collect();
         self.c.clear_kept();

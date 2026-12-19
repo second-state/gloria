@@ -872,6 +872,11 @@ fn is_separate(b: &BoxFrag) -> bool {
 
 /// The radii of the border box. A percentage is a fraction of the size of the box. Radii that overlap get smaller.
 fn border_radii(style: &ComputedStyle, rect: &Rect) -> Radii {
+    // Most boxes have no radius. The paint asks for the radii of each box more than one time.
+    let corners = [&style.border_top_left_radius, &style.border_top_right_radius, &style.border_bottom_right_radius, &style.border_bottom_left_radius];
+    if corners.iter().all(|c| c[0].is_zero() || c[1].is_zero()) {
+        return Radii::ZERO;
+    }
     let get = |v: &[crate::css::values::LP; 2]| (v[0].resolve(rect.width).max(0.0), v[1].resolve(rect.height).max(0.0));
     let radii = [
         get(&style.border_top_left_radius),

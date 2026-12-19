@@ -681,6 +681,41 @@ fn known_changes() {
     }
 }
 
+/// The page keeps the boxes of the elements, the list of the controls, and the list of the frames between updates
+/// (`Page::boxes`, `ElementList`). A transform, a scroll, a new value, and a change of the tree must give the results
+/// of a new walk.
+#[test]
+fn the_kept_boxes_and_elements_follow_the_changes() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>#w { transform: rotate(10deg) } .far { transform: translate(30px, 5px) scale(1.5) } #s { overflow: auto; height: 60px }
+         #k { position: sticky; top: 0 } #f { position: fixed; top: 5px; right: 5px } .space { perspective: 100px } body { height: 2000px }</style>
+         <body><div id=w><input id=a></div><div id=s><p id=k>sticky<p>1<p>2<p>3<input id=b><p>4</div><input id=f><div id=h></div>",
+    );
+    h.check("the load");
+    for script in [
+        "document.getElementById('w').className = 'far'",
+        "document.getElementById('w').style.color = 'red'",
+        "document.getElementById('w').className = 'far space'",
+        "document.getElementById('w').className = ''",
+        "document.getElementById('s').scrollTop = 30",
+        "window.scrollTo(0, 50)",
+        "document.getElementById('b').focus()",
+        "document.getElementById('h').appendChild(document.createElement('textarea'))",
+        "document.getElementById('h').attachShadow({ mode: 'open' }).innerHTML = '<progress value=1></progress><slot></slot>'",
+        "document.getElementById('h').shadowRoot.appendChild(document.createElement('iframe'))",
+        "document.getElementById('a').remove()",
+        "document.getElementById('s').scrollTop = 0",
+        "document.getElementById('w').style.transform = 'rotate(20deg)'",
+    ] {
+        h.page.eval(script).unwrap();
+        h.settle();
+        h.check(script);
+    }
+    h.text("typed");
+    h.settle();
+    h.check("the text in a control");
+}
+
 /// A cell with another writing mode than its table has two boxes without an element: they get the new style too.
 #[test]
 fn a_vertical_cell() {

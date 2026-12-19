@@ -1782,3 +1782,117 @@ the hash, for the functions that compile at their first call, and for `Function.
 
 **The checks.** `cargo test --release` of `gloria-js` (482 tests), `gloria` (3864 tests), and `gloria-ref` (83 tests)
 pass. Test262: 49081 of 49083 tests pass, pass to fail 0. Each run of `scripts/stack-probe.sh` ends with "ok".
+
+## 22. The changes without a layout: the walks of the paint
+
+2026-12-19. Section 18, recommendation 3, names the walks that a change without a layout (`color`, `type`, `hover`)
+makes over the full document or the full fragment tree. This section has the changes and the measurement. The base is
+5cb7497a.
+
+**What changed.**
+
+1. **The full URLs of the style images.** A first sample of `hn` `color` gave 26 % of the samples to
+   `navigate::resolve`: the display list (`background` in `Page::update`) and the walk of the paint metrics
+   (`Core::style_image`) resolve the reference of each background image in each paint, with two parses of a URL.
+   `navigate::UrlMemo` keeps the full URL of each reference for one base URL (`Core::url_memo`, at most 256 KiB of
+   text). Section 18 did not name this cost: its split counted it in the display list and in the paint metrics.
+2. **The boxes of the elements.** `Page::boxes` keeps its map (`Core::boxes_memo`) while the facts of
+   `Core::boxes_key` stay: the layout count, the scroll moves, the scroll offset of the viewport, the size of the
+   viewport, and the state of the position options. `Core::patch_styles` forgets the map if a new style has or had a
+   transform, a space of three dimensions, or if a box has a motion path. `box_of` reads the kept map, so a second
+   call in one task does not walk. A text control that gets a new value relays out only its children
+   (`Core::relayout_controls`): its box and the boxes of the other elements stay, so the map stays.
+3. **The lists of elements.** `paint_controls` and `sync_frames` walked the full composed tree in each paint and
+   after each change of an attribute (`sync_frames` two times). `page::ElementList` keeps the list of the controls and the list
+   of the `iframe` elements for one document and one `DomTree::structure_version`: only an insertion or a removal
+   changes them. A new engine (`Page::install_document`) starts the versions again, so the page forgets the lists and
+   the map of the boxes there. The first version did not: `dom_interaction.rs` found a node of the old engine.
+4. **The walk of the paint metrics.** After the first contentful paint and without an observer of the layout shifts,
+   `Core::measure_paint` skips the walk if the layout, the images, and the scroll offsets are the same as at the last
+   walk, the host took the last paint, and no new style changed a fact that the walk reads
+   (`metrics::reads_change`: `opacity <= 0`, `visibility`, `font-size <= 0`, a transparent color of the glyphs,
+   `object-fit`, the background images, and the transforms). Such a walk finds what the last walk found: each text
+   that showed has the flag `PAINTED`, and each image is in `Metrics::images`. A scroll still starts a walk at the
+   next new style, as before. `work::searches` counts the walks.
+5. **Two costs for each box.** `border_radii` resolved eight lengths for each box, more than one time in a paint: a
+   box without a radius now returns first (`LP::is_zero`). `tree::patch_styles` looked up the style of each fragment
+   in a map with SipHash; it uses the `FastMap` of the engine now.
+
+**The checks.** `Page::check_incremental` compares the kept map of the boxes and the two kept lists with a new walk
+(through `Page::boxes` and `ElementList::get`, so a wrong key fails too). The test
+`the_kept_boxes_and_elements_follow_the_changes` of `tests/incremental.rs` changes a transform (with and without a
+layout), a space of three dimensions, the scroll offset of an element and of the viewport, a value, the focus, a shadow
+tree with a control and a frame, and removes a control. Without the line that forgets the map in `patch_styles`, the
+test fails at the change of the transform; without the scroll moves in the key, at the scroll; with a fixed version in
+the key of the lists, at the new `textarea`. `a_new_style_shows_a_text_that_did_not_show` (`tests/page_metrics.rs`)
+shows four texts with a new style without a layout (a color that is not transparent, `visibility: visible`,
+`opacity: 1`, and a scroll and a new color), and counts no walk for a new color of a text that shows. Its entries
+are the entries of the build before the change. `cargo test --release` of `gloria` (3868 tests) and `gloria-ref` (83
+tests) pass.
+
+**The numbers.** The method of section 17: width 480, `layout_measure --only CHANGE --rounds N` with N for about
+2.5 seconds of rounds, the instructions of the process less the instructions with 0 rounds, divided by N. The median
+of two runs; the two runs are within 1 % (`wikipedia-article` `height` after: 2 %). N of the two builds is not the same
+(it comes from the time of a round). Millions of instructions for one round:
+
+| Page | Change | Before | After | Difference |
+|---|---|---:|---:|---:|
+| `hn` | `color` | 6.58 | 3.06 | −53 % |
+| `bbc-news` | `color` | 23.3 | 20.3 | −13 % |
+| `sina-news` | `color` | 53.0 | 14.4 | −73 % |
+| `wikipedia-article` | `color` | 26.0 | 6.75 | −74 % |
+| `mdn-article` | `color` | 294 | 159 | −46 % |
+| `github-login` | `color` | 2.04 | 1.62 | −21 % |
+| `login.html` | `color` | 0.711 | 0.603 | −15 % |
+| `hn` | `type` | 6.02 | 3.26 | −46 % |
+| `bbc-news` | `type` | 14.4 | 12.8 | −11 % |
+| `sina-news` | `type` | 34.5 | 13.6 | −61 % |
+| `github-login` | `type` | 6.30 | 5.80 | −8 % |
+| `login.html` | `type` | 1.19 | 1.07 | −10 % |
+| `hn` | `hover` | 2.55 | 2.31 | −9 % |
+| `bbc-news` | `hover` | 37.5 | 34.0 | −9 % |
+| `sina-news` | `hover` | 25.7 | 18.9 | −27 % |
+| `wikipedia-article` | `hover` | 33.2 | 14.1 | −58 % |
+| `mdn-article` | `hover` | 144 | 93.3 | −35 % |
+| `github-login` | `hover` | 1.88 | 1.71 | −9 % |
+| `login.html` | `hover` | 0.303 | 0.290 | −4 % |
+| `hn` | `height` | 23.7 | 21.6 | −9 % |
+| `bbc-news` | `height` | 69.3 | 67.2 | −3 % |
+| `sina-news` | `height` | 170 | 135 | −20 % |
+| `wikipedia-article` | `height` | 97.5 | 81.3 | −17 % |
+| `mdn-article` | `height` | 943 | 824 | −13 % |
+| `github-login` | `height` | 10.9 | 10.5 | −3 % |
+| `login.html` | `height` | 3.75 | 3.73 | −1 % |
+
+`wikipedia-article` and `mdn-article` have no visible text field at 480 (section 2). The steps on `hn` `color` (one run
+each, 5995 rounds): 6.58 before, 4.66 with the URLs, 4.05 with the boxes and the lists, 3.42 with the skip of the walk of
+the metrics, 3.26 with the radii, 3.12 with `FastMap`, and 3.06 with the order of the frames.
+
+**What is left: the display list.** Samples of the build after the change (6 seconds of `--only CHANGE`) give the
+display list (`paint::build::build_within`) 63 % of `hn` `color`, 57 % of `hn` `type`, 79 % of `sina-news` `color`,
+86 % of `sina-news` `type`, 70 % of `wikipedia-article` `color`, and 71 % of `mdn-article` `color`. The control boxes are
+1.6 % to 3.3 %, and the walk of the metrics does not show. The display list has no single large part. The painter visits
+each box in each phase of the paint order: `children` and `collect` read the clip (`clip_of`), the scroll offset
+(`DomTree::scroll_offset`, a lookup of the node in the heap), and `ComputedStyle::stacks` of each box more than one
+time; `box_decorations`, `background`, `text_part` (a copy of the text of each text item), and `Edge::of` follow. The
+display list does not shape text: the layout did that, and the text items copy the strings.
+
+A display list in proportion to the change needs the items of each stacking context again (part of O6):
+
+1. The builder keeps the items of each stacking context as one range, with the offset, the clips, and the scroll
+   offsets at its entry.
+2. A mark of change for each stacking context. `tree::patch_styles` walks all fragments: its walk can return the
+   contexts with a new style. A scroll of an element marks the contexts in its container; a scroll of the viewport
+   marks the contexts with fixed or sticky boxes and the contexts that read the viewport.
+3. Each input of `PaintInput` that is not in the fragments needs its own version or its own mark: the selection, the
+   text ranges and the caret (`control_items`, a new picture for each blink), the highlights, the marks of the text
+   search, the ready images (`background`), the drawings of SVG and the canvases, the lists of the child frames, the
+   looks of the scroll bars, and the state of the parts under the pointer.
+4. The kept items count in the layout limit (`list_charge` counts the list now).
+5. `Page::check_incremental` already compares the display list with a full build, and `tests/incremental.rs` makes random
+   changes: a missing mark shows there.
+
+Upper bound: most of the 57 % to 86 % above. The risk is in step 3: each input that has no mark gives an old picture.
+Two smaller steps without this risk: a text item with a shared string (`Rc<str>`) in place of a copy (about 5 % of the
+display list on `hn`; it changes `DisplayItem`, a type of the host interface), and one read of the clip, the scroll
+offset, and `stacks` for each box in a pass in place of one for each phase.

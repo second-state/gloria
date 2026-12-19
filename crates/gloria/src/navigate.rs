@@ -596,6 +596,43 @@ pub fn resolve(base: &str, reference: &str) -> String {
     }
 }
 
+/// The largest sum of the bytes of the URLs in a `UrlMemo`. A style sheet controls the references.
+pub(crate) const MAX_URL_MEMO_BYTES: usize = 256 * 1024;
+
+/// The results of `resolve` for one base URL. The display list and the paint metrics look up the image of each
+/// background in each paint, and the two parses of `resolve` cost more than the rest of the lookup.
+#[derive(Default)]
+pub(crate) struct UrlMemo {
+    base: String,
+    full: std::collections::HashMap<String, String>,
+    bytes: usize,
+}
+
+impl UrlMemo {
+    /// Calls `f` with `resolve(base, reference)`. `f` must not use the memo.
+    pub(crate) fn with<R>(memo: &RefCell<UrlMemo>, base: &str, reference: &str, f: impl FnOnce(&str) -> R) -> R {
+        let mut m = memo.borrow_mut();
+        if m.base != base {
+            *m = UrlMemo { base: base.to_string(), ..Default::default() };
+        }
+        if let Some(full) = m.full.get(reference) {
+            return f(full);
+        }
+        let full = resolve(base, reference);
+        let bytes = reference.len() + full.len();
+        if m.bytes + bytes > MAX_URL_MEMO_BYTES {
+            m.full.clear();
+            m.bytes = 0;
+        }
+        if bytes > MAX_URL_MEMO_BYTES {
+            return f(&full);
+        }
+        m.bytes += bytes;
+        let full = m.full.entry(reference.to_string()).or_insert(full);
+        f(full)
+    }
+}
+
 /// Resolves a reference against a path of the file system. The reference backend gives such a path as the URL of
 /// a document.
 fn resolve_path(base: &str, reference: &str) -> String {
@@ -2405,5 +2442,31 @@ impl Page {
     /// The time of a `Refresh` that waits.
     pub(crate) fn nav_next_timer(&self) -> Option<f64> {
         self.nav.refresh.as_ref().map(|(due, _)| *due)
+    }
+}
+
+#[cfg(test)]
+mod url_memo_tests {
+    use super::{resolve, UrlMemo};
+
+    #[test]
+    fn the_memo_gives_the_result_of_resolve() {
+        let memo = std::cell::RefCell::new(UrlMemo::default());
+        let cases = [("https://a.example/x/y.html", "b.png"), ("https://a.example/x/y.html", "/c.png"), ("https://a.example/x/y.html", "https://d.example/e.png"), ("/tmp/page.html", "f.png"), ("https://g.example/", "b.png")];
+        for _ in 0..2 {
+            for (base, reference) in cases {
+                assert_eq!(UrlMemo::with(&memo, base, reference, str::to_string), resolve(base, reference), "{base} {reference}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_memo_has_a_limit() {
+        let memo = std::cell::RefCell::new(UrlMemo::default());
+        let long = "x".repeat(1000);
+        for i in 0..1000 {
+            UrlMemo::with(&memo, "https://a.example/", &format!("{long}{i}"), |_| ());
+        }
+        assert!(memo.borrow().bytes <= super::MAX_URL_MEMO_BYTES);
     }
 }

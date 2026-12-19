@@ -825,13 +825,16 @@ impl Derived {
 /// The old and the new style of an element.
 pub(crate) type Patch = (Rc<ComputedStyle>, Rc<ComputedStyle>);
 
+type FastMap<K, V> = gloria_js::heap::FastMap<K, V>;
+
 /// Puts new styles into the fragment tree after a change that needs no layout. Each fragment that has the old
 /// style of a pair gets the new style, and the styles that the builder made from an old style are made again from
 /// the new style. Returns false if a pair found no fragment and no style made from it: then the fragment tree
 /// does not show the element as the style slot has it, and layout must run.
 pub(crate) fn patch_styles(root: &mut Fragment, derived: &mut [Derived], pairs: &[Patch]) -> bool {
-    // The key is the address of an old style. The value holds the old style, so the address is not used again.
-    let mut map: HashMap<*const ComputedStyle, (Patch, bool)> = pairs.iter().map(|p| (Rc::as_ptr(&p.0), (p.clone(), false))).collect();
+    // The key is the address of an old style. The value holds the old style, so the address is not used again. The walk
+    // looks up the style of each fragment: the hash of `FastMap` costs less than the hash of `HashMap`.
+    let mut map: FastMap<*const ComputedStyle, (Patch, bool)> = pairs.iter().map(|p| (Rc::as_ptr(&p.0), (p.clone(), false))).collect();
     // A style comes after the style that it is made from.
     for d in derived.iter_mut() {
         let Some((pair, found)) = map.get_mut(&Rc::as_ptr(&d.from)) else { continue };
@@ -842,7 +845,7 @@ pub(crate) fn patch_styles(root: &mut Fragment, derived: &mut [Derived], pairs: 
         d.from = from;
         map.insert(Rc::as_ptr(&old), ((old, style), true));
     }
-    fn walk(f: &mut Fragment, map: &mut HashMap<*const ComputedStyle, (Patch, bool)>) {
+    fn walk(f: &mut Fragment, map: &mut FastMap<*const ComputedStyle, (Patch, bool)>) {
         if crate::guard::stack_low() {
             return;
         }

@@ -780,7 +780,7 @@ impl Page {
         let me = self.frame;
         let dom: &Dom = &self.dom;
         // An `iframe` element in a shadow tree has a frame too.
-        let elements = dom.composed_elements(dom.document(), |e| e.is_html("iframe"));
+        let elements = crate::page::ElementList::get(&self.c.frame_elements, dom, |e| e.is_html("iframe"));
         if elements.is_empty() && !self.c.frames.iter().any(|f| f.parent == me) {
             return;
         }
@@ -789,7 +789,7 @@ impl Page {
             self.destroy_frame(id);
         }
         let lazy = std::mem::take(&mut self.c.lazy.frames);
-        for element in elements {
+        for &element in elements.iter() {
             // The element came from the document of another frame: its old frame goes away.
             if let Some(old) = self.c.frames.iter().find(|f| f.element == element && f.parent != me).map(|f| f.id) {
                 self.destroy_frame(old);
@@ -815,7 +815,7 @@ impl Page {
         // `window[i]` is the frame of the `iframe` element with the index `i` in tree order: the records of
         // this document get the order of their elements.
         let dom: &Dom = &self.dom;
-        let order = dom.composed_elements(dom.document(), |e| e.is_html("iframe"));
+        let order = crate::page::ElementList::get(&self.c.frame_elements, dom, |e| e.is_html("iframe"));
         let place = |f: &FrameRec| order.iter().position(|n| *n == f.element).unwrap_or(usize::MAX);
         let frames = &mut self.c.frames;
         let slots: Vec<usize> = (0..frames.len()).filter(|i| frames[*i].parent == me).collect();

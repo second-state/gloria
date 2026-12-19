@@ -139,6 +139,10 @@ impl LP {
     pub fn is_linear(&self) -> bool {
         self.more.is_none() && !self.is_normal()
     }
+    /// True for a length that resolves to 0 (or -0) for each base: `0px` or `0%`, without a formula.
+    pub fn is_zero(&self) -> bool {
+        self.px == 0.0 && self.percent == 0.0 && self.more.is_none()
+    }
     /// True for a length with a percentage, also for `0%`.
     pub fn has_percent(&self) -> bool {
         self.percent != 0.0 || self.percent.is_sign_negative()
