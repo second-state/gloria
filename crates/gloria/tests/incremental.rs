@@ -798,6 +798,29 @@ fn the_paint_follows_the_ids() {
     }
 }
 
+/// The document of a drawing does not depend on the drawings that the paint made before it. The symbol here has no
+/// style of the cascade, and a `use` element of another drawing gives it one for the paint. The drawing around the
+/// symbol must read the same style in each paint.
+#[test]
+fn a_drawing_around_the_symbol_of_another_drawing() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>.icon path { fill: blue }</style>
+         <svg id=hidden style='display:none'><symbol id=plus viewBox='0 0 12 12'><path d='M4 0h4v12h-4z'/></symbol></svg>
+         <svg id=rule class=icon width=48 height=48><path id=p d='M8 8h32v32h-32z'/></svg>
+         <svg width=48 height=48><use href='#plus'/></svg>",
+    );
+    h.check("the load");
+    for script in [
+        "document.getElementById('p').appendChild(document.getElementById('hidden'))",
+        "document.getElementById('rule').appendChild(document.getElementById('hidden'))",
+        "document.body.appendChild(document.getElementById('hidden'))",
+    ] {
+        h.page.eval(script).unwrap();
+        h.settle();
+        h.check(script);
+    }
+}
+
 /// A cell with another writing mode than its table has two boxes without an element: they get the new style too.
 #[test]
 fn a_vertical_cell() {
