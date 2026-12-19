@@ -32,17 +32,15 @@ const RECORD_SHAPE: &str = "names: count, (length, u16...); functions: count, (n
     regexps (source, flags, legacy)), later? (outer (name, kind), name?, kind, is_decl, start, params_at), protos)";
 
 /// A stable 64-bit hash of `bytes`. It is the same on each machine.
-pub fn hash(bytes: &[u8]) -> u64 {
+fn hash(bytes: &[u8]) -> u64 {
     const K: u64 = 0x517c_c1b7_2722_0a95;
     let mut h = 0x9e37_79b9_7f4a_7c15 ^ bytes.len() as u64;
-    let mut words = bytes.chunks_exact(8);
-    for w in &mut words {
-        let mut b = [0u8; 8];
-        b.copy_from_slice(w);
-        h = (h.rotate_left(5) ^ u64::from_le_bytes(b)).wrapping_mul(K);
+    let (words, rest) = bytes.as_chunks::<8>();
+    for w in words {
+        h = (h.rotate_left(5) ^ u64::from_le_bytes(*w)).wrapping_mul(K);
     }
     let mut b = [0u8; 8];
-    b[..words.remainder().len()].copy_from_slice(words.remainder());
+    b[..rest.len()].copy_from_slice(rest);
     h = (h.rotate_left(5) ^ u64::from_le_bytes(b)).wrapping_mul(K);
     // The last steps of MurmurHash3: each bit of `h` changes each bit of the result.
     h ^= h >> 33;
@@ -52,10 +50,10 @@ pub fn hash(bytes: &[u8]) -> u64 {
     h ^ (h >> 33)
 }
 
-/// The fingerprint of the engine: the version of the encoding, the shape of the instructions and of the records, and
-/// the version of the crate. A snapshot of an engine with another fingerprint is not used.
+/// The fingerprint of the engine: the version of the encoding, the shape of the instructions, of the enums, and of the
+/// records, and the version of the crate. A snapshot of an engine with another fingerprint is not used.
 fn fingerprint() -> u64 {
-    let text = format!("{FORMAT} {} {INSTR_SHAPE} {RECORD_SHAPE}", env!("CARGO_PKG_VERSION"));
+    let text = format!("{FORMAT} {} {INSTR_SHAPE} {ENUM_SHAPE} {RECORD_SHAPE}", env!("CARGO_PKG_VERSION"));
     hash(text.as_bytes())
 }
 
@@ -135,7 +133,7 @@ impl<'a> Reader<'a> {
     fn units(&mut self) -> Option<Vec<u16>> {
         let n = self.count(2)?;
         let b = self.take(n * 2)?;
-        Some(b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect())
+        Some(b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect())
     }
 }
 
@@ -210,11 +208,12 @@ impl Field for Atom {
     }
 }
 
-/// A `Field` for an enum without data: the index of the variant in the list. The match of `put` has no `_` arm, so
-/// a new variant does not compile until it is in the list.
-macro_rules! small_enum {
-    ($t:ident: $($v:ident),* $(,)?) => {
-        impl Field for $t {
+/// The `Field` of each enum without data: the index of the variant in its list. The match of `put` has no `_` arm, so
+/// a new variant does not compile until it is in the list. The text of the lists is a part of the fingerprint.
+macro_rules! small_enums {
+    ($($t:ident: $($v:ident),*;)*) => {
+        const ENUM_SHAPE: &str = stringify!($($t: $($v),*;)*);
+        $(impl Field for $t {
             fn put(self, w: &mut Writer) {
                 const ALL: &[$t] = &[$($t::$v),*];
                 match self {
@@ -226,16 +225,18 @@ macro_rules! small_enum {
                 const ALL: &[$t] = &[$($t::$v),*];
                 ALL.get(r.u8()? as usize).copied()
             }
-        }
+        })*
     };
 }
 
-small_enum!(BinaryOp: Add, Sub, Mul, Div, Mod, Exp, Shl, Shr, UShr, BitAnd, BitOr, BitXor, Eq, Ne, StrictEq, StrictNe,
-    Lt, Le, Gt, Ge, In, Instanceof);
-small_enum!(ErrKind: Type, Reference, Syntax, Range);
-small_enum!(ImportPhase: Evaluation, Defer, Source);
-small_enum!(FunctionKind: Normal, Arrow, Method, Getter, Setter, ClassConstructor, DerivedConstructor, ClassFieldInit);
-small_enum!(LKind: Var, Let, Const, Func, FuncName, Catch, ArgCount);
+small_enums! {
+    BinaryOp: Add, Sub, Mul, Div, Mod, Exp, Shl, Shr, UShr, BitAnd, BitOr, BitXor, Eq, Ne, StrictEq, StrictNe, Lt, Le, Gt,
+        Ge, In, Instanceof;
+    ErrKind: Type, Reference, Syntax, Range;
+    ImportPhase: Evaluation, Defer, Source;
+    FunctionKind: Normal, Arrow, Method, Getter, Setter, ClassConstructor, DerivedConstructor, ClassFieldInit;
+    LKind: Var, Let, Const, Func, FuncName, Catch, ArgCount;
+}
 
 /// The encoding of the instructions. The list has each variant of `Instr` with its fields and their types: the
 /// match of `put_instr` has no `_` arm, and `get_instr` makes each variant with its fields, so a new variant or a new

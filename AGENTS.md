@@ -263,6 +263,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
     (`docs/js-engine-design.md`, section 2c, "One compilation for all realms"; `FunctionProto::later`). A file is one function
     that the host calls: keep this form. `crates/gloria/tests/realm_size.rs` has limits for the bytes of a new document;
     `cargo run --release -p gloria-ref --example realm_size` shows the parts (`docs/performance.md`, "The size of a new document").
+  - The build compiles the files of `js/*.js` (`crates/gloria/build.rs`, `gloria_js::snapshot`; `docs/js-engine-design.md`,
+    section 2c, "The code from the build"), and the engines decode the code: no engine parses or compiles them. A new
+    variant or field of `Instr`, `FunctionProto`, or `LaterCode` needs its place in `snapshot.rs` (the compiler shows
+    where). A file of the bindings has no direct `eval`: `the_first_install_compiles_no_file` fails for a file without code.
   - The engine does not parse the bodies of the inner functions of a file at its load: it reads their tokens and collects
     their names (`parser/skip.rs`; `docs/js-engine-design.md`, section 2c, "The bodies of inner functions"). A syntax error
     in such a body fails the test `each_file_of_the_bindings_parses_in_full`, not the load. Do not write `/` after `)` or
