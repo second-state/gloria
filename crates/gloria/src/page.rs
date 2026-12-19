@@ -4334,6 +4334,8 @@ pub(crate) enum Phase {
 pub struct Page {
     /// The engine with the document.
     pub(crate) dom: Doc,
+    /// True while the engine of the first empty document of the page has no bindings (`Page::bindings`).
+    bare: bool,
     pub(crate) c: Lent<Core>,
     pub(crate) engine_setup: Option<EngineSetup>,
     pub(crate) step_budget: u64,
@@ -4669,9 +4671,12 @@ impl Page {
         };
         let step_budget = DEFAULT_STEP_BUDGET;
         let mut engine_setup = None;
-        let engine = new_engine(&mut core, &mut engine_setup, step_budget, DEFAULT_HEAP_LIMIT);
+        // The first empty document gets its bindings when a task needs them (`Page::bindings`).
+        let mut engine = engine_without_bindings(&mut core, &mut engine_setup);
+        set_limits(&mut engine, step_budget, DEFAULT_HEAP_LIMIT);
         Page {
             dom: Doc(Some(engine)),
+            bare: true,
             c: Lent(Some(Box::new(core))),
             engine_setup,
             step_budget,
@@ -4908,6 +4913,7 @@ impl Page {
     }
 
     fn run_task<T: 'static>(&mut self, f: impl FnOnce(&mut Vm) -> JsResult<T> + 'static, whole: bool) -> Option<T> {
+        self.bindings();
         // The foreign documents hold their part of the heap and its extra part: a task of a foreign document
         // ends before it starts ("The heap limit" in the design). The heap limit ends a task only at a
         // safepoint of the interpreter, and the Rust code of a task can put memory into the heap before that.
@@ -4981,6 +4987,24 @@ impl Page {
         self.busy -= 1;
         let r = out.borrow_mut().take();
         r
+    }
+
+    /// Puts the bindings into the first empty document of the page, if it has none. `Page::new` makes that document
+    /// without them: a page that navigates before something uses the document does not need them, and an install
+    /// is about one half of the work of a load (docs/plans/incremental-layout.md, section 19). Each task calls this
+    /// function first, so a script and an event see the same document as before.
+    fn bindings(&mut self) {
+        if !self.bare || self.worker.is_some() || !self.c.is_here() {
+            return;
+        }
+        self.bare = false;
+        let engine = self.dom.engine();
+        // The limits do not apply to the bindings (`set_limits`).
+        engine.set_step_limit(0);
+        engine.set_heap_limit(0);
+        engine.vm().set_guest_heap_limit(0);
+        install_bindings(&mut self.c, engine);
+        set_limits(engine, self.step_budget, self.heap_limit);
     }
 
     pub(crate) fn task_error(&mut self, error: Option<EngineError>) {
@@ -5341,6 +5365,10 @@ impl Page {
     }
 
     fn dispatch_at(&mut self, target: Option<NodeId>, event: DomEvent) -> bool {
+        // No script ran in the first empty document without bindings, so no listener can get the event.
+        if self.bare {
+            return true;
+        }
         // The caller reads the target after the event. A listener can remove the target, and the actions of the listener
         // run before this function returns.
         self.holding(target.as_slice(), |page| {
@@ -5652,6 +5680,7 @@ impl Page {
 
         let engine = new_engine(&mut self.c, &mut self.engine_setup, self.step_budget, self.heap_limit);
         self.dom = Doc(Some(engine));
+        self.bare = false;
         self.dom.document_data_mut().csp = self.c.csp.clone();
         let mut parser = DocumentParser::new(&self.dom, spare.unwrap_or_else(|| Box::new(Vm::new())));
         parser.push(html);
@@ -6511,8 +6540,11 @@ impl Page {
     /// section 4.2, "evaluate media queries and report changes"; `hooks.mediaUpdate` of `js/dom.js`).
     fn media_events(&mut self) {
         let device = self.c.device();
+        // The first empty document without bindings has no `MediaQueryList` object.
         if self.c.media_device != Some(device) {
-            self.task(|vm| js::hook(vm, "mediaUpdate", &[]).map(|_| ()));
+            if !self.bare {
+                self.task(|vm| js::hook(vm, "mediaUpdate", &[]).map(|_| ()));
+            }
             self.c.media_device = Some(device);
         }
     }
@@ -6530,7 +6562,8 @@ impl Page {
         let resized = size(&before.0) != size(&now.0) && self.c.phase == Phase::Complete;
         let scrolled = before.1 != now.1 || before.0.offset() != now.0.offset();
         for (kind, changed) in [("resize", resized), ("scroll", scrolled)] {
-            if changed {
+            // No script listens in the first empty document without bindings.
+            if changed && !self.bare {
                 self.task(|vm| {
                     let target = js::hook(vm, "visualViewport", &[])?;
                     js::events::fire(vm, target, "Event", kind, false, false, true).map(|_| ())
@@ -7793,25 +7826,42 @@ pub(crate) fn new_worker_engine(core: &mut Core, setup: &mut Option<EngineSetup>
 
 /// Makes the engine of a document: the DOM tree and the bindings.
 fn new_engine(core: &mut Core, setup: &mut Option<EngineSetup>, step_budget: u64, heap_limit: usize) -> Box<Engine> {
+    let mut engine = engine_without_bindings(core, setup);
+    install_bindings(core, &mut engine);
+    set_limits(&mut engine, step_budget, heap_limit);
+    engine
+}
+
+/// Makes the engine of a document with the DOM tree and without the bindings (`Page::bindings`).
+fn engine_without_bindings(core: &mut Core, setup: &mut Option<EngineSetup>) -> Box<Engine> {
     core.module_files = Rc::default();
     let mut engine = bare_engine(core, setup);
     let vm = engine.vm();
     dom::install(vm);
     dom::state_mut(vm).touch_points = core.touch_points;
     dom::state_mut(vm).secure = crate::frames::secure_url(&core.url, None);
+    core.realm = vm.current_realm();
+    engine
+}
+
+/// Puts the bindings into the realm of the document of an engine.
+fn install_bindings(core: &mut Core, engine: &mut Engine) {
+    let vm = engine.vm();
     if let Err(error) = js::install(vm) {
         panic!("the bindings failed: {error}");
     }
     core.trampoline = js::js(vm).trampoline;
-    core.realm = vm.current_realm();
+}
+
+/// Sets the step limit and the heap limit of the engine of a document. The bindings are not a part of what a page
+/// can make: the limits start after them, but the heap counts them.
+fn set_limits(engine: &mut Engine, step_budget: u64, heap_limit: usize) {
     engine.set_step_limit(step_budget);
-    // The bindings are not a part of what a page can make: the limit starts after them, but it counts them.
     if heap_limit != 0 {
         engine.set_heap_limit(heap_limit);
         // The realms of the foreign documents are the guest realms of the engine (`dom::create_frame_realm`).
         engine.vm().set_guest_heap_limit(heap_limit / 2);
     }
-    engine
 }
 
 /// The slots of the style sheets: the fields are private, so the tests are here.

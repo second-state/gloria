@@ -810,6 +810,7 @@ pub fn install_worker(vm: &mut Vm) -> Result<(), String> {
 /// the window. The realm keeps the objects of the bindings and the document: they live as long as an object of
 /// the realm lives.
 pub fn install(vm: &mut Vm) -> Result<(), String> {
+    crate::work::install();
     let anchor = vm.new_object();
     vm.realm.intrinsics.insert("GloriaBindings", anchor);
     let protos = interfaces(vm, anchor, INTERFACES);
