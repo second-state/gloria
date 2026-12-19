@@ -2792,11 +2792,9 @@ impl Core {
     /// is the preferred name. An alternative sheet applies only if a script removed the `disabled` attribute of its
     /// `link` element and it has a title; such a removal enables a sheet with another title too. Chrome does the same.
     /// The sheets of the shadow trees have no sets.
-    fn apply_sheet_sets(&mut self, dom: &Dom, nodes: &[NodeId]) {
-        let meta = nodes.iter().rev().find(|n| {
-            dom.is_html(**n, "meta") && dom.containing_shadow_root(**n).is_none() && dom.attr(**n, "http-equiv").is_some_and(|v| v.trim_ascii().eq_ignore_ascii_case("default-style"))
-        });
-        if let Some(content) = meta.and_then(|n| dom.attr(*n, "content")).filter(|c| !c.is_empty()) {
+    /// `meta` is the last `<meta http-equiv=default-style>` of the document tree.
+    fn apply_sheet_sets(&mut self, dom: &Dom, meta: Option<NodeId>) {
+        if let Some(content) = meta.and_then(|n| dom.attr(n, "content")).filter(|c| !c.is_empty()) {
             if self.sheet_sets.meta.as_deref() != Some(content) {
                 self.sheet_sets.meta = Some(content.to_string());
                 self.sheet_sets.preferred = Some(Rc::from(content));
@@ -2832,6 +2830,7 @@ impl Core {
             None => dom.attr(n, "media").map(str::trim_ascii).unwrap_or("").to_string(),
         };
         let mut has_title = false;
+        let mut default_style = None;
         self.schemes = schemes_of(dom, &nodes);
         self.icon_items.clear();
         self.icon_version += 1;
@@ -2839,6 +2838,9 @@ impl Core {
         let lazy = std::mem::take(&mut self.lazy.images);
         for &n in &nodes {
             let scope = if shadow { dom.containing_shadow_root(n) } else { None };
+            if scope.is_none() && dom.is_html(n, "meta") && dom.attr(n, "http-equiv").is_some_and(|v| v.trim_ascii().eq_ignore_ascii_case("default-style")) {
+                default_style = Some(n);
+            }
             if self.frame_id == 0 && scope.is_none() && (dom.is_html(n, "link") || dom.is_html(n, "meta")) {
                 self.icon_items.read(dom, n);
             }
@@ -2943,7 +2945,7 @@ impl Core {
                 self.doc_sheets.push(DocSheet { node: root, key, slot, file: None, edited: None, scope, owner, title: Rc::from(""), alternate: false, off: false });
             }
         }
-        self.apply_sheet_sets(dom, &nodes);
+        self.apply_sheet_sets(dom, default_style);
         // A change of the sheets of a shadow tree gives new styles only to that tree (`scope_rule_sets`).
         let of_document = |list: &[DocSheet]| list.iter().filter(|s| s.scope.is_none() && !s.off).map(|s| s.slot).collect::<Vec<_>>();
         if of_document(&old) != of_document(&self.doc_sheets) {
