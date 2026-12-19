@@ -10,9 +10,9 @@
 //! - `history.length` is the number of steps. `navigation.entries()` stays the list of the frame.
 //! - A frame that goes away with its `iframe` element takes its steps away. A frame whose parent document goes away
 //!   keeps its entries in the entry of that document (`Page::saved`), and a traversal back to the document gives them
-//!   to the frame with the same slot.
+//!   to the frame with the same name (`navigate::FrameName`). A frame that a script made keeps no entries.
 
-use crate::navigate::{remove_from, NavStart, NavState, SavedFrame, MAX_HISTORY_ENTRIES};
+use crate::navigate::{remove_from, FrameName, NavStart, NavState, SavedFrame, MAX_HISTORY_ENTRIES};
 use crate::page::Page;
 use std::rc::Rc;
 
@@ -138,11 +138,17 @@ impl Page {
         if self.nav.entries.is_empty() {
             return;
         }
-        let mut frames: Vec<(usize, u32, u32, u32)> = self.c.frames.iter().filter(|f| f.parent == me || self.c.ancestors(f.id).contains(&me)).map(|f| (self.c.ancestors(f.id).len(), f.id, f.parent, f.slot)).collect();
+        let mut frames: Vec<(usize, u32, u32, FrameName)> = self
+            .c
+            .frames
+            .iter()
+            .filter(|f| f.parent == me || self.c.ancestors(f.id).contains(&me))
+            .filter_map(|f| Some((self.c.ancestors(f.id).len(), f.id, f.parent, f.history_name.clone()?)))
+            .collect();
         // The deepest frames first: a frame takes the lists of its frames with it.
         frames.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         let mut lists: std::collections::HashMap<u32, Vec<SavedFrame>> = std::collections::HashMap::new();
-        for (_, id, parent, slot) in frames {
+        for (_, id, parent, name) in frames {
             let children = lists.remove(&id).unwrap_or_default();
             let Some((_, nav)) = self.sides.get_mut(&id).filter(|(_, nav)| !nav.entries.is_empty()) else { continue };
             if !children.is_empty() {
@@ -153,7 +159,7 @@ impl Page {
                 Rc::make_mut(&mut nav.entries[index]).saved = n;
                 self.saved.insert(n, children);
             }
-            let saved = nav.save(slot);
+            let saved = nav.save(name);
             lists.entry(parent).or_default().push(saved);
         }
         let list = lists.remove(&me).unwrap_or_default();
@@ -187,11 +193,10 @@ impl Page {
     /// Gives a new frame of the current document the session history that its slot had when a traversal made the
     /// document again. The result is the URL and the index of the entry to load, or `None` if the frame loads its `src`.
     pub(crate) fn restore_frame(&mut self, id: u32) -> Option<(String, usize)> {
-        let rec = self.c.frames.iter().find(|f| f.id == id)?;
-        let slot = rec.slot;
+        let name = self.c.frames.iter().find(|f| f.id == id)?.history_name.as_ref()?;
         let n = self.nav.entries.get(self.nav.index)?.saved;
         let list = self.saved.get_mut(&n)?;
-        let at = list.iter().position(|f| f.slot == slot)?;
+        let at = list.iter().position(|f| f.name == *name)?;
         let mut frame = list.remove(at);
         frame.index = self.nav.restore_step.and_then(|step| frame.entries.iter().rposition(|e| e.step <= step)).unwrap_or(frame.index);
         let url = frame.entries.get(frame.index)?.url.clone();

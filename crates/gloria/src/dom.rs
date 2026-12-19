@@ -264,6 +264,9 @@ pub struct ElementData {
     /// The "force async" flag of a `script` element (HTML Standard, section 4.12.1.1). It is true for an element that a
     /// script made, until the element gets the `async` attribute or a value for the `async` property.
     force_async: bool,
+    /// The "explicitly enabled" flag of a `link` element (HTML Standard, section 4.6.7): a script removed its `disabled`
+    /// attribute. The sheet of such an element applies also if its title is not the title of the preferred set.
+    explicitly_enabled: bool,
     /// The facts for the security policies of the document.
     pub(crate) policy: ElementPolicy,
 }
@@ -3153,6 +3156,11 @@ pub trait DomTree {
         self.element(n).is_some_and(|e| e.force_async)
     }
 
+    /// The "explicitly enabled" flag of a `link` element.
+    fn explicitly_enabled(&self, n: NodeId) -> bool {
+        self.element(n).is_some_and(|e| e.explicitly_enabled)
+    }
+
     fn clear_force_async(&mut self, n: NodeId) {
         if let NodeData::Element(e) = &mut node_mut(self.vm_mut(), n).data {
             e.force_async = false;
@@ -3438,6 +3446,7 @@ pub trait DomTree {
             lazy_source: Default::default(),
             has_anchor: Cell::new(0),
             force_async: true,
+            explicitly_enabled: false,
             policy: ElementPolicy::default(),
         };
         e.policy.nonce = e.attr("nonce").map(Into::into);
@@ -3874,6 +3883,7 @@ pub trait DomTree {
                 e.refresh();
                 e.references.retain(|r| &*r.0 != key);
                 e.policy.attr_changed(key, None);
+                e.explicitly_enabled |= key == "disabled" && &*e.name.local == "link" && e.name.ns == html5ever::ns!(html);
                 if key == "checked" {
                     e.refresh_checked();
                 }

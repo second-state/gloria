@@ -20,7 +20,7 @@ test(() => {
     out('read', name(all[0]), name(all.one), name(all.two), name(all.three), name(all.four), name(all.five), name(all.six), all.length === document.getElementsByTagName('*').length);
     out('item', name(all.item(0)), name(all.item('0')), name(all.item('one')), name(all.item('two')), name(all.item('zz')), name(all.item()), name(all.item(9999)), name(all.item('7')));
     out('named', name(all.namedItem('one')), name(all.namedItem('two')), name(all.namedItem('0')), name(all.namedItem('')), name(all.namedItem('length')));
-    out('call', name(all(0)), name(all('one')), name(all('two')), name(all()), name(all('zz')), name(all(undefined)));
+    out('call', name(all(0)), name(all('one')), name(all('two')), name(all()), name(all('zz')), name(all(undefined)), name(all('7')), name(all.item('07')), name(all('4294967295')));
     out('in', 'one' in all, 'zz' in all, 0 in all, 9999 in all, 'item' in all);
     out('loop', [...all].length === all.length, Object.keys(all).length === all.length, Array.from(all)[1].localName);
     attempt('write', () => { all[0] = 1; return name(all[0]); });

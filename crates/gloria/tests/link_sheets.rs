@@ -127,6 +127,86 @@ fn the_sheets_of_a_shadow_tree_have_the_links_of_the_tree() {
     );
 }
 
+/// Only the preferred style sheet set applies (CSSOM, section 6.2; HTML Standard, section 4.6.7). The expected lines
+/// are the lines of Chrome 156 for the same pages: `on` names the elements whose sheet applies, `sheets` lists
+/// `document.styleSheets` (`-off` for `disabled`), and `links` gives the sheet of each element (`D`: the `disabled`
+/// attribute).
+#[test]
+fn only_the_preferred_style_sheet_set_applies() {
+    let files: Vec<(String, ScriptedResponse)> = ["a", "b", "c", "d"].iter().map(|x| (format!("{ORIGIN}/{x}.css"), css(&format!("#{x} {{ color: rgb(9, 9, 9) }}")))).collect();
+    let files: Vec<(&str, ScriptedResponse)> = files.iter().map(|(u, r)| (u.as_str(), r.clone())).collect();
+    const HELPERS: &str = "const on = () => ['a', 'b', 'bs', 'c', 'd', 'p'].filter((id) => getComputedStyle($(id)).color === 'rgb(9, 9, 9)').join(',');
+        const sheets = () => [...document.styleSheets].map((s) => s.ownerNode.id + (s.disabled ? '-off' : '')).join(',');
+        const links = () => ['la', 'lb', 'lc', 'ld', 'sb'].map((id) => id + ':' + ($(id).sheet ? ($(id).sheet.disabled ? 'off' : 'on') : 'null') + ($(id).disabled ? 'D' : '')).join(' ');";
+    let page = |head: &str| {
+        let mut h = open(
+            &format!(
+                "<head>{head}<link id=la rel=stylesheet href=/a.css title=A><link id=lb rel=stylesheet href=/b.css title=B><style id=sb title=B>#bs {{ color: rgb(9, 9, 9) }}</style>
+                <link id=lc rel='alternate stylesheet' href=/c.css title=C><link id=ld rel='alternate stylesheet' href=/d.css><style id=sp>#p {{ color: rgb(9, 9, 9) }}</style></head>
+                <body><i id=a></i><i id=b></i><i id=bs></i><i id=c></i><i id=d></i><i id=p></i>"
+            ),
+            &files,
+        );
+        let mut step = |code: &str| {
+            let out = js(&mut h, &format!("{HELPERS} {code}"));
+            h.settle();
+            out
+        };
+        let mut lines = vec![step("return ['load', on(), '|', sheets(), '|', links()].join(' ')")];
+        for code in ["$('lc').disabled = false", "$('lc').disabled = true", "$('lb').sheet.disabled = false", "$('la').disabled = true", "$('la').disabled = false"] {
+            step(&format!("{code}; return 0"));
+            lines.push(step(&format!("return [`{code}`, on(), '|', links()].join(' ')")));
+        }
+        lines
+    };
+    assert_eq!(
+        page(""),
+        [
+            "load a,p | la,lb,sb,lc,ld,sp | la:on lb:on lc:on ld:on sb:on",
+            "$('lc').disabled = false a,p | la:on lb:on lc:on ld:on sb:on",
+            "$('lc').disabled = true a,p | la:on lb:on lc:nullD ld:on sb:on",
+            "$('lb').sheet.disabled = false a,p | la:on lb:on lc:nullD ld:on sb:on",
+            "$('la').disabled = true p | la:nullD lb:on lc:nullD ld:on sb:on",
+            "$('la').disabled = false a,p | la:on lb:on lc:nullD ld:on sb:on",
+        ]
+    );
+    // `<meta http-equiv=default-style>` names the preferred set. A removed `disabled` attribute enables a sheet of
+    // another set.
+    assert_eq!(
+        page("<meta http-equiv=default-style content=B>"),
+        [
+            "load b,bs,p | la,lb,sb,lc,ld,sp | la:on lb:on lc:on ld:on sb:on",
+            "$('lc').disabled = false b,bs,p | la:on lb:on lc:on ld:on sb:on",
+            "$('lc').disabled = true b,bs,p | la:on lb:on lc:nullD ld:on sb:on",
+            "$('lb').sheet.disabled = false b,bs,p | la:on lb:on lc:nullD ld:on sb:on",
+            "$('la').disabled = true b,bs,p | la:nullD lb:on lc:nullD ld:on sb:on",
+            "$('la').disabled = false a,b,bs,p | la:on lb:on lc:nullD ld:on sb:on",
+        ]
+    );
+}
+
+/// An alternative sheet applies after a script removed its `disabled` attribute, if it has a title. A later change of a
+/// `title` attribute does not change the sets. The lines are the lines of Chrome 156.
+#[test]
+fn a_script_enables_an_alternative_style_sheet() {
+    let mut h = open(
+        "<head><link id=lc rel='alternate stylesheet' href=/c.css title=C disabled><link id=ld rel='alternate stylesheet' href=/d.css disabled>
+        <style id=sb title=B>#b { color: rgb(9, 9, 9) }</style><style id=sa title=A>#a { color: rgb(9, 9, 9) }</style></head>
+        <body><i id=a></i><i id=b></i><i id=c></i><i id=d></i><p id=p>",
+        &[(&format!("{ORIGIN}/c.css"), css("#c { color: rgb(9, 9, 9) }")), (&format!("{ORIGIN}/d.css"), css("#d { color: rgb(9, 9, 9) }"))],
+    );
+    let on = "const on = () => ['a', 'b', 'c', 'd'].filter((id) => getComputedStyle($(id)).color === 'rgb(9, 9, 9)').join(',');";
+    assert_eq!(js(&mut h, &format!("{on} return ['load', on(), $('lc').sheet, $('ld').sheet].join(' ')")), "load b  ");
+    js(&mut h, "$('lc').disabled = false; $('ld').removeAttribute('disabled'); return 0");
+    for _ in 0..4 {
+        h.settle();
+    }
+    assert_eq!(js(&mut h, &format!("{on} return ['enabled', on(), !!$('lc').sheet, !!$('ld').sheet].join(' ')")), "enabled b,c true true");
+    js(&mut h, "$('sb').title = 'Z'; $('sa').title = ''; return 0");
+    h.settle();
+    assert_eq!(js(&mut h, &format!("{on} return on()")), "b,c");
+}
+
 #[test]
 fn the_style_of_a_rule_changes_the_sheet_of_a_link() {
     let mut h = open("<link id=l rel=stylesheet href=/a.css><p id=p>x", &[(&format!("{ORIGIN}/a.css"), css("p { color: rgb(1, 2, 3) }"))]);

@@ -698,7 +698,19 @@ A script reads and changes the rules of a sheet with a `CSSStyleSheet` (`js/glob
   around it. A change of a sheet with an `@import` rule loads the file again (from the HTTP cache, if there is one).
 
 - A `link` element has a sheet when its file is complete. It is `null` before that, after a load that failed, for
-  an element that is not in a document, with the `disabled` attribute, and for an alternate sheet.
+  an element that is not in a document, and with the `disabled` attribute. An alternative sheet
+  (`rel="alternate stylesheet"`) loads and has its object, as in Chrome, but it does not block the scripts and the
+  rendering.
+- **The style sheet sets** (CSSOM, section 6.2; HTML Standard, section 4.6.7; `Core::apply_sheet_sets`; tests:
+  `crates/gloria/tests/link_sheets.rs`). A sheet of the document tree without a title applies. A sheet with a title
+  applies only if the title is the preferred name: the value of the last `<meta http-equiv=default-style>`, or else
+  the title of the first sheet with a title that is not an alternative sheet. The name stays when that sheet goes
+  away. An alternative sheet applies only if it has a title and a script removed the `disabled` attribute of its
+  element (the "explicitly enabled" flag, `ElementData::explicitly_enabled`); such a removal enables a sheet with
+  another title too. A sheet keeps the title and the `alternate` keyword of the time when it came: a later change of
+  the `title` attribute changes nothing, as in Chrome. A sheet that does not apply stays in `styleSheets`, and its
+  `disabled` is false, as in Chrome. The sheets of the shadow trees have no sets. The HTTP header `Default-Style`
+  is not read.
 - Rust keeps the text of the file of each `link` element (`SheetSlot::file`). The object parses it at the first read
   of the rules. `#source` of the object is the number of the load: a new load gives a new object, and an old object
   changes nothing in the document.
@@ -5980,6 +5992,10 @@ impl Page {
   with `*` or the origin of the document; this check is also for a module script with `src`. The next deferred
   script waits while the page loads the graph of a module script. An error of the load, the link, or the
   evaluation of a module script goes to `window.onerror`, as an error of a classic script does.
+  `importValue` of a `ShadowRealm` and `import()` in the code of its `evaluate` load through the module map of the
+  document that made the `ShadowRealm`, with the origin of that document (tests: `a_shadow_realm_imports_through_the_page`
+  in `crates/gloria/tests/dom_modules.rs`). A relative specifier resolves against the script that made the
+  `ShadowRealm`; the proposal for the HTML Standard uses the base URL of the document. Chrome has no `ShadowRealm`.
 - **Timers.** `setTimeout` and `setInterval` use `Clock`. `pump` runs the timers that are due, in the order of their times,
   and then the callbacks of `requestAnimationFrame`, before style and layout. `Pump::next_timer` includes them. A timer
   that is nested more than 5 levels has a delay of 4 ms or more. A delay is a whole number of milliseconds:
@@ -6695,9 +6711,12 @@ newest entry that is not newer than the step. The current step is the newest ste
   navigable"). Chrome keeps the steps, and a traversal to them changes nothing.
 - The frames of a document that goes away keep their entries in the current entry of the document
   (`HistoryEntry::saved`, `Page::saved`; `Page::save_children` in `Page::commit`). A traversal back to the document
-  gives each new frame the entries of the frame with the same slot (`FrameRec::slot`: the order in which the
-  document made its frames), and the frame loads its entry for the step of the traversal (`Page::restore_frame`).
-  Chrome does the same. A frame whose entry is an `about:` document loads its `src`. A reload and a replacement
+  gives each new frame the entries of the frame with the same name (`navigate::FrameName`), and the frame loads its
+  entry for the step of the traversal (`Page::restore_frame`). The HTML Standard has no way yet to find the frame of a
+  nested history in a new document. The name is the way of Chrome: the `name` attribute of the element when it got its
+  frame, if no other frame of the document has that name, or else the place of the frame in the frames that the
+  document made. A frame that a script made has no name: it keeps no entries, and it gets none, because a script can
+  make it at another place the next time (tests: `crates/gloria/tests/joint_history.rs`). A frame whose entry is an `about:` document loads its `src`. A reload and a replacement
   of the document show the frames from the start; their steps go away (Chrome keeps the steps). If a redirect gives
   the entry a document of another origin, the frames of that document get no saved entries (`HistoryEntry::enter`).
   The URLs of the saved entries have at most 8 MiB together (`joint::MAX_SAVED_TEXT_BYTES`); above that the oldest
@@ -8412,7 +8431,11 @@ Implemented:
   asks for runs after both events, not in them (`Core::acting`). The page does at most 100 actions
   (`MAX_ACTIONS`) after one task, and at most 1000 in one call of `pump` (`MAX_PUMP_ACTIONS`); the others wait for the
   next `pump`. The second limit is necessary because an action can make a task (the `hashchange` event of a navigation
-  to a fragment), and each task does the actions after it (`tests/history_review.rs`). The actions of a listener of `beforeunload`,
+  to a fragment), and each task does the actions after it (`tests/history_review.rs`). The timers have their own limit: one call of `pump` starts at
+  most 1000 timer callbacks (`MAX_PUMP_TIMERS`), and it starts no more after their steps reach the step budget of
+  one task (`Page::timers_left`). A script can make timers without a limit, so without it one call does not return to
+  the host. The timers that do not run stay due, and `Pump::next_timer` is the current time (tests:
+  `crates/gloria/tests/dom_scripts.rs`). The actions of a listener of `beforeunload`,
   `pagehide`, or `unload` run in the event, in one loop, and a navigation has no effect then (`Page::unload_events`).
   The actions from before the event wait, so the last navigation of a script wins (tests:
   `crates/gloria/tests/actions_review.rs`). A method that dispatches a

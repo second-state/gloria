@@ -110,6 +110,9 @@ Between two calls the host sleeps. The time to sleep is `next_timer - clock.now(
   frame of a transition or an animation of CSS. A page that asked for an animation frame gives the current
   time: call `pump` at the next frame of the display, not in a busy loop. A page with a long task of a worker
   gives the current time until the task is at its end (section 9): call `pump` again after the input events.
+- One `pump` runs at most 1000 timer callbacks, and they use at most the steps of one task
+  (`Page::set_step_budget`); a callback that starts below that number runs to its end. The other timers stay due,
+  and `next_timer` is the current time: call `pump` again after the input events.
 - While a transition or an animation of CSS runs, `next_timer` is 16 ms after the time of the `pump`. Each such `pump`
   gives a new display list (`needs_paint` is true). When the last one ends, the page asks for no more frames. A host
   with a display that has its own frame signal can call `pump` at that signal while `next_timer` is that near.

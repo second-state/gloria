@@ -416,10 +416,37 @@ pub(crate) struct HistoryEntry {
     pub saved: u64,
 }
 
+/// The name of a frame in the frames of its parent document, for a document that comes back (`SavedFrame`). The HTML
+/// Standard has no way to find the frame of a nested history in a new document ("nested history": "This will later
+/// contain ways to identify a child navigable across reloads"). This is the way of Chrome: the `name` attribute of the
+/// element when it gets its frame, if no other frame of the document has that name, or else the place of the frame in
+/// the frames that the document made, in the order in which they came. A frame that a script made has no name: Chrome
+/// does not give it its session history again, because a script can make it at another place the next time.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum FrameName {
+    Named(String),
+    Place(u32),
+}
+
+impl FrameName {
+    /// A longer `name` attribute names the frame by its place: the saved session histories keep the names.
+    const MAX_NAME_BYTES: usize = 256;
+
+    /// The name of a new frame. `parser`: the parser of the document made its element. `place` is the number of the
+    /// frames that the document made before, and `others` are the names of its other frames.
+    pub(crate) fn of<'a>(parser: bool, attr: &str, place: u32, mut others: impl Iterator<Item = &'a FrameName>) -> Option<FrameName> {
+        if !parser {
+            return None;
+        }
+        let named = !attr.is_empty() && attr.len() <= Self::MAX_NAME_BYTES && !others.any(|n| matches!(n, FrameName::Named(other) if other == attr));
+        Some(if named { FrameName::Named(attr.to_string()) } else { FrameName::Place(place) })
+    }
+}
+
 /// The session history of a frame of a document that went away. A traversal to the document gives it to the frame
-/// with the same slot (`FrameRec::slot`).
+/// with the same name (`FrameRec::history_name`).
 pub(crate) struct SavedFrame {
-    pub(crate) slot: u32,
+    pub(crate) name: FrameName,
     pub(crate) entries: Vec<Rc<HistoryEntry>>,
     pub(crate) index: usize,
     /// The number of the last document of the frame (`NavState::document`): the next document gets another number.
@@ -506,11 +533,11 @@ impl NavState {
     }
 
     /// The session history of a frame for its document that went away (`crate::joint`).
-    pub(crate) fn save(&self, slot: u32) -> SavedFrame {
-        SavedFrame { slot, entries: self.entries.clone(), index: self.index, document: self.document }
+    pub(crate) fn save(&self, name: FrameName) -> SavedFrame {
+        SavedFrame { name, entries: self.entries.clone(), index: self.index, document: self.document }
     }
 
-    /// Gives a new frame the session history that its slot had. The page goes to the entry `index` next.
+    /// Gives a new frame the session history that its name had. The page goes to the entry `index` next.
     pub(crate) fn restore(&mut self, saved: SavedFrame) {
         self.entries = saved.entries;
         self.index = saved.index;

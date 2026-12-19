@@ -136,6 +136,11 @@ pub struct Modules {
     by_name: HashMap<(Rc<str>, ModuleType), usize>,
     async_count: u64,
     waiting: Vec<Waiting>,
+    /// For the realm of a ShadowRealm: the realm that made it, and the referrer of the code that made it. The
+    /// ShadowRealm proposal gives the realm itself to the host as the referrer of `importValue`, and the host
+    /// integration gives the realm the settings of the realm that made it: the referrer names them for the host.
+    /// The ShadowRealm object is an object of the realm that made it, so that realm lives as long as this one.
+    pub(crate) outer: Option<(u16, Rc<str>)>,
 }
 
 /// The type of a module. The import attribute `type` selects it.
@@ -484,7 +489,42 @@ impl Vm {
 
     /// The host has module data that it did not have at an answer `ModuleData::Pending`. The engine asks again
     /// for each load that waits. The host runs the jobs after this call.
+    ///
+    /// The loads of the realms of the ShadowRealm objects that the current realm made, also through other
+    /// ShadowRealm objects, continue too: they use the module loader of the current realm.
     pub fn continue_module_loads(&mut self) -> JsResult<()> {
+        self.continue_realm_loads()?;
+        let here = self.heap.realm_id;
+        let inner: Vec<u16> = (0..self.realms.len() as u16).filter(|r| *r != here && self.realm_is_inside(*r, here) && self.realm_waits(*r)).collect();
+        for r in inner {
+            let from = self.enter_realm(r);
+            let out = self.continue_realm_loads();
+            self.leave_realm(from);
+            out?;
+        }
+        Ok(())
+    }
+
+    /// True if the realm `r` is the realm of a ShadowRealm that `outer` made, also through other ShadowRealm objects.
+    fn realm_is_inside(&self, mut r: u16, outer: u16) -> bool {
+        // Each step goes to an older realm, so the walk ends; the count is a second limit.
+        for _ in 0..self.realms.len() {
+            match self.realms.get(r as usize).and_then(Option::as_ref).and_then(|p| p.modules().outer.as_ref()) {
+                Some((o, _)) if *o == outer => return true,
+                Some((o, _)) => r = *o,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// True if a parked realm has a load that waits for the host.
+    fn realm_waits(&self, r: u16) -> bool {
+        self.realms.get(r as usize).and_then(Option::as_ref).is_some_and(|p| !p.modules().waiting.is_empty())
+    }
+
+    /// Continues the waiting loads of the current realm.
+    fn continue_realm_loads(&mut self) -> JsResult<()> {
         // A waiting load stays in the list while the engine works on it, so that the GC keeps its promise.
         let mut i = 0;
         while i < self.modules.waiting.len() {
@@ -536,7 +576,8 @@ impl Vm {
 
     /// True while a load of a module waits for the host.
     pub fn has_waiting_module_loads(&self) -> bool {
-        !self.modules.waiting.is_empty()
+        let here = self.heap.realm_id;
+        !self.modules.waiting.is_empty() || (0..self.realms.len() as u16).any(|r| r != here && self.realm_is_inside(r, here) && self.realm_waits(r))
     }
 
     /// `promise.then(on_fulfilled, on_rejected)` without a result promise. The promise then has a handler, so
@@ -1252,8 +1293,13 @@ fn on_dynamic_rejected(vm: &mut Vm, _this: Value, args: &[Value]) -> JsResult<Va
 /// The caller compiles the code of an `eval` or a `Function` call, then puts the old value back.
 /// Thus an `import()` in that code has the same referrer as the code that made it.
 pub fn enter_active_referrer(vm: &mut Vm) -> Rc<str> {
-    let active = vm.frames.last().map_or_else(|| vm.heap.referrer.clone(), |f| f.proto.origin.referrer.clone());
+    let active = active_referrer(vm);
     std::mem::replace(&mut vm.heap.referrer, active)
+}
+
+/// The name of the script or module of the function that runs now.
+pub fn active_referrer(vm: &Vm) -> Rc<str> {
+    vm.frames.last().map_or_else(|| vm.heap.referrer.clone(), |f| f.proto.origin.referrer.clone())
 }
 
 /// `import.meta` of the module with this name. The object has no prototype. The engine adds no properties:

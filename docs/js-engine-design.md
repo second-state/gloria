@@ -884,7 +884,14 @@ active calls.
   - The fallback prototype of GetPrototypeFromConstructor: `Vm::default_proto_for` finds the role of the default
     object in the current realm and returns the object with the same role in the realm of `new.target`.
   - ShadowRealm (`builtins/shadowrealm.rs`) holds a realm id. A wrapped function is a native closure in the realm
-    that receives it.
+    that receives it. The realm of a ShadowRealm has its own module records, and it records the realm that made it
+    and the referrer of the code that made it (`Modules::outer`). The proposal gives the realm to the host as the
+    referrer of `importValue`, and the host integration gives the realm the settings of the realm that made it: the
+    engine gives the host that referrer, for `importValue` and for an `import()` in the code of `evaluate`.
+    `Vm::continue_module_loads` continues the loads of the current realm and of the ShadowRealm realms that it made,
+    also through other ShadowRealm objects; they use the module loader of the host for the current realm. A host
+    whose base URL is not the URL of the script (the HTML Standard uses the API base URL of the document) resolves a
+    relative specifier of `importValue` against the script that made the ShadowRealm.
   - The GC frees a realm. A realm lives as long as one of its objects lives: each object records its realm, and
     the mark phase of a full collection keeps a list of the realm ids that it finds (`Tracer::see_realm`). The roots
     of a full collection have the state of the current realm and of the realms that a call left and goes back to

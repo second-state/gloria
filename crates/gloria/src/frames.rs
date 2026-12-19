@@ -432,7 +432,8 @@ pub(crate) fn ensure_record(vm: &mut Vm, core: &mut Core, element: NodeId) -> Op
     let data = vm.doc_data_mut(document);
     let slot = data.frame_slots;
     data.frame_slots += 1;
-    core.frames.push(FrameRec { slot, id, parent, realm: None, element, element_root, global_root: None, depth, key: None, first_key: None, attr_name: name.clone(), name, name_charge: None, never, foreign, parent_origin, parent_origin_url, parent_third_party, parent_csp, parent_home });
+    let history_name = crate::navigate::FrameName::of(vm.source_line(element) > 0, &name, slot, core.frames.iter().filter(|f| f.parent == parent).filter_map(|f| f.history_name.as_ref()));
+    core.frames.push(FrameRec { history_name, id, parent, realm: None, element, element_root, global_root: None, depth, key: None, first_key: None, attr_name: name.clone(), name, name_charge: None, never, foreign, parent_origin, parent_origin_url, parent_third_party, parent_csp, parent_home });
     define_window_properties(vm, core, parent);
     Some(core.frames.len() - 1)
 }
