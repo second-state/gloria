@@ -154,3 +154,39 @@ fn a_positioned_pseudo_element_is_its_element() {
     // The pseudo-element of an inert element does not take the point.
     assert_eq!(js(&mut h, &format!("document.getElementById('far').inert = true; document.elementsFromPoint(220, 20).map({name}).join() + ' ' + {name}(document.elementFromPoint(220, 20))")), "body,html body");
 }
+
+/// A pointer move tests the point one time if the listeners of its events change nothing that the test reads. If they
+/// change the layout, a style, a scroll offset, or the tree, the hover state comes from a second test after them.
+#[test]
+fn a_pointer_move_tests_the_point_again_only_after_a_change() {
+    let body = "<!doctype html><style>body{margin:0}div{width:100px;height:100px}#box{overflow:hidden;height:50px}.tall{height:200px}</style>
+        <div id=one></div><div id=two></div><div id=box><div id=in1></div><div id=in2></div></div><div style='height:2000px'></div>
+        <script>window.act = null; document.addEventListener('mousemove', () => { if (act) act(); });</script>";
+    let mut h = harness(body);
+    let hovered = |h: &mut Harness| js(h, "[...document.querySelectorAll(':hover')].map((e) => e.id || e.localName).join()");
+    let mut tests = |h: &mut Harness, x: f32, y: f32| {
+        let before = gloria::work::hits();
+        h.moved(x, y);
+        gloria::work::hits() - before
+    };
+    assert_eq!(tests(&mut h, 50.0, 50.0), 1);
+    assert_eq!(hovered(&mut h), "html,body,one");
+    assert_eq!(tests(&mut h, 50.0, 150.0), 1);
+    assert_eq!(hovered(&mut h), "html,body,two");
+    for (act, x, y, want) in [
+        // A new layout: `one` grows below the point.
+        ("document.getElementById('one').className = 'tall'", 50.0, 120.0, "html,body,one"),
+        // A new style without a layout: `one` takes no pointer events.
+        ("document.getElementById('one').style.pointerEvents = 'none'", 50.0, 110.0, "html,body"),
+        // A scroll offset of an element.
+        ("document.getElementById('box').scrollTop = 100", 50.0, 320.0, "html,body,box,in2"),
+        // The scroll offset of the viewport.
+        ("scrollTo(0, 100)", 50.0, 200.0, "html,body,box,in2"),
+        // A change of the tree.
+        ("document.getElementById('box').remove()", 50.0, 210.0, "html,body,div"),
+    ] {
+        js(&mut h, &format!("act = () => {{ act = null; {act} }}"));
+        assert_eq!(tests(&mut h, x, y), 2, "{act}");
+        assert_eq!(hovered(&mut h), want, "{act}");
+    }
+}

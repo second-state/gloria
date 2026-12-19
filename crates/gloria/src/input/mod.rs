@@ -462,13 +462,18 @@ impl Page {
     /// The default action of a pointer move: the hover state, the selection that the pointer drags, and the
     /// highlight in the list of a `select`.
     pub fn pointer_move_default(&mut self, x: f32, y: f32) {
+        self.pointer_move_at(x, y, None);
+    }
+
+    /// `pointer_move_default` with the element at the point, if the caller knows it (`Some`).
+    pub(crate) fn pointer_move_at(&mut self, x: f32, y: f32, known: Option<Option<NodeId>>) {
         if self.popup_pointer_move(x, y) {
             return;
         }
         if self.part_pointer_move(x, y) {
             return;
         }
-        let to = self.element_at(x, y);
+        let to = known.unwrap_or_else(|| self.element_at(x, y));
         self.set_hover(to);
         self.media_hover(to);
         self.hover_bar(x, y);

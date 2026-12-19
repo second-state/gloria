@@ -5018,6 +5018,11 @@ scroll containers that are ancestors of the result in the fragment tree. A box w
 `overflow: clip` on an axis does not scroll on that axis for the user; a script can scroll only a box with
 `overflow: hidden`. The viewport has its own `overflow` (section 6, "Overflow and scrolling").
 
+A pointer move tests the point before its events, for their target. Its default action sets the hover state from a
+second test after the listeners, but only if a listener changed a fact that the test reads (`Core::hit_facts`: the
+version of the tree and of the states, the layout, the styles, the scroll offsets, and the visual viewport). Else the
+first result is the result. A new input of the hit test that a script can change must be in `HitFacts`.
+
 ### Touch
 
 `InputEvent::Touch` is one finger that changed. `crates/gloria/src/input/touch.rs` has the fingers and the gesture,
