@@ -567,6 +567,24 @@ fn form_cases() {
     }
 }
 
+/// A form that loses its id loses the controls whose `form` attribute names it. The form is not in the table of
+/// the ids after the change.
+#[test]
+fn a_form_loses_its_id() {
+    let mut h = common::harness("<!DOCTYPE html><style>form:invalid { color: red }</style><form id=f>one</form><form id=g>two</form><input form=f required>");
+    h.check("the load");
+    for script in [
+        "document.getElementById('f').removeAttribute('id')",
+        "document.querySelector('form').id = 'f'",
+        "document.getElementById('f').id = 'h'; document.getElementById('g').id = 'f'",
+        "document.getElementById('f').id = ''",
+    ] {
+        h.page.eval(script).unwrap();
+        h.settle();
+        h.check(script);
+    }
+}
+
 /// Pages with `:focus-within`, `:hover`, and `:focus` at the left of combinators, with the changes of the focus and of
 /// the tree around it.
 const FOCUS_CASES: &[(&str, &str)] = &[
