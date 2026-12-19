@@ -139,7 +139,7 @@ pub struct Modules {
     /// For the realm of a ShadowRealm: the realm that made it, and the referrer of the code that made it. The
     /// ShadowRealm proposal gives the realm itself to the host as the referrer of `importValue`, and the host
     /// integration gives the realm the settings of the realm that made it: the referrer names them for the host.
-    /// The ShadowRealm object is an object of the realm that made it, so that realm lives as long as this one.
+    /// A full collection keeps the realm that made this realm while this realm lives, so the id names that realm.
     pub(crate) outer: Option<(u16, Rc<str>)>,
 }
 
@@ -176,6 +176,11 @@ impl Modules {
             }
             roots.extend(r.error);
         }
+        self.trace_waiting(roots);
+    }
+
+    /// Report the promises of the loads that wait for the host.
+    pub(crate) fn trace_waiting(&self, roots: &mut Vec<Value>) {
         for w in &self.waiting {
             match w {
                 Waiting::Graph(_, p) | Waiting::Import { promise: p, .. } => roots.push(Value::obj(*p)),
@@ -497,6 +502,10 @@ impl Vm {
         let here = self.heap.realm_id;
         let inner: Vec<u16> = (0..self.realms.len() as u16).filter(|r| *r != here && self.realm_is_inside(*r, here) && self.realm_waits(*r)).collect();
         for r in inner {
+            // The loads of an earlier realm can run scripts and collect: examine the realm again.
+            if !(self.realm_is_inside(r, here) && self.realm_waits(r)) {
+                continue;
+            }
             let from = self.enter_realm(r);
             let out = self.continue_realm_loads();
             self.leave_realm(from);
