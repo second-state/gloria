@@ -522,7 +522,8 @@ is `eval_trusted_script` for a text of the program of the host (`&'static str`).
 `crates/gloria-js/tests/shared_code.rs`.
 
 - **The code.** `Vm::shared_code` holds the compiled program for each text (the key is its address). The second
-  realm of the heap runs the same program. The text is not in the heap.
+  realm of the heap runs the same program. The text is not in the heap. The next engine of the thread copies the
+  code ("One compilation for each thread" below).
 - **Why realms can share it.** A `FunctionProto` has no value of a realm. A closure takes the realm, the variables,
   and the prototype when an instruction makes it. An entry of an inline cache names a shape and an epoch of the
   heap, so it is correct for each realm; the prototype is in the shape, so objects of two realms have different
@@ -582,6 +583,33 @@ variables of the outer functions go into boxes (`scope::captured_names`) and whi
 Each function keeps the set of all names that it and its inner functions mention (`scope::all_names`). The
 compiler asks for the set at each level around a function. Without the kept set, each question walked the full tree
 again: an install walked each file three times.
+
+### One compilation for each thread
+
+Each document of a page has its own engine, so each load and each worker installs the bindings again. The first
+engine of a thread that needs a static text compiles it (`Vm::shared_code`), and the code goes into a table of the
+thread (`thread_code.rs`). The next engine of the thread copies the code into its heap. The tests are
+`the_next_engine_of_the_thread_copies_the_code` (`tests/shared_code.rs`), `the_copy_has_empty_inline_caches`
+(`thread_code.rs`), and `the_copy_of_each_file_is_its_compile` of `gloria`.
+
+- **The form of the table.** The code cannot go to another heap as it is. An `Atom` is the number of a name in one
+  heap. An entry of an inline cache names a shape of one heap: in another heap it can match a shape with other
+  properties. `Origin` counts the bytes in the counters of one heap. Thus the table has a copy in which each `Atom`
+  is an index into the list of the names of the text, with empty inline caches, and with counters of its own.
+- **The copy into a heap** (`ThreadCode::copy_into`). The engine interns the names, changes each index into its own
+  `Atom`, makes new empty inline caches, gives each function a new `FunctionProto::id`, and counts the bytes in its
+  heap. A function that compiles at its first call stays so: the copy has an empty `LaterCode::code`, and the first
+  call compiles the function in its own heap. The copy has no value of a heap, so each heap has one collector, as
+  before.
+- **The `Atom` fields.** `Instr::map_atoms` changes each `Atom` of an instruction. Its match has no `_` arm: a new
+  variant of `Instr` does not compile until it is in an arm. `FunctionProto::name`, `LaterCode::outer`, and
+  `LaterCode::name` are the other fields with an `Atom`. `Vm::compare_thread_code` compares a copy with a new compile
+  in the same heap, with the names of the heap. A field that the copy does not change keeps an index of the list,
+  which is another name in the heap, so the comparison finds it.
+- **The memory.** The table holds the code of the texts for the life of the thread: for the bindings of a document,
+  1.5 MB of code (3843 functions) and 0.2 MB of names. The table is not in a heap, and no limit of a page has it.
+- **What a script can see.** A worker starts faster if an earlier worker of the thread compiled the files that only
+  a worker uses. Thus a page can learn that an earlier page of the thread started a worker.
 
 ### The cost and the limits
 

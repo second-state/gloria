@@ -266,14 +266,48 @@ impl Vm {
         }
         // A guest realm can be the first one that asks. The code is not its memory: it stays after the realm.
         let guest = self.heap.enter_account(false);
-        self.next_trusted = trusted;
-        let name = self.heap.script_name("");
-        let proto = self.compile_source_at(crate::bytecode::SourceText::Static(src), Vec::new(), false, Some((name, 0, 0)));
-        self.next_trusted = false;
+        let proto = match crate::thread_code::get(key) {
+            // Another engine of the thread compiled the text (docs/js-engine-design.md, section 2c, "One compilation
+            // for each thread").
+            Some(code) => Ok(code.copy_into(&mut self.heap)),
+            None => {
+                let proto = self.compile_shared(src, trusted);
+                if let Ok(p) = &proto {
+                    crate::thread_code::keep(key, &self.heap, p);
+                }
+                proto
+            }
+        };
         self.heap.enter_account(guest);
         let proto = proto?;
         self.shared_code.insert(key, proto.clone());
         Ok(proto)
+    }
+
+    /// Compile a static text of the host.
+    fn compile_shared(&mut self, src: &'static str, trusted: bool) -> JsResult<Rc<crate::bytecode::FunctionProto>> {
+        self.next_trusted = trusted;
+        let name = self.heap.script_name("");
+        let proto = self.compile_source_at(crate::bytecode::SourceText::Static(src), Vec::new(), false, Some((name, 0, 0)));
+        self.next_trusted = false;
+        proto
+    }
+
+    /// Compare the code of the static text `src` that another engine of the thread compiled, after the copy into
+    /// this engine, with a new compile in this engine. Return the number of functions, or the first difference. A test
+    /// uses it to find an `Atom` that the copy does not change (docs/js-engine-design.md, section 2c, "One
+    /// compilation for each thread").
+    pub fn compare_thread_code(&mut self, src: &'static str) -> Result<usize, String> {
+        let key = (src.as_ptr() as usize, src.len(), true);
+        let code = crate::thread_code::get(key).ok_or("no engine of the thread compiled the text")?;
+        let copy = code.copy_into(&mut self.heap);
+        let new = self.compile_shared(src, true).map_err(|_| "the compile failed")?;
+        let (a, b) = (crate::thread_code::describe(&self.heap, &copy), crate::thread_code::describe(&self.heap, &new));
+        match a.lines().zip(b.lines()).find(|(x, y)| x != y) {
+            Some((x, y)) => Err(format!("the copy: {x}\nthe compile: {y}")),
+            None if a.lines().count() != b.lines().count() => Err("the copy has another number of lines".into()),
+            None => Ok(a.lines().filter(|l| l.starts_with("function ")).count()),
+        }
     }
 
     /// Make each object of the current realm a guarded object (docs/js-engine-design.md, section 2c).

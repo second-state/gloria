@@ -965,4 +965,26 @@ mod tests {
         }
         assert!(skipped > 3000, "{skipped}");
     }
+
+    /// The engines of a thread compile the bindings one time, and the next engine copies the code into its heap
+    /// (docs/js-engine-design.md, section 2c, "One compilation for each thread"). This test finds an `Atom` that the
+    /// copy does not change.
+    #[test]
+    fn the_copy_of_each_file_is_its_compile() {
+        let prelude = [("prelude.js", super::PRELUDE)];
+        let files: Vec<_> = super::PARTS.iter().chain(super::WORKER_PARTS).chain(&prelude).collect();
+        let mut first = gloria_js::Engine::new();
+        for (name, text) in &files {
+            assert!(first.vm().eval_shared_trusted_script(text).is_ok(), "{name}");
+        }
+        let mut next = gloria_js::Engine::new();
+        let mut count = 0;
+        for (name, text) in &files {
+            match next.vm().compare_thread_code(text) {
+                Ok(n) => count += n,
+                Err(e) => panic!("{name}: {e}"),
+            }
+        }
+        assert!(count > 1000, "{count}");
+    }
 }

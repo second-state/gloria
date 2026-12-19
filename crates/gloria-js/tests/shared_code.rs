@@ -317,3 +317,20 @@ fn a_skipped_body_with_a_direct_eval_compiles_at_once() {
     e.vm().call(f, Value::UNDEFINED, &[]).map_err(|_| "the call failed").unwrap();
     assert_eq!(e.eval_script("read() + other()").unwrap(), "the variable of the inner functionthe variable of the outer functiona function after the function with the eval");
 }
+
+/// The engines of a thread compile a static text of the host one time (docs/js-engine-design.md, section 2c, "One
+/// compilation for each thread"). The next engine copies the code into its heap.
+#[test]
+fn the_next_engine_of_the_thread_copies_the_code() {
+    let first = results(true, false);
+    // The other engine has other numbers for the names: it interns names in another order.
+    let mut e = Engine::new();
+    assert_eq!(e.eval_script("var aNameThatOnlyThisEngineHas = 1; [].concat.name").unwrap(), "concat");
+    assert!(e.vm().compare_thread_code(LATER).unwrap() > 30);
+    // The copy gives the results of the first engine, also when the functions compile at their first call.
+    assert_eq!(results(true, false), first);
+    assert_eq!(results(true, true), first);
+    // A text that no engine of the thread compiled has no copy.
+    let other = std::thread::spawn(|| Engine::new().vm().compare_thread_code(LATER)).join().unwrap();
+    assert!(other.is_err());
+}

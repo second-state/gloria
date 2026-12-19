@@ -21,6 +21,12 @@ type R<T> = Result<T, String>;
 pub const TOO_DEEP: &str = "nesting too deep";
 
 static NEXT_PROTO_ID: AtomicU32 = AtomicU32::new(1);
+
+/// A new number for `FunctionProto::id`.
+pub(crate) fn next_proto_id() -> u32 {
+    NEXT_PROTO_ID.fetch_add(1, Ordering::Relaxed)
+}
+
 /// The number in the name of the next hidden variable that holds a dynamic scope object.
 static NEXT_DYN_ID: AtomicU32 = AtomicU32::new(1);
 
@@ -92,7 +98,7 @@ enum VarTarget {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum LKind {
+pub(crate) enum LKind {
     Var,
     Let,
     Const,
@@ -232,15 +238,15 @@ struct Fs {
 #[derive(Debug)]
 pub struct LaterCode {
     /// The variables of the functions around the function that it can read, in the order of `FunctionProto::upvals`.
-    outer: Box<[(Atom, LKind)]>,
-    name: Option<Atom>,
-    kind: FunctionKind,
+    pub(crate) outer: Box<[(Atom, LKind)]>,
+    pub(crate) name: Option<Atom>,
+    pub(crate) kind: FunctionKind,
     /// The function is a declaration: its name is not a variable of its own.
-    is_decl: bool,
+    pub(crate) is_decl: bool,
     /// The places in the source text (`parser::FunctionAt`).
-    start: u32,
-    params_at: u32,
-    code: std::cell::OnceCell<Rc<FunctionProto>>,
+    pub(crate) start: u32,
+    pub(crate) params_at: u32,
+    pub(crate) code: std::cell::OnceCell<Rc<FunctionProto>>,
 }
 
 impl LaterCode {
@@ -1529,7 +1535,7 @@ impl<'h> Compiler<'h> {
             argc_reg: fs.argc_reg,
             span,
             ntemplates: fs.ntemplates,
-            id: NEXT_PROTO_ID.fetch_add(1, Ordering::Relaxed),
+            id: next_proto_id(),
             positions,
             origin: self.origin.clone(),
             later: None,

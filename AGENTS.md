@@ -267,6 +267,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
     their names (`parser/skip.rs`; `docs/js-engine-design.md`, section 2c, "The bodies of inner functions"). A syntax error
     in such a body fails the test `each_file_of_the_bindings_parses_in_full`, not the load. Do not write `/` after `)` or
     `}` as the start of a regular expression literal in `js/*.js`: the test reports it.
+  - The engines of a thread compile each file one time: the next engine copies the code into its heap
+    (`crates/gloria-js/src/thread_code.rs`; `docs/js-engine-design.md`, section 2c, "One compilation for each thread").
+    A new field with an `Atom` in `FunctionProto`, `LaterCode`, or an `Instr` variant must change in the copy
+    (`Instr::map_atoms`); the test `the_copy_of_each_file_is_its_compile` finds one that does not.
   - The first empty document of a page gets its bindings at its first task (`Page::bindings`; tests:
     `tests/first_document.rs`, which count `work::installs`). A new part of `Page::pump` that runs a task in each
     document skips a document without bindings (`Page::bare`), or each load installs the bindings two times.
