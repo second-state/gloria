@@ -428,8 +428,12 @@ fn sizes<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox) -> Sizes {
 fn outward<'a>(cx: &mut LayoutCx<'a>, table: &'a LayoutBox) -> Sizes {
     let s = sizes(cx, table);
     let by_percent = matches!(&table.style.width, Size::Lp(lp) if lp.has_percent());
+    let fixed = is_fixed(&table.style) && by_percent;
+    if !fixed && s.plain != s.max {
+        cx.read_context();
+    }
     let max = match () {
-        _ if is_fixed(&table.style) && by_percent => columns::LARGEST,
+        _ if fixed => columns::LARGEST,
         _ if cx.in_item => s.plain,
         _ => s.max,
     };

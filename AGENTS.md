@@ -995,7 +995,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - Style is incremental (`crates/gloria/src/css/invalidate.rs`; `docs/browser-design.md`, section 5, "The incremental
   update"). The DOM tree records its changes (`dom::Change`), and the cascade runs for the elements that a change can
   reach. Layout does not run when only paint properties changed (`ComputedStyle::same_layout`,
-  `tree::patch_styles`). Layout is full when it runs, and the dirty region is the full viewport.
+  `tree::patch_styles`). Layout is full when it runs, and the dirty region is the full viewport. Layout keeps the
+  intrinsic widths of the boxes that did not change (`layout/kept.rs`; `docs/browser-design.md`, section 6, "The intrinsic
+  widths between passes"): a new input of an intrinsic width that is not in the boxes below the element must be in
+  `LayoutCx::context`, clear the table (`Core::clear_kept`), or set `LayoutBox::outside` or `LayoutCx::unkept`.
   A new property of `ComputedStyle` counts as a layout property until it is in the list of `same_layout`.
   A new value of a text control without `field-sizing: content` lays out only the content of the control
   (`Core::relayout_controls`), so the size and the baselines of such a control must not come from its value.

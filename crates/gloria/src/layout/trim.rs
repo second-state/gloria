@@ -35,6 +35,10 @@ impl<'a> LayoutCx<'a> {
         }
         let own = b.style.text_box_trim;
         let outer = self.trim.filter(|t| std::ptr::eq(t.0, b)).map_or(Trim::default(), |t| t.1);
+        if outer.any() {
+            // The trim comes from a box around the box: a result that reads it does not stay (`super::kept`).
+            self.unkept.set(true);
+        }
         Trim { start: own.start() || outer.start, end: own.end() || outer.end }
     }
 

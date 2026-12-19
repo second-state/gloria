@@ -155,6 +155,7 @@ fn font_member(vm: &mut Vm, _: Value, args: &[Value]) -> R {
         if c.fonts.set_member(id, member, c.hosts.text.get_mut()) {
             // The text can have another font, or it can need the file of the face.
             c.layout_dirty = true;
+            c.clear_kept();
         }
     }
     Ok(Value::UNDEFINED)
@@ -183,6 +184,7 @@ fn font_descriptor(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     }
     if c.fonts.set_script_rule(id, rule, c.hosts.text.get_mut()) {
         c.layout_dirty = true;
+        c.clear_kept();
     }
     Ok(Value::TRUE)
 }

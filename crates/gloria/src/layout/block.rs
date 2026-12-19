@@ -434,6 +434,8 @@ impl<'a> LayoutCx<'a> {
         let (image, density) = image.used();
         match image {
             BgImage::Url(url) => {
+                // The image comes from the page: an intrinsic width that reads it does not stay.
+                self.unkept.set(true);
                 let rows = (self.shape_rows)(url, style.shape_image_threshold, self.text)?;
                 let (w, h) = (rows.size.0 / density * zoom, rows.size.1 / density * zoom);
                 let place = place.unwrap_or_else(|| {

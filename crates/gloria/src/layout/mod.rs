@@ -11,6 +11,7 @@ pub mod flip;
 pub mod float;
 pub mod fragment;
 pub(crate) mod gaps;
+pub(crate) mod kept;
 pub mod grid;
 pub mod inline;
 mod kana;
@@ -182,6 +183,12 @@ pub struct AbsPending<'a> {
     pub anchor: (f32, f32),
 }
 
+/// The `context` of an intrinsic width that read no state of the layout around its box. `context` never gives it.
+const ANY_CONTEXT: u64 = u64::MAX;
+
+/// The key of an intrinsic width in one pass: the box, the definite height as bits, and `LayoutCx::context`.
+type IntrinsicKey = (*const LayoutBox, Option<u32>, u64);
+
 pub struct LayoutCx<'a> {
     pub text: &'a mut dyn TextHost,
     pub viewport: GSize,
@@ -192,8 +199,20 @@ pub struct LayoutCx<'a> {
     widths: HashMap<(FontId, u32), HashMap<String, f32>>,
     /// The bytes of `widths` that the layout pass counts (`meter`).
     widths_bytes: usize,
-    /// The intrinsic widths of a box and of its content-box height, if that height is definite and has an effect.
-    intrinsic: HashMap<(*const LayoutBox, Option<u32>), (f32, f32)>,
+    /// The intrinsic widths of a box for its content-box height, if that height is definite and has an effect, and for the
+    /// state of the layout around it (`context`). The first flag is true for a result that must not stay after the pass,
+    /// and the second one for a result that read the state of the layout around the box.
+    intrinsic: gloria_js::heap::FastMap<IntrinsicKey, ((f32, f32), bool, bool)>,
+    /// The intrinsic widths that stay between the passes (`kept`). `None`: the pass keeps no result.
+    kept: Option<&'a mut kept::KeptWidths>,
+    /// The box that has the entries of an element and a kind of box in `kept` in this pass. A null pointer: two boxes
+    /// have them, and the element has no entry.
+    owners: gloria_js::heap::FastMap<(crate::dom::NodeId, u8), *const LayoutBox>,
+    /// True if the intrinsic width in work read a state of the layout that is not in its key: the result does not stay.
+    unkept: std::cell::Cell<bool>,
+    /// True if the intrinsic width in work read the state of the layout around its box (`context`). A result that did
+    /// not read it is the same for each state (`ANY_CONTEXT`).
+    reads: std::cell::Cell<bool>,
     /// The results of `reads_height`.
     height_readers: HashMap<*const LayoutBox, bool>,
     /// The results of `collapses_through` and of `top_margin_chain` for a box and the width of its containing
@@ -301,7 +320,11 @@ impl<'a> LayoutCx<'a> {
             metrics: HashMap::new(),
             widths: HashMap::new(),
             widths_bytes: 0,
-            intrinsic: HashMap::new(),
+            intrinsic: Default::default(),
+            kept: None,
+            owners: Default::default(),
+            unkept: std::cell::Cell::new(false),
+            reads: std::cell::Cell::new(false),
             height_readers: HashMap::new(),
             through: Default::default(),
             top_margins: Default::default(),
@@ -338,10 +361,24 @@ impl<'a> LayoutCx<'a> {
 /// `top_layer` has the boxes of the top layer (`tree::Boxes`). `anchors` is for the boxes with an anchor,
 /// and `shape_rows` is for the images of `shape-outside`.
 pub fn layout_document(root: &LayoutBox, top_layer: &[LayoutBox], text: &mut dyn TextHost, canvas: Canvas, anchors: &anchor::AnchorInput, shape_rows: &ShapeRows) -> Fragment {
+    layout_document_kept(root, top_layer, text, canvas, anchors, shape_rows, None)
+}
+
+/// `layout_document` with the intrinsic widths of the last passes (`kept`). The pass reads them and adds its own.
+pub(crate) fn layout_document_kept(
+    root: &LayoutBox,
+    top_layer: &[LayoutBox],
+    text: &mut dyn TextHost,
+    canvas: Canvas,
+    anchors: &anchor::AnchorInput,
+    shape_rows: &ShapeRows,
+    kept: Option<&mut kept::KeptWidths>,
+) -> Fragment {
     crate::work::layout();
     let Canvas { viewport, direction, quirks } = canvas;
     let alts = anchor::Alts::default();
     let mut cx = LayoutCx::new(text, viewport, root, anchors, &alts, shape_rows, quirks);
+    cx.kept = kept;
     // The layout is in the logical space of the principal writing mode: the root box has that mode (`tree::modes`).
     let mode = root.style.space;
     let viewport = mode.size(viewport);
@@ -696,7 +733,11 @@ impl<'a> LayoutCx<'a> {
 
     /// The specified content-box height, if it is definite.
     pub fn definite_height(&self, style: &ComputedStyle, cb_height: Option<f32>, dims: &Dims) -> Option<f32> {
-        let cb_height = cb_height.filter(|_| !self.base_passed || !matches!(style.height, Size::Stretch | Size::Calc(CalcSize { basis: SizeBasis::Stretch, .. })));
+        let stretch = matches!(style.height, Size::Stretch | Size::Calc(CalcSize { basis: SizeBasis::Stretch, .. }));
+        if stretch && cb_height.is_some() {
+            self.read_context();
+        }
+        let cb_height = cb_height.filter(|_| !self.base_passed || !stretch);
         Self::height_of(style, &style.height, cb_height, dims).map(|v| v.max(0.0))
     }
 
@@ -1112,10 +1153,29 @@ impl<'a> LayoutCx<'a> {
         });
         // Most boxes have the same widths with each height: they have one entry in the table.
         let height = height.filter(|_| matches!(b.kind, BoxKind::Replaced(_)) || self.reads_height(b));
-        let key = (b as *const LayoutBox, height.map(f32::to_bits));
-        if let Some(v) = self.intrinsic.get(&key) {
-            return *v;
+        let bits = height.map(f32::to_bits);
+        let context = self.context();
+        // A result that read no state of the layout around the box has the key `ANY_CONTEXT`.
+        let asked = [(b as *const LayoutBox, bits, ANY_CONTEXT), (b as *const LayoutBox, bits, context)];
+        if let Some(&(v, unkept, reads)) = asked.iter().find_map(|k| self.intrinsic.get(k)) {
+            self.unkept.set(self.unkept.get() || unkept);
+            self.reads.set(self.reads.get() || reads);
+            return v;
         }
+        let kept = self.kept_key(b, height, context);
+        let table = self.kept.as_ref();
+        if let Some((v, reads)) = kept.and_then(|(node, k)| {
+            let table = table?;
+            let any = kept::Key { context: ANY_CONTEXT, ..k };
+            table.get(node, &any).map(|v| (v, false)).or_else(|| table.get(node, &k).map(|v| (v, true)))
+        }) {
+            self.intrinsic.insert(asked[usize::from(reads)], (v, false, reads));
+            self.reads.set(self.reads.get() || reads);
+            return v;
+        }
+        crate::work::intrinsic();
+        let outer = (self.unkept.replace(false), self.reads.replace(false));
+        let stops = crate::guard::stops();
         let in_item = self.enter_item(b);
         let mut v = self.compute_intrinsic(b, height);
         self.in_item = in_item;
@@ -1123,8 +1183,59 @@ impl<'a> LayoutCx<'a> {
             // An empty control has room for the caret.
             v = (v.0.max(1.0), v.1.max(1.0));
         }
-        self.intrinsic.insert(key, v);
+        // A result that the stack guard cut depends on the depth of the call.
+        let unkept = self.unkept.get() || crate::guard::stops() != stops;
+        let reads = self.reads.get();
+        self.unkept.set(outer.0 || unkept);
+        self.reads.set(outer.1 || reads);
+        self.intrinsic.insert(asked[usize::from(reads)], (v, unkept, reads));
+        if let (false, Some((node, k)), Some(table)) = (unkept, kept, self.kept.as_mut()) {
+            let k = if reads { k } else { kept::Key { context: ANY_CONTEXT, ..k } };
+            table.put(node, k, v);
+        }
         v
+    }
+
+    /// Records that the layout read the state of the layout around the box in work (`context`).
+    fn read_context(&self) {
+        self.reads.set(true);
+    }
+
+    /// The state of the layout around a box that its intrinsic widths read: the box is in a cell, a flex container, or a
+    /// grid (`in_item`), the base of the percentage heights (`base_passed`), and what the children of a cell read (`cell`).
+    fn context(&self) -> u64 {
+        let replaced = self.cell.replaced.map_or(0, |h| u64::from(h.to_bits()) << 32 | 8);
+        replaced | u64::from(self.in_item) | u64::from(self.base_passed) << 1 | u64::from(self.cell.measure) << 2
+    }
+
+    /// The element and the key of the entry of a box in `kept`. `None`: the box has no entry. Only the boxes of
+    /// elements whose content is their own, in a horizontal flow, have one.
+    fn kept_key(&mut self, b: &LayoutBox, height: Option<f32>, context: u64) -> Option<(crate::dom::NodeId, kept::Key)> {
+        let table = self.kept.as_mut()?;
+        let node = b.node.filter(|_| !b.outside && b.cut == (false, false) && b.style.space == Mode::Htb && !std::ptr::eq(b, self.root))?;
+        // A box that anchor positioning places reads the places of other boxes.
+        if crate::css::math::has_anchor_functions() && (anchor::is_anchored(b) || b.style.has_anchor_lengths()) {
+            return None;
+        }
+        let kind = match b.kind {
+            BoxKind::Block => 1,
+            BoxKind::Flex => 2,
+            BoxKind::Grid => 3,
+            BoxKind::Table => 4,
+            BoxKind::Cell => 5,
+            BoxKind::Caption => 6,
+            BoxKind::Orthogonal => 7,
+            _ => return None,
+        };
+        // The copy of a box with size containment has the element and the kind of the box, and no children.
+        let tag = kind | u8::from(b.children.is_empty()) << 4;
+        let owner = self.owners.entry((node, tag)).or_insert(b as *const LayoutBox);
+        if !std::ptr::eq(*owner, b) {
+            *owner = std::ptr::null();
+            table.forget(node);
+            return None;
+        }
+        Some((node, kept::Key { tag, height: height.map(f32::to_bits), context }))
     }
 
     /// Sets `in_item` for the content of a box. The result is the old value.
@@ -1417,7 +1528,14 @@ impl<'a> LayoutCx<'a> {
             height.key(),
             (self.measuring > 0) as u8 + (self.sizing > 0) as u8 + 4 * u8::from(self.base_passed),
             match b.kind {
-                BoxKind::Grid => self.subgrids.get(&(b as *const LayoutBox)).map_or(0, |e| e.0),
+                BoxKind::Grid => match self.subgrids.get(&(b as *const LayoutBox)) {
+                    // The tracks come from the grid around the box (`subgrid`).
+                    Some(e) => {
+                        self.unkept.set(true);
+                        e.0
+                    }
+                    None => 0,
+                },
                 _ => self.trim_of(b).bits(),
             },
         );
@@ -1588,8 +1706,14 @@ impl<'a> LayoutCx<'a> {
         let style = &b.style;
         let scrolls = || matches!(style.overflow_y, Overflow::Auto | Overflow::Scroll) && matches!(&style.height, Size::Lp(lp) if lp.has_percent());
         match b.kind {
-            BoxKind::Replaced(_) => Cb { height: self.cell.replaced.or(cb.height), ..cb },
-            _ if self.cell.measure && scrolls() => Cb { height: Some(0.0), ..cb },
+            BoxKind::Replaced(_) => {
+                self.read_context();
+                Cb { height: self.cell.replaced.or(cb.height), ..cb }
+            }
+            _ if scrolls() => {
+                self.read_context();
+                if self.cell.measure { Cb { height: Some(0.0), ..cb } } else { cb }
+            }
             _ => cb,
         }
     }
@@ -1767,7 +1891,12 @@ impl<'a> LayoutCx<'a> {
 
     /// What a box gets as a subgrid.
     pub(super) fn subgrid(&self, b: &LayoutBox) -> grid::SubInfo {
-        self.subgrids.get(&(b as *const LayoutBox)).map(|e| e.1.clone()).unwrap_or_default()
+        let info = self.subgrids.get(&(b as *const LayoutBox));
+        // The tracks come from the grid around the box: an intrinsic width that reads them does not stay.
+        if info.is_some() {
+            self.unkept.set(true);
+        }
+        info.map(|e| e.1.clone()).unwrap_or_default()
     }
 
     /// Starts a layout that only measures: boxes out of flow are not recorded.

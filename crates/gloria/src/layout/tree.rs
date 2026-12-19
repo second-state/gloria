@@ -235,6 +235,11 @@ pub struct LayoutBox {
     /// columns give the box a size (`modes` makes it). The other boxes without content have the size of
     /// `ComputedStyle::contained_size`.
     pub empty: Option<Box<LayoutBox>>,
+    /// The box or a box in it has content that comes from other elements: the text of counters or of quotation
+    /// marks, a first letter or a first line of a box around it. Or the box is a copy with another style (`with_style`).
+    /// Its intrinsic widths do not stay after the layout pass (`super::kept`). `mark_outside` sets it for the boxes
+    /// around such a box.
+    pub outside: bool,
 }
 
 /// The children of a box. The boxes that the layout makes for the position options of an anchored box share the list
@@ -317,7 +322,7 @@ impl Drop for LayoutBox {
 
 impl LayoutBox {
     pub fn new(style: Rc<ComputedStyle>, node: Option<NodeId>, kind: BoxKind) -> LayoutBox {
-        let b = LayoutBox { style, node, kind, children: Vec::new().into(), control: None, fieldset: Fieldset::No, span: (1, 1), text_start: 0, hidden: None, cjk: false, cut: (false, false), order: 0, line: None, empty: None };
+        let b = LayoutBox { style, node, kind, children: Vec::new().into(), control: None, fieldset: Fieldset::No, span: (1, 1), text_start: 0, hidden: None, cjk: false, cut: (false, false), order: 0, line: None, empty: None, outside: false };
         // The layout pass that runs counts the bytes of its boxes (`super::meter`).
         super::meter::add(b.own_bytes());
         b
@@ -339,15 +344,21 @@ impl LayoutBox {
         let children = match (children, &self.children) {
             (Some(children), _) => children,
             (None, Kids::Shared(list)) => Kids::Shared(list.clone()),
-            (None, Kids::Own(list)) => return list.is_empty().then(|| self.copy(style, Vec::new().into())),
+            (None, Kids::Own(list)) => return list.is_empty().then(|| self.copy(style, Vec::new().into())).map(LayoutBox::unkept),
         };
-        Some(self.copy(style, children))
+        Some(self.copy(style, children).unkept())
+    }
+
+    /// The box with `outside`: a copy with another style must not have the kept intrinsic widths of its element.
+    fn unkept(mut self) -> LayoutBox {
+        self.outside = true;
+        self
     }
 
     fn copy(&self, style: Rc<ComputedStyle>, children: Kids) -> LayoutBox {
         let empty = self.empty.as_ref().map(|e| Box::new(e.copy(style.clone(), Vec::new().into())));
         let (line, control) = (self.line.clone(), self.control.clone());
-        let b = LayoutBox { style, node: self.node, kind: self.kind.clone(), children, control, fieldset: self.fieldset, span: self.span, text_start: self.text_start, hidden: self.hidden.clone(), cjk: self.cjk, cut: self.cut, order: self.order, line, empty };
+        let b = LayoutBox { style, node: self.node, kind: self.kind.clone(), children, control, fieldset: self.fieldset, span: self.span, text_start: self.text_start, hidden: self.hidden.clone(), cjk: self.cjk, cut: self.cut, order: self.order, line, empty, outside: self.outside };
         super::meter::add(b.own_bytes());
         b
     }
@@ -480,6 +491,7 @@ pub(crate) fn build_all(dom: &Dom, resources: &dyn Resources) -> Option<Boxes> {
         derived: RefCell::new(Vec::new()),
         waiting: RefCell::new(Vec::new()),
         placed: Cell::new(None),
+        counted: Cell::new(false),
     };
     let mut boxes = builder.element(root);
     if boxes.is_empty() {
@@ -489,12 +501,14 @@ pub(crate) fn build_all(dom: &Dom, resources: &dyn Resources) -> Option<Boxes> {
     let mode = crate::direction::principal_mode(dom);
     modes(&mut root, mode, Some(mode), &mut builder.derived.borrow_mut());
     number(&mut root, 0);
+    mark_outside(&mut root);
     share(&mut root);
     let mut top = builder.top_layer();
     let mut next = TOP_ORDER;
     for b in &mut top {
         modes(b, mode, None, &mut builder.derived.borrow_mut());
         next = number(b, next);
+        mark_outside(b);
         share(b);
     }
     Some(Boxes { root, top, derived: builder.derived.into_inner() })
@@ -513,6 +527,7 @@ pub(crate) fn text_control_box(dom: &Dom, resources: &dyn Resources, node: NodeI
         derived: RefCell::new(Vec::new()),
         waiting: RefCell::new(Vec::new()),
         placed: Cell::new(None),
+        counted: Cell::new(false),
     };
     let mut b = builder.special(node, name, style)?;
     if !matches!(b.control, Some(Control::TextInput { cols: Some(_) } | Control::TextArea { .. })) {
@@ -525,6 +540,33 @@ pub(crate) fn text_control_box(dom: &Dom, resources: &dyn Resources, node: NodeI
         c.style = kept.style.clone();
     }
     Some(b)
+}
+
+/// Sets `LayoutBox::outside` for each box that has a box with content from other elements in it. A box on the first line
+/// of a block with a `::first-line` style (`LayoutBox::line`) has such content too. Lists of work, not recursion: the
+/// tree can be deep.
+fn mark_outside(root: &mut LayoutBox) {
+    // The boxes in the order of a walk from the root, each with the index of its parent and its own flag.
+    let mut list: Vec<(usize, bool)> = Vec::new();
+    let mut work: Vec<(&LayoutBox, usize)> = vec![(root, 0)];
+    while let Some((b, parent)) = work.pop() {
+        let at = list.len();
+        list.push((parent, b.outside || b.line.is_some()));
+        work.extend(b.children.iter().rev().map(|c| (c, at)));
+    }
+    // A parent comes before its children.
+    for i in (1..list.len()).rev() {
+        if list[i].1 {
+            let parent = list[i].0;
+            list[parent].1 = true;
+        }
+    }
+    let mut flags = list.into_iter().map(|(_, flag)| flag);
+    let mut work: Vec<&mut LayoutBox> = vec![root];
+    while let Some(b) = work.pop() {
+        b.outside = flags.next().unwrap_or(true);
+        work.extend(b.children.iter_mut().rev());
+    }
 }
 
 /// Gives each box its place in the order-modified document order: the tree order, with the items of a flex container
@@ -826,6 +868,8 @@ struct Builder<'a> {
     waiting: RefCell<Vec<(NodeId, Counters)>>,
     /// The element of the top layer whose boxes `top_layer` makes.
     placed: Cell<Option<NodeId>>,
+    /// `content_parts` read a counter or the depth of the quotation marks: values of other elements.
+    counted: Cell<bool>,
 }
 
 /// The text of a button that is an `input` element. `None` for each other element.
@@ -1030,7 +1074,8 @@ enum Start {
 /// A box that waits for the boxes of its children.
 struct Open {
     b: LayoutBox,
-    marker: Option<(Marker, Rc<ComputedStyle>)>,
+    /// The marker, its style, and true if its text is the value of a counter.
+    marker: Option<(Marker, Rc<ComputedStyle>, bool)>,
 }
 
 impl Builder<'_> {
@@ -1075,12 +1120,19 @@ impl Builder<'_> {
             let text = match item {
                 ContentItem::Text(t) => t.clone(),
                 ContentItem::Alt(_) => continue,
-                ContentItem::Counter(name, ty) => counter_text(&find, ty, counters.value(name)),
-                ContentItem::Counters(name, separator, ty) => match counters.map.get(name).filter(|s| !s.is_empty()) {
-                    Some(stack) => stack.iter().map(|c| counter_text(&find, ty, c.0)).collect::<Vec<_>>().join(separator),
-                    None => counter_text(&find, ty, 0),
-                },
+                ContentItem::Counter(name, ty) => {
+                    self.counted.set(true);
+                    counter_text(&find, ty, counters.value(name))
+                }
+                ContentItem::Counters(name, separator, ty) => {
+                    self.counted.set(true);
+                    match counters.map.get(name).filter(|s| !s.is_empty()) {
+                        Some(stack) => stack.iter().map(|c| counter_text(&find, ty, c.0)).collect::<Vec<_>>().join(separator),
+                        None => counter_text(&find, ty, 0),
+                    }
+                }
                 ContentItem::OpenQuote | ContentItem::NoOpenQuote => {
+                    self.counted.set(true);
                     counters.quotes += 1;
                     match item {
                         ContentItem::OpenQuote => style.quotes.mark(counters.quotes - 1, true).to_string(),
@@ -1088,6 +1140,7 @@ impl Builder<'_> {
                     }
                 }
                 ContentItem::CloseQuote | ContentItem::NoCloseQuote => {
+                    self.counted.set(true);
                     // A closing mark without an open quotation shows nothing.
                     if counters.quotes == 0 {
                         continue;
@@ -1162,6 +1215,7 @@ impl Builder<'_> {
                         match bullet {
                             Some(b) => Marker::Bullet(b),
                             None => {
+                                self.counted.set(true);
                                 let find = |name: &str| self.resources.counter_style(self.dom, node, name);
                                 Marker::Text(marker_text(&find, ty, n))
                             }
@@ -1224,6 +1278,8 @@ impl Builder<'_> {
                     let line = line.filter(|_| initial.is_none());
                     let style = initial.as_ref().unwrap_or(style);
                     let mut b = LayoutBox::new(style.clone(), None, kind_for(style.display));
+                    // The style of the letter belongs to a box around it.
+                    b.outside = true;
                     let inner = self.anonymous(style, Display::Inline);
                     let mut letter = LayoutBox::new(inner, c.node, BoxKind::Text(shown_text(&first, style)));
                     letter.text_start = base + start as u32;
@@ -1431,7 +1487,14 @@ impl Builder<'_> {
             b.span = (self.attr_u32(node, "span", 1).min(1000), 1);
         }
         // The marker shows the counters as they are before the children change them.
-        let marker = if style.display == Display::ListItem { self.marker(node, &style) } else { None };
+        let marker = if style.display == Display::ListItem {
+            let counted = self.counted.replace(false);
+            let marker = self.marker(node, &style).map(|(m, s)| (m, s, self.counted.get()));
+            self.counted.set(counted);
+            marker
+        } else {
+            None
+        };
         Start::Open(Box::new(Open { b, marker }))
     }
 
@@ -1447,13 +1510,13 @@ impl Builder<'_> {
                 self.first_letter(&mut children, letter, dom.pseudo_style(node, Pseudo::LineLetter));
             }
         }
-        if let Some((marker, marker_style)) = marker {
-            match style.list_style_position {
-                ListStylePosition::Outside => {
-                    children.insert(0, LayoutBox::new(marker_style, None, BoxKind::Marker(marker)));
-                }
-                ListStylePosition::Inside => children.insert(0, self.inside_marker(marker, &marker_style)),
-            }
+        if let Some((marker, marker_style, counted)) = marker {
+            let mut mark = match style.list_style_position {
+                ListStylePosition::Outside => LayoutBox::new(marker_style, None, BoxKind::Marker(marker)),
+                ListStylePosition::Inside => self.inside_marker(marker, &marker_style),
+            };
+            mark.outside = counted;
+            children.insert(0, mark);
         }
         if b.fieldset != Fieldset::No && matches!(b.kind, BoxKind::Block | BoxKind::Flex | BoxKind::Grid) {
             if let Some(at) = children.iter().position(|c| self.is_rendered_legend(c)) {
@@ -1614,7 +1677,10 @@ impl Builder<'_> {
                 if let Some(line) = line {
                     b.set_line(Some(OnLine { style: line.clone(), text: None }));
                 }
-                for part in self.content_parts(items, ps, node) {
+                let counted = self.counted.replace(false);
+                let parts = self.content_parts(items, ps, node);
+                b.outside = self.counted.replace(counted);
+                for part in parts {
                     match part {
                         Part::Text(text) => {
                             let mut t = self.text_box(ps, None, &text);

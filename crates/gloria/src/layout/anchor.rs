@@ -833,6 +833,8 @@ impl<'a> LayoutCx<'a> {
         }
         let finder = style.clone();
         let (mut used, mut named) = ([false; 2], [false; 4]);
+        // The places of other boxes: an intrinsic width that reads them does not stay (`super::kept`).
+        self.unkept.set(true);
         style.place_anchors(&mut |place, f| {
             let found = match &f.name {
                 Some(name) => Some(index.named(name, &finder, &mut self.anchor_walk)?),

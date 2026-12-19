@@ -890,11 +890,13 @@ its value: the page lays out only the content of the control again (`Core::relay
 of the task: 32 for each new style (`STEPS_PER_STYLE`), and 16 for each fragment and for each question for the
 widths of a content (`STEPS_PER_BOX`, `work::boxes`). `Core::measure_text` counts the text of a text control.
 
-**What is not incremental.** Layout is for the full document when it runs. The display list is for the full
+**What is not incremental.** Layout is for the full document when it runs, but it keeps the intrinsic widths of the
+boxes that did not change (section 6, "The intrinsic widths between passes"). The display list is for the full
 document, and the dirty region is the full viewport. There is no style sharing.
 
 **The check.** `Page::check_incremental` (for tests) computes all styles, the layout, and the display list again
-from nothing and compares them with the state of the page. `crates/gloria/tests/incremental.rs` makes random
+from nothing and compares them with the state of the page, and each kept intrinsic width with the width of that
+update. `crates/gloria/tests/incremental.rs` makes random
 changes on each page of `crates/gloria-ref/pages` and `crates/gloria/tests/pages` and on small pages for each kind
 of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the search longer.
 
@@ -1882,6 +1884,31 @@ grows exponentially with the depth. `tests/layout_time.rs` has 40 nested levels 
 the fragments of boxes that the layout makes (`gloria::work::boxes`) for 6 levels and for 12 levels.
 The layout has three modes: the usual one, a layout that only measures (it does not record the positioned boxes),
 and a layout for an intrinsic width (in addition, the inline content does not place its floats).
+
+### The intrinsic widths between passes
+
+A table, a flex container, and a grid ask for the intrinsic widths of their children in each layout pass. The page
+keeps the results of `LayoutCx::intrinsic_in` for the next pass (`layout/kept.rs`; `Core::widths`). The key is the
+element, the kind of the box, the definite height, and the state of the layout around the box that the result reads
+(`LayoutCx::context`: in an item, the base of the percentage heights, and the state of a cell). A result that did not
+read that state is the result for each state (`ANY_CONTEXT`; `LayoutCx::read_context` records a read). The table of
+one pass has the same key, so a result does not depend on the order of the questions. Only a block, a flex container, a grid,
+a table, a cell, a caption, and an orthogonal box in a horizontal flow have an entry; the root box, a box without
+an element, and a part of a cut box do not.
+
+| Input of a width | What the page does |
+|---|---|
+| A change of the tree, of an attribute, of a text, or of a value | The entries of the node and of its ancestors in the composed tree and in the flat tree go away (`Core::forget_kept`). An inserted node and a shadow host with other assigned nodes lose the entries of their subtrees too. A change of `lang` clears the table. A change of the hover, active, or focus state only does not remove an entry |
+| A new style of an element in a layout property, or any new style of its pseudo-elements | `DomTree::set_style` and `set_pseudo_style` record the element (`dom::StyleLog`); the next layout pass removes the entries of the element and of its ancestors. More than 4096 such elements clear the table |
+| The viewport, the device, the quirks mode, the direction of the document, the loaded fonts | A change clears the table (`page::KeptFacts`) |
+| A new image, a font rule, a font of a script, a video size, a scroll bar that takes space | The table is cleared |
+| A counter, a quotation mark, the text of a marker from a counter, `::first-letter`, `::first-line`, a copy for `position-try-fallbacks` | The box and the boxes around it have no entry (`LayoutBox::outside`, `tree::mark_outside`) |
+| Anchor positioning | A box that it places, and a box with an anchor function, have no entry. An intrinsic width does not lay out the absolutely positioned boxes that read the places of anchors |
+| The tracks of a subgrid, a shape image, the trim of a box around the box, the places of anchors, the stack guard | The result stays only for the pass (`LayoutCx::unkept`, `guard::stops`) |
+
+The table counts in the layout limit: the layout pass counts its bytes in the meter, and `Core::kept_charge` holds
+them after the pass. A refused pass clears the table. The table is not a root of the collector:
+`Page::forget_removed_nodes` removes the entries of the nodes that left the document.
 
 ### Block layout
 

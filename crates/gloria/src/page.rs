@@ -971,6 +971,20 @@ pub(crate) const DEFAULT_FRAMES: usize = 32;
 /// The time in milliseconds for which a user activation permits a navigation of the top frame.
 pub(crate) const ACTIVATION_MS: f64 = 5000.0;
 
+/// The facts of a document that the kept intrinsic widths read (`layout::kept`). A change of one clears them.
+pub(crate) struct KeptFacts {
+    device: Device,
+    quirks: QuirksMode,
+    direction: crate::style::Direction,
+    fonts: Rc<Vec<crate::font::LoadedFace>>,
+}
+
+impl KeptFacts {
+    fn same(&self, other: &KeptFacts) -> bool {
+        self.device == other.device && self.quirks == other.quirks && self.direction == other.direction && Rc::ptr_eq(&self.fonts, &other.fonts)
+    }
+}
+
 /// Declares the part of `Core` that belongs to one document. Each frame has one. The fields of the frame of the
 /// current realm are in `Core`; `Core::swap_frame` exchanges them with a `FrameCore` (see `dom::FrameEntry`).
 macro_rules! frame_core {
@@ -1051,6 +1065,9 @@ frame_core! {
     fragment: Option<Fragment> = None,
     derived: Vec<tree::Derived> = Vec::new(),
     layout_charge: Option<crate::budget::Charge> = None,
+    widths: crate::layout::kept::KeptWidths = Default::default(),
+    kept_facts: Option<KeptFacts> = None,
+    kept_charge: Option<crate::budget::Charge> = None,
     boxes: std::cell::OnceCell<(crate::layout::boxes::Boxes, crate::budget::Charge)> = std::cell::OnceCell::new(),
     list_charge: Option<crate::budget::Charge> = None,
     layout_refused: bool = false,
@@ -1526,6 +1543,11 @@ pub(crate) struct Core {
     derived: Vec<tree::Derived>,
     /// The bytes of `fragment` and `derived`, and the bytes of `list`, in the budget of the layout.
     layout_charge: Option<crate::budget::Charge>,
+    /// The intrinsic widths that stay between the layout passes, the facts that they read, and their bytes in the budget
+    /// of the layout (`layout::kept`).
+    widths: crate::layout::kept::KeptWidths,
+    kept_facts: Option<KeptFacts>,
+    kept_charge: Option<crate::budget::Charge>,
     /// The boxes of the elements in `fragment`, after the first read of a script (`Core::boxes`).
     boxes: std::cell::OnceCell<(crate::layout::boxes::Boxes, crate::budget::Charge)>,
     list_charge: Option<crate::budget::Charge>,
@@ -2355,6 +2377,8 @@ impl Core {
         }
         self.image_urls.insert(target, info.map_or(ImageState::Failed, ImageState::Ready));
         self.layout_dirty = true;
+        // The boxes of each element with the image have another size.
+        self.clear_kept();
     }
 
     /// Keeps the document of an SVG file. The bytes say that the file is SVG; the `Content-Type` header does not. The
@@ -2407,6 +2431,7 @@ impl Core {
                     self.image_urls.insert(&load.url, ImageState::Failed);
                     // The box of the element shows that the image is broken.
                     self.layout_dirty = true;
+                    self.clear_kept();
                 }
                 let ready = matches!(self.image_urls.get(&load.url), Some(ImageState::Ready(_)));
                 self.image_done.push((load.url, ready));
@@ -2434,6 +2459,7 @@ impl Core {
         }
         if self.fonts.set_rules(&all, self.hosts.text.get_mut()) {
             self.layout_dirty = true;
+            self.clear_kept();
         }
     }
 
@@ -2476,7 +2502,10 @@ impl Core {
         self.fonts_changed = true;
         match self.fonts.finish(id, bytes, now, self.hosts.text.get_mut()) {
             // The text has another font now.
-            Ok(true) => self.layout_dirty = true,
+            Ok(true) => {
+                self.layout_dirty = true;
+                self.clear_kept();
+            }
             Ok(false) => {}
             Err(reason) => {
                 let family = self.fonts.family(id).unwrap_or_default();
@@ -3288,6 +3317,12 @@ impl Core {
         self.seen_tree = Some(dom.tree_version());
         // The changes of the document since the last call say which elements need new styles.
         let changes = crate::dom::take_changes(dom);
+        self.forget_kept(dom, changes.as_deref());
+        // A new viewport or new fonts clear the kept widths before the cascade: then it records no style.
+        if self.kept_facts.as_ref().is_some_and(|f| f.device != self.device() || f.quirks != self.quirks || !Rc::ptr_eq(&f.fonts, self.fonts.loaded())) {
+            self.clear_kept();
+        }
+        dom.document_data_mut().style_log.on = !self.widths.is_empty();
         // A new viewport can select other image sources.
         let reselect = std::mem::take(&mut self.reselect);
         if reselect || changes.as_ref().is_none_or(|c| c.iter().any(invalidate::changes_resources)) {
@@ -3422,6 +3457,7 @@ impl Core {
         let styled_bars = self.scrollbars && rules.has_bars(&self.scope_rules);
         if !styled_bars && !self.bars.is_empty() {
             self.bars = Default::default();
+            self.clear_kept();
         }
         self.bars.begin();
         let mut bar_passes = 0;
@@ -3435,11 +3471,15 @@ impl Core {
             self.layout_dirty = false;
             // The old results go away first: the memory holds one fragment tree at a time.
             self.drop_layout();
+            let direction = crate::direction::principal(dom);
+            self.kept_for_pass(dom, direction);
+            // The table is in the count of the pass, with the entries that the pass adds.
+            self.kept_charge = None;
             crate::layout::meter::begin(self.layout_held.room(foreign));
+            crate::layout::meter::add(self.widths.bytes());
             let resources = PageResources { base: &self.base_url, urls: &self.image_urls, device: self.device(), rules, scopes: &self.scope_rules, bars: &self.bars.space };
             let size = Size::new(self.viewport.width, self.viewport.height);
             let boxes = tree::build_all(dom, &resources);
-            let direction = crate::direction::principal(dom);
             let dom_now: &Dom = dom;
             let anchors = crate::layout::anchor::AnchorInput {
                 scroll: self.scroll,
@@ -3448,7 +3488,8 @@ impl Core {
                 sources: if crate::css::math::has_anchor_functions() { crate::layout::anchor::Sources::new(dom.document_data().top.sources()) } else { Default::default() },
             };
             let shapes = ShapeImages { base: &self.base_url, urls: &self.image_urls, tainted: &self.tainted_images, pictures: RefCell::new(&mut self.pictures), svgs: &self.svgs, rows: RefCell::new(&mut self.shape_rows), pass: self.layout_count };
-            let fragment = boxes.as_ref().map(|b| crate::layout::layout_document(&b.root, &b.top, self.hosts.text.get_mut().as_mut(), Canvas { viewport: size, direction, quirks: self.quirks }, &anchors, &|url, threshold, text| shapes.get(url, threshold, text)));
+            let kept = Some(&mut self.widths);
+            let fragment = boxes.as_ref().map(|b| crate::layout::layout_document_kept(&b.root, &b.top, self.hosts.text.get_mut().as_mut(), Canvas { viewport: size, direction, quirks: self.quirks }, &anchors, &|url, threshold, text| shapes.get(url, threshold, text), kept));
             self.shape_rows.retain(|_, r| r.1 == self.layout_count);
             // The box tree goes away before the count ends: the count is then the bytes of the results.
             let derived = boxes.map(|b| b.derived);
@@ -3460,7 +3501,11 @@ impl Core {
             }
             self.layout_refused = false;
             self.containers.layout_changed();
-            self.layout_charge = Some(crate::budget::Charge::force(&self.layout_held, bytes, foreign));
+            let kept_bytes = self.widths.bytes();
+            self.kept_charge = Some(crate::budget::Charge::force(&self.layout_held, kept_bytes, foreign));
+            self.layout_charge = Some(crate::budget::Charge::force(&self.layout_held, bytes.saturating_sub(kept_bytes), foreign));
+            // The setters of the styles record the elements with a new layout while the table has entries.
+            dom.document_data_mut().style_log.on = !self.widths.is_empty();
             self.derived = derived.unwrap_or_default();
             self.fragment = fragment;
             if let Some(f) = &self.fragment {
@@ -3471,6 +3516,7 @@ impl Core {
                 self.new_anchors = Some(states).filter(|s| !s.is_empty() || !self.anchors.is_empty());
                 if styled_bars && bar_passes < crate::bars::MAX_PASSES && self.bars.settle(dom, f) {
                     self.layout_dirty = true;
+                    self.clear_kept();
                     bar_passes += 1;
                 }
             }
@@ -3620,6 +3666,7 @@ impl Core {
     /// tries again after the next change of the document, and that pass computes all styles.
     fn refuse_layout(&mut self, dom: &mut Dom) {
         self.drop_layout();
+        self.clear_kept();
         self.style_dirty = false;
         self.layout_dirty = false;
         if !self.layout_refused {
@@ -3630,6 +3677,53 @@ impl Core {
             self.paint_dirty = true;
         }
         self.refuse(true);
+    }
+
+    /// Removes the intrinsic widths that the page keeps between the layout passes (`layout::kept`): a fact that each of
+    /// them can read changed.
+    pub(crate) fn clear_kept(&mut self) {
+        self.widths.clear();
+        self.kept_facts = None;
+        self.kept_charge = None;
+    }
+
+    /// Removes the kept intrinsic widths that the changes of the tree can make wrong: the widths of the elements of
+    /// the changes and of their ancestors. `None`: each node can be different.
+    fn forget_kept(&mut self, dom: &Dom, changes: Option<&[dom::Change]>) {
+        if self.widths.is_empty() {
+            return;
+        }
+        let Some(changes) = changes else { return self.clear_kept() };
+        // The states that only selectors read. The box tree reads the others (`layout::tree`).
+        let selectors = ElementState::HOVER.0 | ElementState::ACTIVE.0 | ElementState::FOCUS.0 | ElementState::FOCUS_VISIBLE.0 | ElementState::FOCUS_WITHIN.0;
+        let mut seen = HashSet::new();
+        for change in changes {
+            match change {
+                // The box tree reads the language of the ancestors of a text (`Builder::is_cjk`).
+                dom::Change::Attr { name, .. } if &**name == "lang" || &**name == "xml:lang" => return self.clear_kept(),
+                dom::Change::State { node, old } if (old.0 ^ dom.state(*node).0) & !selectors == 0 => continue,
+                // A node that comes from another place has other ancestors: the language of its text can change.
+                dom::Change::Insert { child, .. } => self.widths.forget_below(dom, *child),
+                // The assigned nodes of the slots changed.
+                dom::Change::Flat(host) => self.widths.forget_below(dom, *host),
+                _ => {}
+            }
+            self.widths.forget_around(dom, change.nodes().into_iter().flatten(), &mut seen);
+        }
+    }
+
+    /// Prepares the kept intrinsic widths for a layout pass: it removes the widths of the elements whose style changed,
+    /// and all of them if a fact of the document changed.
+    fn kept_for_pass(&mut self, dom: &mut Dom, direction: crate::style::Direction) {
+        let log = std::mem::take(&mut dom.document_data_mut().style_log);
+        let facts = KeptFacts { device: self.device(), quirks: self.quirks, direction, fonts: self.fonts.loaded().clone() };
+        if log.full || self.kept_facts.as_ref().is_some_and(|f| !f.same(&facts)) {
+            self.clear_kept();
+        } else if !self.widths.is_empty() {
+            let live: Vec<NodeId> = log.nodes.into_iter().filter(|n| dom::is_live(dom, *n)).collect();
+            self.widths.forget_around(dom, live, &mut HashSet::new());
+        }
+        self.kept_facts = Some(facts);
     }
 
     /// Frees the results of the last layout pass, and gives their bytes back to the budget.
@@ -4424,6 +4518,9 @@ impl Page {
             fragment: None,
             derived: Vec::new(),
             layout_charge: None,
+            widths: Default::default(),
+            kept_facts: None,
+            kept_charge: None,
             boxes: std::cell::OnceCell::new(),
             list_charge: None,
             layout_refused: false,
@@ -5086,6 +5183,12 @@ impl Page {
         self.c.older_actions = older;
         self.c.animator.forget(&gone);
         self.c.metrics.forget(&gone);
+        // The table of the kept intrinsic widths is not a root of the collector.
+        let version = dom.document_data().tree_changes;
+        if !self.c.widths.is_empty() && self.c.widths.version != version {
+            self.c.widths.retain(|n| dom::is_live(dom, n));
+            self.c.widths.version = version;
+        }
         if let Some(n) = select {
             self.dom.set_state(n, ElementState::PICKER_OPEN, false);
         }
@@ -5487,6 +5590,7 @@ impl Page {
         core.fit_viewport(true);
         core.viewport_changed = false;
         core.drop_layout();
+        core.clear_kept();
         core.layout_refused = false;
         core.list_refused = false;
         core.seen_tree = None;
@@ -7109,6 +7213,9 @@ impl Page {
         self.update();
         let dirty = self.c.dirty;
         let incremental = snapshot(self);
+        // The update from nothing computes each intrinsic width again. Each width that the page kept must be the same.
+        let kept: Vec<_> = self.c.widths.entries().collect();
+        self.c.clear_kept();
         self.c.style_dirty = true;
         self.c.containers = Default::default();
         self.update();
@@ -7134,6 +7241,13 @@ impl Page {
         }
         if incremental.2 != full.2 {
             return Err(difference("the display list", &format!("{:?}", incremental.2), &format!("{:?}", full.2)));
+        }
+        for (node, key, old) in kept {
+            let new = self.c.widths.get(node, &key);
+            if new.is_some_and(|new| (new.0.to_bits(), new.1.to_bits()) != (old.0.to_bits(), old.1.to_bits())) {
+                let name = self.dom.element(node).map(|e| format!("<{} id={:?} class={:?}>", e.name.local, e.id(), e.classes())).unwrap_or_default();
+                return Err(format!("the kept intrinsic widths of {name} are wrong: {old:?}, not {new:?} ({key:?})"));
+            }
         }
         Ok(())
     }

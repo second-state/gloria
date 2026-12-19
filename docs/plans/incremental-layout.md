@@ -1156,3 +1156,96 @@ the key `div` at the left of a combinator, so the list and its children still ge
 
 **`update_time`.** The same before and after: `article.html` full 374 and 379 µs, the generated page full 28734 and
 27705 µs, `class` 1994 and 2020 µs.
+
+## 17. Kept intrinsic widths (O4)
+
+2026-12-19. The page keeps the results of `LayoutCx::intrinsic_in` between the layout passes (`layout/kept.rs`,
+`Core::widths`; `docs/browser-design.md`, section 6, "The intrinsic widths between passes").
+
+**The key.** The element, the kind of the box, the definite height, and the state of the layout around the box that
+the result reads (`LayoutCx::context`: `in_item`, `base_passed`, and `cell`). The table of one pass has the same key.
+Before, the first question for a box decided its widths in the pass, and the state of the layout around the box was
+not in the key. A kept width changes the order of the questions, so the key needs that state. A result that did not
+read the state (`LayoutCx::read_context`) is the result for each state (`ANY_CONTEXT`): with the state in each key,
+the full layout of `hn` made 726 boxes instead of 655 and took 37 % more time. A search with a check that compared
+the two results found no box on `hn`, `bbc-news`, `sina-news`, and the pages of the tests whose widths differ
+between two states. The key is a guard, not a fix of a known defect.
+
+**What removes an entry.** A change of the tree removes the entries of its nodes and of their ancestors in the
+composed tree and in the flat tree. A new style in a layout property, or a new style of a pseudo-element, removes the
+entries of the element and its ancestors (`dom::StyleLog`; the setters of the style slots record them). A new
+viewport, new fonts, a new image, a video size, a scroll bar that takes space, and a change of `lang` clear the table.
+A box with content of other elements (counters, quotation marks, the text of a marker from a counter,
+`::first-letter`, `::first-line`) and its ancestors have no entry. A result that read the tracks of a subgrid, a shape
+image, the trim of an outer box, or the places of anchors, or that the stack guard cut, stays only for its pass.
+
+**Anchor functions.** The first version kept nothing if the thread had read a style sheet with an anchor function
+(`css::math::has_anchor_functions`). That flag stays true for the thread: after `github-login`, no later page in
+`layout_measure` kept a width. Only an absolutely positioned box reads the places of anchors, and an intrinsic width
+does not lay out such boxes. Now only a box that anchor positioning places, or that has an anchor function, has no
+entry.
+
+**Memory.** The table counts in the layout limit. After a change at the width 480: `hn` 16 KB (222 elements),
+`sina-news` 22 KB (312), `bbc-news` 57 KB (792), `wikipedia-article` 27 KB (380), `mdn-article` 298 KB (4202),
+`github-login` 1 KB (13).
+
+**The check.** `Page::check_incremental` compares each kept width with the width of an update from nothing.
+`tests/incremental.rs` has random changes on pages with tables, flex, grid, inline blocks, floats, `::first-line`,
+`::first-letter`, counters, quotation marks, container queries, percentages, shadow trees, `display: contents`,
+anchors, and vertical text (`kept_intrinsic_widths`), a font and an image that arrive, and a count of the computed
+widths (`work::intrinsics`): a change in one cell of a table with 40 rows computes less than a tenth of the widths of
+the full layout, and a change of `color` computes none. Without the removal of the entries of a new style, the check
+fails; without the clear for a new image, it fails too.
+
+**`layout_measure`.** Width 480. Three rounds, each with the build before (2f81d941) and the build after, one after
+the other. The load average was 4 to 18 (other sessions), so the medians move by up to 10 % between runs. The table
+gives the median of the three medians and the smallest time of the rounds, in microseconds. "Boxes" is
+`work::boxes`: a kept width also takes away the questions for the boxes in it.
+
+| Page | Change | Boxes before | Boxes after | Before | After | Min before | Min after |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `hn` | `full` | 655 | 660 | 7202 | 7322 | 6858 | 6738 |
+| `hn` | `height` | 655 | 587 | 3995 | 1546 | 3780 | 1416 |
+| `hn` | `append` | 661 | 590 | 4149 | 1694 | 3943 | 1553 |
+| `hn` | `remove` | 649 | 578 | 4079 | 1631 | 3857 | 1502 |
+| `hn` | `clock` | 655 | 587 | 4136 | 1673 | 3879 | 1539 |
+| `sina-news` | `full` | 2410 | 2410 | 37268 | 38912 | 34888 | 34997 |
+| `sina-news` | `height` | 2410 | 2355 | 11805 | 12161 | 11640 | 11417 |
+| `sina-news` | `append` | 2417 | 2359 | 13217 | 13804 | 13091 | 12974 |
+| `sina-news` | `clock` | 2410 | 2354 | 12860 | 13619 | 12734 | 11922 |
+| `bbc-news` | `full` | 2906 | 2906 | 10876 | 12049 | 10808 | 10931 |
+| `bbc-news` | `height` | 2906 | 1987 | 5387 | 5058 | 5342 | 4582 |
+| `bbc-news` | `append` | 2908 | 1962 | 5752 | 5537 | 5692 | 4934 |
+| `bbc-news` | `clock` | 2906 | 1987 | 5704 | 5293 | 5670 | 4904 |
+| `login.html` | `full` | 134 | 134 | 410 | 438 | 407 | 410 |
+| `login.html` | `height` | 146 | 140 | 273 | 281 | 271 | 263 |
+| `login.html` | `clock` | 134 | 128 | 278 | 291 | 268 | 269 |
+| `github-login` | `full` | 285 | 285 | 6035 | 6609 | 5988 | 6016 |
+| `github-login` | `append` | 285 | 279 | 1233 | 1318 | 1220 | 1252 |
+| `wikipedia-article` | `full` | 1561 | 1561 | 29020 | 31416 | 28851 | 29713 |
+| `wikipedia-article` | `height` | 1561 | 1211 | 7460 | 7740 | 7418 | 6865 |
+| `wikipedia-article` | `append` | 1563 | 1184 | 8497 | 8870 | 8417 | 8101 |
+| `wikipedia-article` | `clock` | 1561 | 1211 | 7691 | 7994 | 7648 | 7493 |
+| `mdn-article` | `full` | 28268 | 28268 | 239076 | 242231 | 232609 | 231774 |
+| `mdn-article` | `height` | 28129 | 21827 | 106028 | 95949 | 96191 | 87315 |
+| `mdn-article` | `append` | 28133 | 21810 | 119133 | 107386 | 108009 | 104375 |
+| `mdn-article` | `clock` | 28127 | 21826 | 109446 | 106867 | 105882 | 97011 |
+
+A run before the change for anchors and the change of the hash (load average 4 to 10) gave the same picture for the
+pages without anchors: `hn` 59 % to 61 % less, `bbc-news` 13 % to 17 % less, `sina-news` 0 % to 2 % less.
+
+What the numbers say:
+
+1. `hn` gets the saving of section 3.6: its table asks for the intrinsic widths of all rows in each pass. A change
+   now costs 40 % of its time before.
+2. `bbc-news` and `mdn-article`: 10 % to 15 % less time with the smallest times; a third of the boxes and a fifth of
+   the boxes go away. The rest is block layout, which O4 does not change.
+3. `sina-news`, `login.html`, and `github-login`: few intrinsic widths, so the time is the same within the noise.
+   `github-login` keeps the widths of only 13 elements.
+4. The full layout fills the table again. With the `FastMap` of the engine and the first entry of an element in the
+   table, the smallest times are within 3 % of the times before (`bbc-news` 10808 and 10931 µs; a separate run of
+   only `full` gave 11149 and 10852 µs). The cascade before a layout with a new viewport records no style.
+
+**`update_time`.** The same within the noise (load average 18; rounds 2 and 3): `article.html` full 453 and 365 µs
+before, 387 and 382 µs after; the generated page full 29979 and 28681 µs before, 29286 and 28459 µs after, `class`
+2492 and 2408 µs before, 2655 and 2578 µs after.

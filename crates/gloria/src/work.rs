@@ -9,6 +9,7 @@ thread_local! {
     static BOXES: Cell<u64> = const { Cell::new(0) };
     static LAYOUTS: Cell<u64> = const { Cell::new(0) };
     static LINES: Cell<u64> = const { Cell::new(0) };
+    static INTRINSICS: Cell<u64> = const { Cell::new(0) };
     static STYLES: Cell<u64> = const { Cell::new(0) };
     static ITEMS: Cell<u64> = const { Cell::new(0) };
     static WORKER_STEPS: Cell<u64> = const { Cell::new(0) };
@@ -33,6 +34,13 @@ pub(crate) fn uncounted<T>(check: impl FnOnce() -> T) -> T {
 #[inline]
 pub(crate) fn layout_box() {
     BOXES.with(|c| c.set(c.get().wrapping_add(1)));
+}
+
+/// The layout computed the intrinsic widths of a box: no result of this pass or of a pass before it was there
+/// (`LayoutCx::intrinsic_in`).
+#[inline]
+pub(crate) fn intrinsic() {
+    INTRINSICS.with(|c| c.set(c.get().wrapping_add(1)));
 }
 
 /// The inline layout built a line box (`layout::inline::build_line`).
@@ -70,6 +78,11 @@ pub(crate) fn worker_step(n: u64) {
 /// The number of reads of a node of a DOM tree on this thread.
 pub fn nodes() -> u64 {
     NODES.with(Cell::get)
+}
+
+/// The number of intrinsic widths that the layout computed on this thread (`intrinsic`).
+pub fn intrinsics() -> u64 {
+    INTRINSICS.with(Cell::get)
 }
 
 /// The number of fragments of boxes that the layout made on this thread, plus the number of its questions for
