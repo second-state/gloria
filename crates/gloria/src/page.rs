@@ -3410,7 +3410,7 @@ impl Core {
             // The old results go away first: the memory holds one fragment tree at a time.
             self.drop_layout();
             let direction = crate::direction::principal(dom);
-            let keep = self.kept_for_pass(dom, direction);
+            self.kept_for_pass(dom, direction);
             // The table is in the count of the pass, with the entries that the pass adds.
             self.kept_charge = None;
             crate::layout::meter::begin(self.layout_held.room(foreign));
@@ -3426,7 +3426,7 @@ impl Core {
                 sources: if crate::css::math::has_anchor_functions() { crate::layout::anchor::Sources::new(dom.document_data().top.sources()) } else { Default::default() },
             };
             let shapes = ShapeImages { base: &self.base_url, urls: &self.image_urls, tainted: &self.tainted_images, pictures: RefCell::new(&mut self.pictures), svgs: &self.svgs, rows: RefCell::new(&mut self.shape_rows), pass: self.layout_count };
-            let kept = keep.then_some(&mut self.widths);
+            let kept = Some(&mut self.widths);
             let fragment = boxes.as_ref().map(|b| crate::layout::layout_document_kept(&b.root, &b.top, self.hosts.text.get_mut().as_mut(), Canvas { viewport: size, direction, quirks: self.quirks }, &anchors, &|url, threshold, text| shapes.get(url, threshold, text), kept));
             self.shape_rows.retain(|_, r| r.1 == self.layout_count);
             // The box tree goes away before the count ends: the count is then the bytes of the results.
@@ -3651,20 +3651,17 @@ impl Core {
     }
 
     /// Prepares the kept intrinsic widths for a layout pass: it removes the widths of the elements whose style changed,
-    /// and all of them if a fact of the document changed. Returns false if the pass must keep no width.
-    fn kept_for_pass(&mut self, dom: &mut Dom, direction: crate::style::Direction) -> bool {
+    /// and all of them if a fact of the document changed.
+    fn kept_for_pass(&mut self, dom: &mut Dom, direction: crate::style::Direction) {
         let log = std::mem::take(&mut dom.document_data_mut().style_log);
         let facts = KeptFacts { device: self.device(), quirks: self.quirks, direction, fonts: self.fonts.loaded().clone() };
-        // A length with `anchor()` reads the places of other boxes.
-        let anchors = crate::css::math::has_anchor_functions();
-        if anchors || log.full || self.kept_facts.as_ref().is_some_and(|f| !f.same(&facts)) {
+        if log.full || self.kept_facts.as_ref().is_some_and(|f| !f.same(&facts)) {
             self.clear_kept();
         } else if !self.widths.is_empty() {
             let live: Vec<NodeId> = log.nodes.into_iter().filter(|n| dom::is_live(dom, *n)).collect();
             self.widths.forget_around(dom, live, &mut HashSet::new());
         }
         self.kept_facts = Some(facts);
-        !anchors
     }
 
     /// Frees the results of the last layout pass, and gives their bytes back to the budget.

@@ -1192,6 +1192,13 @@ const KEPT_CASES: &[(&str, &str)] = &[
          <script>document.getElementById('h').attachShadow({ mode: 'open' }).innerHTML = '<style>:host(.on) slot { font-size: 30px }</style><p><slot></slot></p><div style=\"display: inline-block\"><slot name=s></slot></div>'</script>",
     ),
     (
+        "anchors",
+        "<style>.a { anchor-name: --a } .on { padding: 9px } .p { position: absolute; position-anchor: --a; left: anchor(right); top: anchor(bottom); width: anchor-size(width) }
+         .t { position: absolute; position-anchor: --a; position-area: bottom; position-try-fallbacks: flip-block, top }</style>
+         <div style='display: flex'><p class=a>anchor text</p><div style='position: relative; display: inline-block'><span class=p>placed</span><b>x</b></div></div>
+         <table><tr><td><div class=t>tried <i>box</i></div>cell<td class=b>other</table>",
+    ),
+    (
         "vertical and orthogonal",
         "<style>.v { writing-mode: vertical-rl } .on { padding: 4px }</style>
          <table><tr><td class=v>vertical cell<td>horizontal</table>

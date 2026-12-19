@@ -1213,6 +1213,10 @@ impl<'a> LayoutCx<'a> {
     fn kept_key(&mut self, b: &LayoutBox, height: Option<f32>, context: u64) -> Option<(crate::dom::NodeId, kept::Key)> {
         let table = self.kept.as_mut()?;
         let node = b.node.filter(|_| !b.outside && b.cut == (false, false) && b.style.space == Mode::Htb && !std::ptr::eq(b, self.root))?;
+        // A box that anchor positioning places reads the places of other boxes.
+        if crate::css::math::has_anchor_functions() && (anchor::is_anchored(b) || b.style.has_anchor_lengths()) {
+            return None;
+        }
         let kind = match b.kind {
             BoxKind::Block => 1,
             BoxKind::Flex => 2,
