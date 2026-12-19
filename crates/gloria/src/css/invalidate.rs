@@ -31,7 +31,8 @@
 //! The form owners: when an element comes or goes in a document with a `form` attribute, only a control whose `form`
 //! attribute names an id of the subtree of the element, and a form whose id is such a name or the value of a `form`
 //! attribute of the subtree, can get another form owner or other controls (`dom::form_names`). A control without a
-//! `form` attribute has its form owner among its ancestors.
+//! `form` attribute has its form owner among its ancestors. A subtree with more names than a change keeps gives new
+//! styles to all elements.
 
 use super::select::{Impl, PseudoClass};
 use crate::dom::{Change, Dom, DomTree, ElementState, FormName, NodeId};
@@ -1025,6 +1026,10 @@ impl Invalidation {
                 match name {
                     FormName::Owner(name) => self.form_name(dom, features, document, &name),
                     FormName::Radio(name) => self.radios(dom, features, document, &name),
+                    FormName::Many => {
+                        self.full = true;
+                        return;
+                    }
                 }
             }
         }

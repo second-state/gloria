@@ -204,6 +204,24 @@ fn an_id_that_a_form_attribute_names() {
     assert_eq!(color(&mut h, "main > form"), BLACK);
 }
 
+/// A tree with more ids than a change keeps (`dom::form_names`): each control and each form can change.
+#[test]
+fn a_tree_with_many_ids_that_a_form_attribute_names() {
+    let ids: String = (0..100).map(|i| format!("<i id=n{i}>i</i>")).collect();
+    let mut h = page("form:invalid { color: red }", &format!("<div id=box>{ids}<form id=f>one</form></div><form id=f class=two>two</form><input form=f required>"));
+    assert_eq!(color(&mut h, ".two"), BLACK);
+    script(&mut h, "globalThis.box = document.getElementById('box'); box.remove()");
+    assert_eq!(color(&mut h, ".two"), RED);
+    script(&mut h, "document.querySelector('main').prepend(box)");
+    assert_eq!(color(&mut h, ".two"), BLACK);
+    // A long id is more text than a change keeps.
+    script(&mut h, "box.replaceChildren(box.lastElementChild); box.firstElementChild.id = 'g'.repeat(10000); document.querySelector('input').setAttribute('form', 'g'.repeat(10000))");
+    assert_eq!(color(&mut h, ".two"), BLACK);
+    assert_eq!(color(&mut h, "#box form"), RED);
+    script(&mut h, "box.remove(); document.querySelector('.two').id = 'g'.repeat(10000)");
+    assert_eq!(color(&mut h, ".two"), RED);
+}
+
 /// A form in a form: a control belongs to the nearest form.
 #[test]
 fn nested_forms() {
