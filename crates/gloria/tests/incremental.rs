@@ -621,6 +621,17 @@ fn the_text_below_a_textarea_and_below_an_option() {
     }
 }
 
+/// The focus brings the caret of an empty `textarea` into view. The placeholder moves with that scroll offset in the
+/// same paint.
+#[test]
+fn a_placeholder_follows_the_scroll_to_the_caret() {
+    let mut h = common::harness("<!DOCTYPE html><style>textarea { width: 60px; height: 30px; font: 10px/40px monospace }</style><textarea placeholder='one\ntwo'></textarea>");
+    h.check("the load");
+    h.key("Tab");
+    h.settle();
+    h.check("the focus");
+}
+
 /// A form that loses its id loses the controls whose `form` attribute names it. The form is not in the table of
 /// the ids after the change.
 #[test]

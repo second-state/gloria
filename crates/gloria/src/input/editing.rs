@@ -686,46 +686,48 @@ impl Page {
             let mut items = Vec::new();
             let view = (content.width, content.height);
             let old = self.dom.scroll_offset(n);
-            let mut range = None;
+            // The placeholder: its lines, and the style of `::placeholder`, which gives its color and its font.
+            let mut shown = None;
             if value.is_empty() && !composing {
                 if let Some(placeholder) = self.dom.attr(n, "placeholder").filter(|p| !p.is_empty()) {
                     let source = TextSource { value: placeholder, mask: false, multiline: kind == TextInputKind::Multiline, preedit: None };
                     let host = self.c.hosts.text.get_mut().as_mut();
-                    // The style of `::placeholder` gives the color and the font of the placeholder.
                     let own = self.dom.pseudo_style(n, Pseudo::Placeholder).cloned();
                     let layout = TextLayout::new(host, own.as_ref().unwrap_or(&style), &source, content.width, content.height);
-                    let limits = text::control_range(&layout, &style, &content, &geom.padding);
-                    range = Some(limits);
-                    let paint = TextPaint {
-                        color: match &own {
-                            Some(own) => own.glyph_color(),
-                            None if style.inherited.text_fill_color == crate::css::values::CssColor::Current => text::PLACEHOLDER,
-                            None => style.glyph_color(),
-                        },
-                        selection: None,
-                        caret: None,
-                        caret_color: style.caret_color(),
-                        caret_shape: CaretShape::Auto,
-                        focused: false,
-                        selection_background: None,
-                        selection_color: None,
-                        scroll: limits.clamp(old),
-                        width: content.width,
-                        height: content.height,
-                    };
-                    text::paint(host, &layout, &paint, &mut items);
-                    text::paint_marks(host, &layout, &paint, &marks, style.inherited.dark, &mut items);
+                    shown = Some((layout, own));
                 }
             }
             let Some((layout, caret)) = self.text_layout(n, &geom) else { continue };
             let host = self.c.hosts.text.get_mut().as_mut();
             let (line, x) = layout.place(host, caret);
             let reveal = (focused && self.input.reveal_caret).then_some((x, layout.lines[line].y));
-            let range = range.unwrap_or_else(|| text::control_range(&layout, &style, &content, &geom.padding));
+            let range = text::control_range(shown.as_ref().map_or(&layout, |s| &s.0), &style, &content, &geom.padding);
             let scroll = text::clamp_scroll(old, &range, view, reveal, layout.line_height);
             self.c.text_ranges.insert(n, range);
             self.c.scroll_node(&mut self.dom, n, scroll);
             let host = self.c.hosts.text.get_mut().as_mut();
+            // The placeholder moves with the new scroll offset, as the caret does.
+            if let Some((layout, own)) = &shown {
+                let paint = TextPaint {
+                    color: match own {
+                        Some(own) => own.glyph_color(),
+                        None if style.inherited.text_fill_color == crate::css::values::CssColor::Current => text::PLACEHOLDER,
+                        None => style.glyph_color(),
+                    },
+                    selection: None,
+                    caret: None,
+                    caret_color: style.caret_color(),
+                    caret_shape: CaretShape::Auto,
+                    focused: false,
+                    selection_background: None,
+                    selection_color: None,
+                    scroll,
+                    width: content.width,
+                    height: content.height,
+                };
+                text::paint(host, layout, &paint, &mut items);
+                text::paint_marks(host, layout, &paint, &marks, style.inherited.dark, &mut items);
+            }
             let (anchor, focus) = self.dom.selection(n);
             let (start, end) = (anchor.min(focus).min(value.len()), anchor.max(focus).min(value.len()));
             let has_selection = start != end && !composing;
