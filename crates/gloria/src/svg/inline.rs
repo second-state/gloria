@@ -531,8 +531,11 @@ pub(super) fn bytes_of(node: &Node) -> usize {
 }
 
 /// Copies an element and its descendants into the tree. Returns the index of the copy of the element. `nodes` gets the
-/// nodes of the page for the copies. `room` is the memory that the tree can still take: at 0 the copy stops.
-fn copy(dom: &Dom, hidden: &Hidden, from: NodeId, root: bool, tree: &mut Tree, nodes: &mut Vec<NodeId>, room: &mut usize) -> Option<u32> {
+/// nodes of the page for the copies. `room` is the memory that the tree can still take: at 0 the copy stops. An
+/// element without a style gets one here (an element around it has `display: none`, and a `use` element can show
+/// it): thus the copy does not depend on the styles that an earlier copy left in `hidden`.
+#[allow(clippy::too_many_arguments)]
+fn copy(dom: &Dom, hidden: &mut Hidden, around: &Surroundings, from: NodeId, root: bool, tree: &mut Tree, nodes: &mut Vec<NodeId>, room: &mut usize) -> Option<u32> {
     let first = tree.nodes.len() as u32;
     // The work list: the node, the index of its parent in the tree, its depth, and true in a `text` element.
     let mut work: Vec<(NodeId, Option<u32>, usize, bool)> = vec![(from, None, 0, false)];
@@ -559,6 +562,9 @@ fn copy(dom: &Dom, hidden: &Hidden, from: NodeId, root: bool, tree: &mut Tree, n
         let index = tree.nodes.len() as u32;
         if let Some(p) = parent {
             tree.nodes[p as usize].children.push(index);
+        }
+        if dom.style(n).is_none() && !hidden.styles.contains_key(&n) {
+            hidden.add(dom, n, around.rules, around.scopes);
         }
         let node = node_of(dom, hidden, n, el, root && parent.is_none());
         *room = room.saturating_sub(bytes_of(&node));
@@ -629,7 +635,7 @@ fn import(
             if let Some(target) = find(&id) {
                 imports += 1;
                 hidden.add(dom, target, around.rules, around.scopes);
-                copy(dom, hidden, target, false, tree, nodes, room);
+                copy(dom, hidden, around, target, false, tree, nodes, room);
             }
         }
     }
@@ -644,7 +650,7 @@ fn document(dom: &Dom, root: NodeId, ids: &mut Ids, hidden: &mut Hidden, around:
     hidden.add(dom, root, around.rules, around.scopes);
     let room = around.held.room(around.foreign);
     let mut left = room;
-    copy(dom, hidden, root, is_svg(dom, root, "svg"), &mut tree, nodes, &mut left)?;
+    copy(dom, hidden, around, root, is_svg(dom, root, "svg"), &mut tree, nodes, &mut left)?;
     let scope = scope_of(dom, root);
     import(dom, &mut tree, nodes, hidden, around, references, &mut |id| ids.get(dom, scope, id), &mut left);
     if left == 0 {
@@ -1046,7 +1052,7 @@ impl Store {
             let last = tree.nodes.len();
             let mut room = around.held.room(around.foreign).max(1);
             let scope = scope_of(dom, el);
-            let copied = copy(dom, &hidden, from, last == 0 && is_svg(dom, from, "svg"), &mut tree, &mut nodes, &mut room)?;
+            let copied = copy(dom, &mut hidden, around, from, last == 0 && is_svg(dom, from, "svg"), &mut tree, &mut nodes, &mut room)?;
             if let Some(parent) = last.checked_sub(1) {
                 tree.nodes[parent].children.push(copied);
             }
@@ -1446,6 +1452,11 @@ impl Store {
         let sum = |foreign: bool| self.painted.values().filter(|p| p.foreign || !foreign).fold(0u64, |s, p| s.saturating_add(p.filter_work));
         let fits = sum(false) <= MAX_FILTER_WORK && (!self.foreign || sum(true) <= MAX_FILTER_WORK / 2);
         fits.then_some(filter)
+    }
+
+    /// True if a request since the start of the paint looked for an element of the page by its id.
+    pub(crate) fn found_ids(&self) -> bool {
+        !self.ids.0.is_empty()
     }
 
     /// The `mask` or the `clipPath` element with this id in the tree of the element `owner`.

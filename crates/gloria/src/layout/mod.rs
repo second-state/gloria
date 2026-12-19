@@ -2221,7 +2221,8 @@ pub(crate) fn clear_rects(dom: &mut crate::dom::Dom) {
 pub(crate) const TRANSFORM_WALK: usize = 10_000;
 
 /// True if layout must run because the transform of an element became `none`, or the reverse: the box of the
-/// element is or was the containing block of descendants out of flow (`ComputedStyle::contains_fixed`). The
+/// element is or was the containing block of descendants out of flow (`ComputedStyle::contains_fixed`), or the
+/// box is in a multi-column container, which does not break a box with a transform. The
 /// answer is true also if the walk needs more elements than `room`, which the calls of one update share.
 pub(crate) fn transform_moves_boxes(dom: &crate::dom::Dom, n: crate::dom::NodeId, old: &ComputedStyle, new: &ComputedStyle, room: &mut usize) -> bool {
     use crate::dom::{DomTree, Pseudo};
@@ -2229,6 +2230,9 @@ pub(crate) fn transform_moves_boxes(dom: &crate::dom::Dom, n: crate::dom::NodeId
     let holds = |s: &ComputedStyle| s.has_transform() || s.makes_space();
     if holds(old) == holds(new) {
         return false;
+    }
+    if transform_in_columns(dom, dom.flat_parent_element(n), old, new, room) {
+        return true;
     }
     // Each element with a flag: no box from the changed one to it contains the absolute boxes.
     let mut work = vec![(n, !new.is_positioned())];
@@ -2250,6 +2254,27 @@ pub(crate) fn transform_moves_boxes(dom: &crate::dom::Dom, n: crate::dom::NodeId
                 work.push((c, absolute && !s.is_positioned()));
             }
         }
+    }
+    false
+}
+
+/// True if layout must run because the transform of a box became `none`, or the reverse, and the box is in a
+/// multi-column container: the columns do not break a box with a transform (`multicol::breakable`). `from` is the
+/// element around the box: the parent of an element, or the element of a pseudo-element. The answer is true also
+/// if the walk needs more elements than `room`.
+pub(crate) fn transform_in_columns(dom: &crate::dom::Dom, from: Option<crate::dom::NodeId>, old: &ComputedStyle, new: &ComputedStyle, room: &mut usize) -> bool {
+    use crate::dom::DomTree;
+    let holds = |s: &ComputedStyle| s.has_transform() || s.makes_space();
+    if holds(old) == holds(new) {
+        return false;
+    }
+    let mut up = from;
+    while let Some(p) = up {
+        if *room == 0 || dom.style(p).is_some_and(|s| s.is_multicol()) {
+            return true;
+        }
+        *room -= 1;
+        up = dom.flat_parent_element(p);
     }
     false
 }

@@ -986,6 +986,85 @@ fn the_facts_of_the_paint_follow_the_changes() {
     }
 }
 
+/// The columns do not break a box with a transform, so a transform that comes or goes in a multi-column container
+/// needs a layout: from the style, from an animation, and for a pseudo-element.
+#[test]
+fn a_transform_in_columns() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>body { margin: 0; font: 20px/20px monospace } .m { columns: 2; width: 400px } p { margin: 0 }
+         .t::before { content: 'aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk'; display: block } .on::before { transform: rotate(10deg) }
+         @keyframes k { from { transform: none } to { transform: rotate(40deg) } } .run::before { animation: k 100ms 50ms }</style>
+         <div class=m><p>aaaa bbbb cccc</p><section id=s><p>dddd eeee ffff gggg hhhh iiii jjjj kkkk llll mmmm nnnn</p></section></div>
+         <div class=m><div id=t class=t></div><p>aaaa</p></div>",
+    );
+    h.check("the load");
+    for script in [
+        "document.getElementById('s').style.transform = 'rotate(10deg)'",
+        "document.getElementById('s').style.transform = ''",
+        "document.getElementById('s').style.perspective = '100px'",
+        "document.getElementById('s').style.perspective = ''",
+        "document.getElementById('t').className = 't on'",
+        "document.getElementById('t').className = 't'",
+    ] {
+        h.page.eval(script).unwrap();
+        h.settle();
+        h.check(script);
+    }
+    for script in ["document.getElementById('t').className = 't run'", "document.getElementById('s').animate({ transform: ['none', 'rotate(40deg)'] }, { duration: 100, delay: 50 })"] {
+        h.page.eval(script).unwrap();
+        for _ in 0..4 {
+            h.settle();
+            h.check(script);
+            h.clock.advance(60.0);
+        }
+    }
+}
+
+/// The paint finds the `mask`, `clipPath`, and `filter` elements of a box, and the elements that a drawing uses
+/// from another place of the document, by their ids. An id changes no style here, and the display list still changes.
+#[test]
+fn the_paint_follows_the_ids() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>.box { width: 48px; height: 48px; background: blue }</style><p id=first>text</p>
+         <svg width=0 height=0><mask id=m><circle cx=24 cy=24 r=12 fill=white /></mask><clipPath id=c><path d='M0 0H48L0 48z'/></clipPath>
+         <filter id=f><feOffset dx=8 dy=8 /></filter><symbol id=s viewBox='0 0 4 4'><rect width=2 height=2 /></symbol></svg>
+         <div class=box style='mask: url(#m)'></div><div class=box style='clip-path: url(#c)'></div><div class=box style='filter: url(#f)'></div>
+         <svg width=48 height=48><use href='#s'/></svg>",
+    );
+    h.check("the load");
+    for id in ["m", "c", "f", "s"] {
+        // The first element with the id is not the element of the drawing now.
+        for script in [format!("document.getElementById('first').id = '{id}'"), format!("document.getElementById('{id}').id = 'first'")] {
+            h.page.eval(&script).unwrap();
+            h.settle();
+            h.check(&script);
+        }
+    }
+}
+
+/// The document of a drawing does not depend on the drawings that the paint made before it. The symbol here has no
+/// style of the cascade, and a `use` element of another drawing gives it one for the paint. The drawing around the
+/// symbol must read the same style in each paint.
+#[test]
+fn a_drawing_around_the_symbol_of_another_drawing() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>.icon path { fill: blue }</style>
+         <svg id=hidden style='display:none'><symbol id=plus viewBox='0 0 12 12'><path d='M4 0h4v12h-4z'/></symbol></svg>
+         <svg id=rule class=icon width=48 height=48><path id=p d='M8 8h32v32h-32z'/></svg>
+         <svg width=48 height=48><use href='#plus'/></svg>",
+    );
+    h.check("the load");
+    for script in [
+        "document.getElementById('p').appendChild(document.getElementById('hidden'))",
+        "document.getElementById('rule').appendChild(document.getElementById('hidden'))",
+        "document.body.appendChild(document.getElementById('hidden'))",
+    ] {
+        h.page.eval(script).unwrap();
+        h.settle();
+        h.check(script);
+    }
+}
+
 /// A cell with another writing mode than its table has two boxes without an element: they get the new style too.
 #[test]
 fn a_vertical_cell() {
@@ -1238,6 +1317,55 @@ fn animations_of_scripts() {
         let mut h = common::harness(html);
         h.mutate_with("animations of scripts", round as u64 + 900, 60, MUTATE, &OPS);
     }
+}
+
+/// A transition waits while an animation changes its property. The pass that ends the animation ends the transition
+/// too, if its end value is not the value of the style: no later pass does it. The transition has its effect on
+/// another element here, so the styles show if it runs.
+#[test]
+fn a_transition_after_the_animation_of_its_property() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>@keyframes k { to { color: red } } div { transition: color 500ms } .a { color: blue } .on { animation: k 2s }</style>
+         <div id=x>one</div><b id=n class=a>two</b>",
+    );
+    h.check("the load");
+    for script in [
+        "document.getElementById('x').className = 'a'",
+        "document.getAnimations()[0].effect.target = document.getElementById('n')",
+        "document.getElementById('x').className = 'on'",
+        "document.getElementById('x').className = ''",
+    ] {
+        h.page.eval(script).unwrap();
+        h.settle();
+        h.check(script);
+    }
+    assert_eq!(h.page.eval("document.getAnimations().length + ' ' + getComputedStyle(document.getElementById('n')).color").unwrap(), "0 rgb(0, 0, 255)");
+}
+
+/// The same when the animation ends with the time: no change of the document gives the element a cascade pass then.
+#[test]
+fn a_transition_after_the_end_of_the_animation_of_its_property() {
+    let mut h = common::harness(
+        "<!DOCTYPE html><style>@keyframes k { to { color: red } } div { transition: color 500ms, width 500ms; width: 100px } .a { color: blue } .on { animation: k 100ms; width: 200px }</style>
+         <div id=x>one</div><b id=n class=a>two</b>",
+    );
+    h.check("the load");
+    for script in [
+        "document.getElementById('x').className = 'a'",
+        "document.getAnimations()[0].effect.target = document.getElementById('n')",
+        "document.getElementById('x').className = 'on'",
+    ] {
+        h.page.eval(script).unwrap();
+        h.settle();
+        h.check(script);
+    }
+    for _ in 0..4 {
+        h.clock.advance(60.0);
+        h.settle();
+        h.check("60 ms");
+    }
+    // The transition of the color ended with a `transitioncancel` event, and a new one started at the value of that time.
+    assert_eq!(h.page.eval("document.getAnimations().map(a => a.transitionProperty + ' ' + a.effect.target.id).join()").unwrap(), "width x,color x");
 }
 
 /// A change of a canvas: a draw, a new size, a style, or a new canvas.

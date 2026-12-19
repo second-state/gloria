@@ -1052,7 +1052,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `crates/gloria/tests/incremental.rs` calls it after random changes. The page keeps the map of the boxes of
   `Page::boxes` for one layout, one set of scroll offsets, and the transforms (`Core::boxes_key`; `Core::patch_styles`
   forgets it), and the lists of controls and of `iframe` elements for one structure of the tree (`page::ElementList`).
-  New code that changes the fragments without a layout forgets `boxes_memo`. The times are in `docs/performance.md`
+  New code that changes the fragments without a layout forgets `boxes_memo`. A new property of paint that the layout
+  reads in one place only (as the columns read a transform) needs a check like `layout::transform_in_columns`. New code
+  of the paint that finds an element by its id goes through `svg::inline::Store::ids`: a new id asks for a paint only then
+  (`Core::paint_ids`). The times are in `docs/performance.md`
   (`cargo run --release -p gloria-ref --example update_time`).
 - Web fonts: the page loads the font file of an `@font-face` rule when text uses the face, and it gives the bytes to
   the host (`crates/gloria/src/font.rs`, `css/font_face.rs`; `TextHost::font_formats`, `add_font`, `remove_font`;

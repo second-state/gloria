@@ -1129,6 +1129,7 @@ frame_core! {
     style_dirty: bool = false,
     layout_dirty: bool = false,
     paint_dirty: bool = false,
+    paint_ids: bool = false,
     dirty: bool = false,
     seen_tree: Option<u64> = None,
     rules: Option<Rc<RuleSet>> = None,
@@ -1644,6 +1645,9 @@ pub(crate) struct Core {
     pub(crate) style_dirty: bool,
     pub(crate) layout_dirty: bool,
     pub(crate) paint_dirty: bool,
+    /// The last paint found an element of the tree by its id: a `mask`, a `clipPath`, or a `filter` element for a box,
+    /// or an element that a drawing refers to from another place of the document. A new id needs a paint then.
+    paint_ids: bool,
     pub(crate) dirty: bool,
     /// The version of the tree that the fragment tree comes from.
     seen_tree: Option<u64>,
@@ -3439,6 +3443,9 @@ impl Core {
         // The elements in an `svg` element have no boxes: the paint reads them from the tree.
         let drawing = changes.as_ref().is_some_and(|c| c.iter().any(|change| change.nodes().into_iter().flatten().any(|n| crate::svg::inline::in_svg(dom, n))));
         self.paint_dirty |= drawing;
+        // The paint finds the elements that a `mask`, a `clip-path`, a `filter`, or a drawing names by their ids.
+        let named = |c: &crate::dom::Change| matches!(c, crate::dom::Change::Attr { ns, name, .. } if ns.is_empty() && &**name == "id");
+        self.paint_dirty |= self.paint_ids && changes.as_ref().is_some_and(|c| c.iter().any(named));
         let rules = self.rule_set();
         let hosts = self.scope_rule_sets(dom, &rules);
         self.sync_fonts(&rules);
@@ -3758,7 +3765,8 @@ impl Core {
                     if !c.pseudo
                         && old.same_layout(&new)
                         && (!self.has_anchors() || old.same_transforms(&new))
-                        && !crate::layout::transform_moves_boxes(dom, c.node, &old, &new, &mut room) =>
+                        && !crate::layout::transform_moves_boxes(dom, c.node, &old, &new, &mut room)
+                        && !c.pseudo_paint.iter().any(|(old, new)| crate::layout::transform_in_columns(dom, Some(c.node), old, new, &mut room)) =>
                 {
                     c.pseudo_paint.push((old, new));
                     Some(c.pseudo_paint)
@@ -4800,6 +4808,7 @@ impl Page {
             style_dirty: false,
             layout_dirty: false,
             paint_dirty: false,
+            paint_ids: false,
             dirty: false,
             seen_tree: None,
             rules: None,
@@ -7184,6 +7193,7 @@ impl Page {
         }
         // The paint asked for drawings of SVG documents: the store draws the new ones now.
         let core = &mut *self.c;
+        core.paint_ids = core.svgs.get_mut().found_ids();
         core.svgs.get_mut().draw(&mut core.pictures, &owner, core.hosts.text.get_mut(), &core.settings.accept_language);
         // The images of the canvases that changed get a copy of the bitmaps.
         for (id, node) in core.svgs.get_mut().take_canvases() {
