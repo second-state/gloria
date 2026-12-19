@@ -5734,6 +5734,10 @@ impl Page {
 
         let engine = new_engine(&mut self.c, &mut self.engine_setup, self.step_budget, self.heap_limit);
         self.dom = Doc(Some(engine));
+        // The kept results have nodes of the old engine, and the versions of the new engine start again.
+        self.c.boxes_memo.take();
+        self.c.controls.take();
+        self.c.frame_elements.take();
         self.bare = false;
         self.dom.document_data_mut().csp = self.c.csp.clone();
         let mut parser = DocumentParser::new(&self.dom, spare.unwrap_or_else(|| Box::new(Vm::new())));
