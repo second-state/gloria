@@ -1643,3 +1643,37 @@ snapshot would put the form of the table of the thread into the binary. It needs
 - The size of the binary grows by the encoded code; the table holds 1.5 MB of records in memory, and the code
   part of it (instructions and constants) is about 0.6 MB (docs/performance.md, "The size of a new document"). By
   the difference of step 3, a first load of `login.html` would go from about 1005 M to about 760 M plus the decode.
+
+**The first load against a later load.** After step 3, a first load of `login.html` is about 1005 M and a later
+load is 124 M. The other 880 M are work that a process or a thread does one time. A scratch program (not in the
+repository) did parts of a load in one process, and each number is the median of five runs of instructions
+retired. In this program, a first load is 1007 M and a later load 113 M. The parts:
+
+| Part | Owner | M instructions | How it was measured |
+|---|---|---:|---|
+| The work of a later load | both | 113 | two loads less one load, in one process |
+| The first font query of the text host: `cosmic_text::FontMatchKey::new` opens and reads each font file of the system | host (`gloria-ref`) | 432 | the rest (a check: a load with a new text host in a warm thread costs 472 M more than a later load) |
+| The time zones of `engine_setup`: `gloria_tzif::ZoneInfo::system()` reads the TZif files of the system, one time for each process | host (`gloria-ref`) | 175 | `ZoneInfo::system()` alone; a second call costs 0 |
+| The locale data of `engine_setup` (`gloria_locale_data::Cldr`) | host (`gloria-ref`) | below 3 | `Engine::new` with and without it; the engine reads the tables when a script asks |
+| The first install of a thread | Gloria | 273 | with the text host of the tests (`FixedText`) and no `engine_setup`: a load in a new thread less a later load in the same thread |
+| The first load of a process, without the first install of a thread | Gloria | 14 | with `FixedText`: the first load less a load in a new thread |
+
+`CosmicText::new` (the scan of the font directories, about 135 M) is in I(0), so it is not in the 1005 M. The
+host thus owns about 610 M of a first load, and Gloria about 290 M. QingOS has its own text host and its own
+time zone data, so the 610 M of `gloria-ref` say nothing about the device. On the device, a first load is about
+124 M plus the 290 M of Gloria plus the first work of the hosts of QingOS.
+
+**The largest part that Gloria owns** is the first build of the table of the thread. The samples of 60 loads, each
+in a new thread (`FixedText`, 395 M for each load), less the samples of 150 later loads in one thread, give the 273 M:
+
+| Part of the first install of a thread | M instructions |
+|---|---:|
+| The parse of the files of `js/*.js` (`parse_eval`, with the skipped bodies) | 113 |
+| The compile of the files (`compile_program`, with the scope analysis) | 98 |
+| The copy for the table (`thread_code::keep`), less the copy that a later engine makes | 2 |
+| The style sheet of the engine (`css/ua.rs`, a table of the thread) and other sheets | 9 |
+| The rest of the install and of the load, not split further | 51 |
+
+No part of this is a clear, small, and safe change. The parse and the compile need the snapshot of the build
+(above). The style sheet of the engine is a table of the thread, and a table of the process would need data that
+threads can share; it is about 5 M. The 14 M of the process are not split further.
