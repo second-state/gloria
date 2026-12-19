@@ -1197,55 +1197,66 @@ widths (`work::intrinsics`): a change in one cell of a table with 40 rows comput
 the full layout, and a change of `color` computes none. Without the removal of the entries of a new style, the check
 fails; without the clear for a new image, it fails too.
 
-**`layout_measure`.** Width 480. Three rounds, each with the build before (2f81d941) and the build after, one after
-the other. The load average was 4 to 18 (other sessions), so the medians move by up to 10 % between runs. The table
-gives the median of the three medians and the smallest time of the rounds, in microseconds. "Boxes" is
-`work::boxes`: a kept width also takes away the questions for the boxes in it.
+**`layout_measure`.** Width 480. The machine is shared (load average 4 to 18), and the times of one build move by
+up to 10 % between runs. Thus the table gives instructions, a number that the load does not change: `--rounds N`
+runs exactly N rounds of one change (`--only`), and the instructions of the process (`/usr/bin/time -l`, "instructions
+retired") with N rounds, less the instructions with 0 rounds, divided by N, are the instructions of one round. Each
+number is the median of three runs (two for the small changes); the runs are within 1 % of each other, and a
+difference below 1 % changes sign between sessions. The unit is millions of instructions for one round. "Before" is 2f81d941, "first" is dbf730d6 (the first version of
+O4), and "after" is the version with the two changes below.
 
-| Page | Change | Boxes before | Boxes after | Before | After | Min before | Min after |
-|---|---|---:|---:|---:|---:|---:|---:|
-| `hn` | `full` | 655 | 660 | 7202 | 7322 | 6858 | 6738 |
-| `hn` | `height` | 655 | 587 | 3995 | 1546 | 3780 | 1416 |
-| `hn` | `append` | 661 | 590 | 4149 | 1694 | 3943 | 1553 |
-| `hn` | `remove` | 649 | 578 | 4079 | 1631 | 3857 | 1502 |
-| `hn` | `clock` | 655 | 587 | 4136 | 1673 | 3879 | 1539 |
-| `sina-news` | `full` | 2410 | 2410 | 37268 | 38912 | 34888 | 34997 |
-| `sina-news` | `height` | 2410 | 2355 | 11805 | 12161 | 11640 | 11417 |
-| `sina-news` | `append` | 2417 | 2359 | 13217 | 13804 | 13091 | 12974 |
-| `sina-news` | `clock` | 2410 | 2354 | 12860 | 13619 | 12734 | 11922 |
-| `bbc-news` | `full` | 2906 | 2906 | 10876 | 12049 | 10808 | 10931 |
-| `bbc-news` | `height` | 2906 | 1987 | 5387 | 5058 | 5342 | 4582 |
-| `bbc-news` | `append` | 2908 | 1962 | 5752 | 5537 | 5692 | 4934 |
-| `bbc-news` | `clock` | 2906 | 1987 | 5704 | 5293 | 5670 | 4904 |
-| `login.html` | `full` | 134 | 134 | 410 | 438 | 407 | 410 |
-| `login.html` | `height` | 146 | 140 | 273 | 281 | 271 | 263 |
-| `login.html` | `clock` | 134 | 128 | 278 | 291 | 268 | 269 |
-| `github-login` | `full` | 285 | 285 | 6035 | 6609 | 5988 | 6016 |
-| `github-login` | `append` | 285 | 279 | 1233 | 1318 | 1220 | 1252 |
-| `wikipedia-article` | `full` | 1561 | 1561 | 29020 | 31416 | 28851 | 29713 |
-| `wikipedia-article` | `height` | 1561 | 1211 | 7460 | 7740 | 7418 | 6865 |
-| `wikipedia-article` | `append` | 1563 | 1184 | 8497 | 8870 | 8417 | 8101 |
-| `wikipedia-article` | `clock` | 1561 | 1211 | 7691 | 7994 | 7648 | 7493 |
-| `mdn-article` | `full` | 28268 | 28268 | 239076 | 242231 | 232609 | 231774 |
-| `mdn-article` | `height` | 28129 | 21827 | 106028 | 95949 | 96191 | 87315 |
-| `mdn-article` | `append` | 28133 | 21810 | 119133 | 107386 | 108009 | 104375 |
-| `mdn-article` | `clock` | 28127 | 21826 | 109446 | 106867 | 105882 | 97011 |
+| Page | Change | Before | First | After | After/before |
+|---|---|---:|---:|---:|---:|
+| `hn` | `full` | 121.0 | 117.9 | 117.0 | −3.3 % |
+| `bbc-news` | `full` | 173.4 | 173.8 | 173.4 | 0.0 % |
+| `sina-news` | `full` | 610.1 | 609.1 | 607.3 | −0.5 % |
+| `mdn-article` | `full` | 2883 | 2818 | 2810 | −2.5 % |
+| `github-login` | `full` | 80.9 | 81.0 | 80.6 | −0.4 % |
+| `login.html` | `full` | 6.06 | 6.05 | 6.00 | −1.0 % |
+| `hn` | `height` | 62.7 | | 23.5 | −62 % |
+| `hn` | `append` | 64.5 | | 26.0 | −60 % |
+| `hn` | `clock` | 64.7 | | 26.0 | −60 % |
+| `bbc-news` | `height` | 82.4 | | 69.0 | −16 % |
+| `bbc-news` | `append` | 88.7 | | 75.9 | −14 % |
+| `bbc-news` | `clock` | 87.8 | | 74.8 | −15 % |
+| `sina-news` | `height` | 181.8 | | 171.1 | −6 % |
+| `sina-news` | `append` | 206.3 | | 189.5 | −8 % |
+| `sina-news` | `clock` | 204.9 | | 190.7 | −7 % |
+| `login.html` | `height` | 3.96 | | 3.77 | −5 % |
+| `login.html` | `append` | 4.38 | | 4.16 | −5 % |
+| `login.html` | `clock` | 4.08 | | 3.92 | −4 % |
 
-A run before the change for anchors and the change of the hash (load average 4 to 10) gave the same picture for the
-pages without anchors: `hn` 59 % to 61 % less, `bbc-news` 13 % to 17 % less, `sina-news` 0 % to 2 % less.
+**The cost of the full layout.** A first report gave the full layout 2 % (`hn`) to 11 % (`bbc-news`) more time. That
+was the load of the machine. With instructions, in two sessions, the first version was 0.2 % and 0.7 % above the build
+before on `bbc-news`, within 0.3 % on `github-login` and `login.html`, and 0.1 % to 2.6 % below it on the other pages. The pass table of intrinsic widths uses the `FastMap` of
+the engine in place of the SipHash of `HashMap`, and that saves more than the kept table costs. A build with a switch
+for each part of O4 gave the cost of each part on a full layout of `bbc-news`:
+
+1. The setters of the style slots read the document of the node for each call, to see if the style log is on. The
+   cascade calls `set_pseudo_style` for each pseudo-element of each element. This was 1.6 M instructions (0.9 %). Now a
+   setter reads the document only if the slot gets another style object (`dom::other_style`).
+2. The fill of the kept table (`kept_key`, `owners`, `KeptWidths::put`): 0.7 M instructions (0.4 %). It stays: the
+   saving of the `FastMap` is larger, and without the fill the first change after a load or a new viewport has no gain.
+3. `tree::mark_outside` walked each box tree two times with a list of all boxes: 0.3 M instructions (0.2 %). Now a walk
+   that only reads returns first if no box has content from other elements.
+
+The times agree. Six runs of each build, one after the other, `--only full`, the smallest median and the smallest time
+of the rounds in µs: `hn` 7406 and 6945 before, 7235 and 6874 after; `bbc-news` 11732 and 11358 before, 11927 and 11482
+after; `github-login` 6347 and 6000 before, 6279 and 5977 after; `login.html` 427 and 405 before, 425 and 404 after.
+The cycles of the process (six runs) for one round of `bbc-news` are 40.6 M before and 40.1 M after.
 
 What the numbers say:
 
 1. `hn` gets the saving of section 3.6: its table asks for the intrinsic widths of all rows in each pass. A change
-   now costs 40 % of its time before.
-2. `bbc-news` and `mdn-article`: 10 % to 15 % less time with the smallest times; a third of the boxes and a fifth of
-   the boxes go away. The rest is block layout, which O4 does not change.
-3. `sina-news`, `login.html`, and `github-login`: few intrinsic widths, so the time is the same within the noise.
-   `github-login` keeps the widths of only 13 elements.
-4. The full layout fills the table again. With the `FastMap` of the engine and the first entry of an element in the
-   table, the smallest times are within 3 % of the times before (`bbc-news` 10808 and 10931 µs; a separate run of
-   only `full` gave 11149 and 10852 µs). The cascade before a layout with a new viewport records no style.
+   now costs 40 % of its instructions before.
+2. `bbc-news`: 14 % to 16 % fewer instructions for a small change; a third of the boxes go away. The rest is the
+   cascade and the block layout, which O4 does not change.
+3. `sina-news` and `login.html`: few intrinsic widths, so 4 % to 8 % less. `github-login` keeps the widths of only 13
+   elements.
+4. The full layout fills the table again and costs no more than before. The cascade before a layout with a new
+   viewport records no style.
 
-**`update_time`.** The same within the noise (load average 18; rounds 2 and 3): `article.html` full 453 and 365 µs
-before, 387 and 382 µs after; the generated page full 29979 and 28681 µs before, 29286 and 28459 µs after, `class`
-2492 and 2408 µs before, 2655 and 2578 µs after.
+**`update_time`.** Five runs of each build, one after the other; the smallest mean time in µs. `full`: `article.html`
+374 before and 373 after, `login.html` 374 and 373, the generated page 27790 and 27712. `class`: `article.html` 258 and
+236, `login.html` 220 and 208, the generated page 2043 and 2073 (color) and 12321 and 11322 (padding). `hover` is the
+same (31, 26, and 3368 before; 31, 26, and 3405 after).

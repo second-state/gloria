@@ -546,6 +546,19 @@ pub(crate) fn text_control_box(dom: &Dom, resources: &dyn Resources, node: NodeI
 /// of a block with a `::first-line` style (`LayoutBox::line`) has such content too. Lists of work, not recursion: the
 /// tree can be deep.
 fn mark_outside(root: &mut LayoutBox) {
+    // Most trees have no such box. A walk that only reads finds that with less work than the walk below.
+    let mut work: Vec<&LayoutBox> = vec![root];
+    let mut found = false;
+    while let Some(b) = work.pop() {
+        if b.outside || b.line.is_some() {
+            found = true;
+            break;
+        }
+        work.extend(b.children.iter());
+    }
+    if !found {
+        return;
+    }
     // The boxes in the order of a walk from the root, each with the index of its parent and its own flag.
     let mut list: Vec<(usize, bool)> = Vec::new();
     let mut work: Vec<(&LayoutBox, usize)> = vec![(root, 0)];
