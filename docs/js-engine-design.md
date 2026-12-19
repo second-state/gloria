@@ -1000,6 +1000,11 @@ active calls.
     realm, it asks the VM for the roots of that realm (`Heap::collect_realms`). After the sweep the VM drops each
     parked realm that the mark phase did not find, with its template objects, and `create_realm` uses the id again.
     A ShadowRealm object counts as an object of its realm. A collection of the young items frees no realm.
+    The roots of the realm of a ShadowRealm have the global object of the realm that made it, so `Modules::outer`
+    never names a realm that is gone or a new realm with the same id. The roots of a realm also have the promises of
+    the waiting loads of each ShadowRealm realm that it made, also through other ShadowRealm objects
+    (`Vm::shadow_realm_roots`): `continue_module_loads` of that realm continues them, and the promise of an
+    `importValue` must settle also when no script refers to the ShadowRealm object.
   - A host that holds only the id of a realm must also hold an object of the realm in a handle, for example the
     global object. The realm id has 16 bits: one engine has 65535 realms at most at one time.
   - A host that keeps state for each realm gives the engine two functions (`Vm::set_realm_hooks`, `RealmHooks`):

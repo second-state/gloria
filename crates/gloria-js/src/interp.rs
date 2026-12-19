@@ -1606,6 +1606,7 @@ impl Vm {
             in_use.push(self.heap.realm_id);
             // A template object lives as long as its realm.
             let templates: Vec<((u32, u32, u16), Value)> = self.templates.iter().map(|(k, v)| (*k, *v)).collect();
+            let kept = self.shadow_realm_roots();
             let (realms, current) = (&self.realms, (&self.realm, &self.global_lex, &self.modules));
             let current_id = self.heap.realm_id;
             let (freed, seen) = self.heap.collect_realms(roots, &in_use, &mut |id, work| {
@@ -1617,6 +1618,7 @@ impl Vm {
                     p.trace(work);
                 }
                 work.extend(templates.iter().filter(|t| t.0 .2 == id).map(|t| t.1));
+                work.extend(kept.iter().filter(|k| k.0 == id).map(|k| k.1));
             });
             let seen = |id: u16| seen.get(id as usize).copied().unwrap_or(false);
             for (key, _) in templates {
@@ -1645,6 +1647,41 @@ impl Vm {
         self.gc_request = self.gc_request.min(self.gc_marks.len());
         self.queue_cleanup_jobs();
         freed
+    }
+
+    /// For a full collection: the values that live while a realm lives, as (realm, value).
+    /// - The realm of a ShadowRealm keeps the realm that made it (`Modules::outer`), so the id of that realm
+    ///   does not go to a new realm. The value is the global object of the realm that made it.
+    /// - A load of a ShadowRealm realm that waits for the host keeps that realm while a realm that continues
+    ///   the load lives (`continue_module_loads`): the realm that made it, and the realms that made that one.
+    ///   No script must refer to the ShadowRealm object: the promise of the load settles later.
+    fn shadow_realm_roots(&self) -> Vec<(u16, Value)> {
+        let here = self.heap.realm_id;
+        let modules = |r: u16| if r == here { Some(&self.modules) } else { self.realms.get(r as usize).and_then(Option::as_ref).map(ParkedRealm::modules) };
+        let global = |r: u16| if r == here { Some(self.realm.global) } else { self.realms.get(r as usize).and_then(Option::as_ref).map(|p| p.realm.global) };
+        let mut kept = Vec::new();
+        for r in 0..self.realms.len() as u16 {
+            let Some(m) = modules(r) else { continue };
+            let Some((maker, _)) = m.outer.as_ref() else { continue };
+            if let Some(g) = global(*maker) {
+                kept.push((r, Value::obj(g)));
+            }
+            let mut waiting = Vec::new();
+            m.trace_waiting(&mut waiting);
+            if waiting.is_empty() {
+                continue;
+            }
+            // Each step goes to an older realm, so the walk ends; the count is a second limit.
+            let mut at = *maker;
+            for _ in 0..self.realms.len() {
+                kept.extend(waiting.iter().map(|v| (at, *v)));
+                match modules(at).and_then(|m| m.outer.as_ref()) {
+                    Some((o, _)) => at = *o,
+                    None => break,
+                }
+            }
+        }
+        kept
     }
 
     /// Before a collection: count the memory of the VM that is not in the heap areas. A full collection
