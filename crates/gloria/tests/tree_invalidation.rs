@@ -117,6 +117,40 @@ fn sibling_combinators_in_lists() {
     assert_eq!(color(&mut h, "#i0 u"), RED);
 }
 
+/// A run of sibling combinators in a list or in a parent rule, at the left of a sibling combinator: the run outside
+/// of the list starts at the sibling that the run in the list reaches.
+#[test]
+fn a_sibling_run_in_a_list_continues_outside_of_the_list() {
+    let body = format!("<ul id=list>{}<li id=p>p</li><li id=q>q</li><li id=r>r</li><li id=s>s</li>{}</ul>", items("<li>x</li>"), "<li>x</li>".repeat(100));
+    let class = |h: &mut Harness, id: &str, name: &str, subject: &str, want: &str| {
+        let made = script(h, &format!("document.getElementById('{id}').className = '{name}'"));
+        few(made, &format!("the class {name:?} of {id}"));
+        assert_eq!(color(h, subject), want, "the class {name:?} of {id}");
+    };
+    // A change of a class, without an insertion.
+    let mut h = page(".a + li { & + li { color: red } }", &body);
+    class(&mut h, "p", "a", "#r", RED);
+    assert_eq!(color(&mut h, "#s"), BLACK);
+    class(&mut h, "p", "", "#r", BLACK);
+
+    let mut h = page(":is(.a + li) + li { color: red }", &body);
+    insert_and_remove(&mut h, Some("p"), "#q");
+    class(&mut h, "p", "a", "#r", RED);
+
+    // The list is in the middle of the run outside, and a second list is in the first list.
+    let mut h = page(".k + :not(:is(.a + li) + li) + li { color: red }", &body);
+    assert_eq!(color(&mut h, "#s"), BLACK);
+    class(&mut h, "q", "k", "#s", RED);
+    class(&mut h, "p", "a", "#s", BLACK);
+    class(&mut h, "p", "", "#s", RED);
+
+    // A general sibling combinator in the list: the run reaches each later sibling with the key of the subject.
+    let mut h = page(".a ~ .m { & + .t b { color: red } }", &body.replace("<li id=s>s</li>", "<li id=s class=t><b>s</b></li>"));
+    class(&mut h, "r", "m", "#s b", BLACK);
+    class(&mut h, "p", "a", "#s b", RED);
+    class(&mut h, "p", "", "#s b", BLACK);
+}
+
 /// An item with a control in a document with a `form` attribute (the list of `discourse-login`).
 #[test]
 fn an_item_with_a_control_next_to_a_form_reference() {
