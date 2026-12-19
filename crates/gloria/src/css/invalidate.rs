@@ -1130,6 +1130,10 @@ fn collect(dom: &Dom, features: &Features, changes: &[Change], has: bool) -> Inv
                         reach = reach.max(Features::of(&features.ids, old)).max(Features::of(&features.ids, new));
                         // The id of a form: a control can name it with its `form` attribute.
                         if features.validity != Reach::None {
+                            // A form without its old id is not in the table of the ids, and it lost its controls.
+                            if dom.is_html(*node, "form") {
+                                out.element(dom, features, *node, features.validity);
+                            }
                             for id in [old, new].into_iter().filter(|id| !id.is_empty()) {
                                 out.form_name(dom, features, dom.document_of(*node), id);
                             }
