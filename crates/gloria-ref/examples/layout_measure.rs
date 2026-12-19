@@ -1,7 +1,7 @@
 //! Measures the time of a full layout and the time of an update after small changes that scripts and users make
 //! often. The numbers are the input of `docs/plans/incremental-layout.md`.
 //!
-//! `cargo run --release -p gloria-ref --example layout_measure -- [--width N]... [--only CHANGE] [--seconds S] [--rounds N] (PAGE.html | --replay DIR | --portal)...`
+//! `cargo run --release -p gloria-ref --example layout_measure -- [--width N]... [--only CHANGE] [--seconds S] [--rounds N] [--loads N] (PAGE.html | --replay DIR | --portal)...`
 //!
 //! The default widths are 480 and 1280, and the height is 800. The Text interface is `CosmicText`. The clock does
 //! not move in the measurement, so no timer and no animation runs. Each change has rounds: a round makes the
@@ -32,6 +32,12 @@
 //! not change. For each page and width the program prints a line `split` too: the time of `layout::tree::build` and of
 //! `layout::layout_document` for the current tree, called directly. These two do not have the images of the page
 //! (`NoResources`), so an image without a size in its attributes has no size there.
+//!
+//! `--loads N` measures only the load: the program makes the page and loads it N times, with one Text interface for
+//! all loads, and prints a line `load` with the median time of a load. With N = 0 it makes only the Text interface.
+//! Thus the instructions of the process with N = 1, less the instructions with N = 0, are the instructions of a first
+//! load, and the instructions with N = K + 1, less the instructions with N = 1, divided by K, are the instructions of
+//! a load with the caches of the Text interface full.
 
 use gloria::dom::DomTree;
 use gloria::geom::{Point, Size};
@@ -152,6 +158,8 @@ struct Config {
     /// The exact number of rounds of each change (`--rounds N`), so that two builds do the same work. A count of the
     /// instructions of the process (`/usr/bin/time -l`) then does not depend on the load of the machine.
     rounds: Option<u32>,
+    /// Only the load runs, this number of times (`--loads N`).
+    loads: Option<u32>,
 }
 
 impl Config {
@@ -346,7 +354,31 @@ fn row(config: &Config, name: &str, width: f32, change: &str, m: Option<Measure>
     }
 }
 
+/// Loads the page `loads` times with one Text interface, and prints the median time of a load and the counts of the
+/// last load.
+fn run_loads(source: &Source, width: f32, loads: u32) {
+    let name = source.name();
+    let text = SharedText::new(CosmicText::new());
+    let mut times = Vec::new();
+    let mut counts = (0, 0);
+    for _ in 0..loads {
+        let (boxes, styles) = (gloria::work::boxes(), gloria::work::styles());
+        let start = Instant::now();
+        let Some(page) = open(source, width, &text) else { return };
+        page.display_list();
+        times.push(start.elapsed().as_secs_f64() * 1e6);
+        counts = (gloria::work::boxes() - boxes, gloria::work::styles() - styles);
+    }
+    times.sort_by(f64::total_cmp);
+    let m = times.first().map(|&min| Measure { median: times[times.len() / 2], min, rounds: times.len(), boxes: counts.0, styles: counts.1 });
+    row(&Config { only: None, seconds: 0.0, rounds: None, loads: None }, &name, width, "load", m, "all");
+}
+
 fn run(source: &Source, width: f32, config: &Config) {
+    if let Some(loads) = config.loads {
+        run_loads(source, width, loads);
+        return;
+    }
     let name = source.name();
     let text = SharedText::new(CosmicText::new());
     let load_start = Instant::now();
@@ -440,7 +472,7 @@ fn run(source: &Source, width: f32, config: &Config) {
 fn main() {
     let mut widths = Vec::new();
     let mut sources = Vec::new();
-    let mut config = Config { only: None, seconds: 2.0, rounds: None };
+    let mut config = Config { only: None, seconds: 2.0, rounds: None, loads: None };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -450,6 +482,7 @@ fn main() {
             "--only" => config.only = args.next(),
             "--seconds" => config.seconds = args.next().and_then(|s| s.parse().ok()).expect("--seconds S"),
             "--rounds" => config.rounds = Some(args.next().and_then(|s| s.parse().ok()).expect("--rounds N")),
+            "--loads" => config.loads = Some(args.next().and_then(|s| s.parse().ok()).expect("--loads N")),
             _ => sources.push(Source::File(arg)),
         }
     }

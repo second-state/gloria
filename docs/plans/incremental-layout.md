@@ -1260,3 +1260,161 @@ What the numbers say:
 374 before and 373 after, `login.html` 374 and 373, the generated page 27790 and 27712. `class`: `article.html` 258 and
 236, `login.html` 220 and 208, the generated page 2043 and 2073 (color) and 12321 and 11322 (padding). `hover` is the
 same (31, 26, and 3368 before; 31, 26, and 3405 after).
+
+## 18. After O4: where the time goes
+
+2026-12-19. Step 5 of section 7 says: measure again after O4, and start O5 only if the layout part is above 40 % of
+`height` on the large pages with incremental styles. This section has the measurement. The build is 2119fee7.
+
+**Method.** Width 480. The instructions of one round come from the method of section 17 (`--rounds N`, `/usr/bin/time -l`).
+N gives about 3 seconds of rounds (20 to 20000 rounds). Each number is the median of two runs; the two runs are
+within 1 % of each other (`discourse-login` `hover`: 7 %). A round makes the change or takes it back, so a number is
+the mean of the two. The split comes from `/usr/bin/sample`: 6 seconds of rounds of `layout_measure --only CHANGE
+--seconds 12`. Each sample goes to the innermost stage on its stack. The split is a split of samples, thus of time;
+the table applies it to the instructions. A stage with fewer instructions for each cycle than the mean gets a share
+that is a little too large. The script that splits the samples is not in the repository. The stages:
+
+- Cascade: `RuleSet::style_document`, `RuleSet::restyle`, `RuleSet::hidden_style`.
+- Box tree: `layout::tree::build_all`, `tree::text_control_box`.
+- Layout: `layout::layout_document_kept`, `layout::relayout_control`, without the intrinsic widths.
+- Intrinsic widths: `LayoutCx::intrinsic_in`.
+- Drop: the drop of the old fragment tree (`Core::drop_layout`).
+- Display list: `paint::build::build_within`.
+- Scripts: the engine (the script of the change, the bindings, and the listeners and observers of the page).
+- Hit test: `paint::build::hit_path` and `hit_list`.
+- Paint metrics: `Core::measure_paint` (the walk for `largest-contentful-paint` and `layout-shift`).
+- Control boxes: `Page::boxes`, the walk that finds the boxes of the form controls for `paint_controls` and `box_of`.
+- Other: the remaining work of `Page::pump` and of the input event (for example the text layout of
+  `paint_text_controls`).
+
+**The changes, millions of instructions for one round, and per cent of the samples.** `wikipedia-article` and
+`mdn-article` have no visible text field at 480. On `bbc-news` and `sina-news` the key press does not change the
+value of the field (section 2).
+
+| Page | Change | M instructions | Cascade | Box tree | Layout | Intrinsic widths | Drop | Display list | Scripts | Hit test | Paint metrics | Control boxes | Other |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `hn` | `full` | 117 | 36 | 3 | 10 | 34 | 3 | 3 | 8 | 0 | 2 | 0 | 1 |
+| `hn` | `height` | 23.8 | 0 | 17 | 47 | 2 | 4 | 12 | 9 | 0 | 6 | 3 | 1 |
+| `hn` | `append` | 25.9 | 1 | 16 | 43 | 2 | 3 | 11 | 15 | 0 | 6 | 2 | 1 |
+| `hn` | `remove` | 26.0 | 1 | 16 | 43 | 2 | 3 | 11 | 15 | 0 | 6 | 2 | 1 |
+| `hn` | `color` | 6.58 | 3 | 0 | 0 | 0 | 0 | 47 | 16 | 0 | 21 | 9 | 4 |
+| `hn` | `type` | 6.04 | 3 | 0 | 1 | 0 | 0 | 51 | 17 | 0 | 0 | 23 | 5 |
+| `hn` | `hover` | 4.19 | 10 | 0 | 0 | 0 | 0 | 0 | 12 | 71 | 0 | 0 | 6 |
+| `bbc-news` | `full` | 173 | 32 | 5 | 17 | 10 | 1 | 3 | 26 | 0 | 1 | 2 | 2 |
+| `bbc-news` | `height` | 69.2 | 0 | 11 | 42 | 2 | 3 | 6 | 27 | 0 | 3 | 4 | 3 |
+| `bbc-news` | `append` | 75.1 | 0 | 11 | 40 | 2 | 2 | 5 | 30 | 0 | 2 | 3 | 4 |
+| `bbc-news` | `remove` | 77.6 | 3 | 10 | 39 | 2 | 2 | 5 | 30 | 0 | 2 | 3 | 3 |
+| `bbc-news` | `color` | 23.4 | 1 | 0 | 0 | 0 | 0 | 16 | 58 | 0 | 7 | 10 | 7 |
+| `bbc-news` | `type` | 14.4 | 0 | 0 | 0 | 0 | 0 | 0 | 80 | 0 | 0 | 10 | 10 |
+| `bbc-news` | `hover` | 40.3 | 4 | 0 | 0 | 0 | 0 | 9 | 52 | 18 | 4 | 7 | 7 |
+| `sina-news` | `full` | 609 | 42 | 6 | 15 | 3 | 1 | 5 | 24 | 0 | 3 | 1 | 0 |
+| `sina-news` | `height` | 169 | 0 | 17 | 44 | 1 | 3 | 13 | 9 | 0 | 8 | 4 | 1 |
+| `sina-news` | `append` | 192 | 1 | 16 | 40 | 1 | 2 | 12 | 16 | 0 | 7 | 4 | 1 |
+| `sina-news` | `remove` | 190 | 0 | 15 | 41 | 1 | 3 | 12 | 17 | 0 | 7 | 3 | 1 |
+| `sina-news` | `color` | 53.1 | 0 | 0 | 0 | 0 | 0 | 43 | 15 | 0 | 26 | 12 | 4 |
+| `sina-news` | `type` | 34.6 | 0 | 0 | 0 | 0 | 0 | 68 | 9 | 0 | 0 | 18 | 5 |
+| `sina-news` | `hover` | 34.0 | 2 | 0 | 0 | 0 | 0 | 0 | 22 | 61 | 0 | 13 | 2 |
+| `wikipedia-article` | `full` | 474 | 60 | 4 | 12 | 2 | 1 | 3 | 15 | 0 | 2 | 0 | 0 |
+| `wikipedia-article` | `height` | 97.6 | 0 | 15 | 47 | 1 | 4 | 11 | 12 | 0 | 7 | 1 | 1 |
+| `wikipedia-article` | `append` | 113 | 2 | 14 | 42 | 0 | 3 | 10 | 21 | 0 | 7 | 1 | 1 |
+| `wikipedia-article` | `remove` | 113 | 2 | 14 | 42 | 0 | 4 | 10 | 19 | 0 | 6 | 1 | 1 |
+| `wikipedia-article` | `color` | 26.1 | 1 | 0 | 0 | 0 | 0 | 44 | 17 | 0 | 30 | 5 | 3 |
+| `wikipedia-article` | `hover` | 37.1 | 5 | 0 | 0 | 0 | 0 | 31 | 17 | 19 | 20 | 3 | 3 |
+| `mdn-article` | `full` | 2809 | 34 | 5 | 18 | 5 | 2 | 6 | 23 | 0 | 1 | 3 | 3 |
+| `mdn-article` | `height` | 944 | 0 | 13 | 35 | 1 | 5 | 13 | 25 | 0 | 2 | 5 | 2 |
+| `mdn-article` | `append` | 1060 | 0 | 11 | 31 | 1 | 4 | 11 | 35 | 0 | 2 | 4 | 1 |
+| `mdn-article` | `remove` | 1066 | 0 | 12 | 30 | 1 | 5 | 12 | 34 | 0 | 2 | 4 | 1 |
+| `mdn-article` | `color` | 296 | 0 | 0 | 0 | 0 | 0 | 34 | 45 | 0 | 5 | 12 | 4 |
+| `mdn-article` | `hover` | 165 | 0 | 0 | 0 | 0 | 0 | 0 | 41 | 46 | 0 | 9 | 3 |
+| `github-login` | `full` | 80.6 | 24 | 1 | 6 | 1 | 1 | 4 | 62 | 0 | 0 | 0 | 1 |
+| `github-login` | `height` | 10.9 | 2 | 7 | 41 | 1 | 6 | 3 | 36 | 0 | 2 | 1 | 2 |
+| `github-login` | `append` | 16.6 | 28 | 5 | 26 | 0 | 4 | 2 | 31 | 0 | 1 | 0 | 3 |
+| `github-login` | `remove` | 16.2 | 25 | 4 | 26 | 0 | 5 | 2 | 34 | 0 | 1 | 0 | 3 |
+| `github-login` | `color` | 2.05 | 11 | 0 | 0 | 0 | 0 | 11 | 62 | 0 | 5 | 2 | 8 |
+| `github-login` | `type` | 6.30 | 10 | 0 | 1 | 0 | 0 | 4 | 73 | 0 | 2 | 2 | 8 |
+| `github-login` | `hover` | 2.08 | 19 | 0 | 0 | 0 | 0 | 0 | 56 | 17 | 0 | 0 | 8 |
+| `discourse-login` | `full` | 193 | 25 | 1 | 3 | 1 | 0 | 4 | 65 | 0 | 0 | 0 | 1 |
+| `discourse-login` | `height` | 34.0 | 1 | 7 | 15 | 1 | 2 | 4 | 67 | 0 | 1 | 0 | 1 |
+| `discourse-login` | `append` | 80.3 | 57 | 3 | 8 | 1 | 1 | 2 | 26 | 0 | 0 | 0 | 1 |
+| `discourse-login` | `remove` | 227 | 18 | 2 | 3 | 0 | 1 | 1 | 74 | 0 | 0 | 0 | 1 |
+| `discourse-login` | `color` | 4.29 | 7 | 0 | 0 | 0 | 0 | 27 | 56 | 0 | 3 | 3 | 4 |
+| `discourse-login` | `type` | 346 | 5 | 0 | 0 | 0 | 0 | 1 | 94 | 0 | 0 | 0 | 0 |
+| `discourse-login` | `hover` | 32.3 | 40 | 7 | 17 | 1 | 2 | 4 | 24 | 3 | 1 | 0 | 2 |
+| `login.html` | `full` | 6.03 | 30 | 6 | 35 | 8 | 2 | 3 | 9 | 0 | 0 | 1 | 5 |
+| `login.html` | `height` | 3.75 | 1 | 10 | 57 | 7 | 3 | 5 | 9 | 0 | 1 | 1 | 6 |
+| `login.html` | `append` | 4.18 | 5 | 8 | 50 | 4 | 3 | 5 | 14 | 0 | 1 | 1 | 8 |
+| `login.html` | `remove` | 3.79 | 3 | 9 | 57 | 4 | 3 | 4 | 13 | 0 | 1 | 1 | 7 |
+| `login.html` | `color` | 0.71 | 8 | 0 | 0 | 0 | 0 | 21 | 35 | 0 | 5 | 4 | 27 |
+| `login.html` | `type` | 1.19 | 12 | 1 | 5 | 0 | 0 | 13 | 38 | 0 | 0 | 7 | 24 |
+| `login.html` | `hover` | 0.43 | 0 | 0 | 0 | 0 | 0 | 0 | 15 | 57 | 0 | 0 | 27 |
+
+The layout still makes most boxes of a full layout for a `height` change (`work::boxes` of one round, and of one full
+layout in the `split` line): `hn` 587 of 660, `bbc-news` 1987 of 2934, `sina-news` 2355 of 2387, `wikipedia-article`
+1211 of 1561, `mdn-article` 21827 of 28129. `min` (section 2) is 36, 48, 307, 55, and 77.
+
+**The first load.** `layout_measure --loads N` (a new option) makes the page and loads it N times with one Text
+interface. A first load is the instructions with N = 1 less the instructions with N = 0 (only `CosmicText::new`: 174 M
+instructions, 271 M for `github-login` with its replay files). A later load is the instructions with N = 11 less N = 1,
+divided by 10: the caches of the Text interface are full then. The instructions include the drop of the page. The
+median of three runs. `portal-fetch` and
+`portal-xhr` are the first pages of the two tests of `crates/gloria-ref/tests/portal.rs`, as saved pages with their
+`fetch` and `XMLHttpRequest` answers (not in the repository). The time is the time of the first load in the run.
+
+| Page | First load (M instructions) | Later load (M instructions) | First load (ms) | Two installs of the bindings | Parse and compile of the bindings, part of an install |
+|---|---:|---:|---:|---:|---:|
+| `login.html` | 1691 | 1108 | 150 | 96 % | 83 % |
+| `portal-fetch` | 1585 | 1123 | 145 | 95 % | 83 % |
+| `portal-xhr` | 1636 | 1118 | 145 | | |
+| `github-login` | 6225 | 5657 | 508 | 21 % | 83 % |
+
+The two right columns come from samples of later loads (`--loads 2000`, 6 seconds). Each load makes two engines and
+installs the bindings in each (`js::install`): one for the first empty document in `Page::new` (`new_engine`), and
+one for the document of the response (`Page::commit`). One install is about 530 M instructions. 83 % of an install is
+`Vm::compile_source_at` for the files of `js/*.js` (parse 43 %, compile 51 % of it): the cache of shared code
+(`Vm::shared_code`) belongs to one engine, so each engine parses and compiles all files again. The cascade, the box
+tree, the layout, and the display list of a login page are less than 1 % of its load. The full layout of
+`login.html` is 6 M instructions; its load is 1108 M to 1691 M.
+
+**What the numbers say.**
+
+1. The rule of step 5 is true. On the five large pages with incremental styles, the layout and the intrinsic widths
+   are 36 % (`mdn-article`) to 49 % (`hn`) of `height`, and with the box tree and the drop of the old tree 54 % to
+   70 %. `append` and `remove` have nearly the same parts. O4 removed the intrinsic widths: they are 1 % to 2 % of
+   these changes now. The layout still makes 68 % to 99 % of the boxes of a full layout, and `min` is 0.3 % to 13 % of
+   them.
+2. The first load of a login page is about 180 to 280 times the cost of its full layout. 95 % of it is the two installs of
+   the bindings. On the device (5 to 10 times slower) the load of `portal-fetch` is 0.7 to 1.5 s, and the full
+   layout of `login.html` (448 µs here) 2 to 5 ms.
+3. A change without layout (`color`, `type`, `hover`) is mostly paint and walks: the display list (31 % to 68 % on
+   `hn`, `sina-news`, `wikipedia-article`), the paint metrics (20 % to 30 % of `color` on the same pages, until the
+   first input of the user ends `largest-contentful-paint`), the control boxes (9 % to 23 % on `hn` and `sina-news`;
+   `box_of` makes the map of all boxes for one box), and the hit test (46 % to 71 % of `hover` on `hn`,
+   `sina-news`, `mdn-article`, and `login.html`; a pointer move tested the point two times).
+4. The scripts of the page are the largest part on `github-login` and `discourse-login` (24 % to 94 %), and a large
+   part on `bbc-news` and `mdn-article` (23 % to 80 %). An incremental layout does not change them.
+5. A full pass is still mostly the cascade (24 % to 60 %), and on `hn` the intrinsic widths of the first layout
+   (34 %): a full pass fills the kept table again.
+
+**Recommendation.**
+
+1. **Next: the first load.** It is the cost of the first use, and it is two orders of magnitude larger than each change.
+   Two steps, each with its own plan:
+   - Do not install the bindings into the engine of the first empty document of `Page::new` until something needs
+     them (a script of that document, or a host call that needs its window). Expected: one install less, about
+     530 M instructions, 47 % of a later load and 33 % of a first load of `portal-fetch`.
+   - Compile the files of `js/*.js` one time for the thread, and give the code to each new engine. The code has
+     references into the heap of its engine (the interned names, the constants), so this needs a form of the code
+     without them, or a copy into the new heap. Expected: 83 % of each install after the first one, about 440 M
+     instructions; with the first step, a later load of `portal-fetch` goes from 1123 M to about 150 M. The first
+     load of the process still compiles one time (about 1055 M after the first step). Only a form of the code that
+     the build makes (a snapshot) removes that too.
+2. **Then O5 for the large pages, box tree first.** Keep the box tree between passes (step 1 of O5): it is 11 % to
+   17 % of `height`, `append`, and `remove` on the five large pages, and the table of `layout_box` (step 2) needs a
+   stable address of each box. The upper bound of the full O5 (box tree, layout, and drop go away; the copies of the
+   fragments cost about the display list): `hn` `height` 23.8 M to about 10 M, `bbc-news` 69 M to about 33 M,
+   `sina-news` 169 M to about 81 M, `wikipedia-article` 98 M to about 43 M, `mdn-article` 944 M to about 560 M. The
+   blocks in the flow of the changed block formatting context run again, so the real saving is smaller on an article.
+3. **Small steps for the changes without layout.** `box_of` can walk to the one box, or `paint_controls` and `box_of`
+   can share one map for one layout and one set of scroll offsets: up to 23 % of `type` on `hn` and 18 % on
+   `sina-news`. The search of the paint metrics can skip the subtrees that did not change: up to 30 % of `color`.
+   The display list stays the largest part of these changes; a partial display list is part of O6.
