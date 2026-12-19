@@ -169,6 +169,12 @@ list.done = () => { return 'what the async functions made: ' + done.join(); };
 list.patterns = ({ a, b: [c, d = () => { return a + ' is the default of the pattern'; }] }, e = () => { return a + c + ' is the default of the parameter'; }) => [a, c, d(), e()].join();
 list.many = () => { const fs = []; for (let i = 0; i < 3; i++) fs.push(() => { i += 10; return 'the variable of the loop is ' + i; }); return fs.map((f) => f() + f()).join(); };
 list.words = (s) => { const r = /(\d+)-(\w+)/gu; return s.replace(r, (all, a, b) => { return b + ' and the number ' + a; }) + 12345678901234567890n; };
+list.lexical = () => {
+  const re = /[}{'"`]\/+(?:a|b)/g; const t = `a${ { x: '}' }.x }b${`c${1 + 2}d`}e`; const d = (4) / 2 / 1; const q = [8][0] / 4; /* } { */ // } {
+  const s = '}{' + "{" + `}`; const r2 = 'x}'.replace(/}/, '{'); const o = { if: 1, eval: () => 'a property with the name eval' };
+  return [re.source, t, d, q, s, r2, o.if, o.eval(), typeof new.target].join('|');
+};
+list.\u0065scaped = () => { const \u0076alue = 'a name with an escape'; return value + count; };
 list.line = () => {
   const inner = () => {
     return 'a property of null: ' + null.x;
@@ -181,7 +187,7 @@ globalThis.list = list;
 const CALLS: &[&str] = &[
     "list.calls()", "list.calls()", "list.named()", "list.hidden()", "list.tdz()", "list.fixed()", "list.args(1, 2, 3)", "list.counted(1, 2)", "list.classes()", "list.refused()",
     "list.notMade()", "list.object()", "list.generators()", "list.waits(' and a text') instanceof Promise", "list.done()", "list.patterns({ a: 1, b: [2] })", "list.many()",
-    "list.words('12-ab 34-cd')", "Object.keys(list).map((k) => [k, list[k].name, list[k].length, 'prototype' in list[k]].join(':')).join()",
+    "list.words('12-ab 34-cd')", "list.lexical()", "list.escaped()", "Object.keys(list).map((k) => [k, list[k].name, list[k].length, 'prototype' in list[k]].join(':')).join()",
 ];
 
 /// The results of `CALLS`. `shared` selects the function of the host that compiles the text.
@@ -283,4 +289,48 @@ fn the_first_call_with_a_low_stack_is_a_range_error() {
     assert_eq!(e.eval_script(script).unwrap(), "RangeError");
     let same = results(false, false);
     assert!(e.eval_script("list.classes()").unwrap().starts_with(&same[8][..30]));
+}
+
+/// The parser does not read the bodies of the inner functions of a shared text at its load
+/// (docs/js-engine-design.md, section 2c, "The bodies of inner functions").
+#[test]
+fn the_parser_skips_the_inner_bodies_of_a_shared_text() {
+    assert!(gloria_js::parser::check_skipped_bodies(LATER).unwrap() > 30);
+    // A syntax error in a skipped body: the full parse of the check finds it.
+    let bad = "(function () { 'use strict'; globalThis.bad = () => { return 'a long text before the error' +; }; })";
+    assert!(gloria_js::parser::check_skipped_bodies(bad).is_err());
+    let mut e = Engine::new();
+    let f = e.vm().eval_shared_trusted_script(bad).map_err(|_| "the load failed").unwrap();
+    e.vm().call(f, Value::UNDEFINED, &[]).map_err(|_| "the call failed").unwrap();
+    assert!(e.eval_script("bad()").is_err());
+}
+
+/// A skipped body with a direct `eval`: the function compiles at once, from a second parse.
+#[test]
+fn a_skipped_body_with_a_direct_eval_compiles_at_once() {
+    let text = "(function () { 'use strict'; const outer = 'the variable of the outer function';
+        globalThis.read = () => { const inner = 'the variable of the inner function'; return eval('inner + outer'); };
+        globalThis.other = () => { return 'a function after the function with the eval'; }; })";
+    assert!(gloria_js::parser::check_skipped_bodies(text).unwrap() >= 2);
+    let mut e = Engine::new();
+    let f = e.vm().eval_shared_trusted_script(text).map_err(|_| "the load failed").unwrap();
+    e.vm().call(f, Value::UNDEFINED, &[]).map_err(|_| "the call failed").unwrap();
+    assert_eq!(e.eval_script("read() + other()").unwrap(), "the variable of the inner functionthe variable of the outer functiona function after the function with the eval");
+}
+
+/// The engines of a thread compile a static text of the host one time (docs/js-engine-design.md, section 2c, "One
+/// compilation for each thread"). The next engine copies the code into its heap.
+#[test]
+fn the_next_engine_of_the_thread_copies_the_code() {
+    let first = results(true, false);
+    // The other engine has other numbers for the names: it interns names in another order.
+    let mut e = Engine::new();
+    assert_eq!(e.eval_script("var aNameThatOnlyThisEngineHas = 1; [].concat.name").unwrap(), "concat");
+    assert!(e.vm().compare_thread_code(LATER).unwrap() > 30);
+    // The copy gives the results of the first engine, also when the functions compile at their first call.
+    assert_eq!(results(true, false), first);
+    assert_eq!(results(true, true), first);
+    // A text that no engine of the thread compiled has no copy.
+    let other = std::thread::spawn(|| Engine::new().vm().compare_thread_code(LATER)).join().unwrap();
+    assert!(other.is_err());
 }

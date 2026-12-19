@@ -287,6 +287,58 @@ pub enum Instr {
     GetTemplate { dst: Reg, cooked: Reg, raw: Reg, idx: u32 },
 }
 
+impl Instr {
+    /// Change each `Atom` of the instruction with `map` (`thread_code.rs`). The match has no `_` arm: a new variant
+    /// must be in one of its arms, and a new variant with an `Atom` must change it.
+    pub(crate) fn map_atoms(&mut self, map: &mut impl FnMut(Atom) -> Atom) {
+        match self {
+            Instr::LoadStr { atom, .. } | Instr::NewPrivateName { atom, .. } => *atom = map(*atom),
+            Instr::CheckTdz { name, .. } | Instr::WithHas { name, .. } | Instr::DynHas { name, .. } |
+            Instr::DynGet { name, .. } | Instr::DynSet { name, .. } | Instr::DeclEvalVar { name, .. } |
+            Instr::SetEvalVar { name, .. } | Instr::EvalGlobalCheck { name, .. } |
+            Instr::DeclEvalGlobalVar { name, .. } | Instr::DeclEvalGlobalFunc { name, .. } |
+            Instr::EvalGlobalAnnexB { name, .. } | Instr::GetGlobal { name, .. } | Instr::SetGlobal { name, .. } |
+            Instr::HasGlobal { name, .. } | Instr::SetGlobalChecked { name, .. } | Instr::TypeofGlobal { name, .. } |
+            Instr::DeleteGlobal { name, .. } | Instr::DeclGlobalVar { name, .. } | Instr::DeclGlobalFunc { name, .. } |
+            Instr::DeclGlobalLex { name, .. } | Instr::InitGlobalLex { name, .. } | Instr::GetNamed { name, .. } |
+            Instr::SetNamed { name, .. } | Instr::DefineNamed { name, .. } | Instr::DeleteNamed { name, .. } => *name = map(*name),
+            Instr::ThrowError { msg, .. } => *msg = map(*msg),
+            Instr::Nop | Instr::Move { .. } | Instr::LoadInt { .. } | Instr::LoadNum { .. } |
+            Instr::LoadBigInt { .. } | Instr::NewRegExp { .. } | Instr::LoadUndef { .. } | Instr::LoadNull { .. } |
+            Instr::LoadBool { .. } | Instr::LoadEmpty { .. } | Instr::LoadThis { .. } | Instr::LoadNewTarget { .. } |
+            Instr::LoadCallee { .. } | Instr::MakeBox { .. } | Instr::CopyBox { .. } | Instr::GetBox { .. } |
+            Instr::SetBox { .. } | Instr::GetUpval { .. } | Instr::SetUpval { .. } | Instr::Throw { .. } |
+            Instr::ThrowIfNotEmpty { .. } | Instr::SetHome { .. } | Instr::ToObject { .. } |
+            Instr::NewScopeObject { .. } | Instr::MapArgument { .. } | Instr::Bin { .. } | Instr::Neg { .. } |
+            Instr::ToNumber { .. } | Instr::ToNumeric { .. } | Instr::Not { .. } | Instr::BitNot { .. } |
+            Instr::Typeof { .. } | Instr::Inc { .. } | Instr::Dec { .. } | Instr::ToString { .. } |
+            Instr::ToPropertyKey { .. } | Instr::RequireCoercible { .. } | Instr::KeyOnce { .. } | Instr::Jmp { .. } |
+            Instr::JmpTrue { .. } | Instr::JmpFalse { .. } | Instr::CmpJmpFalse { .. } | Instr::CmpJmpFalseI { .. } |
+            Instr::BinI { .. } | Instr::JmpNullish { .. } | Instr::JmpNotUndef { .. } | Instr::NewObject { .. } |
+            Instr::NewArray { .. } | Instr::ArrayPush { .. } | Instr::ArrayPushHole { .. } |
+            Instr::ArraySpread { .. } | Instr::GetLength { .. } | Instr::GetIndexed { .. } | Instr::SetIndexed { .. } |
+            Instr::DefineIndexed { .. } | Instr::DefineMethod { .. } | Instr::DefineGetter { .. } |
+            Instr::DefineSetter { .. } | Instr::SetFuncName { .. } | Instr::SetProto { .. } | Instr::CopyProps { .. } |
+            Instr::CopyRest { .. } | Instr::DeleteIndexed { .. } | Instr::SuperBase { .. } | Instr::GetSuper { .. } |
+            Instr::SetSuper { .. } | Instr::Call { .. } | Instr::New { .. } | Instr::CallSpread { .. } |
+            Instr::NewSpread { .. } | Instr::SuperCall { .. } | Instr::DirectEval { .. } |
+            Instr::DirectEvalSpread { .. } | Instr::SuperCallIn { .. } | Instr::InitFieldsOf { .. } |
+            Instr::Return { .. } | Instr::ReturnDerived { .. } | Instr::PushHandler { .. } | Instr::PopHandler |
+            Instr::Closure { .. } | Instr::LaterClosure { .. } | Instr::ClassSetup { .. } | Instr::SetFields { .. } |
+            Instr::ApplyDecorators { .. } | Instr::RunInitializers { .. } | Instr::FieldInitializers { .. } |
+            Instr::InitFields { .. } | Instr::CreateArguments { .. } | Instr::CreateRest { .. } | Instr::GenStart |
+            Instr::Yield { .. } | Instr::YieldStarCall { .. } | Instr::YieldStarCheck { .. } |
+            Instr::GetAsyncIterator { .. } | Instr::IterCallNext { .. } | Instr::IterUnpack { .. } |
+            Instr::IterCloseAsyncStart { .. } | Instr::ThrowIfNotObject { .. } | Instr::GetPrivate { .. } |
+            Instr::SetPrivate { .. } | Instr::DefinePrivate { .. } | Instr::HasPrivate { .. } |
+            Instr::JmpResumeNext { .. } | Instr::YieldStarStep { .. } | Instr::ForInPrep { .. } |
+            Instr::ForInNext { .. } | Instr::GetIterator { .. } | Instr::IterNext { .. } | Instr::IterClose { .. } |
+            Instr::ImportCall { .. } | Instr::ImportMeta { .. } | Instr::UsingAdd { .. } | Instr::DisposeStep { .. } |
+            Instr::GetTemplate { .. } => {}
+        }
+    }
+}
+
 /// Where the closure gets its N-th box.
 #[derive(Debug, Clone, Copy)]
 pub struct UpvalDesc {

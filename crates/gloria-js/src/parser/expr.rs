@@ -1817,13 +1817,16 @@ impl<'a> Parser<'a> {
     ) -> R<Expr> {
         self.next()?;
         let a = self.arrow_start(params, rest, is_async, start, flags);
+        if let Some(names) = self.skip_body(start)? {
+            return self.arrow_end(a, is_async, start, Vec::new(), Some(names));
+        }
         let body = if self.is(Tk::LBrace) {
             self.parse_function_body(a.p.simple)
         } else {
             self.parse_arrow_expr_body()
         };
         match body {
-            Ok(body) => self.arrow_end(a, is_async, start, body),
+            Ok(body) => self.arrow_end(a, is_async, start, body, None),
             Err(e) => Err(e),
         }
     }
@@ -1866,6 +1869,7 @@ impl<'a> Parser<'a> {
         let outer = std::mem::replace(&mut self.f, state);
         let saved_track = std::mem::take(&mut self.track);
         self.push_scope(true);
+        self.fn_depth += 1;
         for n in &names {
             self.declare_param(n);
         }
@@ -1884,7 +1888,7 @@ impl<'a> Parser<'a> {
 
     /// Check the parameters, put the state of the outer function back, and make the arrow function.
     #[inline(never)]
-    fn arrow_end(&mut self, a: Arrow, is_async: bool, start: u32, body: Vec<Stmt>) -> R<Expr> {
+    fn arrow_end(&mut self, a: Arrow, is_async: bool, start: u32, body: Vec<Stmt>, body_names: Option<HashSet<Name>>) -> R<Expr> {
         let Arrow { p, outer } = a;
         // The body can make the function strict. Thus the parameter names are checked here.
         let mut seen = HashSet::new();
@@ -1895,6 +1899,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.pop_scope();
+        self.fn_depth -= 1;
         self.track = outer.track;
         let inner = std::mem::replace(&mut self.f, outer.f);
         // An arrow function has no `this` and no `arguments` of its own: their use counts for the outer function.
@@ -1902,7 +1907,7 @@ impl<'a> Parser<'a> {
         self.f.uses_arguments |= inner.uses_arguments;
         self.f.has_direct_eval |= inner.has_direct_eval;
         self.arrow_end = self.prev_end;
-        Ok(Expr::Function(Rc::new(Function {
+        let f = Rc::new(Function {
             name: None,
             kind: FunctionKind::Arrow,
             is_async,
@@ -1917,7 +1922,13 @@ impl<'a> Parser<'a> {
             uses_this: inner.uses_this,
             span: (start, self.prev_end),
             params_at: NO_PARENS,
-        })))
+            names: Default::default(),
+            body_skipped: body_names.is_some(),
+        });
+        if let Some(names) = body_names {
+            crate::scope::set_skipped_names(&f, names);
+        }
+        Ok(Expr::Function(f))
     }
 
     /// A template. If `tag` has a value, this is a tagged template.

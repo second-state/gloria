@@ -930,6 +930,19 @@ fn run_parts(vm: &mut Vm, anchor: ObjId, internal: ObjId, protos: HashMap<&'stat
     }
     // From here, the bindings do not see what a script of the page changes in the objects that exist now.
     vm.guard_realm();
+    keep_all_files(vm)
+}
+
+/// Put the code of each file of the bindings, for documents and for workers, into the table of the thread. Only the
+/// first install of a thread compiles: the files that it did not run. Without this, the first worker of a thread
+/// compiled the files that only a worker uses, and a page could measure if an earlier page of the thread had a
+/// worker (docs/js-engine-design.md, section 2c, "One compilation for each thread").
+fn keep_all_files(vm: &mut Vm) -> Result<(), String> {
+    for (name, text) in std::iter::once(&("prelude.js", PRELUDE)).chain(PARTS).chain(WORKER_PARTS) {
+        if vm.keep_thread_code(text).is_err() {
+            return Err(format!("{name} does not compile"));
+        }
+    }
     Ok(())
 }
 
@@ -948,5 +961,63 @@ mod tests {
             assert!(count.is_ok(), "{name}: {count:?}");
         }
         assert!(e.vm().compile_shared_code().unwrap() > 3000);
+    }
+
+    /// The engine does not parse the bodies of the inner functions of a file at its load (docs/js-engine-design.md,
+    /// section 2c, "The bodies of inner functions"). This test parses each file in full, so it finds each syntax
+    /// error, and it checks the names that the parser collected from each skipped body.
+    #[test]
+    fn each_file_of_the_bindings_parses_in_full() {
+        let prelude = [("prelude.js", super::PRELUDE)];
+        let mut skipped = 0;
+        for (name, text) in super::PARTS.iter().chain(super::WORKER_PARTS).chain(&prelude) {
+            match gloria_js::parser::check_skipped_bodies(text) {
+                Ok(n) => skipped += n,
+                Err(e) => panic!("{name}: {e}"),
+            }
+        }
+        assert!(skipped > 3000, "{skipped}");
+    }
+
+    /// The first install of a thread puts each file of the bindings into the table of the thread, also the files
+    /// that only a worker uses. Thus the start of a worker does not depend on an earlier page of the thread.
+    #[test]
+    fn the_first_install_keeps_each_file() {
+        std::thread::spawn(|| {
+            let prelude = [("prelude.js", super::PRELUDE)];
+            let files: Vec<_> = super::PARTS.iter().chain(super::WORKER_PARTS).chain(&prelude).collect();
+            assert!(files.iter().all(|(_, text)| !gloria_js::Vm::has_thread_code(text)));
+            let hosts = crate::page::Hosts { text: Box::new(crate::host::FixedText::new()), network: Box::new(crate::host::ScriptedNetwork::new()), clock: Box::new(crate::host::ManualClock::new()), entropy: Box::new(crate::host::TestEntropy::new()) };
+            let mut page = crate::page::Page::new(hosts, crate::page::Viewport { width: 400.0, height: 300.0, device_pixel_ratio: 1.0 });
+            page.load_html("<!doctype html><p>text</p>", "http://site.test/");
+            page.pump();
+            for (name, text) in &files {
+                assert!(gloria_js::Vm::has_thread_code(text), "{name}");
+            }
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// The engines of a thread compile the bindings one time, and the next engine copies the code into its heap
+    /// (docs/js-engine-design.md, section 2c, "One compilation for each thread"). This test finds an `Atom` that the
+    /// copy does not change.
+    #[test]
+    fn the_copy_of_each_file_is_its_compile() {
+        let prelude = [("prelude.js", super::PRELUDE)];
+        let files: Vec<_> = super::PARTS.iter().chain(super::WORKER_PARTS).chain(&prelude).collect();
+        let mut first = gloria_js::Engine::new();
+        for (name, text) in &files {
+            assert!(first.vm().eval_shared_trusted_script(text).is_ok(), "{name}");
+        }
+        let mut next = gloria_js::Engine::new();
+        let mut count = 0;
+        for (name, text) in &files {
+            match next.vm().compare_thread_code(text) {
+                Ok(n) => count += n,
+                Err(e) => panic!("{name}: {e}"),
+            }
+        }
+        assert!(count > 1000, "{count}");
     }
 }

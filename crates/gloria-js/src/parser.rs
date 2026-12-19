@@ -8,8 +8,10 @@
 mod expr;
 mod func;
 mod module;
+mod skip;
 mod stmt;
 
+pub use skip::check_skipped_bodies;
 use stmt::Ctx;
 
 use crate::ast::{Expr, Function, FunctionKind, Module, Name, Param, Pattern, Program};
@@ -57,6 +59,9 @@ pub struct EvalOuter {
     pub private_names: Vec<String>,
     /// The lone surrogates of the source. See `lexer::source_from_utf16`.
     pub lone_surrogates: Vec<(u32, u16)>,
+    /// The source is a trusted text of the host: the parser does not read the bodies of the functions in a function
+    /// (`parser/skip.rs`). It does not find the early errors in these bodies.
+    pub skip_bodies: bool,
 }
 
 /// Parse the source of a direct `eval`. `outer` describes the code around the call.
@@ -69,6 +74,7 @@ pub fn parse_eval(source: &str, outer: &EvalOuter) -> Result<Program, ParseError
 
 fn parse_script_with(source: &str, outer: &EvalOuter) -> Result<Program, ParseError> {
     let mut p = Parser::new(source, &outer.lone_surrogates, false)?;
+    p.skip_bodies = outer.skip_bodies;
     p.f.strict = outer.strict;
     p.f.new_target = outer.new_target;
     p.f.super_prop = outer.super_prop;
@@ -104,10 +110,12 @@ pub struct FunctionAt {
 }
 
 /// Parse one function of `source` again. The first parse of the full text found the early errors that need the code
-/// around the function. Thus this parse permits each form that only some places permit.
-pub fn parse_function_at(source: &str, at: &FunctionAt) -> Result<Rc<Function>, ParseError> {
+/// around the function. Thus this parse permits each form that only some places permit. With `skip_bodies`, the
+/// parser does not read the bodies of the functions in the function (`EvalOuter::skip_bodies`).
+pub fn parse_function_at(source: &str, at: &FunctionAt, skip_bodies: bool) -> Result<Rc<Function>, ParseError> {
     let arrow = at.kind == FunctionKind::Arrow;
     let mut p = Parser::start_at(source, &[], false, if arrow { at.start } else { at.params_at })?;
+    p.skip_bodies = skip_bodies;
     p.f = FnState { strict: true, super_prop: true, super_call: true, new_target: true, in_function: true, ..FnState::default() };
     p.scopes.push(Scope::new(true));
     // The private names go into this class. Nothing reads them: the first parse checked them.
@@ -285,6 +293,10 @@ struct Parser<'a> {
     octal_pos: Option<u32>,
     /// The parser reads a module. This holds the import and export entries.
     module: Option<Box<module::ModuleState>>,
+    /// See `EvalOuter::skip_bodies`.
+    skip_bodies: bool,
+    /// The number of functions around the current token. A class field initializer and a static block do not count.
+    fn_depth: u32,
 }
 
 impl<'a> Parser<'a> {
@@ -319,6 +331,8 @@ impl<'a> Parser<'a> {
             chain: 0,
             octal_pos: None,
             module: is_module.then(Default::default),
+            skip_bodies: false,
+            fn_depth: 0,
         })
     }
 

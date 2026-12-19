@@ -1541,3 +1541,139 @@ The options, with the measured parts:
 **Recommendation.** Do option 2, with its comparison test, as its own plan. Option 1 saves less than one half of
 option 2, and it keeps memory that is not measured. Measure the cost of the copy first: if it is above 10 % of the
 parse and compile, find the large parts before the map is written.
+
+## 20. The parse and the compile of the bindings
+
+2026-12-19. Section 19 measured that the parse and the compile of the files of `js/*.js` are 83 % of an install of
+the bindings, and an install is 92 % of a later load of `login.html`. This section has three steps against that
+cost, in this order: make the compile smaller, parse less, and compile one time for each thread. Each step is a
+commit.
+
+**Method.** The method of section 19: `layout_measure --loads N`, width 480, instructions retired (`/usr/bin/time
+-l`), the median of three runs. A first load is I(1) − I(0); I(0) differs by up to 100 M between runs, so a first
+load has a spread of about 15 %. A later load is (I(11) − I(1)) / 10; its three runs are within 9 %. The splits come
+from `/usr/bin/sample` on `--loads 3000` or more. "Before" is the build of 4038f452.
+
+| Page | Later load, before (M) | After step 1 (M) | After step 2 (M) | After step 3 (M) | Difference |
+|---|---:|---:|---:|---:|---:|
+| `login.html` | 568 | 512 | 373 | 124 | −444 M (−78 %) |
+| `portal-fetch` | 583 | 524 | 381 | 131 | −452 M (−78 %) |
+| `portal-xhr` | 580 | 517 | 386 | 129 | −451 M (−78 %) |
+| `github-login` | 5123 | 4915 | 4772 | 4523 | −600 M (−12 %) |
+
+| Page | First load, before (M) | After step 1 (M) | After step 2 (M) | After step 3 (M) |
+|---|---:|---:|---:|---:|
+| `login.html` | 1115 | 1176 | 1039 | 1005 |
+| `portal-fetch` | 1037 | 885 | 845 | 869 |
+| `portal-xhr` | 1029 | 1042 | 904 | 911 |
+| `github-login` | 5746 | 5441 | 5449 | 5337 |
+
+Step 1 helps the scripts of a page too, so `github-login` gets more than an install from it. Steps 1 and 2 make the
+install of a first load smaller too, but the spread of a first load hides most of the difference. Step 3 does not
+change a first load (see below).
+
+**Step 1: why the compile was 47 %.** The functions that compile at their first call did not make the compile
+small, because most of the compile was the scope analysis (`scope.rs`), not the code. The analysis walked each file
+three times: the walk of the program, `captured_names` of the function of the file, and `outer_names` of each
+function in it, which walked the tree of that function again. In the samples, `scope::` was 29 % of a later load,
+and the code generation was about 12 %. Each `ast::Function` now keeps the set of all names that it and its inner
+functions mention (`Function::names`, `scope::all_names`), so the analysis walks each function one time.
+
+The code that compiles at once is small. The 32 functions of the files have 34185 instructions, and the other
+functions that compile at once have about 9000: functions with less than 40 bytes of text (getters, arrow
+functions) and 79 class field initializers. A function of a file runs one time at the install, so it gains nothing
+from a later compile. No other part of the compile can wait without a change of the semantics: the compiler must
+know which variables go into boxes before it makes the code of the outer function.
+
+**Step 2: parse less (a feature of trusted static texts only).** After step 1 the parse was the largest part of an
+install. Most of the parse read the bodies of functions that compile at their first call, and the compiler needs
+only the names that such a body mentions. For a trusted static text, the parser now reads only the tokens of a body
+of a function in a function, and it collects the names (js-engine-design.md, section 2c, "The bodies of inner
+functions"). In the files of the bindings, the parser skips 3515 bodies with 905580 of 1318518 bytes (69 %; the
+count has the files of the workers too). The sets of the skipped bodies have 7.5 % more names than a full parse
+finds; a name too many costs a box or an upvalue, never a wrong result.
+
+The step is limited to trusted static texts:
+
+- The parser does not find a syntax error or an early error in a skipped body at the load.
+- The rule that decides if `/` starts a regular expression looks at one token, and it is wrong for some texts.
+- Thus the text must be fixed, so that a test can compare the skip with a full parse:
+  `each_file_of_the_bindings_parses_in_full` calls `parser::check_skipped_bodies` for each file. Scripts of a page,
+  `eval`, and Test262 parse as before (Test262: pass to fail 0).
+
+**Step 3: one compilation for each thread.** The rule of the task: do this step only if steps 1 and 2 leave more than
+about 300 M for an install. After step 2, the install was 88.6 % of the samples of a later load of `login.html`, so
+about 330 M. Thus the step is done as option 2 of section 19 (js-engine-design.md, section 2c, "One compilation for
+each thread"). The first engine of a thread compiles a static text and keeps a copy without the values of its heap
+in a table of the thread. The next engine copies the code into its heap, with its own names, new empty inline caches,
+and its own counters. The tests compare the copy of each file with a new compile in the same heap
+(`the_copy_of_each_file_is_its_compile`), and check that the inline caches of the copy are empty.
+
+- The cost of the copy: 8.5 % of the samples of a later load, about 10 M, which is 4 % of the parse and the compile
+  that it replaces (section 19 asked for less than 10 %). One third of it interns the names.
+- The cost for the first load: the table copies the code one time. 20 extra copies (with their drop) added 279 M,
+  thus about 14 M for one copy (1 % of a first load).
+- The memory: the table holds 1.5 MB of code (3843 functions) and 0.2 MB of names for the bindings of a document,
+  for the life of the thread.
+- The first version filled the table with the files that an engine ran. Then the first worker of a thread compiled
+  `scope.js`, the one file that only a worker uses, and a page could measure if an earlier page of the thread had
+  started a worker. Now the first install puts each file of the bindings into the table. 500 extra compiles of
+  `scope.js` (with the copy for the table) added 929 M to a first load, thus the full table costs about 2 M more
+  (0.2 % of a first load).
+
+**Where a later load goes now.** The samples of later loads of `login.html` after step 3 (124 M): the install is
+71.5 %. Its parts: the collections of `js::run_parts` 24 %, the later functions 10 %, the copy of the code 8.5 %,
+and the run of the files and the interface objects of Rust 29 %. The collections are the next largest part.
+
+**A snapshot that the build makes (not done).** Step 3 does not help the first load of a process: the first engine
+still parses and compiles each file, about 250 M (the difference of a later load between step 2 and step 3). A
+snapshot would put the form of the table of the thread into the binary. It needs:
+
+- A stable encoding of the form of the table: each variant of `Instr` with its fields, the fields of
+  `FunctionProto` and `LaterCode`, the position tables, the numbers, the BigInt literals, and the list of names.
+  A regular expression literal can keep its pattern and flags and compile again at the load (the parser does this
+  now). The bindings have no direct `eval`; the snapshot can refuse a text that has an `EvalSite`.
+- A build step: a `build.rs` of `gloria` that compiles the files of `js/*.js` with `gloria-js` (a build dependency)
+  and writes the bytes into `OUT_DIR`, and `include_bytes!` in `js/mod.rs`. The decoder reads safe slices, so it needs
+  no `unsafe`.
+- A check of the key: a hash of each text and a version of the encoding. A snapshot that does not match makes the
+  engine compile the text, as now.
+- A test that decodes the snapshot and compares it with a new compile (the comparison of step 3 does this for a
+  copy). Each change of `Instr` changes the encoding, and the test finds a decoder that was not changed.
+- The size of the binary grows by the encoded code; the table holds 1.5 MB of records in memory, and the code
+  part of it (instructions and constants) is about 0.6 MB (docs/performance.md, "The size of a new document"). By
+  the difference of step 3, a first load of `login.html` would go from about 1005 M to about 760 M plus the decode.
+
+**The first load against a later load.** After step 3, a first load of `login.html` is about 1005 M and a later
+load is 124 M. The other 880 M are work that a process or a thread does one time. A scratch program (not in the
+repository) did parts of a load in one process, and each number is the median of five runs of instructions
+retired. In this program, a first load is 1007 M and a later load 113 M. The parts:
+
+| Part | Owner | M instructions | How it was measured |
+|---|---|---:|---|
+| The work of a later load | both | 113 | two loads less one load, in one process |
+| The first font query of the text host: `cosmic_text::FontMatchKey::new` opens and reads each font file of the system | host (`gloria-ref`) | 432 | the rest (a check: a load with a new text host in a warm thread costs 472 M more than a later load) |
+| The time zones of `engine_setup`: `gloria_tzif::ZoneInfo::system()` reads the TZif files of the system, one time for each process | host (`gloria-ref`) | 175 | `ZoneInfo::system()` alone; a second call costs 0 |
+| The locale data of `engine_setup` (`gloria_locale_data::Cldr`) | host (`gloria-ref`) | below 3 | `Engine::new` with and without it; the engine reads the tables when a script asks |
+| The first install of a thread | Gloria | 273 | with the text host of the tests (`FixedText`) and no `engine_setup`: a load in a new thread less a later load in the same thread |
+| The first load of a process, without the first install of a thread | Gloria | 14 | with `FixedText`: the first load less a load in a new thread |
+
+`CosmicText::new` (the scan of the font directories, about 135 M) is in I(0), so it is not in the 1005 M. The
+host thus owns about 610 M of a first load, and Gloria about 290 M. QingOS has its own text host and its own
+time zone data, so the 610 M of `gloria-ref` say nothing about the device. On the device, a first load is about
+124 M plus the 290 M of Gloria plus the first work of the hosts of QingOS.
+
+**The largest part that Gloria owns** is the first build of the table of the thread. The samples of 60 loads, each
+in a new thread (`FixedText`, 395 M for each load), less the samples of 150 later loads in one thread, give the 273 M:
+
+| Part of the first install of a thread | M instructions |
+|---|---:|
+| The parse of the files of `js/*.js` (`parse_eval`, with the skipped bodies) | 113 |
+| The compile of the files (`compile_program`, with the scope analysis) | 98 |
+| The copy for the table (`thread_code::keep`), less the copy that a later engine makes | 2 |
+| The style sheet of the engine (`css/ua.rs`, a table of the thread) and other sheets | 9 |
+| The rest of the install and of the load, not split further | 51 |
+
+No part of this is a clear, small, and safe change. The parse and the compile need the snapshot of the build
+(above). The style sheet of the engine is a table of the thread, and a table of the process would need data that
+threads can share; it is about 5 M. The 14 M of the process are not split further.
