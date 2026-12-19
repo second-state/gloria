@@ -608,9 +608,15 @@ pub(crate) fn run_jobs(vm: &mut Vm) -> JsResult<()> {
     Ok(())
 }
 
-/// Fills `import.meta` of a module of the page: the prelude adds `url` and `resolve`.
+/// Fills `import.meta` of a module of the page: the prelude adds `url` and `resolve`. A module of a realm without
+/// bindings (a ShadowRealm) gets only `url`: a function of the bindings is an object of the realm of the document,
+/// and its constructor makes code that runs with the global object of the document.
 fn import_meta(vm: &mut Vm, meta: ObjId, module: &str) -> JsResult<()> {
     let url = vm.str(module);
+    if vm.current_realm() != dom::state(vm).current {
+        vm.data(meta, "url", url, WEC);
+        return Ok(());
+    }
     hook(vm, "importMeta", &[Value::obj(meta), url]).map(|_| ())
 }
 
