@@ -311,8 +311,9 @@ pub(crate) fn compile_later(heap: &mut Heap, f: &FunctionProto) -> R<Rc<Function
 fn parse_again(source: &str, at: &crate::parser::FunctionAt) -> R<Rc<Function>> {
     match crate::parser::parse_function_at(source, at, true) {
         Ok(tree) => Ok(tree),
-        // The parser gives this message for the limit of the nesting and of the stack (`Parser::enter`).
-        Err(crate::parser::ParseError::Syntax { message, pos, .. }) if message != TOO_DEEP => {
+        // The parser gives these two messages for its limits of the stack (`Parser::enter`, `Parser::check_chain`).
+        // The text parsed on a stack with room, so one of them here says that the stack is low.
+        Err(crate::parser::ParseError::Syntax { message, pos, .. }) if message != TOO_DEEP && message != crate::parser::TOO_LONG => {
             Err(format!("internal error: a syntax error in the trusted text at {pos}: {message}"))
         }
         Err(_) => Err(TOO_DEEP.into()),
