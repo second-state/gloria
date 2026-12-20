@@ -242,7 +242,7 @@ impl<'a> Parser<'a> {
     /// A chain of `len` links is too long for the limits of the parser.
     fn check_chain(&self, len: u32) -> R<()> {
         if len > MAX_CHAIN || len as usize * CHAIN_LINK_STACK > crate::guard::stack_remaining() {
-            return self.err(self.tok.start, "expression too long");
+            return self.err(self.tok.start, super::TOO_LONG);
         }
         Ok(())
     }

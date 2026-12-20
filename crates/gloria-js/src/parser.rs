@@ -148,6 +148,8 @@ const MAX_DEPTH: u32 = 2000;
 /// The length limit of one chain (`a + b + c`, `a.b.c`). In the syntax tree, each link of a chain is one more level.
 /// A very long chain causes a stack overflow in code that reads the tree recursively. This includes the drop of the tree.
 const MAX_CHAIN: u32 = 10_000;
+/// The message for a chain that is too long for `MAX_CHAIN` or for the stack (`Parser::check_chain`).
+pub(crate) const TOO_LONG: &str = "expression too long";
 /// The free stack that the parser needs for each link of a chain. It is two times the stack that the drop of the
 /// tree uses for one level. The drop is the only code that reads the tree recursively without the guard: it runs
 /// where the parser started, and the tree that this rule permits needs less stack than the parser had there.
