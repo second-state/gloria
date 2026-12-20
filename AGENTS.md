@@ -1029,7 +1029,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   element, its style, or its subtree must give `tree::targets` the element that reads it (as for `::first-letter`), make
   `Boxes::can_update` false, or call `Core::clear_kept`. A box that the builder makes for an element and that has no node
   of that element must make `same_place` false (as for the parts of an inline box). An element whose box reads or
-  changes the boxes of its children goes into `reuses_children`.
+  changes the boxes of its children goes into `reuses_children`. Only the layout pass counts the computed styles of the
+  elements for the layout limit, and a box holds their bytes (`LayoutBox::held`): new code that drops a box of an element
+  outside of `Builder::element` drops it in `tree::styles_stay` and gives the bytes to another box
+  (tests: `crates/gloria/tests/layout_memory.rs`).
   A new property of `ComputedStyle` counts as a layout property until it is in the list of `same_layout`.
   A new value of a text control without `field-sizing: content` lays out only the content of the control
   (`Core::relayout_controls`), so the size and the baselines of such a control must not come from its value.

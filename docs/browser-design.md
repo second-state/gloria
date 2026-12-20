@@ -1913,7 +1913,24 @@ build found one of the first five:
 **The memory.** Each box holds the bytes of the computed styles of its element (`LayoutBox::held`), and each record of a
 style without an element holds its bytes (`Derived::bytes`). They give the bytes back to the meter when they go away. A
 layout pass counts the kept tree in its meter, and `Core::boxes_charge` holds its bytes after the pass. A refused pass
-drops the tree. The tree is not a root of the collector: `Page::forget_removed_nodes` takes the nodes that left the
+drops the tree. The nodes keep the computed styles, so each style of an element must have an owner in the count after each
+pass:
+
+- An element without a box of its own (`display: none`, `display: contents`) has a style too. The box of the nearest
+  element around it that has a box holds its bytes (`Builder::pending`). Each change of such an element builds the boxes of
+  that element again, so the count follows. The root box holds the bytes that no other box holds. If the root element has
+  no box, there is no tree, and the bytes are in the charge of the results (`Core::layout_charge`).
+- The builder makes and drops the box of some elements (an annotation container of ruby, for example). A box that goes
+  away in the walk of an element leaves the bytes of its styles in the count (`styles_stay` in `tree.rs`), and the box
+  of that element holds them.
+- A tree that the page does not keep goes away before the count of the pass ends. Its boxes leave the bytes of the
+  styles in the count (`Boxes::end`), and the charge of the results holds them until the next pass builds the tree from
+  nothing.
+
+New code that drops a box of an element outside of the walk, and that does not build the boxes of the element again,
+drops it in `styles_stay` and gives the bytes to another owner. A debug build compares the bytes of all styles that a
+build from nothing counted with the bytes that its boxes hold. The cases of `crates/gloria/tests/layout_memory.rs` add
+elements in many tasks: without an owner, the limit does not see the styles of the earlier tasks. The tree is not a root of the collector: `Page::forget_removed_nodes` takes the nodes that left the
 document out of the boxes. A new document drops the tree.
 
 **The check.** `Page::check_incremental` brings the kept tree up to date and compares it with a build of the styles of the
@@ -6547,8 +6564,10 @@ are `crates/gloria/tests/layout_memory.rs`.
   it makes. A box and a fragment add their bytes when the pass makes them (`LayoutBox::new`, `Fragment::new`)
   and subtract them when the pass drops them (`Drop`). Thus the number is the bytes that exist, not the bytes
   that the pass allocated: a flex item that has two layouts does not count two times. The limit of a pass is
-  the room that the budget has. At the end of a layout pass the box tree and the tables are gone, and the
-  number is the bytes of the results: the document owns a `Charge` of that size.
+  the room that the budget has. At the end of a layout pass the tables are gone, and the number is the bytes
+  of the results, of the box tree that the page keeps (section 6, "The box tree between passes"), and of the
+  styles of the elements: the document owns `Charge` values of that size. The styles are in the nodes, and only
+  the layout pass counts them again, so a style that a pass does not count is a hole in the limit.
 - **Above the limit the pass stops.** `meter::over()` is true from then on. The cascade makes no more styles,
   the tree builder makes no more boxes, `layout_box` makes an empty fragment, and the inline layout makes no
   more units and no more lines. So the rest of the pass needs little time and little memory. The display list
