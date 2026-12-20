@@ -315,3 +315,98 @@ fn a_foreign_frame_at_its_limit_does_not_take_the_memory_of_the_page() {
     assert_eq!(eval(&mut h, "document.querySelectorAll('p')[60].getBoundingClientRect().width > 0"), "true");
     assert_eq!(ends(&mut h), [""; 0]);
 }
+
+/// The size of one computed style: each element with a style holds at least these bytes.
+const STYLE: usize = std::mem::size_of::<gloria::style::ComputedStyle>();
+
+/// `add(n, html)` adds `n` copies of `html` to the body.
+const ADD: &str = "function add(n, html) { document.body.insertAdjacentHTML('beforeend', html.repeat(n)); }";
+
+#[test]
+fn the_styles_of_the_elements_count_when_the_page_does_not_keep_the_box_tree() {
+    // A counter that shows makes each layout pass build the box tree from nothing, and the tree goes away at the end of
+    // the pass. The computed styles of the elements stay in the nodes.
+    let sheet = |content: &str| format!("<!doctype html><style>p {{ counter-increment: c }} p::before {{ content: {content} }}</style><body></body>");
+    let mut kept = harness(&sheet("'1'"));
+    let mut built = harness(&sheet("counter(c)"));
+    for h in [&mut kept, &mut built] {
+        eval(h, &format!("{ADD} add(300, '<p>x</p>')"));
+    }
+    let (kept, built) = (kept.page.layout_memory().0, built.page.layout_memory().0);
+    // Each paragraph has its style and the style of `::before`.
+    assert!(built > 300 * 2 * STYLE, "{built}");
+    // The page with the kept tree holds the boxes too, and no other part is different.
+    assert!(built < kept && built > kept / 2, "{built} {kept}");
+}
+
+#[test]
+fn the_styles_of_the_elements_without_a_box_count() {
+    // The last one has an annotation container: the builder makes its box and drops it.
+    for html in [
+        "<div style=\"display:none\"></div>",
+        "<div style=\"display:contents\"></div>",
+        "<div style=\"display:contents\"><span style=\"display:none\"></span></div>",
+        "<ruby>x<rtc><rt>y</rt></rtc></ruby>",
+    ] {
+        let mut h = harness("<!doctype html><body><p>text</p></body>");
+        let before = h.page.layout_memory().0;
+        eval(&mut h, &format!("{ADD} add(500, '{html}')"));
+        let after = h.page.layout_memory().0;
+        let elements = 500 * html.matches("</").count();
+        assert!(after > before + elements * STYLE, "{html}: {before} {after}");
+        // The bytes go back when the elements go away.
+        eval(&mut h, "document.body.innerHTML = '<p>text</p>'; 0");
+        let back = h.page.layout_memory().0;
+        assert!(back.abs_diff(before) < 1024, "{html}: {before} {back}");
+    }
+    // The root element has no box: no element has one, and the root element has a style.
+    let mut h = harness("<!doctype html><html style=\"display:none\"><body><p>text</p></body></html>");
+    eval(&mut h, "0");
+    assert!(h.page.layout_memory().0 > STYLE, "{}", h.page.layout_memory().0);
+}
+
+/// The contents that a script adds in many tasks, with a layout pass after each task. The first two have no box, and
+/// the last one is in a document that does not keep its box tree.
+const STEPS: [(&str, &str); 4] = [
+    ("", "<div style=\"display:none\"></div>"),
+    ("", "<div style=\"display:contents\"></div>"),
+    ("", "<p>x</p>"),
+    ("p { counter-increment: c } p::before { content: counter(c) }", "<p>x</p>"),
+];
+
+#[test]
+fn the_bytes_grow_with_the_elements_that_many_tasks_add() {
+    for (sheet, html) in STEPS {
+        let mut h = harness(&format!("<!doctype html><style>{sheet}</style><body></body>"));
+        eval(&mut h, &format!("{ADD} 0"));
+        let mut last = h.page.layout_memory().0;
+        for step in 0..20 {
+            eval(&mut h, &format!("add(50, '{html}')"));
+            let now = h.page.layout_memory().0;
+            assert!(now > last + 50 * STYLE, "{sheet} {html}: step {step}: {last} {now}");
+            last = now;
+        }
+        assert_eq!(ends(&mut h), [""; 0]);
+    }
+}
+
+#[test]
+fn many_elements_of_many_tasks_are_too_large() {
+    // Each task adds less than the limit. The page must not forget the styles of the earlier tasks.
+    for (sheet, html) in STEPS {
+        let mut h = limited();
+        eval(&mut h, &format!("{ADD} const s = document.createElement('style'); s.textContent = '{sheet}'; document.head.appendChild(s); 0"));
+        let mut steps = 0;
+        let mut found = Vec::new();
+        while found.is_empty() && steps < 60 {
+            eval(&mut h, &format!("add(50, '{html}')"));
+            found = ends(&mut h);
+            steps += 1;
+        }
+        // 50 elements hold more than 44 KiB of styles, so 12 tasks reach the limit of 512 KiB.
+        assert_eq!(found, ["http://portal.test/"], "{sheet} {html}: {:?} after {steps} tasks", h.page.layout_memory());
+        assert!(steps <= 12, "{sheet} {html}: {steps}");
+        assert!(h.page.layout_memory().1 <= LIMIT, "{sheet} {html}");
+        assert_eq!(eval(&mut h, WIDTH), "0", "{sheet} {html}");
+    }
+}

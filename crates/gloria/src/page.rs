@@ -3633,7 +3633,8 @@ impl Core {
             if boxes.is_none() {
                 let start = crate::layout::meter::held();
                 boxes = tree::build_all(dom, &resources);
-                self.boxes_bytes = crate::layout::meter::held().saturating_sub(start);
+                // Without a tree, the styles of the root element are in the count of the results.
+                self.boxes_bytes = if boxes.is_some() { crate::layout::meter::held().saturating_sub(start) } else { 0 };
             }
             let dom_now: &Dom = dom;
             let anchors = crate::layout::anchor::AnchorInput {
@@ -3648,9 +3649,9 @@ impl Core {
             self.shape_rows.retain(|_, r| r.1 == self.layout_count);
             if boxes.as_ref().is_some_and(|b| !b.can_update()) {
                 // The next pass builds such a tree from nothing: it goes away before the count ends. The styles without an
-                // element stay with the fragment tree.
-                let tree::Boxes { derived, .. } = boxes.take().expect("a box tree");
-                self.derived = derived;
+                // element stay with the fragment tree. The nodes keep the styles of the elements, and their
+                // bytes do not go out of the count (`Boxes::end`): `layout_charge` holds them.
+                self.derived = boxes.take().expect("a box tree").end();
                 self.boxes_bytes = 0;
             }
             let (bytes, over) = crate::layout::meter::end();
