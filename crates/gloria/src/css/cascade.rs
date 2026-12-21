@@ -1786,8 +1786,11 @@ impl<'a> Cx<'a> {
         if changed {
             // A pass for the full document counts each style. A partial pass counts the styles that are an
             // addition: the page counted the other styles before.
-            if self.partial.is_none() || old.is_none() {
-                crate::layout::meter::add(crate::layout::meter::STYLE + style.list_bytes());
+            // A style that takes the place of a style can be larger: the pass stops above its limit, and the page
+            // counts the difference after the pass (`meter::replace`).
+            match &old {
+                Some(old) if self.partial.is_some() => crate::layout::meter::replace(old.list_bytes(), style.list_bytes()),
+                _ => crate::layout::meter::add(crate::layout::meter::STYLE + style.list_bytes()),
             }
             dom.set_style(node, Some(style.clone()));
             // All lengths in `rem` and `rlh` read the font size and the line height of the root element.
@@ -1980,8 +1983,10 @@ impl<'a> Cx<'a> {
                 self.set_line_style(dom, node, line_slot, on_line, &mut pseudo_changed, &mut pseudo_paint);
             }
             self.recycle(decls);
-            if let Some(ps) = slot.as_ref().filter(|_| self.partial.is_none() || dom.pseudo_style(node, pseudo).is_none()) {
-                crate::layout::meter::add(crate::layout::meter::STYLE + ps.list_bytes());
+            match (slot.as_ref(), dom.pseudo_style(node, pseudo)) {
+                (Some(ps), Some(old)) if self.partial.is_some() => crate::layout::meter::replace(old.list_bytes(), ps.list_bytes()),
+                (Some(ps), _) => crate::layout::meter::add(crate::layout::meter::STYLE + ps.list_bytes()),
+                (None, _) => {}
             }
             if pseudo == Pseudo::DetailsContent {
                 line_changed |= dom.pseudo_style(node, pseudo).map(|s| &**s) != slot.as_deref();
@@ -2164,8 +2169,10 @@ impl<'a> Cx<'a> {
             (Some(old), Some(new)) if Rc::ptr_eq(old, new) || (self.partial.is_some() && !nested && old == new) => return false,
             _ => {}
         }
-        if let Some(new) = new.as_ref().filter(|_| self.partial.is_none() || old.is_none()) {
-            crate::layout::meter::add(crate::layout::meter::STYLE + new.list_bytes());
+        match (&new, &old) {
+            (Some(new), Some(old)) if self.partial.is_some() => crate::layout::meter::replace(old.list_bytes(), new.list_bytes()),
+            (Some(new), _) => crate::layout::meter::add(crate::layout::meter::STYLE + new.list_bytes()),
+            (None, _) => {}
         }
         match (old, &new) {
             (Some(old), Some(new)) if !nested && old.same_layout(new) => paint.push((old, new.clone())),

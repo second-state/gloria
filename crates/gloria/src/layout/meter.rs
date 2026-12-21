@@ -28,6 +28,10 @@ struct State {
     over: bool,
     /// The bytes of text that the substitution of `var()` made or gave to a parser.
     text: usize,
+    /// The bytes by which the styles that took the place of a style are larger than the old styles, and by which
+    /// they are smaller (`replace`).
+    more: usize,
+    less: usize,
 }
 
 /// The largest number of bytes of text that the substitution of `var()` makes in one pass, and the size of a text that
@@ -37,12 +41,12 @@ const PASS_TEXT: usize = 256 << 20;
 const SMALL_TEXT: usize = 1024;
 
 thread_local! {
-    static STATE: Cell<State> = const { Cell::new(State { active: false, held: 0, limit: 0, over: false, text: 0 }) };
+    static STATE: Cell<State> = const { Cell::new(State { active: false, held: 0, limit: 0, over: false, text: 0, more: 0, less: 0 }) };
 }
 
 /// Starts the count of a pass that can hold `limit` bytes.
 pub(crate) fn begin(limit: usize) {
-    STATE.with(|s| s.set(State { active: true, held: 0, limit, over: false, text: 0 }));
+    STATE.with(|s| s.set(State { active: true, held: 0, limit, over: false, text: 0, more: 0, less: 0 }));
 }
 
 /// Stops the count. Returns the number of bytes that the results of the pass hold, and true if the pass held
@@ -50,7 +54,7 @@ pub(crate) fn begin(limit: usize) {
 pub(crate) fn end() -> (usize, bool) {
     STATE.with(|s| {
         let state = s.get();
-        s.set(State { active: false, held: 0, limit: 0, over: false, text: 0 });
+        s.set(State { active: false, held: 0, limit: 0, over: false, text: 0, more: 0, less: 0 });
         (state.held, state.over)
     })
 }
@@ -86,6 +90,23 @@ pub(crate) fn sub(bytes: usize) {
         let mut state = s.get();
         if state.active {
             state.held = state.held.saturating_sub(bytes);
+            s.set(state);
+        }
+    });
+}
+
+/// A style with `new` bytes took the place of a style with `old` bytes in a pass of the cascade for a part of the
+/// document. The difference is not in the result of `end`: the page counts it when it knows that no layout pass follows
+/// (`Core::count_patches`), and a layout pass counts each style again. Here the difference only stops a pass that makes
+/// the styles larger than its limit.
+#[inline]
+pub(crate) fn replace(old: usize, new: usize) {
+    STATE.with(|s| {
+        let mut state = s.get();
+        if state.active {
+            state.more = state.more.saturating_add(new.saturating_sub(old));
+            state.less = state.less.saturating_add(old.saturating_sub(new));
+            state.over |= state.held.saturating_add(state.more) > state.limit.saturating_add(state.less);
             s.set(state);
         }
     });
@@ -139,6 +160,16 @@ mod tests {
         assert!(over());
         sub(900);
         assert_eq!(end(), (101, true));
+        // A style that takes the place of a style counts for the limit only, with the difference of the two.
+        begin(1000);
+        add(500);
+        replace(100, 500);
+        assert!(!over());
+        replace(300, 100);
+        replace(100, 300);
+        assert!(!over());
+        replace(100, 500);
+        assert_eq!(end(), (500, true));
         // The fact goes away with the next pass.
         begin(10);
         assert_eq!(end(), (0, false));

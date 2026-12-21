@@ -3701,7 +3701,10 @@ pub(crate) fn sample(core: &mut Core, dom: &mut Dom) {
         Damage::None => {}
         Damage::Inherit | Damage::Layout => core.layout_dirty = true,
         // Only paint properties changed: the fragment tree stays, and its fragments get the new styles.
-        Damage::Paint => core.patch_styles(dom, &patches),
+        // The page counts the new styles for the layout limit there.
+        Damage::Paint => {
+            core.patch_styles(dom, &patches);
+        }
     }
 }
 
