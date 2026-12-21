@@ -410,3 +410,56 @@ fn many_elements_of_many_tasks_are_too_large() {
         assert_eq!(eval(&mut h, WIDTH), "0", "{sheet} {html}");
     }
 }
+
+#[test]
+fn new_styles_without_a_layout_take_the_place_of_the_old_styles() {
+    // A change of a paint property gives each element a new style and no layout pass. A partial pass of the cascade
+    // counts only a style that is an addition, so the page holds the same bytes after each task. The second document
+    // does not keep its box tree.
+    for sheet in ["", "p { counter-increment: c } p::before { content: counter(c) }"] {
+        let mut h = harness(&format!("<!doctype html><style>{sheet}</style><body></body>"));
+        h.page.set_layout_limit(1 << 20);
+        eval(&mut h, &format!("{ADD} add(100, '<p>x</p>')"));
+        h.page.display_list();
+        let first = h.page.layout_memory().0;
+        assert!(first > 100 * STYLE, "{sheet}: {first}");
+        for step in 0..40 {
+            eval(&mut h, &format!("for (const p of document.querySelectorAll('p')) p.style.color = 'rgb({step}, 0, 0)'; 0"));
+            h.page.display_list();
+            let now = h.page.layout_memory().0;
+            assert!(now.abs_diff(first) < 1024, "{sheet}: step {step}: {first} {now}");
+        }
+        assert_eq!(ends(&mut h), [""; 0], "{sheet}");
+        assert_eq!(eval(&mut h, "getComputedStyle(document.querySelector('p')).color"), "rgb(39, 0, 0)", "{sheet}");
+    }
+}
+
+#[test]
+fn the_frames_of_an_animation_of_a_paint_property_hold_the_same_bytes() {
+    for sheet in [
+        "@keyframes k { from { background-color: red } to { background-color: blue } } p { animation: k 100s linear infinite }",
+        "p { transition: color 100s linear } p.on { color: red }",
+    ] {
+        let mut h = harness(&format!("<!doctype html><style>{sheet}</style><body></body>"));
+        h.page.set_layout_limit(1 << 20);
+        eval(&mut h, &format!("{ADD} add(100, '<p>x</p>')"));
+        eval(&mut h, "for (const p of document.querySelectorAll('p')) p.className = 'on'; 0");
+        h.clock.advance(100.0);
+        h.page.pump();
+        h.page.display_list();
+        let first = h.page.layout_memory().0;
+        assert!(first > 100 * STYLE, "{sheet}: {first}");
+        let color = "getComputedStyle(document.querySelector('p')).color + getComputedStyle(document.querySelector('p')).backgroundColor";
+        let start = eval(&mut h, color);
+        for frame in 0..60 {
+            h.clock.advance(100.0);
+            h.page.pump();
+            h.page.display_list();
+            let now = h.page.layout_memory().0;
+            assert!(now.abs_diff(first) < 1024, "{sheet}: frame {frame}: {first} {now}");
+        }
+        // The frames gave new styles.
+        assert_ne!(eval(&mut h, color), start, "{sheet}");
+        assert_eq!(ends(&mut h), [""; 0], "{sheet}");
+    }
+}
