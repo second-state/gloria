@@ -421,8 +421,13 @@ fn new_styles_without_a_layout_take_the_place_of_the_old_styles() {
         h.page.set_layout_limit(1 << 20);
         eval(&mut h, &format!("{ADD} add(100, '<p>x</p>')"));
         h.page.display_list();
+        let layout = h.page.layout_memory().0;
+        // A box tree that the page keeps holds the styles of the last layout pass, so the first new styles are an
+        // addition. Each style after them takes the place of a style.
+        eval(&mut h, "for (const p of document.querySelectorAll('p')) p.style.color = 'red'; 0");
+        h.page.display_list();
         let first = h.page.layout_memory().0;
-        assert!(first > 100 * STYLE, "{sheet}: {first}");
+        assert!(layout > 100 * STYLE && first >= layout && first < layout + 100 * (STYLE + 256), "{sheet}: {layout} {first}");
         for step in 0..40 {
             eval(&mut h, &format!("for (const p of document.querySelectorAll('p')) p.style.color = 'rgb({step}, 0, 0)'; 0"));
             h.page.display_list();
@@ -444,9 +449,12 @@ fn the_frames_of_an_animation_of_a_paint_property_hold_the_same_bytes() {
         h.page.set_layout_limit(1 << 20);
         eval(&mut h, &format!("{ADD} add(100, '<p>x</p>')"));
         eval(&mut h, "for (const p of document.querySelectorAll('p')) p.className = 'on'; 0");
-        h.clock.advance(100.0);
-        h.page.pump();
-        h.page.display_list();
+        // The first frame after the layout pass adds its styles to the styles that the kept box tree holds.
+        for _ in 0..2 {
+            h.clock.advance(100.0);
+            h.page.pump();
+            h.page.display_list();
+        }
         let first = h.page.layout_memory().0;
         assert!(first > 100 * STYLE, "{sheet}: {first}");
         let color = "getComputedStyle(document.querySelector('p')).color + getComputedStyle(document.querySelector('p')).backgroundColor";
@@ -456,10 +464,152 @@ fn the_frames_of_an_animation_of_a_paint_property_hold_the_same_bytes() {
             h.page.pump();
             h.page.display_list();
             let now = h.page.layout_memory().0;
-            assert!(now.abs_diff(first) < 1024, "{sheet}: frame {frame}: {first} {now}");
+            // The estimate of a style changes a little with the owners of its groups. It does not grow with the frames.
+            assert!(now.abs_diff(first) < 100 * 256, "{sheet}: frame {frame}: {first} {now}");
         }
         // The frames gave new styles.
         assert_ne!(eval(&mut h, color), start, "{sheet}");
         assert_eq!(ends(&mut h), [""; 0], "{sheet}");
+    }
+}
+
+/// `shadows(n)` gives each paragraph a `text-shadow` with `n` shadows. The paragraphs do not show, so the change needs no
+/// layout and adds no display item.
+const SHADOWS: &str = "function shadows(n) { const list = Array.from({ length: n }, (_, i) => i + 'px 0 red').join(','); for (const p of document.querySelectorAll('p')) p.style.textShadow = list; }";
+const HIDDEN: &str = "<p style=\"visibility:hidden\">x</p>";
+
+/// The two documents of the tests of a larger style: the page keeps the box tree of the first one only.
+const SHEETS: [&str; 2] = ["", "p { counter-increment: c } p::before { content: counter(c) }"];
+
+#[test]
+fn a_larger_style_without_a_layout_counts() {
+    for sheet in SHEETS {
+        let mut h = harness(&format!("<!doctype html><style>{sheet}</style><body></body>"));
+        eval(&mut h, &format!("{ADD} {SHADOWS} add(50, '{HIDDEN}')"));
+        h.page.display_list();
+        let small = h.page.layout_memory().0;
+        eval(&mut h, "shadows(2000)");
+        h.page.display_list();
+        let large = h.page.layout_memory().0;
+        // One shadow has more than 16 bytes.
+        assert!(large > small + 50 * 2000 * 16, "{sheet}: {small} {large}");
+        // The next layout pass counts the styles again. The bytes of a list are an estimate with a part for each owner,
+        // and the owners are not the same in the two counts.
+        eval(&mut h, "document.body.appendChild(document.createElement('i')); 0");
+        let again = h.page.layout_memory().0;
+        assert!(again > small + 50 * 2000 * 16 && again <= large + 4096, "{sheet}: {large} {again}");
+        assert_eq!(ends(&mut h), [""; 0], "{sheet}");
+        // With a small limit, the page refuses the styles without a layout pass.
+        let mut h = limited();
+        eval(&mut h, &format!("{ADD} {SHADOWS} const s = document.createElement('style'); s.textContent = '{sheet}'; document.head.appendChild(s); add(50, '{HIDDEN}')"));
+        assert_eq!(ends(&mut h), [""; 0], "{sheet}");
+        eval(&mut h, "shadows(2000)");
+        assert_eq!(ends(&mut h), ["http://portal.test/"], "{sheet}");
+        assert!(h.page.layout_memory().1 <= LIMIT, "{sheet}");
+    }
+}
+
+#[test]
+fn styles_that_grow_in_many_tasks_without_a_layout_are_too_large() {
+    for sheet in SHEETS {
+        let mut h = limited();
+        eval(&mut h, &format!("{ADD} {SHADOWS} const s = document.createElement('style'); s.textContent = '{sheet}'; document.head.appendChild(s); add(50, '{HIDDEN}')"));
+        let mut steps = 0;
+        let mut found = Vec::new();
+        while found.is_empty() && steps < 40 {
+            steps += 1;
+            eval(&mut h, &format!("shadows({})", steps * 100));
+            found = ends(&mut h);
+        }
+        // Each task adds more than 80 KiB to the styles.
+        assert_eq!(found, ["http://portal.test/"], "{sheet}: {:?} after {steps} tasks", h.page.layout_memory());
+        assert!(steps <= 8, "{sheet}: {steps}");
+        assert!(h.page.layout_memory().1 <= LIMIT, "{sheet}");
+    }
+}
+
+#[test]
+fn styles_that_grow_and_shrink_without_a_layout_hold_the_bytes_of_the_current_styles() {
+    for sheet in SHEETS {
+        let mut h = harness(&format!("<!doctype html><style>{sheet}</style><body></body>"));
+        eval(&mut h, &format!("{ADD} {SHADOWS} add(50, '{HIDDEN}')"));
+        // The first change is different: a box tree that the page keeps holds the styles of the last layout pass.
+        eval(&mut h, "shadows(1)");
+        let mut sizes = Vec::new();
+        for n in [1000, 10] {
+            eval(&mut h, &format!("shadows({n})"));
+            sizes.push(h.page.layout_memory().0);
+        }
+        assert!(sizes[0] > sizes[1] + 50 * 990 * 16, "{sheet}: {sizes:?}");
+        for round in 0..20 {
+            for (n, size) in [(1000, sizes[0]), (10, sizes[1])] {
+                eval(&mut h, &format!("shadows({n})"));
+                let now = h.page.layout_memory().0;
+                assert!(now.abs_diff(size) < 1024, "{sheet}: round {round}, {n} shadows: {size} {now}");
+            }
+        }
+        assert_eq!(ends(&mut h), [""; 0], "{sheet}");
+        // A list that the paragraphs inherit: each element counts a part of it, and the parts change with each element.
+        let mut h = harness(&format!("<!doctype html><style>{sheet} body {{ visibility: hidden }}</style><body></body>"));
+        eval(&mut h, &format!("{ADD} add(200, '<p>x</p>'); function shadows(n) {{ document.body.style.textShadow = Array.from({{ length: n }}, (_, i) => i + 'px 0 red').join(','); }} shadows(1)"));
+        let mut sizes = Vec::new();
+        for n in [1000, 10] {
+            eval(&mut h, &format!("shadows({n})"));
+            sizes.push(h.page.layout_memory().0);
+        }
+        for round in 0..20 {
+            for (n, size) in [(1000, sizes[0]), (10, sizes[1])] {
+                eval(&mut h, &format!("shadows({n})"));
+                let now = h.page.layout_memory().0;
+                assert!(now.abs_diff(size) < 1024, "{sheet}: inherited, round {round}, {n} shadows: {size} {now}");
+            }
+        }
+        assert_eq!(ends(&mut h), [""; 0], "{sheet}");
+    }
+}
+
+#[test]
+fn the_styles_of_the_frames_of_an_animation_count() {
+    let list = |n: usize| (0..n).map(|i| format!("{i}px 0 red")).collect::<Vec<_>>().join(",");
+    for sheet in [
+        format!("@keyframes k {{ from {{ text-shadow: 0 0 red }} to {{ text-shadow: {} }} }} p.on {{ animation: k 100s linear infinite }}", list(1000)),
+        format!("p {{ text-shadow: 0 0 red; transition: text-shadow 100s linear }} p.on {{ text-shadow: {} }}", list(1000)),
+    ] {
+        let name = &sheet[..12];
+        let mut h = harness(&format!("<!doctype html><style>{sheet}</style><body></body>"));
+        eval(&mut h, &format!("{ADD} add(50, '{HIDDEN}')"));
+        h.page.display_list();
+        let small = h.page.layout_memory().0;
+        eval(&mut h, "for (const p of document.querySelectorAll('p')) p.className = 'on'; 0");
+        for _ in 0..3 {
+            h.clock.advance(100.0);
+            h.page.pump();
+            h.page.display_list();
+        }
+        // Each paragraph has a style with the shadows of its frame.
+        let first = h.page.layout_memory().0;
+        assert!(first > small + 50 * 1000 * 16, "{name}: {small} {first}");
+        for frame in 0..60 {
+            h.clock.advance(100.0);
+            h.page.pump();
+            h.page.display_list();
+            let now = h.page.layout_memory().0;
+            assert!(now.abs_diff(first) < 1024, "{name}: frame {frame}: {first} {now}");
+        }
+        assert_eq!(ends(&mut h), [""; 0], "{name}");
+        // With a small limit, the page refuses the styles of the frames.
+        let mut h = limited();
+        eval(&mut h, &format!("{ADD} const s = document.createElement('style'); s.textContent = '{sheet}'; document.head.appendChild(s); add(50, '{HIDDEN}')"));
+        assert_eq!(ends(&mut h), [""; 0], "{name}");
+        eval(&mut h, "for (const p of document.querySelectorAll('p')) p.className = 'on'; 0");
+        let mut found = ends(&mut h);
+        for _ in 0..3 {
+            h.clock.advance(100.0);
+            h.page.pump();
+            h.page.display_list();
+            found.extend(ends(&mut h));
+        }
+        assert_eq!(found, ["http://portal.test/"], "{name}: {:?}", h.page.layout_memory());
+        assert!(h.page.layout_memory().1 <= LIMIT, "{name}");
     }
 }

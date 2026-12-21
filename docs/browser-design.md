@@ -6568,6 +6568,22 @@ are `crates/gloria/tests/layout_memory.rs`.
   of the results, of the box tree that the page keeps (section 6, "The box tree between passes"), and of the
   styles of the elements: the document owns `Charge` values of that size. The styles are in the nodes, and only
   the layout pass counts them again, so a style that a pass does not count is a hole in the limit.
+- **A style that takes the place of a style.** A pass of the cascade for a part of the document counts a style that
+  is an addition. A style that takes the place of a style can be larger (a longer `text-shadow` list, for
+  example), and no layout pass follows a change of a paint property. Thus `Core::patch_styles`, the one place
+  that puts new styles into the fragment tree without a layout, counts each pair (`Core::count_patches`): the
+  charge of the results changes by the bytes of the new style less the bytes of the old one. The page records
+  the bytes that it counted for each new style (`Core::style_counts`) and takes away the same number later,
+  because the estimate of a style changes with the owners of its lists. A box tree that the page keeps holds
+  the styles of the last layout pass until the next one, so the first new style of an element after a layout
+  pass is an addition. The bytes that the charge cannot give back wait in `Core::style_debt`. The next layout
+  pass counts each style again and clears the records. The frames of an animation go the same way
+  (`animate::sample`). In the pass of the cascade, `meter::replace` stops a pass that makes the styles larger
+  than the limit; it adds nothing to the result of the pass. Above the limit the page refuses the document, as
+  after a layout pass.
+- **The estimate of a list.** A list counts as one part for each style that has it, at the time of the count.
+  A style that the tree builder made (`tree::Derived`) has the lists of its element and counts no part. Thus
+  two counts of the same styles can be different by the part of such a style.
 - **Above the limit the pass stops.** `meter::over()` is true from then on. The cascade makes no more styles,
   the tree builder makes no more boxes, `layout_box` makes an empty fragment, and the inline layout makes no
   more units and no more lines. So the rest of the pass needs little time and little memory. The display list
