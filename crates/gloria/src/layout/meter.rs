@@ -166,7 +166,7 @@ mod tests {
         replace(100, 500);
         assert!(!over());
         replace(300, 100);
-        replace(100, 500);
+        replace(100, 300);
         assert!(!over());
         replace(100, 500);
         assert_eq!(end(), (500, true));
