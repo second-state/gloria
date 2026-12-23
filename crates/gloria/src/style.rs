@@ -7,7 +7,7 @@ use crate::css::vars::CustomMap;
 use crate::geom::{Color, Edges};
 pub use crate::shape::ShapeValue;
 pub use crate::paint::BorderStyle;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 mod align;
 mod anchor;
@@ -2484,13 +2484,39 @@ pub struct RarerStyle {
 
 /// The part of `bytes` that one owner of a shared value counts.
 pub(crate) fn part<T: ?Sized>(owner: &Rc<T>, bytes: usize) -> usize {
-    bytes / Rc::strong_count(owner)
+    bytes / owners(owner)
+}
+
+/// The number of the styles that count a part of a shared value. A style that has the value from another style counts no
+/// part (`Borrowed`).
+fn owners<T: ?Sized>(value: &Rc<T>) -> usize {
+    Rc::strong_count(value).saturating_sub(Rc::weak_count(value)).max(1)
+}
+
+/// The lists and the groups that a style of the tree builder has from the style that it is made from
+/// (`ComputedStyle::borrowed`). The count of the layout limit has their bytes from the other owners: while this value
+/// lives, its style is no owner in `part`. The number of the styles of the tree builder for one element has no limit, so
+/// the parts of the elements must not become smaller with it.
+///
+/// A weak pointer is the mark: no other code makes a weak pointer to a list or to a group of a style. No code reads the
+/// fields.
+#[allow(dead_code)]
+pub(crate) struct Borrowed {
+    text_shadow: Option<Weak<[Shadow]>>,
+    font_family: Option<Weak<[String]>>,
+    decorations: Option<Weak<[Decoration]>>,
+    custom: Option<Weak<CustomMap>>,
+    quotes: Option<Weak<[(String, String)]>>,
+    list_text: Option<Weak<str>>,
+    list_image: Option<Weak<ImageSet>>,
+    inherited: Option<Weak<InheritedStyle>>,
+    rare: Option<Weak<RareStyle>>,
 }
 
 /// Most elements share the map of an ancestor, and their parts of a map with many owners are near zero: the loop runs only
 /// for a map with few owners.
 fn custom_bytes(map: &Rc<CustomMap>) -> usize {
-    if map.is_empty() || Rc::strong_count(map) > 8 {
+    if map.is_empty() || owners(map) > 8 {
         return 0;
     }
     part(map, map.iter().map(|(name, value)| 2 * std::mem::size_of::<Rc<str>>() + part(name, name.len()) + part(value, value.len())).sum())
@@ -2689,6 +2715,44 @@ impl ComputedStyle {
         INITIAL.with(|initial| {
             self.inherited.bytes(&initial.inherited, InheritedStyle::list_bytes)
                 + self.rare.bytes(&initial.rare, |rare| rare.list_bytes() + rare.rarer.bytes(&initial.rarer, RarerStyle::list_bytes))
+        })
+    }
+
+    /// The lists and the groups that this style of the tree builder has from `from`, the style that it is made from, and
+    /// the font families that it has from `marker`. A new list of `ComputedStyle` outside of the groups must be here.
+    pub(crate) fn borrowed(&self, from: &ComputedStyle, marker: Option<&ComputedStyle>) -> Borrowed {
+        fn same<T: ?Sized>(a: &Rc<T>, b: &Rc<T>) -> Option<Weak<T>> {
+            Rc::ptr_eq(a, b).then(|| Rc::downgrade(a))
+        }
+        Borrowed {
+            text_shadow: same(&self.text_shadow, &from.text_shadow),
+            font_family: same(&self.font_family, &from.font_family).or_else(|| same(&self.font_family, &marker?.font_family)),
+            decorations: same(&self.decorations, &from.decorations),
+            custom: same(&self.custom, &from.custom),
+            quotes: match (&self.quotes, &from.quotes) {
+                (Quotes::Pairs(a), Quotes::Pairs(b)) => same(a, b),
+                _ => None,
+            },
+            list_text: match (&self.list_style_type, &from.list_style_type) {
+                (ListStyleType::Str(a), ListStyleType::Str(b)) => same(a, b),
+                _ => None,
+            },
+            list_image: match (&self.list_style_image, &from.list_style_image) {
+                (BgImage::Set(a), BgImage::Set(b)) => same(a, b),
+                _ => None,
+            },
+            inherited: same(&self.inherited.0, &from.inherited.0),
+            rare: same(&self.rare.0, &from.rare.0),
+        }
+    }
+
+    /// The part of the shared groups that a style of the tree builder counts: the groups that it does not have from
+    /// `from` (`borrowed`).
+    pub(crate) fn own_group_bytes(&self, from: &ComputedStyle) -> usize {
+        INITIAL.with(|initial| {
+            let inherited = if Rc::ptr_eq(&self.inherited.0, &from.inherited.0) { 0 } else { self.inherited.bytes(&initial.inherited, InheritedStyle::list_bytes) };
+            let rare = |rare: &RareStyle| rare.list_bytes() + rare.rarer.bytes(&initial.rarer, RarerStyle::list_bytes);
+            inherited + if Rc::ptr_eq(&self.rare.0, &from.rare.0) { 0 } else { self.rare.bytes(&initial.rare, rare) }
         })
     }
 
