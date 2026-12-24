@@ -251,3 +251,23 @@ fn the_usual_draws_of_a_task_are_in_the_step_budget() {
     assert_eq!(got, "[4000000,true]");
     assert_eq!(warnings(&mut h, "more steps than the budget"), 0);
 }
+
+#[test]
+fn the_font_of_a_context_has_a_limit_and_a_part_of_the_budget() {
+    let mut h = page();
+    // A text above `MAX_FONT_BYTES` is not a font: the context keeps its font.
+    assert_eq!(eval(&mut h, "x.font = '12px a'; x.font = '10px ' + 'f'.repeat(5000); return x.font"), r#""12px a""#);
+    assert_eq!(eval(&mut h, "x.font = '10px ' + 'f'.repeat(4000); return x.font.length"), "4005");
+    // The font is in the budget of the canvases, and the saved states share it.
+    let one = h.page.canvas_memory();
+    assert!((8000..9000).contains(&one), "{one}");
+    assert_eq!(eval(&mut h, "for (let k = 0; k < 1000; k++) x.save(); return x.font.length"), "4005");
+    assert_eq!(h.page.canvas_memory(), one);
+    // A saved state keeps its font, and the font goes away with its last state.
+    assert_eq!(eval(&mut h, "x.font = '11px b'; x.restore(); return x.font.length"), "4005");
+    assert_eq!(eval(&mut h, "for (let k = 0; k < 1000; k++) x.restore(); x.font = '11px b'; return x.font"), r#""11px b""#);
+    assert!(h.page.canvas_memory() < 300, "{}", h.page.canvas_memory());
+    // A font that does not fit in the budget changes nothing.
+    h.page.set_canvas_limit(100);
+    assert_eq!(eval(&mut h, "x.font = '10px ' + 'f'.repeat(4000); return x.font"), r#""11px b""#);
+}

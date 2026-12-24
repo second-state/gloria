@@ -15,7 +15,7 @@ use crate::canvas::path::{self, Mat, Path};
 use crate::canvas::paint::{COPY_BYTES, ENCODE_WORK, PIXEL_WORK, POINT_WORK, WORK_PER_STEP};
 use crate::budget::much_memory;
 use crate::canvas::bitmap::{Bitmap, Placeholder, Renderer};
-use crate::canvas::{Budget, Charge, Context, FileFormat, Font, GradientObj, GradientShape, Paint, PathObj, PatternObj, Style, Warn, MAX_DASHES, MAX_PIXELS, MAX_TEXT_BYTES};
+use crate::canvas::{Budget, Charge, Context, FileFormat, GradientObj, GradientShape, Paint, PathObj, PatternObj, Style, Warn, MAX_DASHES, MAX_PIXELS, MAX_TEXT_BYTES};
 use crate::css::values::{parse_color, CssColor};
 use crate::dom::{DomTree, NodeId};
 use crate::geom::Color;
@@ -786,6 +786,10 @@ fn get_font(vm: &mut Vm, this: Value, _: &[Value]) -> R {
 fn set_font(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     cx(vm, this)?;
     let text = string(vm, arg(args, 0))?;
+    // Each context keeps the text and the list of the families: a longer text is not a font.
+    if text.len() > crate::canvas::MAX_FONT_BYTES {
+        return Ok(Value::UNDEFINED);
+    }
     // Drawing code sets the font often, and most values do not depend on the element: such a value needs no
     // current style. A value depends on the element if two different styles give two different fonts.
     let (vw, vh) = core(vm).map_or((0.0, 0.0), |c| (c.viewport.width, c.viewport.height));
@@ -812,7 +816,8 @@ fn set_font(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let families = crate::css::serialize::families_text(&style.font_family);
     // A size has four digits after the point at most.
     out.push_str(&format!("{}px {}", (style.font_size as f64 * 1e4).round() / 1e4, families));
-    cx(vm, this)?.state.font = Font { text: out, families: style.font_family.clone(), size: style.font_size, weight: style.font_weight, italic };
+    // A font that does not fit in the budget of the canvases changes nothing.
+    cx(vm, this)?.set_font(out, style.font_family.clone(), style.font_size, style.font_weight, italic);
     Ok(Value::UNDEFINED)
 }
 

@@ -4310,7 +4310,7 @@ warning in the console log for each context (`Warn`).
 | Limit | Value | Over the limit |
 |---|---|---|
 | The pixels of one bitmap | 16 777 216 (4096 by 4096), and 16 384 for a side | The canvas has no bitmap: each draw does nothing, a read gives transparent black, `toDataURL()` gives `data:,`, and `toBlob` gives `null`. The box keeps the size of the attributes. |
-| The bytes of the canvases of one page (bitmaps, masks of clipping regions, images of patterns) | 256 MiB, or the smaller number of `Page::set_canvas_limit` | The context that asks loses its context: `isContextLost()` is true and each draw does nothing, until a new size. No event `contextlost` goes out. `createPattern` throws an `InvalidStateError`. `Page::canvas_memory` gives the bytes in use. |
+| The bytes of the canvases of one page (bitmaps, masks of clipping regions, images of patterns, the fonts that the scripts set) | 256 MiB, or the smaller number of `Page::set_canvas_limit` | The context that asks loses its context: `isContextLost()` is true and each draw does nothing, until a new size. No event `contextlost` goes out. `createPattern` throws an `InvalidStateError`. `Page::canvas_memory` gives the bytes in use. |
 | The part of those bytes that the canvases of all foreign documents hold together (see "The memory of frames") | One half of the limit of the page: 128 MiB, or one half of the number of `Page::set_canvas_limit` | The same as for the limit of the page. |
 | The work of the draws of one task (see "The work of a draw") | The step budget of the task (`Page::set_step_budget`): 5 units of work are one step | The task stops with the error of the step budget. A draw that is not complete stays in the bitmap. |
 | The pixels of an `ImageData` | 16 777 216 | `RangeError` |
@@ -4321,7 +4321,13 @@ warning in the console log for each context (`Warn`).
 | The saved states | 1024 | `save()` does nothing. |
 | The color stops of a gradient | 1024 | `addColorStop` does nothing. |
 | The bytes of a text | 65 536 | The text is not drawn or measured. |
+| The bytes of the text of `font` (`canvas::MAX_FONT_BYTES`) | 4096 | The value is ignored, as a value that does not parse is. |
 | The buffer of a shadow | 32 Mi cells, and a blur margin of 1024 pixels | The shadow is not drawn. |
+
+The states of a context share one font (`canvas::Font` in an `Rc`): `save()` copies no text. A font that a
+script sets owns a `Charge` of the budget of the canvases for its text and for the list of its families; a font
+that does not fit is ignored. Before these two rules, 1000 calls of `save()` with a font text of 200 000 bytes
+held 178 MiB that no limit counted.
 
 No function of the canvas recurses, so `stack_probe.rs` has no case for it. The tests are
 `crates/gloria/tests/canvas_limits.rs`.

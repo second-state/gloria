@@ -45,6 +45,8 @@ pub const MAX_STOPS: usize = 1024;
 pub const MAX_TEXT_BYTES: usize = 65_536;
 /// The largest number of bytes of the text of `filter`.
 pub const MAX_FILTER_BYTES: usize = 4096;
+/// The largest number of bytes of the text of `font`.
+pub const MAX_FONT_BYTES: usize = 4096;
 /// The largest distance in pixels between a curve and the lines that draw it.
 const TOLERANCE: f32 = 0.02;
 
@@ -164,19 +166,22 @@ impl Paint {
     }
 }
 
-/// The font of a context: the value of `font` as the context gives it back, and what the Text interface needs.
-#[derive(Clone, Debug, PartialEq)]
+/// The font of a context: the value of `font` as the context gives it back, and what the Text interface needs. The
+/// states of a context share it. A font of a script owns a part of the budget of the canvases for its text and for
+/// its families.
+#[derive(Debug)]
 pub struct Font {
     pub text: String,
     pub families: List<String>,
     pub size: f32,
     pub weight: u16,
     pub italic: bool,
+    _charge: Option<Charge>,
 }
 
 impl Default for Font {
     fn default() -> Font {
-        Font { text: "10px sans-serif".to_string(), families: List::from(vec!["sans-serif".to_string()]), size: 10.0, weight: 400, italic: false }
+        Font { text: "10px sans-serif".to_string(), families: List::from(vec!["sans-serif".to_string()]), size: 10.0, weight: 400, italic: false, _charge: None }
     }
 }
 
@@ -207,7 +212,7 @@ pub struct State {
     pub shadow_y: f32,
     pub smoothing: bool,
     pub quality: &'static str,
-    pub font: Font,
+    pub font: Rc<Font>,
     pub align: &'static str,
     pub baseline: &'static str,
     pub direction: &'static str,
@@ -240,7 +245,7 @@ impl Default for State {
             shadow_y: 0.0,
             smoothing: true,
             quality: "low",
-            font: Font::default(),
+            font: Rc::new(Font::default()),
             align: "start",
             baseline: "alphabetic",
             direction: "inherit",
@@ -554,6 +559,17 @@ impl Context {
             self.pixels_mut();
         }
         taken
+    }
+
+    /// Gives the context the font of a script. `text` is the value that `font` gives back. The font takes its bytes
+    /// from the budget of the canvases. Returns false if the page has no memory for them: the font did not change.
+    pub(crate) fn set_font(&mut self, text: String, families: List<String>, size: f32, weight: u16, italic: bool) -> bool {
+        let block = crate::layout::meter::BLOCK;
+        let names: usize = families.iter().map(|f| std::mem::size_of::<String>() + f.capacity() + block).sum();
+        let bytes = std::mem::size_of::<Font>() + text.capacity() + names + 4 * block;
+        let Some(charge) = Charge::take(&self.held, bytes, self.foreign) else { return false };
+        self.state.font = Rc::new(Font { text, families, size, weight, italic, _charge: Some(charge) });
+        true
     }
 
     pub fn save(&mut self) {
