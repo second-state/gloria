@@ -1222,7 +1222,10 @@ after a layout (`Core::boxes`), and the bytes are in the layout limit. A pseudo-
 An element in an element with `display: none` has no style slot: the cascade does not compute the styles of the
 descendants of such an element (`Cx::clear`), as Blink and WebKit do not. The page makes its style and the styles of the elements
 around it when a script asks (`Core::style_of`, `RuleSet::hidden_style`). It keeps at most 1000 of them, for one version of
-the tree, of the styles, and of the time of the animations, and each counts as steps. These styles have no transitions, no
+the tree, of the styles, and of the time of the animations, and each counts as steps. They count for the layout limit
+(section 9): if a read does not fit, the page drops the kept ones and makes the style one time more, so each read gives its
+value; if one style and the styles around it do not fit, the read gives no value, and the page refuses the document in its
+next pass. These styles have no transitions, no
 animations of CSS, and no containers. They have the effects of the animations of scripts (`Animator::sample`), as in Chrome: an
 animation of a script keeps its target. The style in the slot of an element with `display: none` has no effects, so
 `Core::style_of` adds these effects to it too. A new reader of a style must handle an element without a style: a reader for a
@@ -6637,6 +6640,11 @@ are `crates/gloria/tests/layout_memory.rs`.
   The console log gets an error line, and the host gets `PageEvent::OutOfMemory { url }` with the URL of the
   document. The event comes one time when the state starts, not for each pass. The scripts continue: the heap
   is not full.
+- **A read of a style without a box.** The styles that the page makes for a script (`Core::style_of`; section 5)
+  count themselves, and no pass is active then. If the budget is above its limit after a read, the page drops the
+  styles that it kept for the earlier reads and makes the style one time more. If the budget is above its limit
+  again, the read gives no value, and the next pass refuses the document, so the host gets the event. Before this
+  rule such a read gave the empty string without an event.
 - **The page tries again after a change.** A change of the document, of a style sheet, or of the viewport
   starts a new pass in the next `Page::pump`, and that pass computes all styles. If the document fits, the
   page shows it. A script that reads the layout in the same task gets no new pass: a loop that adds elements

@@ -1079,3 +1079,21 @@ fn the_lists_of_a_foreign_frame_are_in_its_half() {
     assert_eq!(ends(&mut h), [""; 0]);
     assert!(h.page.layout_memory().0 > 30 * 200 * SHADOW);
 }
+
+/// A script reads the style of an element without a box. The page keeps such styles for the next reads. Above the
+/// limit it drops the kept ones and makes the style again. If that one style does not fit, the read gives no value,
+/// and the page refuses the document.
+#[test]
+fn a_read_of_one_style_that_does_not_fit_ends_the_document() {
+    let mut h = limited();
+    eval(&mut h, "document.documentElement.style.setProperty('--l', Array.from({ length: 8000 }, (_, i) => i + 'px 0 red').join(',')); document.body.innerHTML = '<p id=v>shown</p><div style=\"display: none\"><p id=h style=\"text-shadow: var(--l), var(--l), var(--l), var(--l)\">t</p><p id=s>t</p></div>'; 0");
+    assert_eq!(ends(&mut h), [""; 0]);
+    assert_eq!(eval(&mut h, "[getComputedStyle(document.getElementById('s')).display, document.getElementById('v').offsetHeight > 0].join()"), "block,true");
+    assert_eq!(eval(&mut h, "getComputedStyle(document.getElementById('h')).textShadow"), "");
+    assert_eq!(ends(&mut h), ["http://portal.test/"]);
+    assert_eq!(eval(&mut h, "document.getElementById('v').offsetHeight"), "0");
+    // The page tries again after a change.
+    eval(&mut h, "document.getElementById('h').remove(); 0");
+    assert_eq!(eval(&mut h, "[getComputedStyle(document.getElementById('s')).display, document.getElementById('v').offsetHeight > 0].join()"), "block,true");
+    assert_eq!(ends(&mut h), [""; 0]);
+}

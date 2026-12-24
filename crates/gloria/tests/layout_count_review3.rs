@@ -574,7 +574,7 @@ fn a_page_in_a_value_of_the_thread_goes_away_at_the_end_of_the_thread() {
 /// together. Each read gives a value, or the page tells the host that the document does not fit.
 #[test]
 fn a_read_of_a_style_without_a_box_gives_a_value_or_the_page_refuses_the_document() {
-    // DEFECT: 6 of 300 reads of `display` give the empty string, the next read of the same object gives a value, and the host gets no event.
+    // A read that does not fit drops the styles of the earlier reads: each of the 300 reads gives its value.
     let mut h = limited("<!doctype html><style>#w > p { text-shadow: var(--l) }</style><body><p id=v>shown</p><div id=w style='display: none'></div></body>");
     eval(&mut h, "var w = document.getElementById('w'); document.documentElement.style.setProperty('--l', Array.from({ length: 200 }, (_, i) => i + 'px 0 red').join(',')); w.innerHTML = '<p>t</p>'.repeat(300); 0");
     run_frames(&mut h, 2, 20.0);
