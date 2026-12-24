@@ -833,10 +833,17 @@ fn a_refused_document_with_an_animation_comes_back_after_the_host_gives_room() {
 #[test]
 fn a_refused_document_without_an_animation_comes_back_after_the_host_gives_room() {
     let mut h = empty();
-    h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html("<!doctype html><body><p id=anim>anim</p><p>shown</p></body>"));
+    h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html("<!doctype html><style>p { color: green }</style><body><p id=anim>anim</p><p>shown</p></body>"));
     load(&mut h);
     refuse(&mut h);
     run_frames(&mut h, 5);
+    // A limit that is larger and still too small starts one attempt, and the host gets no second event.
+    let parsed = gloria::work::sheets();
+    h.page.set_layout_limit(100);
+    run_frames(&mut h, 20);
+    assert!(h.texts().is_empty());
+    assert!(gloria::work::sheets() - parsed <= 1, "{}", gloria::work::sheets() - parsed);
+    assert_eq!(ends(&mut h), [""; 0]);
     h.page.set_layout_limit(256 << 20);
     let mut frames = 0;
     while frames < 30 && !h.texts().iter().any(|t| t == "shown") {
@@ -844,8 +851,38 @@ fn a_refused_document_without_an_animation_comes_back_after_the_host_gives_room(
         frames += 1;
     }
     eprintln!("the document shows {frames} frames after the larger limit");
-    // DEFECT: a refused document without an animation stays empty after the host gives the page a larger limit (the base of the review does the same).
     assert!(frames <= 3, "{frames}");
+    assert_eq!(ends(&mut h), [""; 0]);
+}
+
+/// The page refused the document of the top frame, which has no animation. The document of a frame frees memory.
+/// The document of the top frame shows again without a change of its own.
+#[test]
+fn a_refused_document_without_an_animation_comes_back_after_another_document_frees_memory() {
+    let mut h = empty();
+    h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(&format!("<!doctype html><style id=s>{}</style><body><p>shown</p><iframe id=f src='/frame'></iframe>{}</body>", margins(1), paragraphs())));
+    h.net.respond("GET", &format!("{A}/frame"), ScriptedResponse::html(&format!("<!doctype html><style id=big>{}</style><body>{}</body>", margins(1), paragraphs())));
+    load(&mut h);
+    run_frames(&mut h, 3);
+    let all = count(&h);
+    h.page.set_layout_limit(all - 100_000);
+    eval(&mut h, "document.body.appendChild(document.createElement('u')); 0");
+    run_frames(&mut h, 5);
+    assert_eq!(ends(&mut h), [format!("{A}/")]);
+    assert!(!h.texts().iter().any(|t| t == "shown"));
+    // Without more room, 20 frames parse nothing.
+    let parsed = gloria::work::sheets();
+    run_frames(&mut h, 20);
+    assert_eq!(gloria::work::sheets() - parsed, 0);
+    h.page.eval_in_frame(0, "document.getElementById('big').remove(); 0").unwrap();
+    let mut frames = 0;
+    while frames < 30 && !h.texts().iter().any(|t| t == "shown") {
+        run_frames(&mut h, 1);
+        frames += 1;
+    }
+    eprintln!("the document shows {frames} frames after the frame freed its sheet");
+    assert!(frames <= 4, "{frames}");
+    assert_eq!(ends(&mut h), [""; 0]);
 }
 
 /// A page with a frame of its origin. The document of the frame has a sheet of 300 KB.

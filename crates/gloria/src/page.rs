@@ -4231,9 +4231,11 @@ impl Core {
     }
 
     /// False if the page refused the document, and the layout budget has no more room for the document now than it
-    /// had after that refusal. An attempt for the same document needs the same bytes, so it does not fit. A frame of
-    /// an animation starts a new attempt only if this is true: without the rule, a document that fits only between
-    /// two frames is shown and refused in turns, with an event and a parse of its sheets for each turn. A change of
+    /// had after that refusal. An attempt for the same document needs the same bytes, so it does not fit. Each
+    /// `Page::pump` starts a new attempt for a refused document if this is true (`animate::sample`): the host set a
+    /// larger limit, or another document gave memory back. A frame of an animation starts no attempt without it:
+    /// a document that fits only between two frames would be shown and refused in turns, with an event and a parse
+    /// of its sheets for each turn. A change of
     /// the document, of a sheet, or of the viewport starts an attempt without this question.
     pub(crate) fn retry_fits(&self, dom: &Dom) -> bool {
         self.refused_room.is_none_or(|room| self.room_without(dom) > room)
@@ -7818,8 +7820,9 @@ impl Page {
     /// `crate::budget::DEFAULT_LAYOUT_BYTES`. A script controls the number of the boxes of a document, so a host
     /// on a small device sets a number that fits its memory. A document whose layout needs more shows nothing,
     /// its nodes have no boxes, and the host gets `PageEvent::OutOfMemory` one time. The page tries again
-    /// after the next change of the document. The documents whose origin is not the origin of the document of
-    /// the page hold at most one half of the number (`crate::budget::Budget`).
+    /// after the next change of the document, and in the next `pump` after a call with a larger number. The
+    /// documents whose origin is not the origin of the document of the page hold at most one half of the number
+    /// (`crate::budget::Budget`).
     pub fn set_layout_limit(&mut self, bytes: usize) {
         self.c.layout_held.set_limit(bytes);
     }

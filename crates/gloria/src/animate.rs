@@ -3681,12 +3681,12 @@ pub(crate) fn sample(core: &mut Core, dom: &mut Dom) {
     core.animator.zero = core.time_origin();
     if core.layout_refused {
         // The page refused the styles of the document, so a frame writes no style: the frames must not fill the
-        // nodes with styles that no pass counts. A frame that can change a style is a change of the document: the
-        // page tries again, and that pass of the cascade makes the styles of the effects in its limit. It tries only
-        // if the document has more room than the attempt that the page refused (`Core::retry_fits`).
-        let due = core.animator.next_change().is_some_and(|at| at <= now);
+        // nodes with styles that no pass counts. The page tries again, and that pass of the cascade makes the styles
+        // of the effects in its limit, if the document has more room than the attempt that the page refused
+        // (`Core::retry_fits`): the host set a larger limit, or another document gave memory back. A frame that can
+        // change a style does not start an attempt without more room.
         core.animator.tick(now, dom, true);
-        core.layout_dirty |= due && core.retry_fits(dom);
+        core.layout_dirty |= core.retry_fits(dom);
         return;
     }
     let restyle_follows = core.full_restyle_follows(dom);

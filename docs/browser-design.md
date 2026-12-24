@@ -6802,10 +6802,16 @@ are `crates/gloria/tests/layout_memory.rs`.
   `a_refused_document_parses_no_sheet_in_a_frame_without_a_change` counts 0 parses in 300 frames of a refused
   document with timers and an animation of CSS (`work::sheets`), and at most 5 parses for 50 changes in one
   task.
+  - *More room starts an attempt.* The page records the room that the budget had for the document at a refusal
+    (`Core::room_without`: the room, and the bytes that the document counted at that moment). Each `Page::pump`
+    starts an attempt for a refused document if the room is larger now (`Core::retry_fits` in `animate::sample`):
+    the host set a larger limit, or another document of the page gave memory back. An attempt that does not fit
+    records its room, so the next attempt needs more room than that. Before this rule only a document with a
+    running animation came back: a document without one stayed empty after `Page::set_layout_limit` with a larger
+    number, until its next change (30 of 30 frames in the tests
+    `a_refused_document_without_an_animation_comes_back_after_...` of `layout_count_review6.rs`; 1 and 2 frames now).
   - *A frame of an animation tries again only with more room.* A frame that can change a style of a refused
-    document is a change (`animate::sample`). The page records the room that the budget had for the document at
-    a refusal (`Core::room_without`: the room, and the bytes that the document counted at that moment), and such
-    a frame starts an attempt only if the room is larger now (`Core::retry_fits`). The document is the same, so
+    document starts no attempt of its own. The document is the same, so
     an attempt with the same room does not fit. Before this rule, a document with an animation and a limit of 0
     to 750 bytes above its count at rest fitted when the page made it from nothing, and it did not fit in the
     next frame, which makes a new style while the slot has the old one. The page showed and refused it in turns:
