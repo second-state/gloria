@@ -6606,6 +6606,19 @@ are `crates/gloria/tests/layout_memory.rs`.
   One value is not in this bound: the initial value of an `@property` rule counts when the page makes the rule
   set, not in the parser. Its bound is the text of the sheets, and the pass that makes the rule set refuses the
   document.
+  - *A stop is a fact that stays.* The counter records each answer "true" of `count::full()`
+    (`Counter::take_cut`), and a pass that counts its bytes ends (`meter::over`). The page reads the record after
+    the parse of a sheet (`Core::parse_sheet`) and after the read of a style without a box (`Core::style_of`). It
+    does not ask `count::full()` again in the place of the record. The reason: the parser stops in the block of a
+    keyframe or of an `@position-try` rule, the rule parser of cssparser then drops the block because input is
+    left, and the keyframe drops an important declaration. The values go out of the count, the counter has room,
+    and the parser reads the rest of the sheet. Before this rule the page installed such a sheet: with 31 to 34 of
+    44 limits, a document showed with an animation without its first keyframe or with a box at a wrong place, and
+    the host got no event. A `style` attribute had the same defect when an important declaration of a sheet
+    replaced the value at which the parser stopped: `getComputedStyle` of an element without a box gave a style
+    without the declarations after the stop. So the rule for new code: a caller of a parser that can stop reads
+    `take_cut` or runs in a meter. The parsers of the CSSOM (`insertRule`, `replaceSync`, `css/rule_text.rs`)
+    run in a native function with no current counter, so they never stop.
 - **A refused document has no parsed sheet.** A sheet that the parser cut has no reader, so the page drops the
   parsed form of each sheet of the document at once (`Core::drop_sheets`): the rules, the keyframes, the
   `@property` rules, the rule set of the document, the rule sets of its shadow trees, and the styles that the

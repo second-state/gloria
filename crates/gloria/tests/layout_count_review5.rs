@@ -354,8 +354,9 @@ fn a_document_shows_a_whole_sheet_or_nothing_at_each_limit() {
 
 /// The same for a keyframe and for an `@position-try` rule with more values than the document has room for. The
 /// parser stops in the block of declarations, the rule parser then drops the block as not valid, the values of the
-/// block go out of the count, and the parser reads the rest of the sheet. The page does not see that the parser
-/// stopped: the document shows with an animation without its first keyframe, or with a box at a wrong place.
+/// block go out of the count, and the parser reads the rest of the sheet. The counter records that the parser
+/// stopped (`count::take_cut`), so the page refuses the document. Before that record, the document showed with an
+/// animation without its first keyframe, or with a box at a wrong place.
 #[test]
 fn a_keyframe_or_a_position_try_rule_that_the_parser_cut_is_not_shown() {
     let mut failed = Vec::new();
@@ -365,7 +366,6 @@ fn a_keyframe_or_a_position_try_rule_that_the_parser_cut_is_not_shown() {
             failed.push(format!("{} (want {:?}, {all} bytes without a limit): {} limits, for example\n  {}", case.0, case.4, wrong.len(), wrong[..wrong.len().min(3)].join("\n  ")));
         }
     }
-    // DEFECT: a keyframe or an `@position-try` rule that the parser cut is dropped, and the document shows without it and without a refusal.
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 

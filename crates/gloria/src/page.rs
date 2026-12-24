@@ -2481,10 +2481,13 @@ impl Core {
         // The values of the sheet count for the document (`crate::count`), as the values that the cascade makes do.
         let _count = crate::count::enter(self.styles_counter());
         crate::work::sheet();
+        crate::count::take_cut();
         let mut sheet = parse_page_stylesheet(css, self.has_quirks(), crate::font::page_formats(self.hosts.text.get_mut().font_formats()));
         sheet.resolve_urls(&base);
-        // The parser stopped at the limit, or the last rule went above it.
-        if crate::count::full() {
+        // The last rule went above the limit, or the parser stopped at the limit. The counter can have room after a stop:
+        // the parser drops a keyframe or an `@position-try` rule whose block it did not read to the end.
+        let full = crate::count::full();
+        if crate::count::take_cut() || full {
             drop(sheet);
             self.drop_sheets();
             self.sheets_cut = true;
@@ -4419,9 +4422,11 @@ impl Core {
         // earlier reads go away, and the page makes the style one time more.
         for _ in 0..2 {
             let kept = !self.hidden_styles.1.is_empty();
+            self.styles_counter().take_cut();
             let (style, walk) = rules.hidden_style(dom, &self.scope_rules, Some(&self.hosts.text), Some(&self.animator), node, &mut self.hidden_styles.1);
             self.style_work += walk as u64 * STEPS_PER_STYLE;
-            if !self.layout_held.is_over(foreign) {
+            // A `style` attribute that the parser cut gives a style without a part of its declarations.
+            if !self.styles_counter().take_cut() && !self.layout_held.is_over(foreign) {
                 return style;
             }
             drop(style);

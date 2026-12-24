@@ -159,7 +159,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   kind of parsed data of a sheet, and a new place that keeps an `Rc<Stylesheet>` or an `Rc<RuleSet>`, must go away in
   `drop_sheets`. A new way for the text of a sheet into the page goes through `Core::install_sheet`, and its text must
   be in a place where `Core::waiting_sheets` finds it: the page keeps no second copy of the text. A new loop of a
-  parser of CSS that makes counted values for each rule or declaration stops when `count::full()` is true. Code that
+  parser of CSS that makes counted values for each rule or declaration stops when `count::full()` is true. The code
+  that called such a parser reads `count::take_cut` after it, or it runs in a meter: it never asks `count::full()`
+  again, because the values of a block that the parser cut can be gone. Code that
   reads `SheetSlot::sheet` or `Core::rules` must work without them: a refused document has neither. The bindings of
   the CSSOM read the texts of the rules, never the parsed sheet. A document that leaves its frame
   loses its styles in the same way (`Page::unload_frame`): a new path that ends the document of a frame calls

@@ -409,3 +409,32 @@ fn ten_large_sheets_of_a_foreign_frame_do_not_end_the_page_with_the_default_limi
     assert!(most <= (128 << 20) + (64 << 10) && count(&h) < 64 << 10, "{most} {}", count(&h));
     assert_eq!(ends(&mut h), [""; 0]);
 }
+
+/// The parser of a `style` attribute stops when the document has no room for one more value. The cascade drops the
+/// value that an important declaration of a sheet replaces, so the counter has room again. A script that reads the
+/// style of the element gets all declarations of the attribute, or no value and a refusal: it never gets a style
+/// without the declarations after the stop.
+#[test]
+fn a_style_attribute_that_the_parser_cut_gives_no_style() {
+    let run = |limit: Option<usize>, hidden: bool| {
+        let mut h = empty();
+        if let Some(limit) = limit {
+            h.page.set_layout_limit(limit);
+        }
+        let outer = if hidden { "display: none" } else { "" };
+        h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(&format!("<!doctype html><style>* {{ --junk: none !important }}</style><body><p>shown</p><div style='{outer}'><p id=t style='--junk: {}; margin-left: 100px'>target</p></div></body>", "x".repeat(300_000))));
+        h.page.navigate(&format!("{A}/"));
+        run_frames(&mut h, 6);
+        let value = eval(&mut h, "getComputedStyle(document.getElementById('t')).marginLeft");
+        run_frames(&mut h, 3);
+        (value, ends(&mut h), h.texts().iter().any(|t| t == "shown"))
+    };
+    for hidden in [false, true] {
+        let plain = run(None, hidden);
+        assert_eq!(plain, ("100px".to_string(), vec![], true), "{hidden}");
+        for limit in [20_000, 60_000, 150_000, 290_000] {
+            let got = run(Some(limit), hidden);
+            assert!(got == plain || (got.0.is_empty() && got.1 == [format!("{A}/")] && !got.2), "limit {limit}, in a hidden element {hidden}: {got:?}");
+        }
+    }
+}
