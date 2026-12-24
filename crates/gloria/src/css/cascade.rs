@@ -1709,8 +1709,11 @@ impl<'a> Cx<'a> {
             }
         };
         placed(&mut style);
-        // An equal list stays the same object (`ComputedStyle::keep_lists`).
-        if let Some(old) = dom.style(node) {
+        // An equal list stays the same object (`ComputedStyle::keep_lists`). A pass for all elements gives each element
+        // a new style from the values of the sheets of now, and a child takes the lists of its parent from the new
+        // style of the parent. Such a pass keeps no list of an old style: an old list has the values of the sheet that
+        // made it, and a sheet with a new text would have each value that the styles use a second time.
+        if let Some(old) = dom.style(node).filter(|_| self.partial.is_some()) {
             style.keep_lists(old);
         }
         // ==== The hook of the transitions and the animations ====

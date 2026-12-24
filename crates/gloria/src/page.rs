@@ -359,6 +359,8 @@ struct SheetFile {
     base: String,
     /// The text. The page parses it again after a refusal of the document (`Core::restore_sheets`).
     text: String,
+    /// The bytes of the text in the Blob budget of the page (`Core::sheet_file`).
+    _charge: crate::budget::Charge,
     /// False if the document must not read the text: the file is of another origin, and no CORS check permitted
     /// it (the origin-clean flag of CSSOM, section 6.1).
     readable: bool,
@@ -1157,6 +1159,7 @@ frame_core! {
     read_refused: bool = false,
     sheets_out: bool = false,
     sheets_cut: bool = false,
+    refused_room: Option<usize> = None,
     layout_quiet: bool = false,
     collect_wanted: bool = false,
     collected: bool = false,
@@ -1676,6 +1679,9 @@ pub(crate) struct Core {
     sheets_out: bool,
     /// True if the values of a sheet did not fit in the layout limit, and no pass handled it (`parse_sheet`).
     sheets_cut: bool,
+    /// The room that the layout budget had for the document at the last refusal (`room_without`): an attempt with
+    /// this room did not fit (`retry_fits`).
+    refused_room: Option<usize>,
     /// True while the page refused the document without a report: a collection of the engine can free styles that only
     /// objects without a reference keep, and the page tries one time more after it (`Page::collect_for_layout`).
     layout_quiet: bool,
@@ -2338,7 +2344,7 @@ impl Core {
     /// it, because the script can read the styles (HTML, "has a style sheet that is blocking scripts").
     pub(crate) fn sheets_block_scripts(&mut self, dom: &mut Dom) -> bool {
         if std::mem::take(&mut dom.document_data_mut().parsed_sheets) && self.seen_tree != Some(dom.tree_version()) {
-            self.collect(dom);
+            self.collect(dom, false);
         }
         let device = self.device();
         self.loads.values().any(|load| matches!(&load.what, Pending::Sheet { slot, media, .. } if self.slots[*slot].blocking && media.iter().all(|m| m.matches(&device))))
@@ -2419,9 +2425,20 @@ impl Core {
         }
     }
 
-    fn set_file(&mut self, slot: usize, base: String, text: String, readable: bool) {
+    /// Makes the file of a sheet. The page keeps the text for the rule objects of the scripts and for the parse after a
+    /// refusal, also if the document must not read it, so a document controls the bytes: they count in the Blob
+    /// budget, and the foreign documents hold at most one half of it. `None`: the budget has no room. Then the file
+    /// did not load.
+    fn sheet_file(&mut self, base: String, mut text: String, readable: bool) -> Option<SheetFile> {
+        let foreign = self.styles_counter().foreign();
+        let Some(charge) = crate::budget::Charge::take(&self.blob_held, text.len(), foreign) else {
+            self.log(LogLevel::Error, format!("The page has no memory for the text of the style sheet {base}. The page does not use the style sheet."));
+            return None;
+        };
+        // A decoder can give a string with room for two times its bytes. The count is the bytes of the text.
+        text.shrink_to_fit();
         self.file_count += 1;
-        self.slots[slot].file = Some(SheetFile { id: self.file_count, base, text, readable });
+        Some(SheetFile { id: self.file_count, base, text, readable, _charge: charge })
     }
 
     fn load_sheet(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: ImportLayers) {
@@ -2444,12 +2461,14 @@ impl Core {
                 self.sheet_done.push((slot, false));
                 return;
             }
-            let css = String::from_utf8_lossy(&bytes).into_owned();
+            let file = self.sheet_file(String::new(), String::from_utf8_lossy(&bytes).into_owned(), true);
             if depth == 0 {
-                self.sheet_done.push((slot, true));
+                self.sheet_done.push((slot, file.is_some()));
             }
-            self.install_sheet(slot, &css, "", media, depth, &layers);
-            self.set_file(slot, String::new(), css, true);
+            if let Some(file) = file {
+                self.install_sheet(slot, &file.text, "", media, depth, &layers);
+                self.slots[slot].file = Some(file);
+            }
         } else {
             let blocking = self.slots[slot].blocking;
             self.request_with(target, Pending::Sheet { slot, media, depth, layers }, LoadOptions { blocking, ..link });
@@ -2481,10 +2500,13 @@ impl Core {
         // The values of the sheet count for the document (`crate::count`), as the values that the cascade makes do.
         let _count = crate::count::enter(self.styles_counter());
         crate::work::sheet();
+        crate::count::take_cut();
         let mut sheet = parse_page_stylesheet(css, self.has_quirks(), crate::font::page_formats(self.hosts.text.get_mut().font_formats()));
         sheet.resolve_urls(&base);
-        // The parser stopped at the limit, or the last rule went above it.
-        if crate::count::full() {
+        // The last rule went above the limit, or the parser stopped at the limit. The counter can have room after a stop:
+        // the parser drops a keyframe or an `@position-try` rule whose block it did not read to the end.
+        let full = crate::count::full();
+        if crate::count::take_cut() || full {
             drop(sheet);
             self.drop_sheets();
             self.sheets_cut = true;
@@ -2544,6 +2566,29 @@ impl Core {
         self.drop_boxes();
         self.svgs.get_mut().forget_styles();
         self.sheets_out = true;
+    }
+
+    /// Makes room before the parser reads a new sheet of the document in the `collect` of a pass. That pass computes
+    /// all styles with a new rule set, and it frees the results of the layout and the kept box tree before its
+    /// cascade: they go away here, before the parse. `was` is the slot of a sheet that the document does not have
+    /// after this `collect`: the old text of the same element, or a sheet of a script that left the list. Its parsed
+    /// form goes away too, with the sheets that it imports and the things that keep them (the rule set of the
+    /// document and the styles of the SVG store). So the values of the old sheet that no style has are out of the
+    /// count before the parser makes the values of the new sheet, and a new text in the place of an old one needs no
+    /// room for two sheets (docs/browser-design.md, section 9, "The layout limit").
+    fn make_room(&mut self, was: Option<usize>) {
+        if was.is_some() {
+            let mut todo: Vec<usize> = was.into_iter().collect();
+            while let Some(slot) = todo.pop() {
+                self.slots[slot].sheet = None;
+                todo.extend(&self.slots[slot].imports);
+            }
+            self.rules = None;
+            self.svgs.get_mut().forget_styles();
+        }
+        self.drop_layout();
+        self.drop_boxes();
+        self.style_dirty = true;
     }
 
     /// The slots whose sheets wait, in the order of the document: the sheet of an element or of a script first, then
@@ -2688,16 +2733,29 @@ impl Core {
             Pending::Sheet { slot, media, depth, layers } => {
                 // A response with an error status has no style sheet.
                 let ok = ok && !(400..600).contains(&load.status);
-                if depth == 0 {
-                    self.sheet_done.push((slot, ok));
-                }
-                if ok {
-                    let css = crate::navigate::decode_subresource(&load.data, self.encoding);
+                let file = if ok {
+                    // The text takes the place of the bytes of the response in the Blob budget. The usual file is UTF-8
+                    // without a byte order mark: its bytes are the text, and the page makes no second block.
+                    let data = std::mem::take(&mut load.data);
+                    let css = if crate::net::encoding::sniff_bom(&data).is_some() {
+                        crate::navigate::decode_subresource(&data, self.encoding)
+                    } else {
+                        String::from_utf8(data).unwrap_or_else(|e| crate::navigate::decode_subresource(e.as_bytes(), self.encoding))
+                    };
+                    load.copy = None;
                     // A load with a CORS mode ended with an error if its CORS check failed.
                     let readable = !load.foreign || load.cors.is_some();
-                    self.slots[slot].closed = !readable || (depth > 0 && self.slots[slot].closed);
-                    self.install_sheet(slot, &css, &load.url, media, depth, &layers);
-                    self.set_file(slot, load.url, css, readable);
+                    self.sheet_file(load.url, css, readable)
+                } else {
+                    None
+                };
+                if depth == 0 {
+                    self.sheet_done.push((slot, file.is_some()));
+                }
+                if let Some(file) = file {
+                    self.slots[slot].closed = !file.readable || (depth > 0 && self.slots[slot].closed);
+                    self.install_sheet(slot, &file.text, &file.base, media, depth, &layers);
+                    self.slots[slot].file = Some(file);
                     if depth > 0 && self.edited_imports {
                         // `collect` gives the sheet the rules of the script again.
                         self.seen_tree = None;
@@ -3025,7 +3083,7 @@ impl Core {
         let key = self.link_source(dom, n)?.key;
         if !self.doc_sheets.iter().any(|s| s.node == n && s.key.head == key) {
             // The element is new, or it has new attributes.
-            self.collect(dom);
+            self.collect(dom, false);
         }
         let source = self.link_source(dom, n)?;
         let slot = self.doc_sheets.iter().find(|s| s.node == n && s.key.head == source.key)?.file?;
@@ -3037,7 +3095,7 @@ impl Core {
     /// of the element on.
     pub(crate) fn import_sheet(&mut self, dom: &Dom, n: NodeId, path: &[u32]) -> Option<LinkSheet> {
         if self.seen_tree != Some(dom.tree_version()) {
-            self.collect(dom);
+            self.collect(dom, false);
         }
         let mut slot = self.doc_sheets.iter().find(|s| s.node == n)?.slot;
         let mut href = String::new();
@@ -3122,7 +3180,16 @@ impl Core {
 
     /// Reads the document for the things that the page keeps outside of the tree: the base URL, the title,
     /// the style sheets, and the images. The page calls it after each change of the tree.
-    fn collect(&mut self, dom: &Dom) {
+    ///
+    /// `replace`: the caller is a pass, which makes the rule set of the document again before other code reads it.
+    /// Then the old results and the parsed form of a sheet whose text changed go away before the parser reads a new
+    /// sheet of the document (`make_room`).
+    fn collect(&mut self, dom: &Dom, replace: bool) {
+        // The parser of a sheet stops when the counter of the document is full, and a foreign document has one half of
+        // the limit. The first `collect` of a document of a frame runs before its first pass: the counter learns here
+        // if the document is a foreign document (`count_styles`).
+        let foreign = crate::frames::foreign_core(dom, self);
+        self.styles_counter().set_foreign(foreign);
         // The style sheets and the images of a shadow tree count too.
         let nodes: Vec<NodeId> = dom.composed_descendants(dom.document());
         let shadow = dom.has_shadow_trees();
@@ -3190,6 +3257,11 @@ impl Core {
                             // A sheet that the policies do not permit keeps its empty slot.
                             None if !self.csp.is_empty() && !self.csp.style_element_ok(dom, n) => {}
                             None => {
+                                if replace && scope.is_none() {
+                                    // The sheet that the element had with another text. No other element has that sheet.
+                                    let was = old.iter().find(|s| s.node == n && s.scope.is_none() && s.file.is_none());
+                                    self.make_room(was.map(|s| s.slot));
+                                }
                                 let base = self.base_url.clone();
                                 self.install_sheet(slot, &key.text, &base, media, 0, &ImportLayers::default());
                             }
@@ -3237,11 +3309,21 @@ impl Core {
         let roots = std::iter::once(dom.document()).chain(nodes.iter().copied().filter(|n| shadow && dom.shadow_data(*n).is_some()));
         for root in roots {
             let scope = (root != dom.document()).then_some(root);
+            if replace && scope.is_none() {
+                // The sheets of scripts that the document had, and that it does not have now.
+                let now: Vec<SheetKey> = crate::dom::adopted_sheets(dom, root).iter().map(|a| SheetKey { head: format!("a{}", a.media), text: a.rules.text() }).collect();
+                for was in old.iter().filter(|s| s.node == root && !now.contains(&s.key)) {
+                    self.make_room(Some(was.slot));
+                }
+            }
             for crate::dom::AdoptedSheet { media, rules, .. } in crate::dom::adopted_sheets(dom, root) {
                 let key = SheetKey { head: format!("a{media}"), text: rules.text() };
                 let same = |s: &&DocSheet| s.key == key && (s.node == root || (scope.is_some() && s.scope.is_some()));
                 let found = old.iter().find(same).or_else(|| self.doc_sheets.iter().find(same)).map(|s| s.slot);
                 let slot = found.unwrap_or_else(|| {
+                    if replace && scope.is_none() {
+                        self.make_room(None);
+                    }
                     let media = media_list(media);
                     let slot = self.new_slot(None);
                     let base = self.base_url.clone();
@@ -3639,7 +3721,8 @@ impl Core {
         // A new viewport can select other image sources.
         let reselect = std::mem::take(&mut self.reselect);
         if reselect || changes.as_ref().is_none_or(|c| c.iter().any(invalidate::changes_resources)) {
-            self.collect(dom);
+            // The rule set is made again below, before a reader of it runs: a sheet that goes away can go away first.
+            self.collect(dom, true);
             crate::policy::report_styles(dom, self);
         }
         // The elements in an `svg` element have no boxes: the paint reads them from the tree.
@@ -3651,19 +3734,16 @@ impl Core {
         // The rule sets have values too: the initial values of the registered properties, for example.
         let foreign = crate::frames::foreign_core(dom, self);
         let _count = self.count_styles(dom);
-        // The values of a sheet did not fit beside the results that the document holds. The page frees all that the
-        // document counts, without a report, and this pass makes all of it again: the sheets, the styles, the layout.
-        // The host gets the event only if that does not fit.
-        let again = std::mem::take(&mut self.sheets_cut) && !self.layout_refused;
-        if again {
-            self.refuse_quietly(dom);
+        // The values of a sheet did not fit beside the results that the document holds: the page refuses the document.
+        if std::mem::take(&mut self.sheets_cut) && !self.layout_refused {
+            return self.refuse_layout(dom);
         }
         if self.sheets_out {
             // The document has no parsed sheet, so no rule says which changes need new styles: each change of the
             // document starts a new pass, and only in the next `Page::update`, as below.
-            let change = again || self.style_dirty || self.layout_dirty || changes.as_ref().is_none_or(|c| !c.is_empty());
+            let change = self.style_dirty || self.layout_dirty || changes.as_ref().is_none_or(|c| !c.is_empty());
             self.style_dirty |= change;
-            if !change || !(self.layout_retry || again) {
+            if !change || !self.layout_retry {
                 return;
             }
             if !self.restore_sheets() {
@@ -3710,7 +3790,7 @@ impl Core {
                 // The styles are not complete: the pass computes all of them.
                 self.style_dirty = true;
             }
-            if !change || !(self.layout_retry || again) {
+            if !change || !self.layout_retry {
                 return;
             }
         }
@@ -4085,6 +4165,7 @@ impl Core {
         // The animations that live only while a script has their objects, before the kept styles go away.
         let garbage = self.animator.has_garbage();
         self.free_document(dom);
+        self.refused_room = Some(self.room_without(dom));
         // After a refusal without a report, the nodes can have the rectangles of the layout before it.
         if !self.layout_refused || self.layout_quiet {
             crate::layout::clear_rects(dom);
@@ -4110,13 +4191,21 @@ impl Core {
         self.refuse(true);
     }
 
-    /// Frees the results, the styles, and the parsed sheets of the document, as a refusal does, without a report to the
-    /// host. The caller starts a pass that makes all of them again; the host gets the event if that pass does not fit.
-    /// The scroll offsets stay: the document shows again at the end of that pass.
-    fn refuse_quietly(&mut self, dom: &mut Dom) {
-        self.free_document(dom);
-        self.layout_quiet |= !self.layout_refused;
-        self.layout_refused = true;
+    /// False if the page refused the document, and the layout budget has no more room for the document now than it
+    /// had after that refusal. An attempt for the same document needs the same bytes, so it does not fit. A frame of
+    /// an animation starts a new attempt only if this is true: without the rule, a document that fits only between
+    /// two frames is shown and refused in turns, with an event and a parse of its sheets for each turn. A change of
+    /// the document, of a sheet, or of the viewport starts an attempt without this question.
+    pub(crate) fn retry_fits(&self, dom: &Dom) -> bool {
+        self.refused_room.is_none_or(|room| self.room_without(dom) > room)
+    }
+
+    /// The room of the layout budget for the document if the document counts nothing: the room of now, and the bytes
+    /// that the document counts now. After a refusal these are the values that live to the end of the pass (a rule
+    /// set) and the display list that the page showed before.
+    fn room_without(&self, dom: &Dom) -> usize {
+        let held = self.styles.as_ref().map_or(0, |c| c.bytes()) + self.list_charge.as_ref().map_or(0, |c| c.bytes());
+        self.layout_held.room(crate::frames::foreign_core(dom, self)).saturating_add(held)
     }
 
     /// Frees all that the document counts in the layout limit: the results of the layout, the styles, and the parsed
@@ -4419,9 +4508,11 @@ impl Core {
         // earlier reads go away, and the page makes the style one time more.
         for _ in 0..2 {
             let kept = !self.hidden_styles.1.is_empty();
+            self.styles_counter().take_cut();
             let (style, walk) = rules.hidden_style(dom, &self.scope_rules, Some(&self.hosts.text), Some(&self.animator), node, &mut self.hidden_styles.1);
             self.style_work += walk as u64 * STEPS_PER_STYLE;
-            if !self.layout_held.is_over(foreign) {
+            // A `style` attribute that the parser cut gives a style without a part of its declarations.
+            if !self.styles_counter().take_cut() && !self.layout_held.is_over(foreign) {
                 return style;
             }
             drop(style);
@@ -5117,6 +5208,7 @@ impl Page {
             read_refused: false,
             sheets_out: false,
             sheets_cut: false,
+            refused_room: None,
             layout_quiet: false,
             collect_wanted: false,
             collected: false,
@@ -6988,11 +7080,28 @@ impl Page {
                     self.media_data(id, &bytes);
                 }
                 NetworkEvent::Data(bytes) => {
+                    let (held, foreign) = (self.c.blob_held.clone(), self.c.styles_counter().foreign());
                     if let Some(load) = self.c.loads.get_mut(&id) {
                         load.data.extend_from_slice(&bytes);
                         if let Some(t) = &mut load.timing {
                             t.data(bytes.len());
                         }
+                        // The page keeps the text of the file of a style sheet (`Core::sheet_file`). The bytes of the response
+                        // count in the Blob budget while they arrive, and a response without room stops here.
+                        if matches!(load.what, Pending::Sheet { .. }) {
+                            load.copy = None;
+                            load.copy = crate::budget::Charge::take(&held, load.data.len(), foreign);
+                            if load.copy.is_none() {
+                                self.c.hosts.network.cancel(id);
+                                if let Some(mut load) = self.c.loads.remove(&id) {
+                                    self.c.log(LogLevel::Error, format!("The page has no memory for the text of the style sheet {}. The page does not use the style sheet.", load.url));
+                                    self.c.end_timing(load.timing.take(), true);
+                                    self.finish(load, false);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(load) = self.c.loads.get_mut(&id) {
                         // A file that is too large stops here: the page does not keep the rest.
                         if matches!(load.what, Pending::Icon(_)) && load.data.len() > crate::icons::MAX_FILE_BYTES {
                             self.c.hosts.network.cancel(id);
@@ -7697,14 +7806,15 @@ impl Page {
         self.c.history_held.set_limit(bytes);
     }
 
-    /// The number of bytes that the Blob objects, the File objects, and the `blob:` URLs of the page hold now.
+    /// The number of bytes that the Blob objects, the File objects, the `blob:` URLs, and the text of the files of
+    /// the style sheets of the page hold now.
     pub fn blob_memory(&self) -> usize {
         self.c.blob_held.get()
     }
 
-    /// Sets the largest number of bytes that the Blob objects, the File objects, and the `blob:` URLs of the
-    /// page hold. The default is `crate::budget::DEFAULT_BLOB_BYTES`. A script that needs more gets a
-    /// `RangeError`. Memory that the page holds already stays. The documents whose origin is not the origin of
+    /// Sets the largest number of bytes that the Blob objects, the File objects, the `blob:` URLs, and the text of
+    /// the files of the style sheets of the page hold. A style sheet without room does not load. The default is
+    /// `crate::budget::DEFAULT_BLOB_BYTES`. A script that needs more gets a `RangeError`. Memory that the page holds already stays. The documents whose origin is not the origin of
     /// the document of the page, and their workers, hold at most one half of the number
     /// (`crate::budget::Budget`).
     pub fn set_blob_limit(&mut self, bytes: usize) {

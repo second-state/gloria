@@ -33,18 +33,26 @@ pub(crate) struct Counter {
     budget: Rc<Budget>,
     foreign: Cell<bool>,
     bytes: Cell<usize>,
+    /// True if a parser stopped because the counter was full (`full`), and no code read the fact (`take_cut`).
+    cut: Cell<bool>,
 }
 
 impl Counter {
     /// A counter for a document. `foreign` is true for a foreign document: its bytes are also in the part of the
     /// foreign documents.
     pub(crate) fn new(budget: &Rc<Budget>, foreign: bool) -> Rc<Counter> {
-        Rc::new(Counter { budget: budget.clone(), foreign: Cell::new(foreign), bytes: Cell::new(0) })
+        Rc::new(Counter { budget: budget.clone(), foreign: Cell::new(foreign), bytes: Cell::new(0), cut: Cell::new(false) })
     }
 
     /// The bytes that exist now.
     pub(crate) fn bytes(&self) -> usize {
         self.bytes.get()
+    }
+
+    /// True if the document of the counter is a foreign document. The document of a frame is one until the page
+    /// knows its origin.
+    pub(crate) fn foreign(&self) -> bool {
+        self.foreign.get()
     }
 
     /// Tells the counter if its document is a foreign document now.
@@ -58,6 +66,12 @@ impl Counter {
     /// True if the budget is above its limit for the document of the counter.
     fn is_over(&self) -> bool {
         self.budget.is_over(self.foreign.get())
+    }
+
+    /// True if a parser stopped for this counter after the last call (`full`). The values that the parser made can be
+    /// gone, and the counter can have room again: the caller must not use what the parser gave.
+    pub(crate) fn take_cut(&self) -> bool {
+        self.cut.replace(false)
     }
 
     fn add(&self, bytes: usize) {
@@ -112,8 +126,27 @@ pub(crate) fn current_bytes() -> usize {
 
 /// True if the budget of the current counter is above its limit: the document of the counter has no room for one
 /// more value. A parser of a style sheet stops then (`css::sheet`). Without a counter the result is false.
+///
+/// The counter records the answer "true" (`Counter::take_cut`), and a pass that counts its bytes ends
+/// (`meter::over`). The code that called the parser reads one of the two, not this function again: a rule that a
+/// parser cut can be not valid, its values go away, and the counter then has room.
 pub(crate) fn full() -> bool {
-    CURRENT.with_borrow(|c| c.as_ref().is_some_and(|c| c.is_over()))
+    let full = CURRENT.with_borrow(|c| {
+        let over = c.as_ref().filter(|c| c.is_over());
+        over.is_some_and(|c| {
+            c.cut.set(true);
+            true
+        })
+    });
+    if full {
+        meter::style_made(0, true);
+    }
+    full
+}
+
+/// `Counter::take_cut` of the current counter. Without a counter the result is false.
+pub(crate) fn take_cut() -> bool {
+    CURRENT.with_borrow(|c| c.as_ref().is_some_and(|c| c.take_cut()))
 }
 
 fn current() -> Option<Rc<Counter>> {
@@ -731,6 +764,29 @@ mod tests {
             assert!(budget.get() > 1 << 20 && budget.get() < (1 << 20) + 2 * value.len() + 1024, "{name}: {}", budget.get());
             drop(sheet);
             assert_eq!(budget.get(), 0, "{name}");
+        }
+    }
+
+    /// The parser stops in the block of a keyframe or of an `@position-try` rule. The rule parser drops the block,
+    /// the values go out of the count, and the parser reads the rest of the sheet. The counter is not full at the
+    /// end, and it says that a parser stopped.
+    #[test]
+    fn a_counter_records_that_a_parser_stopped() {
+        let value = "x".repeat(300_000);
+        for (name, css) in [
+            ("a keyframe", format!("@keyframes k {{ from {{ --junk: {value} !important; top: 1px }} to {{ top: 2px }} }} .a {{ top: 0 }}")),
+            ("a position-try rule", format!("@position-try --t {{ --junk: {value}; left: 5px }} .a {{ top: 0 }}")),
+        ] {
+            let (budget, c) = counter(100_000);
+            let _scope = enter(&c);
+            assert!(!take_cut());
+            let sheet = crate::css::sheet::parse_stylesheet(&css, false);
+            assert_eq!((sheet.rules.len(), budget.is_over(false)), (1, false), "{name}");
+            assert!(take_cut(), "{name}");
+            assert!(!take_cut(), "{name}");
+            // A sheet that fits records nothing.
+            drop(crate::css::sheet::parse_stylesheet(".a { --v: x } @keyframes k { from { top: 1px } }", false));
+            assert!(!take_cut(), "{name}");
         }
     }
 

@@ -6068,7 +6068,7 @@ impl Page {
     pub fn set_worker_limit(&mut self, workers: usize);           // the workers of the page; the default is 8
     pub fn set_message_limit(&mut self, bytes: usize);            // the messages that wait and the request bodies; the default is 128 MiB
     pub fn message_memory(&self) -> usize;
-    pub fn set_blob_limit(&mut self, bytes: usize);               // Blob objects and `blob:` URLs; the default is 256 MiB
+    pub fn set_blob_limit(&mut self, bytes: usize);               // Blob objects, `blob:` URLs, and the text of sheet files; the default is 256 MiB
     pub fn blob_memory(&self) -> usize;
     pub fn set_history_limit(&mut self, bytes: usize);            // the states of the session history; the default is 32 MiB
     pub fn history_memory(&self) -> usize;
@@ -6606,6 +6606,19 @@ are `crates/gloria/tests/layout_memory.rs`.
   One value is not in this bound: the initial value of an `@property` rule counts when the page makes the rule
   set, not in the parser. Its bound is the text of the sheets, and the pass that makes the rule set refuses the
   document.
+  - *A stop is a fact that stays.* The counter records each answer "true" of `count::full()`
+    (`Counter::take_cut`), and a pass that counts its bytes ends (`meter::over`). The page reads the record after
+    the parse of a sheet (`Core::parse_sheet`) and after the read of a style without a box (`Core::style_of`). It
+    does not ask `count::full()` again in the place of the record. The reason: the parser stops in the block of a
+    keyframe or of an `@position-try` rule, the rule parser of cssparser then drops the block because input is
+    left, and the keyframe drops an important declaration. The values go out of the count, the counter has room,
+    and the parser reads the rest of the sheet. Before this rule the page installed such a sheet: with 31 to 34 of
+    44 limits, a document showed with an animation without its first keyframe or with a box at a wrong place, and
+    the host got no event. A `style` attribute had the same defect when an important declaration of a sheet
+    replaced the value at which the parser stopped: `getComputedStyle` of an element without a box gave a style
+    without the declarations after the stop. So the rule for new code: a caller of a parser that can stop reads
+    `take_cut` or runs in a meter. The parsers of the CSSOM (`insertRule`, `replaceSync`, `css/rule_text.rs`)
+    run in a native function with no current counter, so they never stop.
 - **A refused document has no parsed sheet.** A sheet that the parser cut has no reader, so the page drops the
   parsed form of each sheet of the document at once (`Core::drop_sheets`): the rules, the keyframes, the
   `@property` rules, the rule set of the document, the rule sets of its shadow trees, and the styles that the
@@ -6622,8 +6635,18 @@ are `crates/gloria/tests/layout_memory.rs`.
     script gave to the sheet of an element or of an import), or the text of the file of a `link` element or of
     an `@import` rule (`page::SheetFile`). The file keeps its text also if the document must not read it (a file
     of another origin without a CORS check): before this rule the page dropped that text after the parse. So
-    each sheet can be parsed again without the network. The texts of the files are in no budget; their size is
-    the size of the responses.
+    each sheet can be parsed again without the network.
+  - *The text of a file is in the Blob budget.* A `SheetFile` owns a `Charge` of the Blob budget for the bytes of
+    its text (`Core::sheet_file`; "The memory of messages and of Blob objects" below), and the foreign documents
+    hold at most one half of that budget. The bytes of the response of a sheet count there while they arrive
+    (`Load::copy`), and the text takes their place. A response without room stops: the page cancels the request,
+    the sheet does not load, its `link` element gets an `error` event, the console log gets an error, and the
+    resource timing has a failed load. The text is not in the layout count, because a refusal does not free it:
+    the document needs it to come back. The text of a `style` element is in the heap of the engine, and the rule
+    texts of a script are in the layout count, so no text counts two times. Before this rule no budget had the
+    text of the files: a frame of another origin with 10 sheets of 30 MiB of comments made the process grow by
+    338 MiB with no refusal. Now it keeps 4 of the files, and the process grows by 128 MiB. The test is
+    `the_text_of_a_sheet_file_counts_in_the_blob_budget` of `crates/gloria/tests/layout_sheets_refused.rs`.
     The key by which the page finds the slot of a sheet again (`page::SheetKey`) shares the rule texts of a
     script. Before this rule it held one more copy of them, in no budget. The key of a `style` element that no
     script changed has one copy of the text of the element.
@@ -6641,13 +6664,28 @@ are `crates/gloria/tests/layout_memory.rs`.
     (`Core::restore_sheets`) parses each sheet that waits, in the order of the document, with the counter of the
     document. If the parser stops again, the document has no parsed sheet again and stays refused. So the work
     of one attempt is at most a parse up to the limit, and the count is at most the limit and one declaration.
-  - *A sheet that does not fit beside the old results is no refusal.* The old sheet, the old styles, and the
-    old layout exist while the parser reads a new sheet. If the parser stops then, and the page did not refuse
-    the document before, the next pass frees all that the document counts without a report
-    (`Core::refuse_quietly`), parses the sheets again, and makes the styles and the layout. This pass runs also
-    for a script that reads the layout. The scroll offsets stay. The host gets the event only if this pass does
-    not fit. Before this rule, a document with room for its results and for one half of a second sheet was
-    refused when a script put a new sheet of the same size in the place of the old one.
+  - *A new sheet in the place of an old one needs no room for two sheets.* When the text of a `style` element
+    or of a sheet of a script changes, the old sheet, the old styles, and the old layout exist while the parser
+    reads the new text. The pass that follows computes all styles with a new rule set, and it frees the old
+    results before its cascade. So `Core::collect` of a pass frees them before the parse (`Core::make_room`): the
+    results of the layout, the kept box tree, and the parsed form of the sheet that the document does not have
+    after the change (the old text of the same element, or a sheet of a script that left the list) with the rule
+    set that keeps it. `collect` of a native function frees nothing: other code of the task can read the rule set.
+    The values of the old sheet that a style has stay until the cascade gives the element its new style.
+  - *A sheet that does not fit is a refusal.* If the parser stops, the page refuses the document, and the host
+    gets the event. An older form of the page started such a document from nothing without a report. That start
+    dropped the styles before the change: a change of a style in the same task started no transition, a
+    transition that turned ran on to its old end, a kept `Animation` object said `running` in place of `idle`,
+    and a script got a `layout-shift` entry. No state of the page goes away without a report now. Measured with
+    the page of `layout_count_review5.rs` (it counts 1 661 547 bytes; a sheet counts 359 290 bytes, and the
+    styles of 300 elements share all its values): with a limit of the count and 150 000 bytes, four changes of a
+    sheet give no refusal, parse 4 sheets as a page with room does, and a script sees no difference. The page
+    refuses the document only with a limit below the count of the document at rest.
+  - *The counter knows the origin before the first parse.* `collect` tells the counter if the document is a
+    foreign document, as `count_styles` does. The first `collect` of a document of a frame runs in the parse of
+    the document, before its first pass, and a counter that does not know the origin has the half of the foreign
+    documents. Without this, the parser stopped for a frame of the origin of the page whose sheet counts more
+    than one half of the limit.
 - **What a sheet does not count.** The rules, the selectors, and the values in plain lists (`Sv`: the shadows, the
   functions of a transform) of a parsed sheet, and the rule set that the page makes from them, are not in the
   count. Their size follows the text of the sheet, which is in the heap limit or in the size of a response.
@@ -6677,6 +6715,11 @@ are `crates/gloria/tests/layout_memory.rs`.
   that is equal to the one of the old style of its slot (`ComputedStyle::keep_lists`). Without it, each frame of
   an animation and each pass of the cascade would give an element its own copy of a value that its children
   share with the old style. This rule is for the memory only; the count is correct without it.
+  A pass for all elements does not use the rule: each element gets a new style, and a child takes the lists of
+  the new style of its parent. An old list has the values of the sheet that made it. With the rule in such a
+  pass, the styles kept the texts of a sheet after a new text took its place, and the new sheet had an equal
+  text for each of them: 359 290 bytes two times in the page of `layout_count_review5.rs`, until the page made
+  the styles from nothing.
 - **The room of a pass.** A new style of an element exists while the slot has the old style, and a layout pass
   that updates the kept box tree makes the new boxes of the changed elements while their old boxes live
   (`tree::update`). So a pass needs room for the styles and the boxes of the changed elements a second time.
@@ -6730,6 +6773,16 @@ are `crates/gloria/tests/layout_memory.rs`.
   `a_refused_document_parses_no_sheet_in_a_frame_without_a_change` counts 0 parses in 300 frames of a refused
   document with timers and an animation of CSS (`work::sheets`), and at most 5 parses for 50 changes in one
   task.
+  - *A frame of an animation tries again only with more room.* A frame that can change a style of a refused
+    document is a change (`animate::sample`). The page records the room that the budget had for the document at
+    a refusal (`Core::room_without`: the room, and the bytes that the document counted at that moment), and such
+    a frame starts an attempt only if the room is larger now (`Core::retry_fits`). The document is the same, so
+    an attempt with the same room does not fit. Before this rule, a document with an animation and a limit of 0
+    to 750 bytes above its count at rest fitted when the page made it from nothing, and it did not fit in the
+    next frame, which makes a new style while the slot has the old one. The page showed and refused it in turns:
+    58 events in 100 frames, and a parse of each sheet for each turn. Now the host gets one event, and the
+    frames parse nothing. A change of the tree, of a sheet, or of the viewport starts an attempt as before; if the
+    document then fits only between two frames, the next frame refuses it again, with a new event for that change.
 - **The foreign documents hold at most one half** (`frames::foreign_core`), as for the other budgets. A frame
   of another origin above its half shows nothing, and the document of the page keeps its layout.
   The document that makes the value that does not fit is the document that the page refuses
@@ -7324,7 +7377,8 @@ answer, and the two measurements are tests with exact numbers now.
 
 **The memory of messages and of Blob objects.** A page has five budgets for memory that its scripts control
 (`crates/gloria/src/budget.rs`): the canvases (section 6, "Canvas"), the messages that wait, the Blob objects
-with the `blob:` URLs, the states of the session history ("The budget of the session history" below), and the images
+with the `blob:` URLs and the text of the files of the style sheets ("The layout limit" below, "The text of a file
+is in the Blob budget"), the states of the session history ("The budget of the session history" below), and the images
 (section 6, "The memory of images"). A `Budget` has the bytes that the page holds now and a limit. Each thing that holds bytes
 owns a `Charge`, and the bytes go back when the `Charge` drops. Thus the number of a budget is always the sum of
 the things that exist, and no code path gives bytes back by hand. The foreign documents and their workers

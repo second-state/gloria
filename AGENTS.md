@@ -150,7 +150,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   a `Text`, never an `Rc<str>`: the style can live longer than the sheet. The rules and the selectors of a parsed sheet
   are not in the count (the design, "What a sheet does not count"). A new list or
   shared value of `ComputedStyle` goes into `ComputedStyle::keep_lists`, so that a new style of an element does not
-  hold a second copy of an equal value. A node outside of the document has no style, and a refusal takes the styles
+  hold a second copy of an equal value. `Core::collect` of a pass frees the old results and the old parsed form of a
+  sheet before the parser reads a new sheet of the document (`Core::make_room`): a new path that parses a new text
+  for a sheet of the document in a pass calls it, and a new thing that keeps an `Rc<RuleSet>` goes away there. The text of the
+  file of a sheet is in the Blob budget, not in the count (`Core::sheet_file`; the design, "The text of a file is in the Blob
+  budget"): a new place that keeps the text of a response for a sheet makes its `SheetFile` there, and a new kind of load
+  whose bytes the page keeps counts them in `Load::copy` while they arrive. A node outside of the document has no style, and a refusal takes the styles
   away from each node and from the animator (`dom::forget_styles`, `Animator::forget_styles`): new code that keeps a
   computed style for an element outside of these places must drop it at a refusal.
   A refusal frees all that the document counts (`Core::free_document`; the design, "A refused document has no parsed
@@ -159,7 +164,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   kind of parsed data of a sheet, and a new place that keeps an `Rc<Stylesheet>` or an `Rc<RuleSet>`, must go away in
   `drop_sheets`. A new way for the text of a sheet into the page goes through `Core::install_sheet`, and its text must
   be in a place where `Core::waiting_sheets` finds it: the page keeps no second copy of the text. A new loop of a
-  parser of CSS that makes counted values for each rule or declaration stops when `count::full()` is true. Code that
+  parser of CSS that makes counted values for each rule or declaration stops when `count::full()` is true. The code
+  that called such a parser reads `count::take_cut` after it, or it runs in a meter: it never asks `count::full()`
+  again, because the values of a block that the parser cut can be gone. Code that
   reads `SheetSlot::sheet` or `Core::rules` must work without them: a refused document has neither. The bindings of
   the CSSOM read the texts of the rules, never the parsed sheet. A document that leaves its frame
   loses its styles in the same way (`Page::unload_frame`): a new path that ends the document of a frame calls
@@ -465,7 +472,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - A page has five budgets for memory that its scripts control (`crates/gloria/src/budget.rs`; `docs/browser-design.md`,
   section 9, "The memory of messages and of Blob objects"; tests: `tests/memory_limits.rs`, `tests/memory_review.rs`):
   the images (above), the canvases, the messages that wait (`Page::set_message_limit`, default 128 MiB; it has also the request bodies
-  that the host did not send), the Blob objects with the `blob:` URLs and the data of the `FontFace` objects (`Page::set_blob_limit`, default 256 MiB),
+  that the host did not send), the Blob objects with the `blob:` URLs, the data of the `FontFace` objects, and the text of the files of the style sheets (`Page::set_blob_limit`, default 256 MiB),
   and the states of the session history (`Page::set_history_limit`, default 32 MiB; `history_memory`). The foreign
   documents and their workers get one half of each.
   A new queue of messages, and a new thing of Rust that holds bytes of a script, must own a `budget::Charge`.
