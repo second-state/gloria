@@ -2480,6 +2480,11 @@ impl Animator {
     pub(crate) fn begin_update(&mut self, budget: &Rc<Budget>, foreign: bool, pixel_ratio: f32) {
         self.pixel_ratio = pixel_ratio;
         self.budget = Some((budget.clone(), foreign));
+        // The page refused the document, and the pass makes each keyframe again. The animations whose objects a
+        // collection freed go away first, or their keyframes make the pass larger than the limit.
+        if self.held.is_none() && !self.anims.is_empty() {
+            self.sweep(self.time());
+        }
         self.update = Update { animations: self.next_id, events: self.events.len(), ..Update::default() };
     }
 

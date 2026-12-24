@@ -386,7 +386,7 @@ fn the_bytes_of_an_effect_go_away_with_its_element() {
 
 
 /// A script keeps the objects of the animations that it canceled, so a collection frees nothing: the page refuses the
-/// document, tells the host one time, and shows the document again when the script lets the objects go.
+/// document, tells the host one time, and shows the document again after the script let the objects go.
 #[test]
 fn canceled_animations_that_a_script_keeps_end_the_document_one_time() {
     let mut h = limited("<!doctype html><body style='visibility:hidden'><p id=p>x</p></body>");
@@ -399,7 +399,11 @@ fn canceled_animations_that_a_script_keeps_end_the_document_one_time() {
     }
     assert_eq!(found.len(), 1, "the page held {} bytes", h.page.layout_memory().0);
     assert_eq!(eval(&mut h, "p.getBoundingClientRect().height"), "0");
-    eval(&mut h, "kept = []; p.style.outlineColor = 'red'; 0");
+    // The page does not collect again while the bytes of such animations do not grow. The next collection of the engine
+    // frees the objects, and the next change of the document starts a pass.
+    eval(&mut h, "kept = []; 0");
+    h.page.gc();
+    eval(&mut h, "p.style.outlineColor = 'red'; 0");
     run_frames(&mut h, 2, 100.0);
     assert_eq!(ends(&mut h), [""; 0]);
     assert_ne!(eval(&mut h, "p.getBoundingClientRect().height"), "0");
