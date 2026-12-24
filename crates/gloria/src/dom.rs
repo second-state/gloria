@@ -1882,6 +1882,13 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<
         let node = node_mut(vm, x);
         let was = std::mem::replace(&mut node.in_doc, in_doc);
         let comes = connected && !node.connected;
+        if node.connected && !connected {
+            // A node outside of the document that the page shows has no style, as a node in an element without a box.
+            // No pass counts such a style for the layout limit, and it would take a part of each list that it shares
+            // with a style of the document (`style::part`).
+            node.style = None;
+            node.pseudo_styles = None;
+        }
         node.connected = connected;
         if let NodeData::Element(e) = &node.data {
             if comes && &*e.name.local == "meta" {
