@@ -3370,7 +3370,7 @@ impl Animator {
     ///
     /// The function makes a style for each element in each frame, so it counts for the layout limit as a pass of the
     /// cascade does: each new style goes to `meter::replace`, with the bytes that the page counted for the style before
-    /// it (`counts`). When `meter::over()` is true, the function writes no more slots and puts the old styles back
+    /// it (`ComputedStyle::counted`). When `meter::over()` is true, the function writes no more slots and puts the old styles back
     /// into the slots that it wrote. The caller starts the meter.
     pub(crate) fn tick(&mut self, now: f64, dom: &mut Dom, restyle_follows: bool) -> (Damage, Vec<Patch>) {
         let mut damage = Damage::None;

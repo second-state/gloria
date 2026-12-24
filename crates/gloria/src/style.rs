@@ -2731,9 +2731,10 @@ impl ComputedStyle {
         std::mem::size_of::<InheritedStyle>() + std::mem::size_of::<RareStyle>() + std::mem::size_of::<RarerStyle>() + 3 * crate::layout::meter::BLOCK;
 
     /// The bytes of the lists, of the strings, and of the shared groups that this style owns, as an estimate. The
-    /// layout limit of the page counts them (`layout::meter`). A value that more than one style has (an inherited
-    /// value, an initial value) counts as one part for each owner. A style sheet controls the size of each list,
-    /// and the cascade makes a copy of most lists for each element.
+    /// layout limit of the page counts them (`layout::meter`). Each value counts in full; a group with the initial
+    /// values counts nothing. The count of a style of a style slot is `count_in`, which leaves out the values of the
+    /// parent. A style sheet controls the size of each list, and the cascade makes a copy of most lists for each
+    /// element.
     pub fn list_bytes(&self) -> usize {
         self.lists(None) + self.length_bytes() + self.group_bytes()
     }
