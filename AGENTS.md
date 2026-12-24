@@ -675,7 +675,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - A media feature that the engine does not know has the answer "unknown" (`sheet::Feature::Unknown`), not false.
 - `var()` has limits (`crates/gloria/src/css/vars.rs`, `css/custom.rs`; `docs/browser-design.md`, section 5, "The limits
   of `var()`"; tests: `crates/gloria/tests/css_var_limits.rs`). A sheet parses the references of a text one time
-  (`VarText`), and an element finds the value of each custom property one time. A value has at most 2 MiB. New code that
+  (`VarText`), and an element finds the value of each custom property one time. A value has at most 2 MiB. A map counts
+  the texts that the cascade made for it (`CustomMap::bytes`): new code that puts a new text into a map adds its bytes with
+  `Customs::count` before `CustomMap::set_made` reads them. New code that
   puts the values of `var()` into a text calls `vars::substitute_for_parser`, and new code that keeps such a text out
   of a style owns a `Charge` (`Animator::charge_texts`) or adds its bytes to the meter.
 - Colors: `crates/gloria/src/css/color.rs` has the colors of CSS Color 4 and 5 (`docs/browser-design.md`, section 5,

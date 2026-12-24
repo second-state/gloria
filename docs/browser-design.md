@@ -1401,7 +1401,8 @@ not trusted: without limits, `--a1: var(--a0) var(--a0); --a2: var(--a1) var(--a
 - **Shared texts.** The map of a style has `Rc<str>` names and values. A property whose full value is one reference shares
   the text. An element with its own custom property copies the map, not the texts.
 - **The memory.** `list_bytes` counts the map and the texts of each style for the layout limit (section 9). The new texts of
-  an element are in the meter from the time at which `Customs` makes them (`Customs::count`). The values that the
+  an element are in the meter from the time at which `Customs` makes them (`Customs::count`). The map that gets them
+  records their bytes (`CustomMap::set_made`), and each style with the map counts one part of them. The values that the
   keyframes and the transitions of an element hold are a `Charge` of the layout budget when they have more than 4 KiB
   (`Animator::charge_texts`). Without room the effects change no custom property.
 - **The work of one pass.** The meter counts the bytes that the substitution makes or gives to a parser
@@ -6596,6 +6597,14 @@ are `crates/gloria/tests/layout_memory.rs`.
   pass (`layout_memory.rs`). Two counts of the same styles can
   still be different: the number of the elements that have a list changes, and an old style of an element lives
   until its boxes go away.
+  The map of the custom properties has the same rule, and its bytes are one number that the map keeps
+  (`CustomMap::bytes`): the table, and the texts that the cascade made for the map. The other texts of a map are
+  texts of the map of the parent, of a sheet, of the registry, or of the animations: the map that made a text
+  counts it, and the other owners are not styles. Thus a style reads no entry of the map, and the sum over the
+  owners is the bytes of the map for each number of owners. Before this rule, a map with more than 8 owners
+  counted nothing, because a loop over the entries for each style is too slow for a page whose elements inherit
+  one large map: 50 elements with a text of 100 001 bytes each and nine children each counted 993 bytes for
+  their maps after a layout pass (`layout_memory.rs`).
 - **Above the limit the pass stops.** `meter::over()` is true from then on. The cascade makes no more styles,
   the tree builder makes no more boxes, `layout_box` makes an empty fragment, and the inline layout makes no
   more units and no more lines. So the rest of the pass needs little time and little memory. The display list
