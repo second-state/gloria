@@ -6585,9 +6585,17 @@ are `crates/gloria/tests/layout_memory.rs`.
   asks for a new pass, and the cascade makes the styles of the effects in its limit. In the pass of the
   cascade, `meter::replace` stops a pass that makes the styles larger than the limit; it adds nothing to the
   result of the pass. Above the limit the page refuses the document, as after a layout pass.
-- **The estimate of a list.** A list counts as one part for each style that has it, at the time of the count.
-  A style that the tree builder made (`tree::Derived`) has the lists of its element and counts no part. Thus
-  two counts of the same styles can be different by the part of such a style.
+- **The estimate of a list.** A list counts as one part for each style of an element or of a pseudo-element that
+  has it, at the time of the count. A style that the tree builder made (`tree::Derived`) has the lists and the
+  groups of the style that it is made from, and it is no owner: it counts no part, and it takes no part away from
+  the elements. Its record holds a weak pointer to each such value (`style::Borrowed`), and `style::part`
+  divides the bytes by the strong pointers less the weak pointers. One element can have many such styles (an
+  anonymous block for each run of text between its block children), and an update of the box tree counts an
+  element while the styles of its old boxes live. Before this rule, 50 paragraphs with a list of 96 000
+  bytes each, a text box, and nine anonymous blocks counted 439 246 bytes for their lists after the next layout
+  pass (`layout_memory.rs`). Two counts of the same styles can
+  still be different: the number of the elements that have a list changes, and an old style of an element lives
+  until its boxes go away.
 - **Above the limit the pass stops.** `meter::over()` is true from then on. The cascade makes no more styles,
   the tree builder makes no more boxes, `layout_box` makes an empty fragment, and the inline layout makes no
   more units and no more lines. So the rest of the pass needs little time and little memory. The display list

@@ -1295,7 +1295,7 @@ fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>, derived: &
             let anon = Rc::new(ComputedStyle::anonymous(&style, Display::Block));
             let bytes = super::meter::STYLE + std::mem::size_of::<Derived>();
             super::meter::add(bytes);
-            derived.push(Derived { from: style.clone(), style: anon.clone(), marker: None, part: DerivedPart::Anonymous, bytes });
+            derived.push(Derived { borrowed: anon.borrowed(&style, None), from: style.clone(), style: anon.clone(), marker: None, part: DerivedPart::Anonymous, bytes });
             let mut inner = LayoutBox::new(logical(&anon, own), None, BoxKind::Block);
             inner.children = b.children.take().into();
             let mut facade = LayoutBox::new(logical(&anon, outer), None, BoxKind::Orthogonal);
@@ -1350,6 +1350,8 @@ pub(crate) struct Derived {
     /// For the style of a marker box: the style of `::marker`, if the list item has one.
     marker: Option<Option<Rc<ComputedStyle>>>,
     part: DerivedPart,
+    /// The lists and the groups that `style` has from `from`: `style` counts no part of them.
+    borrowed: Borrowed,
     /// The bytes that the record and its style hold in the count of the layout pass.
     bytes: usize,
 }
@@ -1472,6 +1474,7 @@ pub(crate) fn patch_styles(root: &mut Fragment, derived: &mut [Derived], pairs: 
         *found = true;
         let from = pair.1.clone();
         let style = Rc::new(Derived::make(&from, d.style.display, &d.marker, d.part));
+        d.borrowed = style.borrowed(&from, d.marker.as_ref().and_then(|m| m.as_deref()));
         let old = std::mem::replace(&mut d.style, style.clone());
         d.from = from;
         map.insert(Rc::as_ptr(&old), ((old, style), true));
@@ -2023,11 +2026,13 @@ impl Builder<'_> {
     fn derive(&self, from: &Rc<ComputedStyle>, display: Display, marker: Option<Option<Rc<ComputedStyle>>>, part: DerivedPart) -> Rc<ComputedStyle> {
         let style = Rc::new(Derived::make(from, display, &marker, part));
         // The page keeps the style and its record with the fragment tree.
-        // The style has the groups of `from`, and the box of a `fieldset` has copies of them.
-        let groups = if part != DerivedPart::Anonymous { style.group_bytes() } else { 0 };
+        // The style has the lists and the groups of `from`, and `from` counts them. The box of a `fieldset` has copies of
+        // groups: the style counts the groups that are its own.
+        let groups = if part != DerivedPart::Anonymous { style.own_group_bytes(from) } else { 0 };
         let bytes = super::meter::STYLE + std::mem::size_of::<Derived>() + groups;
         super::meter::add(bytes);
-        self.derived.borrow_mut().push(Derived { from: from.clone(), style: style.clone(), marker, part, bytes });
+        let borrowed = style.borrowed(from, marker.as_ref().and_then(|m| m.as_deref()));
+        self.derived.borrow_mut().push(Derived { from: from.clone(), style: style.clone(), marker, part, borrowed, bytes });
         style
     }
 

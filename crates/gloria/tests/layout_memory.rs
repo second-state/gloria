@@ -691,3 +691,81 @@ fn the_frames_of_an_animation_near_the_limit_run() {
         assert!(peak > 50 * 1000 * 16, "{limit:?}: {peak}");
     }
 }
+
+/// The pages of the tests of the styles that the tree builder makes: the content of a paragraph and a style sheet. In the
+/// first page a paragraph has no such style. In the others it has the style of a text box, and in the last one the styles
+/// of nine anonymous blocks too.
+const BUILDER_STYLES: [(&str, &str); 3] = [
+    ("", ""),
+    ("x", ""),
+    ("a<b></b>b<b></b>c<b></b>d<b></b>e<b></b>f<b></b>g<b></b>h<b></b>i", "b { display: block; text-shadow: none }"),
+];
+
+#[test]
+fn the_styles_of_the_tree_builder_take_no_part_of_the_lists_of_their_elements() {
+    // Each paragraph has its own list of 2000 shadows.
+    let lists = 50 * 2000 * std::mem::size_of::<gloria::style::Shadow>();
+    for (content, sheet) in BUILDER_STYLES {
+        let mut h = harness(&format!("<!doctype html><style>{sheet}</style><body></body>"));
+        eval(&mut h, &format!("{ADD} {SHADOWS} add(50, '<p style=\"visibility:hidden\">{content}</p>')"));
+        h.page.display_list();
+        let small = h.page.layout_memory().0;
+        let mut counts = Vec::new();
+        // The new styles go into the fragment tree without a layout pass.
+        eval(&mut h, "shadows(2000)");
+        h.page.display_list();
+        counts.push(h.page.layout_memory().0);
+        // A layout pass builds the boxes of the paragraphs again, while the styles of the old boxes have the lists.
+        eval(&mut h, "document.body.appendChild(document.createElement('i')); 0");
+        counts.push(h.page.layout_memory().0);
+        eval(&mut h, "for (const p of document.querySelectorAll('p')) p.append('z'); 0");
+        counts.push(h.page.layout_memory().0);
+        // A build of the box tree from nothing.
+        h.page.check_incremental().unwrap();
+        counts.push(h.page.layout_memory().0);
+        // The first new style of an element after a layout pass is an addition: the bound has the old styles too.
+        for count in &counts {
+            assert!(*count >= small + lists && *count < 2 * small + lists + lists / 16, "{content}: {small} {lists} {counts:?}");
+        }
+    }
+    // A list that 200 paragraphs inherit: the count has the bytes of one list, with and without the text boxes.
+    let list = 20000 * std::mem::size_of::<gloria::style::Shadow>();
+    for content in ["", "x"] {
+        let mut h = harness("<!doctype html><style>body { visibility: hidden }</style><body></body>");
+        eval(&mut h, &format!("{ADD} add(200, '<p>{content}</p>')"));
+        let small = h.page.layout_memory().0;
+        eval(&mut h, "document.body.style.textShadow = Array.from({ length: 20000 }, (_, i) => i + 'px 0 red').join(','); 0");
+        let mut counts = vec![h.page.layout_memory().0];
+        eval(&mut h, "document.body.appendChild(document.createElement('i')); 0");
+        counts.push(h.page.layout_memory().0);
+        h.page.check_incremental().unwrap();
+        counts.push(h.page.layout_memory().0);
+        for count in &counts {
+            assert!(*count + 4096 >= small + list && *count < 2 * small + list + list / 16, "{content:?}: {small} {list} {counts:?}");
+        }
+    }
+}
+
+#[test]
+fn lists_behind_the_styles_of_the_tree_builder_are_too_large() {
+    // One paragraph has a list of 144 000 bytes, so four of them are above the limit. Each task builds the boxes of
+    // a paragraph again while the styles of its old boxes have its list.
+    for (content, sheet) in &BUILDER_STYLES[1..] {
+        let mut h = limited();
+        eval(&mut h, &format!("{ADD} const s = document.createElement('style'); s.textContent = '{sheet}'; document.head.appendChild(s); const list = Array.from({{ length: 3000 }}, (_, i) => i + 'px 0 red').join(','); 0"));
+        let mut steps = 0;
+        let mut found = Vec::new();
+        while found.is_empty() && steps < 40 {
+            steps += 1;
+            eval(&mut h, &format!("add(1, '<p style=\"visibility:hidden\">{content}</p>'); document.body.lastChild.style.textShadow = list; 0"));
+            found = ends(&mut h);
+            if found.is_empty() {
+                eval(&mut h, "document.body.lastChild.append('z'); 0");
+                found = ends(&mut h);
+            }
+        }
+        assert_eq!(found, ["http://portal.test/"], "{content}: {:?} after {steps} paragraphs", h.page.layout_memory());
+        assert!(steps <= 4, "{content}: {steps}");
+        assert!(h.page.layout_memory().1 <= LIMIT, "{content}");
+    }
+}

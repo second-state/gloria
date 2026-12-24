@@ -137,7 +137,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   nothing, and the host gets `PageEvent::OutOfMemory`. The foreign documents get one half. A new structure
   that a pass makes for each element, box, word, or display item must add its bytes to the meter (`meter::add`;
   `meter::sub` when it goes away in the pass), and a new loop over such items must stop when `meter::over()`
-  is true. A new list or string of `ComputedStyle` or of one of its groups must be in `list_bytes` there. `gloria-ref` has
+  is true. A new list or string of `ComputedStyle` or of one of its groups must be in `list_bytes` there. A style of the tree builder
+  (`tree::Derived`) counts no part of a list (`style::Borrowed`): a new shared list of `ComputedStyle` outside of the groups
+  must be in `ComputedStyle::borrowed`, and no other code makes a weak pointer to a list or to a group of a style. `gloria-ref` has
   `--layout-limit MIB`; the record of `--events` has the line `layout`.
 - The images of a page have a memory limit (`Page::set_image_limit`, 256 MiB; `Page::image_memory`;
   `crates/gloria/src/pictures.rs`; `docs/browser-design.md`, section 6, "The memory of images"; tests:
