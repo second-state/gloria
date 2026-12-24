@@ -842,6 +842,10 @@ fn parse_declaration_block(input: &mut Parser, quirk: bool) -> Vec<Declaration> 
     let mut out = Vec::new();
     for decls in RuleBodyParser::new(input, &mut parser).flatten() {
         out.extend(decls);
+        // The document has no room for one more value (`crate::count::full`): the rest of the block is dropped.
+        if crate::count::full() {
+            break;
+        }
     }
     out
 }
@@ -975,15 +979,18 @@ impl RuleParser<'_> {
         if crate::guard::stack_low() {
             return;
         }
+        // The values of the rules count for the document of the sheet when the parser makes them. Above the layout limit
+        // the parser stops between two rules, and the rest of the sheet is dropped: the page refuses the document, so no
+        // code reads the rules (docs/browser-design.md, section 9, "The layout limit").
         if self.scope.is_none() && self.nest.is_none() {
             let mut iter = StyleSheetParser::new(input, self);
-            while iter.next().is_some() {}
+            while iter.next().is_some() && !crate::count::full() {}
             return;
         }
         // The block of a rule in a style rule can have declarations too. They are for the elements of the style rule. The
         // declarations in an `@scope` rule are for the scoping root.
         let mut iter = RuleBodyParser::new(input, self);
-        while iter.next().is_some() {}
+        while iter.next().is_some() && !crate::count::full() {}
         self.flush_bare();
     }
 
@@ -1334,6 +1341,9 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 let mut parser = KeyframeParser { quirk: self.quirk };
                 for list in RuleBodyParser::new(input, &mut parser).flatten() {
                     frames.extend(list);
+                    if crate::count::full() {
+                        break;
+                    }
                 }
                 // A stable sort: keyframes with the same offset keep the order of the rule.
                 frames.sort_by(|a, b| a.offset.total_cmp(&b.offset));

@@ -122,6 +122,9 @@ impl Css {
             if !media.is_empty() {
                 look(&mut css, &format!("@media {media}"));
             }
+            // The file can stay longer than the document whose pass reads it, and the parser stops for a counter that is
+            // full. Thus the sheet of a file counts in no document: `MAX_SHEET_BYTES` is its limit.
+            let _outside = crate::count::outside();
             let sheet = without_anchors(|| parse_stylesheet(&node.text, false));
             css.per_match = sheet.rules.iter().flat_map(|r| r.selectors.slice()).map(|s| 1 + s.to_css_string().len() as u64 / 8).fold(css.per_match, u64::max);
             css.sheets.push((MediaList::parse_str(media), Rc::new(sheet)));

@@ -16,6 +16,7 @@ thread_local! {
     static HITS: Cell<u64> = const { Cell::new(0) };
     static INSTALLS: Cell<u64> = const { Cell::new(0) };
     static SEARCHES: Cell<u64> = const { Cell::new(0) };
+    static SHEETS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// A function read a node of a DOM tree.
@@ -90,6 +91,12 @@ pub(crate) fn install() {
     INSTALLS.with(|c| c.set(c.get().wrapping_add(1)));
 }
 
+/// The page parsed the text of a style sheet of a document (`Core::parse_sheet`).
+#[inline]
+pub(crate) fn sheet() {
+    SHEETS.with(|c| c.set(c.get().wrapping_add(1)));
+}
+
 /// The page walked the fragment tree for the paint metrics (`metrics::Search`).
 #[inline]
 pub(crate) fn search() {
@@ -135,6 +142,11 @@ pub fn hits() -> u64 {
 /// The number of times on this thread that the page put the bindings into the realm of a document (`install`).
 pub fn installs() -> u64 {
     INSTALLS.with(Cell::get)
+}
+
+/// The number of style sheets of documents that the page parsed on this thread (`sheet`).
+pub fn sheets() -> u64 {
+    SHEETS.with(Cell::get)
 }
 
 /// The number of walks of the fragment tree for the paint metrics on this thread (`search`).

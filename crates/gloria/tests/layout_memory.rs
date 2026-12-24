@@ -1110,7 +1110,8 @@ fn the_values_of_a_sheet_that_do_not_fit_end_the_document() {
     assert_ne!(eval(&mut h, "document.getElementById('v').offsetHeight"), "0");
     eval(&mut h, &format!("var s = document.createElement('style'); s.textContent = {RULES}; document.head.appendChild(s); 0"));
     assert_eq!(ends(&mut h), ["http://portal.test/"]);
-    assert!(h.page.layout_memory().0 > 20000 * 100, "{}", h.page.layout_memory().0);
+    // The parser stopped at the limit, and the page dropped the parsed sheets of the refused document.
+    assert!(h.page.layout_memory().0 <= small, "{}", h.page.layout_memory().0);
     assert_eq!(eval(&mut h, "document.getElementById('v').offsetHeight"), "0");
     // The sheet goes away: its values go away, and the page shows the document again.
     eval(&mut h, "s.remove(); 0");

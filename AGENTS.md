@@ -152,7 +152,16 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   shared value of `ComputedStyle` goes into `ComputedStyle::keep_lists`, so that a new style of an element does not
   hold a second copy of an equal value. A node outside of the document has no style, and a refusal takes the styles
   away from each node and from the animator (`dom::forget_styles`, `Animator::forget_styles`): new code that keeps a
-  computed style for an element outside of these places must drop it at a refusal. A document that leaves its frame
+  computed style for an element outside of these places must drop it at a refusal.
+  A refusal frees all that the document counts (`Core::free_document`; the design, "A refused document has no parsed
+  sheet"; tests: `crates/gloria/tests/layout_sheets_refused.rs`): a refused document counts 0 bytes. The parsed sheets
+  go away too (`Core::drop_sheets`), and the next pass after a change parses them again (`Core::restore_sheets`). A new
+  kind of parsed data of a sheet, and a new place that keeps an `Rc<Stylesheet>` or an `Rc<RuleSet>`, must go away in
+  `drop_sheets`. A new way for the text of a sheet into the page goes through `Core::install_sheet`, and its text must
+  be in a place where `Core::waiting_sheets` finds it: the page keeps no second copy of the text. A new loop of a
+  parser of CSS that makes counted values for each rule or declaration stops when `count::full()` is true. Code that
+  reads `SheetSlot::sheet` or `Core::rules` must work without them: a refused document has neither. The bindings of
+  the CSSOM read the texts of the rules, never the parsed sheet. A document that leaves its frame
   loses its styles in the same way (`Page::unload_frame`): a new path that ends the document of a frame calls
   `dom::forget_styles` for it. Before the page tells the host a
   refusal, `pump` collects the heap one time if an animation without an effect lives (`Core::refuse_layout`,

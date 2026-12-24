@@ -55,6 +55,11 @@ impl Counter {
         }
     }
 
+    /// True if the budget is above its limit for the document of the counter.
+    fn is_over(&self) -> bool {
+        self.budget.is_over(self.foreign.get())
+    }
+
     fn add(&self, bytes: usize) {
         self.bytes.set(self.bytes.get().saturating_add(bytes));
         self.budget.grow(bytes, self.foreign.get());
@@ -103,6 +108,12 @@ pub(crate) fn outside() -> Scope {
 /// The bytes of the current counter: a measure of what a piece of work adds. Without a counter the result is 0.
 pub(crate) fn current_bytes() -> usize {
     CURRENT.with_borrow(|c| c.as_ref().map_or(0, |c| c.bytes()))
+}
+
+/// True if the budget of the current counter is above its limit: the document of the counter has no room for one
+/// more value. A parser of a style sheet stops then (`css::sheet`). Without a counter the result is false.
+pub(crate) fn full() -> bool {
+    CURRENT.with_borrow(|c| c.as_ref().is_some_and(|c| c.is_over()))
 }
 
 fn current() -> Option<Rc<Counter>> {
@@ -671,6 +682,56 @@ mod tests {
         assert!(meter::over());
         drop(a);
         meter::end();
+    }
+
+    #[test]
+    fn a_counter_is_full_when_its_budget_is_above_the_limit() {
+        let (budget, c) = counter(100);
+        assert!(!full());
+        let _scope = enter(&c);
+        let a: List<u8> = vec![0; 10].into();
+        assert!(!full());
+        // A foreign document has one half of the limit.
+        c.set_foreign(true);
+        assert!(full());
+        c.set_foreign(false);
+        let b: List<u8> = vec![0; 100].into();
+        assert!(full());
+        drop(b);
+        assert!(!full());
+        let _outside = outside();
+        budget.set_limit(1);
+        assert!(!full());
+        drop(a);
+    }
+
+    /// The parser of a sheet stops between two rules, two declarations, or two keyframes when its counter is full: a
+    /// sheet whose values count 5 MB counts the limit and at most two values more. The initial value of an `@property`
+    /// rule has no case: it counts when the page makes the rule set.
+    #[test]
+    fn the_parser_of_a_sheet_stops_when_its_counter_is_full() {
+        let value = "x".repeat(10_000);
+        let each = |one: &dyn Fn(usize) -> String| (0..500).map(one).collect::<String>();
+        for (name, css) in [
+            ("rules", each(&|i| format!(".a{i} {{ --v: {value} }} "))),
+            ("declarations", format!(".a {{ {} }}", each(&|i| format!("--v{i}: {value}; ")))),
+            ("nested rules", format!("@media all {{ @layer l {{ .a {{ {} }} }} }}", each(&|i| format!("& .b{i} {{ --v: {value} }} ")))),
+            ("keyframes", format!("@keyframes k {{ {} }}", each(&|i| format!("{}% {{ --v: {value} }} ", i as f32 / 5.0)))),
+            ("rules of keyframes", each(&|i| format!("@keyframes k{i} {{ from {{ --v: {value} }} }} "))),
+        ] {
+            let (free, c) = counter(usize::MAX);
+            let scope = enter(&c);
+            let all = crate::css::sheet::parse_stylesheet(&css, false);
+            assert!(free.get() > 5_000_000, "{name}: {}", free.get());
+            drop((all, scope));
+            let (budget, c) = counter(1 << 20);
+            let _scope = enter(&c);
+            let sheet = crate::css::sheet::parse_stylesheet(&css, false);
+            assert!(full(), "{name}");
+            assert!(budget.get() > 1 << 20 && budget.get() < (1 << 20) + 2 * value.len() + 1024, "{name}: {}", budget.get());
+            drop(sheet);
+            assert_eq!(budget.get(), 0, "{name}");
+        }
     }
 
     #[test]
