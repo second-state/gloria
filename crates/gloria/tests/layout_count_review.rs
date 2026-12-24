@@ -391,6 +391,7 @@ fn the_bytes_of_an_effect_go_away_with_its_element() {
 fn canceled_animations_that_a_script_keeps_end_the_document_one_time() {
     let mut h = limited("<!doctype html><body style='visibility:hidden'><p id=p>x</p></body>");
     eval(&mut h, &format!("{LIST} var kept = []; var p = document.getElementById('p'); 0"));
+    assert_ne!(eval(&mut h, "p.getBoundingClientRect().height"), "0");
     let mut found = Vec::new();
     for round in 0..60 {
         eval(&mut h, &format!("{{ const a = p.animate({{ textShadow: [list(300, {round}), list(300, 1)] }}, 1e8); a.cancel(); kept.push(a); }} 0"));
@@ -399,8 +400,7 @@ fn canceled_animations_that_a_script_keeps_end_the_document_one_time() {
     }
     assert_eq!(found.len(), 1, "the page held {} bytes", h.page.layout_memory().0);
     assert_eq!(eval(&mut h, "p.getBoundingClientRect().height"), "0");
-    // The page does not collect again while the bytes of such animations do not grow. The next collection of the engine
-    // frees the objects, and the next change of the document starts a pass.
+    // The next collection of the engine frees the objects, and the next change of the document starts a pass.
     eval(&mut h, "kept = []; 0");
     h.page.gc();
     eval(&mut h, "p.style.outlineColor = 'red'; 0");
@@ -408,4 +408,42 @@ fn canceled_animations_that_a_script_keeps_end_the_document_one_time() {
     assert_eq!(ends(&mut h), [""; 0]);
     assert_ne!(eval(&mut h, "p.getBoundingClientRect().height"), "0");
     assert!(h.page.layout_memory().0 < LIMIT / 4, "{}", h.page.layout_memory().0);
+}
+
+/// A document that is above the limit with animations that have an effect gets one report, also when a collection
+/// frees nothing.
+#[test]
+fn animations_with_an_effect_above_the_limit_end_the_document_one_time() {
+    let mut h = limited("<!doctype html><body style='visibility:hidden'><p id=p>x</p></body>");
+    eval(&mut h, &format!("{LIST} var kept = []; var p = document.getElementById('p'); 0"));
+    let mut found = Vec::new();
+    for round in 0..40 {
+        eval(&mut h, &format!("{{ const a = p.animate({{ textShadow: [list(300, {round}), list(300, 1)] }}, 1e8); const b = p.animate({{ opacity: [0, 1] }}, 100); b.finish(); kept.push(a, b); }} 0"));
+        run_frames(&mut h, 2, 100.0);
+        found.extend(ends(&mut h));
+    }
+    assert_eq!(found.len(), 1);
+    assert_eq!(h.page.layout_memory().0, 0);
+    assert_eq!(eval(&mut h, "p.getBoundingClientRect().height"), "0");
+}
+
+/// While the page refuses a document, the count is 0 and the nodes keep the styles of the pass that stopped. Many passes
+/// that stop at different places do not each leave their styles in the nodes.
+#[test]
+fn the_passes_that_the_page_refused_leave_the_styles_of_one_pass() {
+    // 12 groups of 6 paragraphs. Each round gives the paragraphs of the group before the last one a list of 2000 shadows
+    // (96 000 bytes), so each pass stops in a group that the pass before it did not reach.
+    let mut h = limited(&format!("<!doctype html><body style='visibility:hidden'>{}</body>", "<div><p>x</p><p>x</p><p>x</p><p>x</p><p>x</p><p>x</p></div>".repeat(12)));
+    eval(&mut h, &format!("{LIST} var groups = [...document.querySelectorAll('div')]; 0"));
+    let mut found = Vec::new();
+    let mut top = 0;
+    for round in 0..12 {
+        eval(&mut h, &format!("[...groups[{}].children].forEach((p, i) => {{ p.style.textShadow = list(2000, {round} * 10 + i); }}); 0", 11 - round));
+        run_frames(&mut h, 2, 100.0);
+        found.extend(ends(&mut h));
+        top = top.max(shadow_bytes(&h));
+    }
+    assert_eq!(found.len(), 1);
+    assert_eq!(h.page.layout_memory().0, 0);
+    assert!(top <= LIMIT + LIMIT / 4, "the style slots held {top} bytes of shadows, and the limit is {LIMIT}");
 }

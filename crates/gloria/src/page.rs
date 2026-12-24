@@ -1114,7 +1114,7 @@ frame_core! {
     layout_refused: bool = false,
     layout_quiet: bool = false,
     collect_wanted: bool = false,
-    garbage_seen: usize = 0,
+    collected: bool = false,
     list_refused: bool = false,
     list: DisplayList = DisplayList::default(),
     content: Size = Size::default(),
@@ -1626,8 +1626,8 @@ pub(crate) struct Core {
     layout_quiet: bool,
     /// The page asks for that collection.
     collect_wanted: bool,
-    /// The bytes that only objects of scripts kept after the last such collection (`Animator::garbage_bytes`).
-    garbage_seen: usize,
+    /// True in the pass that follows that collection: the page does not collect two times for one pass.
+    collected: bool,
     list_refused: bool,
     pub(crate) list: DisplayList,
     pub(crate) content: Size,
@@ -1927,8 +1927,8 @@ struct ShapeImages<'a> {
 }
 
 /// The rows of the images by their URLs and the bits of the threshold, with the number of the last layout pass that read them.
-/// The bytes by which the styles that only objects of scripts keep must grow before the page collects again for the
-/// layout limit (`Core::refuse_layout`).
+/// The bytes of keyframes that only objects of scripts keep from which on the page collects before it refuses a document
+/// for the layout limit (`Core::refuse_layout`).
 const COLLECT_BYTES: usize = 4096;
 
 type ShapeRowsCache = HashMap<(String, u32), (Rc<crate::shape::ImageRows>, u64)>;
@@ -3925,7 +3925,12 @@ impl Core {
     pub(crate) fn refuse_layout(&mut self, dom: &mut Dom) {
         self.drop_layout();
         self.clear_kept();
+        // The bytes of the animations that live only while a script has their objects, before the kept styles go away.
+        let garbage = self.animator.garbage_bytes();
         self.animator.unsettle();
+        // The nodes must not keep the styles of a pass that stopped: a later pass can stop before it reaches them, and
+        // then no pass counts them.
+        crate::dom::forget_styles(dom);
         self.style_dirty = false;
         self.layout_dirty = false;
         if !self.layout_refused {
@@ -3936,11 +3941,11 @@ impl Core {
             self.paint_dirty = true;
         }
         // An animation that has no effect lives while a script has its object, and the engine frees an object without
-        // a reference only in a collection. If such animations hold more than at the last collection, the page
-        // collects one time and tries again before it tells the host. A page that is above the limit without such
-        // bytes gets no collection for each pass.
-        let garbage = self.animator.garbage_bytes();
-        if garbage > self.garbage_seen + self.garbage_seen / 8 + COLLECT_BYTES {
+        // a reference only in a collection. If such animations held keyframes, the page collects one time and tries
+        // again before it tells the host. The kept styles of the animator went away above, and a pass makes the
+        // keyframes only of the animations with an effect. Thus a page that is above the limit without new animations
+        // of that kind gets no collection for each pass.
+        if garbage > COLLECT_BYTES && !self.collected {
             // The host knows a refusal that started before.
             self.layout_quiet |= !self.layout_refused;
             self.layout_refused = true;
@@ -4915,7 +4920,7 @@ impl Page {
             layout_refused: false,
             layout_quiet: false,
             collect_wanted: false,
-            garbage_seen: 0,
+            collected: false,
             list_refused: false,
             list: DisplayList::default(),
             content: Size::default(),
@@ -6628,6 +6633,7 @@ impl Page {
         let mut needs_paint = self.update();
         if self.collect_for_layout() {
             needs_paint |= self.update();
+            self.each_frame(false, |page| page.c.collected = false);
         }
         // The lazy elements whose boxes came near the viewport start their loads (`crate::lazy`).
         self.each_frame(false, |page| page.lazy_loads());
@@ -7188,11 +7194,11 @@ impl Page {
         }
         self.gc();
         self.each_frame(false, |page| {
-            let garbage = page.c.animator.collected();
-            page.c.garbage_seen = garbage;
+            page.c.animator.collected();
             if std::mem::take(&mut page.c.collect_wanted) {
                 // The pass after a refusal computes all styles.
                 page.c.style_dirty = true;
+                page.c.collected = true;
             }
         });
         true

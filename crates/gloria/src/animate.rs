@@ -3562,10 +3562,9 @@ impl Animator {
         self.anims.values().filter(kept).map(|a| self.anim_bytes(a)).sum()
     }
 
-    /// The engine collected: drops the animations whose objects went away. Returns `garbage_bytes` after that.
-    pub(crate) fn collected(&mut self) -> usize {
+    /// The engine collected: drops the animations whose objects went away.
+    pub(crate) fn collected(&mut self) {
         self.sweep(self.time());
-        self.garbage_bytes()
     }
 
     /// Puts the styles that the animator keeps into the layout budget (docs/browser-design.md, section 9, "The layout
@@ -3588,8 +3587,16 @@ impl Animator {
     }
 
     /// The page refused the document: the budget has nothing of the animator until the next pass of the cascade.
+    /// The kept styles go away, as the styles of the nodes do: the next pass of the cascade computes all styles and
+    /// makes the kept styles of each element with an effect again. A pass that stops does not reach each element, so a
+    /// kept style that stays would be a style that no pass counts.
     pub(crate) fn unsettle(&mut self) {
         self.held = None;
+        self.elements.clear();
+        self.retired.clear();
+        for e in self.anims.values_mut().filter_map(|a| a.effect.as_mut()) {
+            e.frames = Vec::new();
+        }
     }
 
     /// The work of one frame in steps of the drawings of SVG (`svg::sheet`): the effects read the lists in the keyframes.

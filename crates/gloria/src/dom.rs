@@ -1858,6 +1858,18 @@ fn focus_within(vm: &mut Vm, from: Option<NodeId>, on: bool) {
     }
 }
 
+/// Takes the styles away from each node of the document and of its shadow trees. The page refused the styles of a
+/// pass: no pass counts them, and the next pass computes all styles (docs/browser-design.md, section 9, "The layout
+/// limit").
+pub(crate) fn forget_styles(vm: &mut Vm) {
+    let document = vm.document();
+    for n in vm.composed_descendants(document) {
+        let node = node_mut(vm, n);
+        node.style = None;
+        node.pseudo_styles = None;
+    }
+}
+
 fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<NodeId> {
     {
         let node = node(vm, n);
