@@ -429,7 +429,8 @@ fn animations_with_an_effect_above_the_limit_end_the_document_one_time() {
         found.extend(ends(&mut h));
     }
     assert_eq!(found.len(), 1);
-    assert_eq!(h.page.layout_memory().0, 0);
+    // The styles are gone. The rule set of the document stays: it has the map of the registered properties (128 bytes).
+    assert!(h.page.layout_memory().0 <= 128, "{}", h.page.layout_memory().0);
     assert_eq!(eval(&mut h, "p.getBoundingClientRect().height"), "0");
 }
 
@@ -450,7 +451,8 @@ fn the_passes_that_the_page_refused_leave_the_styles_of_one_pass() {
         top = top.max(shadow_bytes(&h));
     }
     assert_eq!(found.len(), 1);
-    assert_eq!(h.page.layout_memory().0, 0);
+    // The styles are gone. The rule set of the document stays: it has the map of the registered properties (128 bytes).
+    assert!(h.page.layout_memory().0 <= 128, "{}", h.page.layout_memory().0);
     assert!(top <= LIMIT + LIMIT / 4, "the style slots held {top} bytes of shadows, and the limit is {LIMIT}");
 }
 

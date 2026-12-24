@@ -9,10 +9,9 @@ use super::vars::{CustomMap, Found, Substitution, VarText};
 use crate::layout::meter;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 /// The values that the animations and the transitions give to custom properties. `None`: the property has no value.
-pub(crate) type Effects = [(Rc<str>, Option<Text>)];
+pub(crate) type Effects = [(Text, Option<Text>)];
 
 /// The declarations of one element, and the values that they read.
 pub(super) struct Customs<'a> {

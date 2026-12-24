@@ -14,9 +14,10 @@
 //! thread while it works for the document (`enter`). A new allocation takes the current counter. A copy of a
 //! value takes the counter of its source, also outside of the work of the page.
 //!
-//! An allocation without a counter counts nothing. These are the values of the thread (the initial style and the
-//! other tables) and the values that the parser of a style sheet makes: they are a part of the sheet, as its
-//! selectors are, and a style that has such a value shares it with the sheet.
+//! An allocation without a counter counts nothing. These are the values of the thread: the initial style, the style
+//! sheet of the engine, and the other tables. A value that a parser of CSS makes for a document (a rule of a sheet, a
+//! declaration of a `style` attribute) is made with the counter of that document, as each other value is: a style that
+//! has such a value shares it with the sheet, and the value lives as long as one of the two.
 
 use crate::budget::Budget;
 use crate::layout::meter::{self, BLOCK};
@@ -215,9 +216,6 @@ impl Deep for String {
         self.capacity()
     }
 }
-
-/// A string that the value shares with a sheet or with a table: its owner is not a style.
-impl Deep for Rc<str> {}
 
 impl<T: Deep> Deep for Option<T> {
     fn deep(&self) -> usize {
@@ -455,9 +453,7 @@ impl<T: std::fmt::Debug> std::fmt::Debug for List<T> {
     }
 }
 
-/// A shared string, in the place of `Rc<str>`: one pointer. A text that the code makes from a `str` counts its bytes
-/// and its blocks. A text from an `Rc<str>` shares that string, which has another owner (a sheet, a table): it counts
-/// only its own block.
+/// A shared string, in the place of `Rc<str>`: one pointer. It counts its bytes and its blocks.
 pub struct Text(Rc<Block<Rc<str>>>);
 
 impl Text {
@@ -508,18 +504,6 @@ impl From<std::borrow::Cow<'_, str>> for Text {
 impl From<&String> for Text {
     fn from(text: &String) -> Text {
         Text::from(&**text)
-    }
-}
-
-impl From<Rc<str>> for Text {
-    fn from(text: Rc<str>) -> Text {
-        Text::with(text, 0)
-    }
-}
-
-impl From<&Rc<str>> for Text {
-    fn from(text: &Rc<str>) -> Text {
-        Text::with(text.clone(), 0)
     }
 }
 
@@ -653,16 +637,17 @@ mod tests {
     }
 
     #[test]
-    fn a_text_from_a_shared_string_counts_only_its_block() {
+    fn a_text_counts_its_bytes_for_each_owner_that_goes_away() {
         let (budget, c) = counter(1 << 20);
-        let _scope = enter(&c);
-        let shared: Rc<str> = Rc::from("a text of a sheet");
-        let text = Text::from(&shared);
-        let block = budget.get();
-        assert!(block > 0 && block < 100, "{block}");
-        let own = Text::from("a text of an element");
-        assert_eq!(budget.get(), 2 * block + own.len() + RC + BLOCK);
-        drop((text, own));
+        let scope = enter(&c);
+        let text = Text::from("a text of a sheet");
+        let one = budget.get();
+        assert!(one > text.len() && one < text.len() + 100, "{one}");
+        // The sheet goes away, and a style keeps the text: the bytes stay in the count.
+        let kept = text.clone();
+        drop((text, scope));
+        assert_eq!(budget.get(), one);
+        drop(kept);
         assert_eq!(budget.get(), 0);
     }
 

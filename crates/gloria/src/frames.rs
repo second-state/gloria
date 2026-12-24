@@ -1008,6 +1008,8 @@ impl Page {
         if let Some(document) = dom::frame_document(&self.dom, realm) {
             self.c.fullscreen.leave |= crate::fullscreen::element_of(&self.dom, document).is_some();
             self.dom.doc_data_mut(document).shown = false;
+            // No code reads the styles of a document that shows nothing, and a script can keep the document.
+            dom::forget_styles(&mut self.dom, document);
         }
         self.c.release(old);
     }
@@ -1078,6 +1080,8 @@ impl Page {
         self.input.reset();
         self.c.fullscreen.leave |= crate::fullscreen::element_of(&self.dom, self.dom.document()).is_some();
         self.dom.document_data_mut().shown = false;
+        let old_document = self.dom.document();
+        dom::forget_styles(&mut self.dom, old_document);
         self.dom.leave_realm(previous_realm);
         dom::sync_page(&mut self.dom, &mut self.c);
         let made = make_realm(&mut self.dom, &mut self.c, at, new_core);

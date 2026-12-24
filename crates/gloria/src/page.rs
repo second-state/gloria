@@ -1113,6 +1113,7 @@ frame_core! {
     boxes: std::cell::OnceCell<(crate::layout::boxes::Boxes, crate::budget::Charge)> = std::cell::OnceCell::new(),
     list_charge: Option<crate::budget::Charge> = None,
     layout_refused: bool = false,
+    read_refused: bool = false,
     layout_quiet: bool = false,
     collect_wanted: bool = false,
     collected: bool = false,
@@ -1624,6 +1625,9 @@ pub(crate) struct Core {
     list_charge: Option<crate::budget::Charge>,
     /// True if the last layout pass, or the last display list, needed more memory than the layout limit.
     pub(crate) layout_refused: bool,
+    /// True if the style that a script read for an element without a box did not fit in the layout limit
+    /// (`style_of`): the next pass refuses the document.
+    read_refused: bool,
     /// True while the page refused the document without a report: a collection of the engine can free styles that only
     /// objects without a reference keep, and the page tries one time more after it (`Page::collect_for_layout`).
     layout_quiet: bool,
@@ -2412,6 +2416,8 @@ impl Core {
     /// Parses a style sheet into a slot and starts the loads of its imports. `layers` are the cascade layers that
     /// the `@import` rule of the sheet gives to it.
     fn install_sheet(&mut self, slot: usize, css: &str, base: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: &ImportLayers) {
+        // The values of the sheet count for the document (`crate::count`), as the values that the cascade makes do.
+        let _count = crate::count::enter(self.styles_counter());
         let mut sheet = parse_page_stylesheet(css, self.has_quirks(), crate::font::page_formats(self.hosts.text.get_mut().font_formats()));
         sheet.resolve_urls(base);
         let closed = self.slots[slot].closed;
@@ -3456,6 +3462,9 @@ impl Core {
 
     /// Makes the style and the layout current. A native function calls it before it reads a value of the layout.
     fn update_pass(&mut self, dom: &mut Dom) {
+        if std::mem::take(&mut self.read_refused) && !self.layout_refused {
+            return self.refuse_layout(dom);
+        }
         self.seen_tree = Some(dom.tree_version());
         // The changes of the document since the last call say which elements need new styles.
         let changes = crate::dom::take_changes(dom);
@@ -3479,6 +3488,9 @@ impl Core {
         // The paint finds the elements that a `mask`, a `clip-path`, a `filter`, or a drawing names by their ids.
         let named = |c: &crate::dom::Change| matches!(c, crate::dom::Change::Attr { ns, name, .. } if ns.is_empty() && &**name == "id");
         self.paint_dirty |= self.paint_ids && changes.as_ref().is_some_and(|c| c.iter().any(named));
+        // The rule sets have values too: the initial values of the registered properties, for example.
+        let foreign = crate::frames::foreign_core(dom, self);
+        let _count = self.count_styles(dom);
         let rules = self.rule_set();
         let hosts = self.scope_rule_sets(dom, &rules);
         self.sync_fonts(&rules);
@@ -3523,8 +3535,6 @@ impl Core {
                 return;
             }
         }
-        let foreign = crate::frames::foreign_core(dom, self);
-        let _count = self.count_styles(dom);
         self.animator.begin_update(self.device().device_pixel_ratio);
         if self.style_dirty {
             self.style_dirty = false;
@@ -3853,12 +3863,18 @@ impl Core {
         self.style_room(dom, crate::frames::foreign_core(dom, self))
     }
 
+    /// The counter of the styles of the document (`crate::count`). The document of a frame is a foreign document
+    /// until `count_styles` knows its origin: a new document of a frame cannot take the part of the page.
+    fn styles_counter(&mut self) -> &Rc<crate::count::Counter> {
+        let (held, foreign) = (&self.layout_held, self.frame_id != 0);
+        self.styles.get_or_insert_with(|| crate::count::Counter::new(held, foreign))
+    }
+
     /// Makes the counter of the styles of the document the current counter (`crate::count`), and gives it to the
     /// document: the cascade, the tree builder, and the animator count their styles there.
     pub(crate) fn count_styles(&mut self, dom: &mut Dom) -> crate::count::Scope {
         let foreign = crate::frames::foreign_core(dom, self);
-        let held = &self.layout_held;
-        let counter = self.styles.get_or_insert_with(|| crate::count::Counter::new(held, foreign));
+        let counter = self.styles_counter();
         counter.set_foreign(foreign);
         if !dom.document_data().styles.as_ref().is_some_and(|c| Rc::ptr_eq(c, counter)) {
             dom.document_data_mut().styles = Some(counter.clone());
@@ -3896,7 +3912,8 @@ impl Core {
         self.animator.forget_styles();
         self.hidden_styles = Default::default();
         self.looks.clear();
-        crate::dom::forget_styles(dom);
+        let document = dom.document();
+        crate::dom::forget_styles(dom, document);
         self.style_dirty = false;
         self.layout_dirty = false;
         if !self.layout_refused {
@@ -4200,14 +4217,25 @@ impl Core {
         if self.hidden_styles.0 != version || self.hidden_styles.1.len() > MAX_KEPT {
             self.hidden_styles = (version, HashMap::new());
         }
-        let (style, walk) = rules.hidden_style(dom, &self.scope_rules, Some(&self.hosts.text), Some(&self.animator), node, &mut self.hidden_styles.1);
-        self.style_work += walk as u64 * STEPS_PER_STYLE;
-        // The styles count themselves (`crate::count`). Above the layout limit the page keeps none of them.
-        if self.layout_held.is_over(crate::frames::foreign_core(dom, self)) {
-            self.hidden_styles = Default::default();
-            return None;
+        let foreign = crate::frames::foreign_core(dom, self);
+        // The styles count themselves (`crate::count`). If they do not fit in the layout limit, the kept styles of the
+        // earlier reads go away, and the page makes the style one time more.
+        for _ in 0..2 {
+            let kept = !self.hidden_styles.1.is_empty();
+            let (style, walk) = rules.hidden_style(dom, &self.scope_rules, Some(&self.hosts.text), Some(&self.animator), node, &mut self.hidden_styles.1);
+            self.style_work += walk as u64 * STEPS_PER_STYLE;
+            if !self.layout_held.is_over(foreign) {
+                return style;
+            }
+            drop(style);
+            self.hidden_styles = (version, HashMap::new());
+            if !kept {
+                break;
+            }
         }
-        style
+        // One style does not fit: the next pass refuses the document, and the host gets the event.
+        self.read_refused = true;
+        None
     }
 
     /// The style of `::highlight(name)` for a script. Without a rule, it has the inherited values of the element.
@@ -4889,6 +4917,7 @@ impl Page {
             boxes: std::cell::OnceCell::new(),
             list_charge: None,
             layout_refused: false,
+            read_refused: false,
             layout_quiet: false,
             collect_wanted: false,
             collected: false,

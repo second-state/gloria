@@ -83,7 +83,9 @@ fn restyle(vm: &mut Vm, nodes: impl IntoIterator<Item = Option<NodeId>>) {
 fn anim_new(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let origin = num_arg(arg(args, 0));
     let token = Rc::new(());
-    let Some(id) = animator(vm)?.and_then(|a| a.create(origin, &token)) else {
+    // A document that left its frame has no animator: the limit of the animations is not the reason.
+    let Some(animator) = animator(vm)? else { return super::dom_err(vm, "InvalidStateError", "The document of the animation left its frame") };
+    let Some(id) = animator.create(origin, &token) else {
         // The animations that the script dropped go away at the next collection.
         vm.request_gc();
         return vm.range_err("The document has too many Animation objects");

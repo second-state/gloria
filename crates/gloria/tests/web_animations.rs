@@ -1332,3 +1332,17 @@ fn iteration_composite_adds_the_last_keyframe_for_each_iteration() {
     assert_eq!(computed(&mut h, "a", "margin-left"), "1e+07px");
     h.page.check_incremental().unwrap();
 }
+
+/// An element of a document that left its frame has the functions of the realm of that document. The document has
+/// no animator: `animate` throws, and the reason is not the limit of the animations.
+#[test]
+fn animate_in_a_document_that_left_its_frame_throws_an_invalid_state_error() {
+    let mut h = page("<iframe id=f srcdoc='<p>frame</p>'></iframe>");
+    h.settle();
+    step(&mut h, 20.0);
+    assert_eq!(eval(&mut h, "var f = document.getElementById('f'), e = f.contentDocument.querySelector('p'); e.animate([{ opacity: 0 }, { opacity: 1 }], 1000).playState"), "running");
+    eval(&mut h, "document.body.appendChild(e); f.remove(); 0");
+    h.settle();
+    step(&mut h, 20.0);
+    assert_eq!(eval(&mut h, "var out; try { e.animate([{ opacity: 0 }, { opacity: 1 }], 1000); out = 'no error'; } catch (x) { out = x.name; } out"), "InvalidStateError");
+}

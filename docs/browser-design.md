@@ -1222,7 +1222,10 @@ after a layout (`Core::boxes`), and the bytes are in the layout limit. A pseudo-
 An element in an element with `display: none` has no style slot: the cascade does not compute the styles of the
 descendants of such an element (`Cx::clear`), as Blink and WebKit do not. The page makes its style and the styles of the elements
 around it when a script asks (`Core::style_of`, `RuleSet::hidden_style`). It keeps at most 1000 of them, for one version of
-the tree, of the styles, and of the time of the animations, and each counts as steps. These styles have no transitions, no
+the tree, of the styles, and of the time of the animations, and each counts as steps. They count for the layout limit
+(section 9): if a read does not fit, the page drops the kept ones and makes the style one time more, so each read gives its
+value; if one style and the styles around it do not fit, the read gives no value, and the page refuses the document in its
+next pass. These styles have no transitions, no
 animations of CSS, and no containers. They have the effects of the animations of scripts (`Animator::sample`), as in Chrome: an
 animation of a script keeps its target. The style in the slot of an element with `display: none` has no effects, so
 `Core::style_of` adds these effects to it too. A new reader of a style must handle an element without a style: a reader for a
@@ -4310,7 +4313,7 @@ warning in the console log for each context (`Warn`).
 | Limit | Value | Over the limit |
 |---|---|---|
 | The pixels of one bitmap | 16 777 216 (4096 by 4096), and 16 384 for a side | The canvas has no bitmap: each draw does nothing, a read gives transparent black, `toDataURL()` gives `data:,`, and `toBlob` gives `null`. The box keeps the size of the attributes. |
-| The bytes of the canvases of one page (bitmaps, masks of clipping regions, images of patterns) | 256 MiB, or the smaller number of `Page::set_canvas_limit` | The context that asks loses its context: `isContextLost()` is true and each draw does nothing, until a new size. No event `contextlost` goes out. `createPattern` throws an `InvalidStateError`. `Page::canvas_memory` gives the bytes in use. |
+| The bytes of the canvases of one page (bitmaps, masks of clipping regions, images of patterns, the fonts that the scripts set) | 256 MiB, or the smaller number of `Page::set_canvas_limit` | The context that asks loses its context: `isContextLost()` is true and each draw does nothing, until a new size. No event `contextlost` goes out. `createPattern` throws an `InvalidStateError`. `Page::canvas_memory` gives the bytes in use. |
 | The part of those bytes that the canvases of all foreign documents hold together (see "The memory of frames") | One half of the limit of the page: 128 MiB, or one half of the number of `Page::set_canvas_limit` | The same as for the limit of the page. |
 | The work of the draws of one task (see "The work of a draw") | The step budget of the task (`Page::set_step_budget`): 5 units of work are one step | The task stops with the error of the step budget. A draw that is not complete stays in the bitmap. |
 | The pixels of an `ImageData` | 16 777 216 | `RangeError` |
@@ -4321,7 +4324,13 @@ warning in the console log for each context (`Warn`).
 | The saved states | 1024 | `save()` does nothing. |
 | The color stops of a gradient | 1024 | `addColorStop` does nothing. |
 | The bytes of a text | 65 536 | The text is not drawn or measured. |
+| The bytes of the text of `font` (`canvas::MAX_FONT_BYTES`) | 4096 | The value is ignored, as a value that does not parse is. |
 | The buffer of a shadow | 32 Mi cells, and a blur margin of 1024 pixels | The shadow is not drawn. |
+
+The states of a context share one font (`canvas::Font` in an `Rc`): `save()` copies no text. A font that a
+script sets owns a `Charge` of the budget of the canvases for its text and for the list of its families; a font
+that does not fit is ignored. Before these two rules, 1000 calls of `save()` with a font text of 200 000 bytes
+held 178 MiB that no limit counted.
 
 No function of the canvas recurses, so `stack_probe.rs` has no case for it. The tests are
 `crates/gloria/tests/canvas_limits.rs`.
@@ -6573,12 +6582,30 @@ are `crates/gloria/tests/layout_memory.rs`.
   (`svg::sheet::Styler`). A counter changes the layout budget directly, so `Page::layout_memory()` is the bytes
   that exist now. The page makes the counter of a document the current counter of the thread while it works for
   the document (`count::enter`, `enter_document`). A new allocation takes the current counter. A copy takes the
-  counter of its source. An allocation that the code makes with no current counter counts nothing. Only these
-  values are made that way: the tables of the thread (the initial style, for example; `count::outside`), and
-  the values that the parser of a style sheet makes. A value of a sheet is a part of the sheet, as its selectors
-  are, and each style with the declaration shares it. The text of a sheet is in the heap limit or in the size of
-  a response; the parsed rules of a sheet have no limit of their own. A value that the cascade parses for one
-  element (a declaration with `var()`, for example) is made with the counter of the document.
+  counter of its source. An allocation that the code makes with no current counter counts nothing. Only the
+  values of the thread are made that way: the initial style, the style sheet of the engine, and the other tables
+  (`count::outside`).
+- **The values of a sheet count as the other values do.** The page parses each style sheet of a document with the
+  counter of that document as the current counter (`Core::install_sheet`: the sheets of `style` and `link`
+  elements, the sheets that a script makes, `insertRule`, `@keyframes`, `@property`), and it makes its rule sets
+  that way too. The cascade parses a `style` attribute with the counter of the document. So a `Kept`, a `List`,
+  or a `Text` of a declaration counts when the parser makes it, and a style that has the declaration shares it. The
+  value lives as long as the sheet or one style has it, and it is in the count for that time. Before this rule, a
+  value of a sheet had no count ("the sheet owns it"), and a style kept such a value after its sheet went away:
+  40 elements held 4 000 000 bytes of texts of old parses, and the count had 77 811 bytes. The name of a custom
+  property and the text of its value are `Text` values in a declaration, in a map, in the registry, and in the
+  animator, for the same reason. The tree of a color with `currentColor` is a `Kept` (`CssColor::Expr`).
+  A sheet whose values do not fit puts the budget above its limit: the next pass refuses the document, and the
+  host gets the event. The parse does not stop.
+- **What a sheet does not count.** The rules, the selectors, and the values in plain lists (`Sv`: the shadows, the
+  functions of a transform) of a parsed sheet, and the rule set that the page makes from them, are not in the
+  count. Their size follows the text of the sheet, which is in the heap limit or in the size of a response.
+  Measured (the growth of the process for one sheet; the count grew by 0): 200 000 rules `.a1{color:red}` (3.7 MB
+  of text) made 196 MB; one rule with 2 000 000 selectors `*` (4 MB) made 595 MB; `:is()` with 2 000 000
+  selectors (4 MB) made 213 MB; 2000 rules with 1000 shadows each (8 MB) made 237 MB. This is an open defect of
+  the limit. A count for it needs the bytes of each rule when the parser makes the rule, and a parser that stops.
+- **The values that a script registers.** `CSS.registerProperty` and the keyframes of `animate()` are in the Blob
+  budget (section 5), and a native function makes them with no current counter: they do not count two times.
 - **A pass counts what it makes.** The meter is a value of the thread, as the stack limit is: the page starts it
   before a pass of the cascade or of the layout, and stops it after the pass. A box and a fragment add their
   bytes when the pass makes them (`LayoutBox::new`, `Fragment::new`) and subtract them when the pass drops them
@@ -6621,11 +6648,21 @@ are `crates/gloria/tests/layout_memory.rs`.
   (`dom::forget_styles`, `Animator::forget_styles`). The count does not need this rule. It is there because the
   document shows nothing, so its styles have no reader, and their bytes are room that the other documents of
   the page can use. A node that leaves the document loses its style for the same reason (`dom::set_tree_flags`):
-  no code reads it, and a script can keep the node for a long time. The text search of the host reads the
+  no code reads it, and a script can keep the node for a long time. A document that leaves its frame (the
+  `iframe` element left its document, or the frame got another document) loses the styles of its nodes at once
+  too (`Page::unload_frame`, `install_frame_document`): the engine frees its nodes only in a collection, a script
+  can keep the document, and an effect of another document can keep one of its nodes. Before this rule, a page
+  that showed one frame after the other had 44 refusals in 60 rounds with a limit of 3/2 of its count with one
+  frame. The text search of the host reads the
   styles (section 12, "The text search"), so it finds no text in such a document.
   The console log gets an error line, and the host gets `PageEvent::OutOfMemory { url }` with the URL of the
   document. The event comes one time when the state starts, not for each pass. The scripts continue: the heap
   is not full.
+- **A read of a style without a box.** The styles that the page makes for a script (`Core::style_of`; section 5)
+  count themselves, and no pass is active then. If the budget is above its limit after a read, the page drops the
+  styles that it kept for the earlier reads and makes the style one time more. If the budget is above its limit
+  again, the read gives no value, and the next pass refuses the document, so the host gets the event. Before this
+  rule such a read gave the empty string without an event.
 - **The page tries again after a change.** A change of the document, of a style sheet, or of the viewport
   starts a new pass in the next `Page::pump`, and that pass computes all styles. If the document fits, the
   page shows it. A script that reads the layout in the same task gets no new pass: a loop that adds elements
@@ -6660,8 +6697,9 @@ What the count does not have, and why the resident memory is above the sum of th
 - The display items of the text controls and of the list of a `select`.
 - The images and the drawings of SVG (`Page::set_image_limit`), and the
   bitmaps of the canvases (`Page::set_canvas_limit`).
-- The values that a computed style shares with the style sheet or makes for one element: a list of shadows,
-  the tracks of a grid, the layers of a background.
+- The rules, the selectors, and the plain lists of the parsed style sheets ("What a sheet does not count" above).
+- The lines of a path of `offset-path` come later than the count of the value: the value counts an estimate of 9
+  times the bytes of its points, which is about 3 times its memory for `polygon()`.
 
 **Measured.** `gloria-ref --heap-limit 256 --layout-limit 256`, 480 x 800, macOS, the largest resident memory
 of the process (`/usr/bin/time -l`). Each script runs a loop without an end, so the first limit ends it.

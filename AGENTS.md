@@ -144,11 +144,17 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   or `Kept<T>`. A new type in a `List` or a `Kept` implements `count::Deep` with the bytes that it owns in plain
   `String`, `Vec`, and `Box` values. New code that makes a style for a document runs with the counter of that document
   as the current counter (`count::enter_document`); a value that the code makes with no current counter counts nothing,
-  and only a table of the thread (`count::outside`) or a value of a style sheet can be such a value. A new list or
+  and only a table of the thread (`count::outside`, the style sheet of the engine) can be such a value. New code that
+  parses CSS for a document and keeps the result (a sheet, a rule set) runs with the counter of the document too
+  (`Core::styles_counter`, as `Core::install_sheet` does). A name or a text that a declaration and a style can share is
+  a `Text`, never an `Rc<str>`: the style can live longer than the sheet. The rules and the selectors of a parsed sheet
+  are not in the count (the design, "What a sheet does not count"). A new list or
   shared value of `ComputedStyle` goes into `ComputedStyle::keep_lists`, so that a new style of an element does not
   hold a second copy of an equal value. A node outside of the document has no style, and a refusal takes the styles
   away from each node and from the animator (`dom::forget_styles`, `Animator::forget_styles`): new code that keeps a
-  computed style for an element outside of these places must drop it at a refusal. Before the page tells the host a
+  computed style for an element outside of these places must drop it at a refusal. A document that leaves its frame
+  loses its styles in the same way (`Page::unload_frame`): a new path that ends the document of a frame calls
+  `dom::forget_styles` for it. Before the page tells the host a
   refusal, `pump` collects the heap one time if an animation without an effect lives (`Core::refuse_layout`,
   `Page::collect_for_layout`): a new thing of the layout budget that lives only while an object of a script lives must
   be in `Animator::has_garbage` or in a check like it.
@@ -1183,7 +1189,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`canvas::paint::Work`; the costs are in the design, "The work of a draw").
   The canvases of the documents whose origin is not the origin of the page hold at most one half of the memory
   limit (`budget::Budget`, `frames::foreign_document`; tests: `tests/canvas_frames.rs`).
-  The limits are in the design (`tests/canvas_limits.rs`). WebGL is not implemented. `ctx.filter` draws the shape into a buffer and applies `filter::apply` (the design, "Canvas",
+  The limits are in the design (`tests/canvas_limits.rs`). A new value of a script that a drawing state keeps needs a limit
+  for its text, an `Rc` (`save()` copies the state), and a `Charge` of the canvas budget, as the font has (`Context::set_font`). WebGL is not implemented. `ctx.filter` draws the shape into a buffer and applies `filter::apply` (the design, "Canvas",
   "The filter"). The tests are `crates/gloria/tests/canvas_*.rs` and `crates/gloria-ref/pages/canvas.html`.
   `tests/canvas_review.rs` has the attack tests of an independent review.
   `OffscreenCanvas`, `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`,
