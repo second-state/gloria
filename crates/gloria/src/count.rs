@@ -705,6 +705,35 @@ mod tests {
         drop(a);
     }
 
+    /// The parser of a sheet stops between two rules, two declarations, or two keyframes when its counter is full: a
+    /// sheet whose values count 5 MB counts the limit and at most two values more. The initial value of an `@property`
+    /// rule has no case: it counts when the page makes the rule set.
+    #[test]
+    fn the_parser_of_a_sheet_stops_when_its_counter_is_full() {
+        let value = "x".repeat(10_000);
+        let each = |one: &dyn Fn(usize) -> String| (0..500).map(one).collect::<String>();
+        for (name, css) in [
+            ("rules", each(&|i| format!(".a{i} {{ --v: {value} }} "))),
+            ("declarations", format!(".a {{ {} }}", each(&|i| format!("--v{i}: {value}; ")))),
+            ("nested rules", format!("@media all {{ @layer l {{ .a {{ {} }} }} }}", each(&|i| format!("& .b{i} {{ --v: {value} }} ")))),
+            ("keyframes", format!("@keyframes k {{ {} }}", each(&|i| format!("{}% {{ --v: {value} }} ", i as f32 / 5.0)))),
+            ("rules of keyframes", each(&|i| format!("@keyframes k{i} {{ from {{ --v: {value} }} }} "))),
+        ] {
+            let (free, c) = counter(usize::MAX);
+            let scope = enter(&c);
+            let all = crate::css::sheet::parse_stylesheet(&css, false);
+            assert!(free.get() > 5_000_000, "{name}: {}", free.get());
+            drop((all, scope));
+            let (budget, c) = counter(1 << 20);
+            let _scope = enter(&c);
+            let sheet = crate::css::sheet::parse_stylesheet(&css, false);
+            assert!(full(), "{name}");
+            assert!(budget.get() > 1 << 20 && budget.get() < (1 << 20) + 2 * value.len() + 1024, "{name}: {}", budget.get());
+            drop(sheet);
+            assert_eq!(budget.get(), 0, "{name}");
+        }
+    }
+
     #[test]
     fn a_foreign_document_counts_in_the_part_of_the_foreign_documents() {
         let (budget, c) = counter(1 << 20);

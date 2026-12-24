@@ -339,7 +339,8 @@ fn a_refused_document_parses_no_sheet_in_a_frame_without_a_change() {
 }
 
 /// A document near the limit gets a new sheet in the place of an old one of the same size. The two do not fit
-/// together beside the results of the layout. The page starts from nothing one time, and the host gets no event.
+/// together beside the results of the layout. The page starts from nothing one time, and the host gets no event. On
+/// the base of this file, the page refused the document.
 #[test]
 fn a_sheet_that_fits_only_without_the_old_results_gives_no_refusal() {
     let body: String = (0..300).map(|i| format!("<p class='a{i}'>text {i}</p>")).collect();
@@ -355,7 +356,8 @@ fn a_sheet_that_fits_only_without_the_old_results_gives_no_refusal() {
     eval(&mut h, "document.querySelector('.a7').getBoundingClientRect().x");
     run_frames(&mut h, 2);
     let steady = count(&h);
-    eval(&mut h, &format!("var sheets = [{:?}, {:?}], adopted = new CSSStyleSheet(); 0", sheet(2), sheet(3)));
+    eval(&mut h, &format!("var sheets = [{:?}, {:?}], adopted = new CSSStyleSheet(), scrolls = 0; addEventListener('scroll', () => scrolls++); scrollTo(0, 500); 0", sheet(2), sheet(3)));
+    run_frames(&mut h, 2);
     // Room for the results and for one half of a second sheet.
     h.page.set_layout_limit(steady + 150_000);
     for (i, change) in ["document.getElementById('s').textContent = sheets[0]", "var n = document.createElement('style'); n.textContent = sheets[1]; document.head.appendChild(n); document.getElementById('s').remove()", "adopted.replaceSync(sheets[0]); document.adoptedStyleSheets = [adopted]; n.remove()", "adopted.replaceSync(sheets[1])"].into_iter().enumerate() {
@@ -363,6 +365,8 @@ fn a_sheet_that_fits_only_without_the_old_results_gives_no_refusal() {
         run_frames(&mut h, 2);
         let margin = eval(&mut h, "getComputedStyle(document.querySelector('.a7')).marginLeft + ' ' + document.querySelector('.a7').getBoundingClientRect().x");
         assert_eq!((ends(&mut h), margin), (vec![], format!("{}px {}", [2, 3, 2, 3][i], [10, 11, 10, 11][i])), "{change}");
+        // The page keeps its scroll offset.
+        assert_eq!(eval(&mut h, "scrollY + ',' + scrolls"), "500,1", "{change}");
         assert!(count(&h).abs_diff(steady) <= 4096, "{change}: {} {steady}", count(&h));
     }
     // A script that reads the layout in the task of the change gets the new layout too.

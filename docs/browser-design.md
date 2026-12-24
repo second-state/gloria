@@ -6595,15 +6595,65 @@ are `crates/gloria/tests/layout_memory.rs`.
   40 elements held 4 000 000 bytes of texts of old parses, and the count had 77 811 bytes. The name of a custom
   property and the text of its value are `Text` values in a declaration, in a map, in the registry, and in the
   animator, for the same reason. The tree of a color with `currentColor` is a `Kept` (`CssColor::Expr`).
-  A sheet whose values do not fit puts the budget above its limit: the next pass refuses the document, and the
-  host gets the event. The parse does not stop.
+- **The parser of a sheet stops at the limit.** The parser asks `count::full()` after each rule, each keyframe,
+  and each declaration: it is true if the budget is above its limit for the document of the current counter (for
+  a foreign document: also if the foreign documents hold more than their half). Then the parser drops the rest
+  of the sheet. So the count goes above the limit by at most one declaration, or by one at-rule without a block
+  of rules (`@font-face`, `@counter-style`, `@function`, `@position-try`). The value of a custom property and a
+  value with `var()` have at most 2 MiB (`vars::MAX_VALUE_BYTES`); each other value is at most as large as its
+  text in the sheet. The unit test `the_parser_of_a_sheet_stops_when_its_counter_is_full` of `count.rs` has
+  sheets whose values count 5 MB: with a limit of 1 MiB they count the limit and less than two values more.
+  One value is not in this bound: the initial value of an `@property` rule counts when the page makes the rule
+  set, not in the parser. Its bound is the text of the sheets, and the pass that makes the rule set refuses the
+  document.
+- **A refused document has no parsed sheet.** A sheet that the parser cut has no reader, so the page drops the
+  parsed form of each sheet of the document at once (`Core::drop_sheets`): the rules, the keyframes, the
+  `@property` rules, the rule set of the document, the rule sets of its shadow trees, and the styles that the
+  SVG store made with them. A refusal for another reason does the same (`Core::free_document`). Before this
+  rule, a refusal freed the styles and kept the sheets, and the parser did not stop: a frame of another origin
+  with a sheet above the limit stayed above the limit after its refusal, and the page then refused its own
+  document too, for as long as the frame lived. With a limit of 1 MiB the page counted 18 322 bytes before the
+  script of the frame and 3.0 to 3.6 MB after it. With the default limits, 10 `link` sheets with custom
+  properties of 1 MiB in a foreign frame counted 335 608 156 bytes, and the page showed nothing. Now the page
+  counts 10 665 bytes after the refusal in both cases, and the document of the page shows. The tests are
+  `crates/gloria/tests/layout_sheets_refused.rs` and `layout_count_review4.rs`.
+  - *The text stays.* The page does not keep a second copy of the text of a sheet. The text is the content of
+    the `style` element, the rule texts of a script (`js/sheets.rs`: the sheet of a script, and the rules that a
+    script gave to the sheet of an element or of an import), or the text of the file of a `link` element or of
+    an `@import` rule (`page::SheetFile`). The file keeps its text also if the document must not read it (a file
+    of another origin without a CORS check): before this rule the page dropped that text after the parse. So
+    each sheet can be parsed again without the network. The texts of the files are in no budget; their size is
+    the size of the responses.
+  - *The slots stay.* A slot keeps its file, its imports, and the arguments of its parse (`page::SheetSource`).
+    The sheet objects, the rule objects, and the rule texts of the scripts do not change: `document.styleSheets`,
+    `cssRules`, `insertRule`, `deleteRule`, `adoptedStyleSheets`, and `CSS.registerProperty` work in a refused
+    document as before, because their state is text. `getComputedStyle` gives no value, and a rectangle is zero.
+  - *A new sheet waits.* While the document has no parsed sheet (`Core::sheets_out`), `Core::install_sheet`
+    records the arguments and parses nothing. The loads of the `@import` rules of such a sheet start when the
+    page parses it.
+  - *The page parses the sheets again when it tries again.* The pass after the next change
+    (`Core::restore_sheets`) parses each sheet that waits, in the order of the document, with the counter of the
+    document. If the parser stops again, the document has no parsed sheet again and stays refused. So the work
+    of one attempt is at most a parse up to the limit, and the count is at most the limit and one declaration.
+  - *A sheet that does not fit beside the old results is no refusal.* The old sheet, the old styles, and the
+    old layout exist while the parser reads a new sheet. If the parser stops then, and the page did not refuse
+    the document before, the next pass frees all that the document counts without a report
+    (`Core::refuse_quietly`), parses the sheets again, and makes the styles and the layout. This pass runs also
+    for a script that reads the layout. The scroll offsets stay. The host gets the event only if this pass does
+    not fit. Before this rule, a document with room for its results and for one half of a second sheet was
+    refused when a script put a new sheet of the same size in the place of the old one.
 - **What a sheet does not count.** The rules, the selectors, and the values in plain lists (`Sv`: the shadows, the
   functions of a transform) of a parsed sheet, and the rule set that the page makes from them, are not in the
   count. Their size follows the text of the sheet, which is in the heap limit or in the size of a response.
+  The initial value of an `@property` rule is a plain string in the parsed sheet, and it counts only in the rule
+  set.
   Measured (the growth of the process for one sheet; the count grew by 0): 200 000 rules `.a1{color:red}` (3.7 MB
   of text) made 196 MB; one rule with 2 000 000 selectors `*` (4 MB) made 595 MB; `:is()` with 2 000 000
   selectors (4 MB) made 213 MB; 2000 rules with 1000 shadows each (8 MB) made 237 MB. This is an open defect of
-  the limit. A count for it needs the bytes of each rule when the parser makes the rule, and a parser that stops.
+  the limit. The parser stops now, and a refusal frees these rules and rule sets with the other parsed data. But
+  the parser stops only for bytes that count, and a sheet of that kind counts almost nothing, so nothing refuses
+  its document. What stays open is the count: the bytes of each rule and of its selectors when the parser makes
+  the rule, and the bytes of the rule set. With them in the counter, the stop and the refusal need no more code.
 - **The values that a script registers.** `CSS.registerProperty` and the keyframes of `animate()` are in the Blob
   budget (section 5), and a native function makes them with no current counter: they do not count two times.
 - **A pass counts what it makes.** The meter is a value of the thread, as the stack limit is: the page starts it
@@ -6645,7 +6695,9 @@ are `crates/gloria/tests/layout_memory.rs`.
 - **The document above the limit shows nothing.** The page drops the results of the pass. The document has no
   fragment tree: its display list is empty, each node has no box, and a script reads zero for each rectangle.
   Each node loses its style and the styles of its pseudo-elements, and the animator loses its kept styles
-  (`dom::forget_styles`, `Animator::forget_styles`). The count does not need this rule. It is there because the
+  (`dom::forget_styles`, `Animator::forget_styles`). The parsed sheets go away too ("A refused document has no
+  parsed sheet" above). `Core::free_document` is the one function that frees what a document counts: in the
+  tests, a refused document counts 0 bytes. The count does not need the rule for the styles. It is there because the
   document shows nothing, so its styles have no reader, and their bytes are room that the other documents of
   the page can use. A node that leaves the document loses its style for the same reason (`dom::set_tree_flags`):
   no code reads it, and a script can keep the node for a long time. A document that leaves its frame (the
@@ -6664,11 +6716,25 @@ are `crates/gloria/tests/layout_memory.rs`.
   again, the read gives no value, and the next pass refuses the document, so the host gets the event. Before this
   rule such a read gave the empty string without an event.
 - **The page tries again after a change.** A change of the document, of a style sheet, or of the viewport
-  starts a new pass in the next `Page::pump`, and that pass computes all styles. If the document fits, the
-  page shows it. A script that reads the layout in the same task gets no new pass: a loop that adds elements
-  and reads `offsetHeight` would start a pass of the size of the limit for each read.
+  starts a new pass in the next `Page::pump`. That pass parses the sheets again and computes all styles. If the
+  document fits, the page shows it. A refused document has no rule set that says which changes need new styles,
+  so each change of the tree, of an attribute, or of a state starts the pass. A script that reads the layout in
+  the same task gets no new pass: a loop that adds elements and reads `offsetHeight` would start a pass of the
+  size of the limit for each read. Without a change, a frame parses nothing and computes nothing: the test
+  `a_refused_document_parses_no_sheet_in_a_frame_without_a_change` counts 0 parses in 300 frames of a refused
+  document with timers and an animation of CSS (`work::sheets`), and at most 5 parses for 50 changes in one
+  task.
 - **The foreign documents hold at most one half** (`frames::foreign_core`), as for the other budgets. A frame
   of another origin above its half shows nothing, and the document of the page keeps its layout.
+  The document that makes the value that does not fit is the document that the page refuses
+  (`Budget::is_over`): a foreign document, if the foreign documents together hold more than one half or the page
+  holds more than the limit; a document of the origin of the page, if the page holds more than the limit. The
+  refusal frees what that document counts, at once for a sheet and in the same pass for styles and results. So
+  after each parse and each pass the foreign documents hold at most one half, the other foreign documents keep
+  what they have, and the documents of the origin of the page have at least the other half. A document of the
+  origin of the page is refused only if these documents together need more than the limit less the bytes of the
+  foreign documents. The documents of the origin of the page share their part without a rule: a frame of that
+  origin can take the room of the document of the page.
 - **The copies of a display list.** The list of a frame is in the list of each frame around it, and the frame
   of the parent keeps one more copy. A document that has `d` frames around it counts its own items
   `2 * d + 1` times, and no document counts the items of another document (`paint::build::build_within`).
