@@ -47,12 +47,6 @@ impl FontProps {
         }
     }
 
-    pub(super) fn list_bytes(&self) -> usize {
-        let names = |l: &Rc<AlternateNames>| super::part(l, l.iter().map(|(_, names)| size_of::<(Alternate, Vec<Rc<str>>)>() + names.iter().map(|n| size_of::<Rc<str>>() + n.len()).sum::<usize>()).sum());
-        let features = self.alternates.features.as_ref().map_or(0, |l| super::part(l, size_of_val::<[_]>(l)));
-        self.alternates.names.as_ref().map_or(0, names) + features + [&self.features, &self.variations].into_iter().flat_map(|l| &l.0).map(|l| super::part(l, std::mem::size_of_val::<[_]>(l))).sum::<usize>()
-    }
-
     /// What the host gets for these properties. `None`: each property has its initial value, or it is a property
     /// that the page applies itself.
     pub(crate) fn settings(&self) -> Option<FontSettings> {

@@ -242,11 +242,6 @@ pub struct LayoutBox {
     pub outside: bool,
     /// The box itself has such content (`outside` without the boxes in it).
     own_outside: bool,
-    /// The bytes that the box holds in the count of the layout pass besides `own_bytes`: the computed styles of its element
-    /// and of the elements in it that have no box of their own (`Builder::element`). The box tree stays between the
-    /// passes, so a box that goes away takes them out of the count. The nodes keep these styles: code that drops a box
-    /// and does not build the boxes of its elements again drops it in `styles_stay`.
-    held: usize,
 }
 
 /// The children of a box. The boxes that the layout makes for the position options of an anchored box share the list
@@ -313,30 +308,10 @@ impl<'a> IntoIterator for &'a mut Kids {
     }
 }
 
-thread_local! {
-    /// `Some`: a box that goes away now leaves the bytes of the styles of its elements (`LayoutBox::held`) in the count
-    /// of the layout pass. The number is the sum of these bytes.
-    static STAY: Cell<Option<usize>> = const { Cell::new(None) };
-}
-
-/// Runs `f`. Each box that goes away in it leaves the bytes of the styles of its elements in the count of the layout
-/// pass: the nodes keep these styles. Returns the result and the sum of these bytes, which need a new owner. The count
-/// around the call goes on after it.
-fn styles_stay<T>(f: impl FnOnce() -> T) -> (T, usize) {
-    let around = STAY.replace(Some(0));
-    let out = f();
-    (out, STAY.replace(around).unwrap_or(0))
-}
-
 impl Drop for LayoutBox {
     /// Free the descendants with a list of work, not with recursion (see `Fragment`).
     fn drop(&mut self) {
         super::meter::sub(self.own_bytes());
-        // The children go away in the loop below, each with this function.
-        match STAY.get() {
-            Some(sum) => STAY.set(Some(sum + self.held)),
-            None => super::meter::sub(self.held),
-        }
         if matches!(&self.children, Kids::Own(list) if list.is_empty()) {
             return;
         }
@@ -349,7 +324,7 @@ impl Drop for LayoutBox {
 
 impl LayoutBox {
     pub fn new(style: Rc<ComputedStyle>, node: Option<NodeId>, kind: BoxKind) -> LayoutBox {
-        let b = LayoutBox { style, node, kind, children: Vec::new().into(), control: None, fieldset: Fieldset::No, span: (1, 1), text_start: 0, hidden: None, cjk: false, cut: (false, false), order: 0, line: None, empty: None, outside: false, own_outside: false, held: 0 };
+        let b = LayoutBox { style, node, kind, children: Vec::new().into(), control: None, fieldset: Fieldset::No, span: (1, 1), text_start: 0, hidden: None, cjk: false, cut: (false, false), order: 0, line: None, empty: None, outside: false, own_outside: false };
         // The layout pass that runs counts the bytes of its boxes (`super::meter`).
         super::meter::add(b.own_bytes());
         b
@@ -386,7 +361,7 @@ impl LayoutBox {
     fn copy(&self, style: Rc<ComputedStyle>, children: Kids) -> LayoutBox {
         let empty = self.empty.as_ref().map(|e| Box::new(e.copy(style.clone(), Vec::new().into())));
         let (line, control) = (self.line.clone(), self.control.clone());
-        let b = LayoutBox { style, node: self.node, kind: self.kind.clone(), children, control, fieldset: self.fieldset, span: self.span, text_start: self.text_start, hidden: self.hidden.clone(), cjk: self.cjk, cut: self.cut, order: self.order, line, empty, outside: self.outside, own_outside: self.own_outside, held: 0 };
+        let b = LayoutBox { style, node: self.node, kind: self.kind.clone(), children, control, fieldset: self.fieldset, span: self.span, text_start: self.text_start, hidden: self.hidden.clone(), cjk: self.cjk, cut: self.cut, order: self.order, line, empty, outside: self.outside, own_outside: self.own_outside };
         super::meter::add(b.own_bytes());
         b
     }
@@ -521,7 +496,7 @@ impl Boxes {
     /// the next pass builds the tree from nothing. Returns the styles without an element.
     pub(crate) fn end(self) -> Vec<Derived> {
         let Boxes { root, top, derived, .. } = self;
-        styles_stay(|| drop((root, top)));
+        drop((root, top));
         derived
     }
 
@@ -573,7 +548,7 @@ pub(crate) fn build_all(dom: &Dom, resources: &dyn Resources) -> Option<Boxes> {
     }
     let mut root = boxes.remove(0);
     // The other boxes of the root element go away, and their elements keep their styles: the first box holds them.
-    root.held += styles_stay(|| drop(boxes)).1;
+    drop(boxes);
     let mode = crate::direction::principal_mode(dom);
     let mut vertical = modes(&mut root, mode, Some(mode), &mut builder.derived.borrow_mut(), &|_| false);
     number(&mut root, 0);
@@ -588,8 +563,6 @@ pub(crate) fn build_all(dom: &Dom, resources: &dyn Resources) -> Option<Boxes> {
         mark_outside(b);
         share(b);
     }
-    // The styles that no box of an element holds: the root box holds them.
-    root.held += builder.pending.take();
     let facts = BuildFacts {
         vertical,
         counters: builder.read_counters.get(),
@@ -598,12 +571,8 @@ pub(crate) fn build_all(dom: &Dom, resources: &dyn Resources) -> Option<Boxes> {
         anchors: crate::css::math::has_anchor_functions(),
         max_depth: builder.max_depth.get(),
     };
-    let builder_styles = builder.styles.get();
     let derived = builder.derived.into_inner();
     let mut boxes = Boxes { root, top, derived, facts };
-    // Each style that the walk counted has an owner. A walk that stopped can have styles without one: the page does not
-    // use the tree of a pass above its limit, and it does not keep a tree that the stack guard cut.
-    debug_assert!(super::meter::over() || facts.cut || builder_styles == style_bytes(&boxes), "a box tree that does not hold the styles of its elements");
     // Only a tree that stays needs the sweep. The boxes of a vertical tree have copies of the styles (`modes`).
     if boxes.can_update() {
         sweep(&boxes.root, &boxes.top, &mut boxes.derived);
@@ -950,9 +919,6 @@ pub(crate) fn update(boxes: &mut Boxes, dom: &Dom, resources: &dyn Resources, ch
             }
             builder.depth.set(t.depth);
             let mut new = builder.element(t.node);
-            // The styles that no new box holds: the round fails for this element, and the box of the element around it
-            // holds them after the next round.
-            super::meter::sub(builder.pending.take());
             // A counter, an element of the top layer, or a deeper tree than the last build: a build from nothing.
             if builder.read_counters.get() || !builder.waiting.borrow().is_empty() || builder.cut.get() || builder.max_depth.get() > facts.max_depth {
                 return false;
@@ -1052,29 +1018,13 @@ fn sweep(root: &LayoutBox, top: &[LayoutBox], derived: &mut Vec<Derived>) {
     derived.retain(|_| keep.next().unwrap_or(false));
 }
 
-/// The bytes of the computed styles that the boxes of a tree hold for their elements (`LayoutBox::held`), for the check
-/// of `build_all`. A list of work, not recursion: the tree can be deep.
-fn style_bytes(boxes: &Boxes) -> usize {
-    let mut sum = 0;
-    let mut work: Vec<&LayoutBox> = vec![&boxes.root];
-    work.extend(&boxes.top);
-    while let Some(b) = work.pop() {
-        sum += b.held;
-        work.extend(b.empty.as_deref());
-        work.extend(b.children.iter());
-    }
-    sum
-}
-
 /// The bytes that the boxes and the records of a tree hold in the count of a layout pass, for `Page::check_incremental`.
-/// The shares of the lists of a style change when other styles share them, so the bytes of two equal trees can be
-/// different; the page must count the bytes of its own tree.
 pub(crate) fn bytes(boxes: &Boxes) -> usize {
-    let mut sum: usize = boxes.derived.iter().map(|d| d.bytes).sum();
+    let mut sum: usize = boxes.derived.len() * std::mem::size_of::<Derived>();
     let mut work: Vec<&LayoutBox> = vec![&boxes.root];
     work.extend(&boxes.top);
     while let Some(b) = work.pop() {
-        sum += b.own_bytes() + b.held;
+        sum += b.own_bytes();
         work.extend(b.empty.as_deref());
         work.extend(b.children.iter());
     }
@@ -1238,10 +1188,7 @@ fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>, derived: &
         }
         copies
             .entry((Rc::as_ptr(style), mode))
-            .or_insert_with(|| {
-                super::meter::add(super::meter::STYLE);
-                crate::writing::logical_style(style, mode)
-            })
+            .or_insert_with(|| crate::writing::logical_style(style, mode))
             .clone()
     };
     // A list of work, not recursion: the tree can be deep. An entry has a box, the writing mode of its
@@ -1277,7 +1224,6 @@ fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>, derived: &
                 cell.inherited.text.emphasis_style = TextEmphasisStyle::None;
             }
             let cell = Rc::new(cell);
-            super::meter::add(3 * super::meter::STYLE + cell.group_bytes());
             let outer_style = logical(&Rc::new(ComputedStyle::anonymous(&style, Display::InlineBlock)), outer);
             let mut text = std::mem::replace(b, LayoutBox::new(outer_style, None, BoxKind::Orthogonal));
             text.style = Rc::new(ComputedStyle::anonymous(&cell, Display::Inline));
@@ -1293,9 +1239,7 @@ fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>, derived: &
             // The table reads the cell. The content of the cell is the orthogonal flow.
             b.style = logical(&style, outer);
             let anon = Rc::new(ComputedStyle::anonymous(&style, Display::Block));
-            let bytes = super::meter::STYLE + std::mem::size_of::<Derived>();
-            super::meter::add(bytes);
-            derived.push(Derived { borrowed: anon.borrowed(&style, None), kept: None, from: style.clone(), style: anon.clone(), marker: None, part: DerivedPart::Anonymous, bytes });
+            derived.push(Derived::new(style.clone(), anon.clone(), None, DerivedPart::Anonymous));
             let mut inner = LayoutBox::new(logical(&anon, own), None, BoxKind::Block);
             inner.children = b.children.take().into();
             let mut facade = LayoutBox::new(logical(&anon, outer), None, BoxKind::Orthogonal);
@@ -1350,18 +1294,19 @@ pub(crate) struct Derived {
     /// For the style of a marker box: the style of `::marker`, if the list item has one.
     marker: Option<Option<Rc<ComputedStyle>>>,
     part: DerivedPart,
-    /// The lists and the groups that `style` has from `from`: `style` counts no part of them.
-    borrowed: Borrowed,
-    /// The same for the style that a box of the kept box tree has, after `patch_styles` made `style` again: that box
-    /// keeps its style until the next layout pass.
-    kept: Option<Box<(std::rc::Weak<ComputedStyle>, Borrowed)>>,
-    /// The bytes that the record and its style hold in the count of the layout pass.
-    bytes: usize,
+}
+
+impl Derived {
+    /// A record in the count of the layout pass. The style counts itself (`crate::count`).
+    fn new(from: Rc<ComputedStyle>, style: Rc<ComputedStyle>, marker: Option<Option<Rc<ComputedStyle>>>, part: DerivedPart) -> Derived {
+        super::meter::add(std::mem::size_of::<Derived>());
+        Derived { from, style, marker, part }
+    }
 }
 
 impl Drop for Derived {
     fn drop(&mut self) {
-        super::meter::sub(self.bytes);
+        super::meter::sub(std::mem::size_of::<Derived>());
     }
 }
 
@@ -1472,22 +1417,13 @@ pub(crate) fn patch_styles(root: &mut Fragment, derived: &mut [Derived], pairs: 
     // looks up the style of each fragment: the hash of `FastMap` costs less than the hash of `HashMap`.
     let mut map: FastMap<*const ComputedStyle, (Patch, bool)> = pairs.iter().map(|p| (Rc::as_ptr(&p.0), (p.clone(), false))).collect();
     // A style comes after the style that it is made from.
-    // The records whose old style has an owner other than the record and the fragments: a box of the kept box tree.
-    let mut boxed = Vec::new();
-    for (i, d) in derived.iter_mut().enumerate() {
-        if d.kept.as_ref().is_some_and(|kept| kept.0.strong_count() == 0) {
-            d.kept = None;
-        }
+    for d in derived.iter_mut() {
         let Some((pair, found)) = map.get_mut(&Rc::as_ptr(&d.from)) else { continue };
         *found = true;
         let from = pair.1.clone();
         let style = Rc::new(Derived::make(&from, d.style.display, &d.marker, d.part));
-        let borrowed = std::mem::replace(&mut d.borrowed, style.borrowed(&from, d.marker.as_ref().and_then(|m| m.as_deref())));
         let old = std::mem::replace(&mut d.style, style.clone());
         d.from = from;
-        if d.kept.is_none() {
-            boxed.push((i, Rc::downgrade(&old), borrowed));
-        }
         map.insert(Rc::as_ptr(&old), ((old, style), true));
     }
     fn walk(f: &mut Fragment, map: &mut FastMap<*const ComputedStyle, (Patch, bool)>) {
@@ -1508,16 +1444,7 @@ pub(crate) fn patch_styles(root: &mut Fragment, derived: &mut [Derived], pairs: 
         }
     }
     walk(root, &mut map);
-    let all = map.values().all(|(_, found)| *found);
-    // The old style of such a record has the lists of the new style of its element, if an effect made that style. It
-    // stays no owner of them (`style::Borrowed`).
-    drop(map);
-    for (i, old, borrowed) in boxed {
-        if old.strong_count() != 0 {
-            derived[i].kept = Some(Box::new((old, borrowed)));
-        }
-    }
-    all
+    map.values().all(|(_, found)| *found)
 }
 
 /// The styles of the text boxes of one element: an element can have many text nodes.
@@ -1542,11 +1469,6 @@ struct Builder<'a> {
     counted: Cell<bool>,
     /// The same, for each box that the builder made: it stays true.
     read_counters: Cell<bool>,
-    /// The bytes of the styles that `open_element` counted for the element whose boxes are not complete
-    /// (`LayoutBox::held`), and for the elements in it that have no box.
-    pending: Cell<usize>,
-    /// The bytes of all styles that `open_element` counted. `build_all` compares them with the bytes that the boxes hold.
-    styles: Cell<usize>,
     /// The depth of the element that the walk is at, and the largest depth (`depth_of`).
     depth: Cell<usize>,
     max_depth: Cell<usize>,
@@ -1554,11 +1476,14 @@ struct Builder<'a> {
     cut: Cell<bool>,
     /// The boxes of the last build that `update` gives the walk for elements whose boxes stay the same (`element`).
     reuse: RefCell<HashMap<NodeId, LayoutBox>>,
+    /// The counter of the styles of the document is the current counter while the builder lives.
+    _count: crate::count::Scope,
 }
 
 impl<'a> Builder<'a> {
     fn new(dom: &'a Dom, resources: &'a dyn Resources) -> Builder<'a> {
         Builder {
+            _count: crate::count::enter_document(dom),
             dom,
             resources,
             counters: RefCell::new(Counters::default()),
@@ -1567,8 +1492,6 @@ impl<'a> Builder<'a> {
             placed: Cell::new(None),
             counted: Cell::new(false),
             read_counters: Cell::new(false),
-            pending: Cell::new(0),
-            styles: Cell::new(0),
             depth: Cell::new(0),
             max_depth: Cell::new(0),
             cut: Cell::new(false),
@@ -2046,13 +1969,7 @@ impl Builder<'_> {
     fn derive(&self, from: &Rc<ComputedStyle>, display: Display, marker: Option<Option<Rc<ComputedStyle>>>, part: DerivedPart) -> Rc<ComputedStyle> {
         let style = Rc::new(Derived::make(from, display, &marker, part));
         // The page keeps the style and its record with the fragment tree.
-        // The style has the lists and the groups of `from`, and `from` counts them. The box of a `fieldset` has copies of
-        // groups: the style counts the groups that are its own.
-        let groups = if part != DerivedPart::Anonymous { style.own_group_bytes(from) } else { 0 };
-        let bytes = super::meter::STYLE + std::mem::size_of::<Derived>() + groups;
-        super::meter::add(bytes);
-        let borrowed = style.borrowed(from, marker.as_ref().and_then(|m| m.as_deref()));
-        self.derived.borrow_mut().push(Derived { from: from.clone(), style: style.clone(), marker, part, borrowed, kept: None, bytes });
+        self.derived.borrow_mut().push(Derived::new(from.clone(), style.clone(), marker, part));
         style
     }
 
@@ -2126,10 +2043,7 @@ impl Builder<'_> {
         let depth = self.depth.get();
         self.depth.set(depth + depth_of(self.dom, node));
         self.max_depth.set(self.max_depth.get().max(self.depth.get()));
-        let outer = self.pending.replace(0);
-        // A box that the walk makes and drops (a ruby container, for example) leaves the bytes of its styles in the count.
-        let around = STAY.replace(Some(0));
-        let mut boxes = match self.open_element(node) {
+        let boxes = match self.open_element(node) {
             Start::Done(boxes) => boxes,
             Start::Contents(style) => self.children(node, &style),
             Start::Open(open) => {
@@ -2138,15 +2052,6 @@ impl Builder<'_> {
             }
         };
         self.depth.set(depth);
-        // The first box of the element holds the styles of the element, and the styles of the boxes that the walk dropped.
-        // The node keeps the styles of an element without a box (`display: none`, `display: contents`), so they stay in
-        // the count: the box of the nearest element around it that has a box holds them. The caller of the outermost
-        // walk takes the bytes that no box holds.
-        let own = self.pending.replace(outer) + STAY.replace(around).unwrap_or(0);
-        match boxes.iter_mut().find(|b| b.node == Some(node)) {
-            Some(first) => first.held += own,
-            None => self.pending.set(outer + own),
-        }
         boxes
     }
 
@@ -2183,13 +2088,6 @@ impl Builder<'_> {
             return Start::Done(Vec::new());
         }
         let Some(style) = dom.style(node).cloned() else { return Start::Done(Vec::new()) };
-        // The page keeps the styles of the element and of its pseudo-elements with the results of the pass.
-        // The style of the parent counts the lists that the style of the element has from it (`ComputedStyle::count_in`).
-        let pseudos: usize = Pseudo::ALL.iter().filter_map(|p| dom.pseudo_style(node, *p)).map(|s| s.count_in(Some(&style), true)).sum();
-        let bytes = style.count_in(dom.flat_parent_element(node).and_then(|p| dom.style(p)).map(|s| &**s), true) + pseudos;
-        super::meter::add(bytes);
-        self.styles.set(self.styles.get() + bytes);
-        self.pending.set(bytes);
         if style.display == Display::None {
             return Start::Done(Vec::new());
         }

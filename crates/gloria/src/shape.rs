@@ -176,20 +176,16 @@ impl FromSv for ShapeValue<LP> {
     }
 }
 
-/// The bytes of a computed shape, for `ComputedStyle::list_bytes`.
-pub fn bytes(shape: &ShapeValue<LP>) -> usize {
-    shape.as_ref().map_or(0, |s| std::mem::size_of::<Shape<LP>>() + form_bytes(&s.form))
-}
-
 /// The bytes of the lists of a form.
 pub(crate) fn form_bytes(form: &Form<LP>) -> usize {
     match form {
         Form::Polygon(points, _) => std::mem::size_of_val(points.as_slice()),
         Form::Path(p) => std::mem::size_of_val(p.commands.as_slice()),
-        Form::Image(image) => crate::style::image_bytes(image),
+        Form::Image(_) => 0,
         _ => 0,
     }
 }
+
 
 /// The shape between two shapes (CSS Shapes 1, section 4.3), or `None` if they have no values between them: the two
 /// have the same function, the same reference box, the same fill rule, and the same commands or the same number of

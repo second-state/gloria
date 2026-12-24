@@ -1,0 +1,666 @@
+//! The count of the bytes of the computed styles (docs/browser-design.md, section 9, "The layout limit").
+//!
+//! An allocation that belongs to a style counts its bytes when the code makes it, and it gives them back when it
+//! goes away. The owners of the allocation have no part in the count: a value that many styles share is one
+//! allocation, and it counts one time. Each type of this module is such an allocation:
+//!
+//! - `Fixed<T>` is a field of a structure with a known size: a `ComputedStyle`, and the block of a group of a style.
+//! - `Kept<T>` is a shared value that does not change, in the place of `Rc<T>`.
+//! - `List<T>` is a shared list that does not change, in the place of `Rc<[T]>`.
+//! - `Text` is a shared string, in the place of `Rc<str>`.
+//!
+//! The bytes go to a `Counter`. Each document of a page has one, and it changes the layout budget of the page
+//! directly, so `Budget::get` is the bytes that exist now. The page makes its counter the current counter of the
+//! thread while it works for the document (`enter`). A new allocation takes the current counter. A copy of a
+//! value takes the counter of its source, also outside of the work of the page.
+//!
+//! An allocation without a counter counts nothing. These are the values of the thread (the initial style and the
+//! other tables) and the values that the parser of a style sheet makes: they are a part of the sheet, as its
+//! selectors are, and a style that has such a value shares it with the sheet.
+
+use crate::budget::Budget;
+use crate::layout::meter::{self, BLOCK};
+use std::cell::{Cell, RefCell};
+use std::marker::PhantomData;
+use std::rc::Rc;
+
+/// The two numbers of an `Rc` before its value.
+const RC: usize = 2 * std::mem::size_of::<usize>();
+
+/// The bytes of the styles of one document, in the layout budget of its page.
+pub(crate) struct Counter {
+    budget: Rc<Budget>,
+    foreign: Cell<bool>,
+    bytes: Cell<usize>,
+}
+
+impl Counter {
+    /// A counter for a document. `foreign` is true for a foreign document: its bytes are also in the part of the
+    /// foreign documents.
+    pub(crate) fn new(budget: &Rc<Budget>, foreign: bool) -> Rc<Counter> {
+        Rc::new(Counter { budget: budget.clone(), foreign: Cell::new(foreign), bytes: Cell::new(0) })
+    }
+
+    /// The bytes that exist now.
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes.get()
+    }
+
+    /// Tells the counter if its document is a foreign document now.
+    pub(crate) fn set_foreign(&self, foreign: bool) {
+        if self.foreign.replace(foreign) != foreign {
+            self.budget.shrink(self.bytes.get(), !foreign);
+            self.budget.grow(self.bytes.get(), foreign);
+        }
+    }
+
+    fn add(&self, bytes: usize) {
+        self.bytes.set(self.bytes.get().saturating_add(bytes));
+        self.budget.grow(bytes, self.foreign.get());
+        meter::style_made(bytes, self.budget.is_over(self.foreign.get()));
+    }
+
+    fn sub(&self, bytes: usize) {
+        self.bytes.set(self.bytes.get().saturating_sub(bytes));
+        self.budget.shrink(bytes, self.foreign.get());
+        meter::style_freed(bytes);
+    }
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<Rc<Counter>>> = const { RefCell::new(None) };
+}
+
+/// The time in which a counter is the current counter of the thread. The counter before it comes back at the end.
+pub(crate) struct Scope(Option<Rc<Counter>>);
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        CURRENT.set(self.0.take());
+    }
+}
+
+/// Makes `counter` the current counter: each new allocation of a style counts there.
+#[must_use]
+pub(crate) fn enter(counter: &Rc<Counter>) -> Scope {
+    Scope(CURRENT.replace(Some(counter.clone())))
+}
+
+/// Makes the counter of the document of `dom` the current counter. A document without a counter counts nothing.
+#[must_use]
+pub(crate) fn enter_document(dom: &crate::dom::Dom) -> Scope {
+    use crate::dom::DomTree;
+    Scope(CURRENT.replace(dom.document_data().styles.clone()))
+}
+
+/// No counter is the current counter: the code makes a value of the thread.
+#[must_use]
+pub(crate) fn outside() -> Scope {
+    Scope(CURRENT.replace(None))
+}
+
+/// The bytes of the current counter: a measure of what a piece of work adds. Without a counter the result is 0.
+pub(crate) fn current_bytes() -> usize {
+    CURRENT.with_borrow(|c| c.as_ref().map_or(0, |c| c.bytes()))
+}
+
+fn current() -> Option<Rc<Counter>> {
+    CURRENT.with_borrow(Clone::clone)
+}
+
+/// The bytes of one allocation in a counter. They go back when the value drops.
+pub(crate) struct Tally {
+    counter: Option<Rc<Counter>>,
+    bytes: usize,
+}
+
+impl Tally {
+    fn new(bytes: usize) -> Tally {
+        let counter = current();
+        if let Some(c) = &counter {
+            c.add(bytes);
+        }
+        Tally { counter, bytes }
+    }
+}
+
+impl Drop for Tally {
+    fn drop(&mut self) {
+        if let Some(c) = &self.counter {
+            c.sub(self.bytes);
+        }
+    }
+}
+
+/// The count of a structure `T` that has this value as a field: `T` and one block of the allocator. A copy of the
+/// structure counts again, for the counter of the structure that it is a copy of.
+pub(crate) struct Fixed<T>(Option<Rc<Counter>>, PhantomData<fn() -> T>);
+
+impl<T> Fixed<T> {
+    pub(crate) const BYTES: usize = std::mem::size_of::<T>() + BLOCK;
+
+    pub(crate) fn new() -> Fixed<T> {
+        Fixed::with(current())
+    }
+
+    fn with(counter: Option<Rc<Counter>>) -> Fixed<T> {
+        if let Some(c) = &counter {
+            c.add(Self::BYTES);
+        }
+        Fixed(counter, PhantomData)
+    }
+
+    /// True if a counter has the bytes of the structure.
+    pub(crate) fn is_counted(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+impl<T> Clone for Fixed<T> {
+    fn clone(&self) -> Fixed<T> {
+        Fixed::with(self.0.clone().or_else(current))
+    }
+}
+
+impl<T> Drop for Fixed<T> {
+    fn drop(&mut self) {
+        if let Some(c) = &self.0 {
+            c.sub(Self::BYTES);
+        }
+    }
+}
+
+/// The count is not a property: two structures with different counters are equal.
+impl<T> PartialEq for Fixed<T> {
+    fn eq(&self, _: &Fixed<T>) -> bool {
+        true
+    }
+}
+
+impl<T> std::fmt::Debug for Fixed<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Fixed({})", self.is_counted())
+    }
+}
+
+/// The bytes that a value owns in plain containers (`String`, `Vec`, `Box`), outside of its own size. A `Kept` and a
+/// `List` count them with the value, which does not change after that. A value of the types of this module counts
+/// itself: it gives 0 here.
+pub trait Deep {
+    fn deep(&self) -> usize {
+        0
+    }
+}
+
+macro_rules! plain {
+    ($($t:ty),* $(,)?) => { $(impl $crate::count::Deep for $t {})* };
+}
+pub(crate) use plain;
+
+plain!(bool, u8, u16, u32, u64, usize, i32, f32, f64, char, &'static str, Text);
+
+impl Deep for String {
+    fn deep(&self) -> usize {
+        self.capacity()
+    }
+}
+
+/// A string that the value shares with a sheet or with a table: its owner is not a style.
+impl Deep for Rc<str> {}
+
+impl<T: Deep> Deep for Option<T> {
+    fn deep(&self) -> usize {
+        self.as_ref().map_or(0, Deep::deep)
+    }
+}
+
+impl<T: Deep> Deep for Box<T> {
+    fn deep(&self) -> usize {
+        std::mem::size_of::<T>() + BLOCK + T::deep(self)
+    }
+}
+
+impl<T: Deep> Deep for Vec<T> {
+    fn deep(&self) -> usize {
+        self.capacity() * std::mem::size_of::<T>() + self.iter().map(Deep::deep).sum::<usize>()
+    }
+}
+
+impl<T: Deep, const N: usize> Deep for [T; N] {
+    fn deep(&self) -> usize {
+        self.iter().map(Deep::deep).sum()
+    }
+}
+
+impl<A: Deep, B: Deep> Deep for (A, B) {
+    fn deep(&self) -> usize {
+        self.0.deep() + self.1.deep()
+    }
+}
+
+impl<A: Deep, B: Deep, C: Deep> Deep for (A, B, C) {
+    fn deep(&self) -> usize {
+        self.0.deep() + self.1.deep() + self.2.deep()
+    }
+}
+
+impl<T> Deep for Kept<T> {}
+impl<T> Deep for List<T> {}
+
+struct Block<T> {
+    _tally: Tally,
+    value: T,
+}
+
+/// A shared value that does not change, in the place of `Rc<T>`. It counts `T`, the bytes of `Deep`, and its block.
+pub struct Kept<T>(Rc<Block<T>>);
+
+impl<T: Deep> Kept<T> {
+    pub fn new(value: T) -> Kept<T> {
+        let bytes = std::mem::size_of::<Block<T>>() + RC + BLOCK + value.deep();
+        Kept(Rc::new(Block { _tally: Tally::new(bytes), value }))
+    }
+
+    /// Puts a changed copy of the value in the place of the value.
+    pub fn edit(&mut self, change: impl FnOnce(&mut T))
+    where
+        T: Clone,
+    {
+        let mut value = self.0.value.clone();
+        change(&mut value);
+        *self = Kept::new(value);
+    }
+}
+
+impl<T> Kept<T> {
+    /// True if the two are the same allocation.
+    pub fn ptr_eq(a: &Kept<T>, b: &Kept<T>) -> bool {
+        Rc::ptr_eq(&a.0, &b.0)
+    }
+
+    /// The address of the allocation: a key for a table.
+    pub fn address(&self) -> usize {
+        Rc::as_ptr(&self.0) as *const u8 as usize
+    }
+
+    /// The number of the owners.
+    pub fn owners(&self) -> usize {
+        Rc::strong_count(&self.0)
+    }
+}
+
+impl<T> Clone for Kept<T> {
+    fn clone(&self) -> Kept<T> {
+        Kept(self.0.clone())
+    }
+}
+
+impl<T> std::ops::Deref for Kept<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0.value
+    }
+}
+
+impl<T: PartialEq> PartialEq for Kept<T> {
+    fn eq(&self, other: &Kept<T>) -> bool {
+        Rc::ptr_eq(&self.0, &other.0) || self.0.value == other.0.value
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Kept<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.value.fmt(f)
+    }
+}
+
+impl<T: Deep + Default> Default for Kept<T> {
+    fn default() -> Kept<T> {
+        Kept::new(T::default())
+    }
+}
+
+/// A shared list that does not change, in the place of `Rc<[T]>`. It counts its items, their bytes of `Deep`, and
+/// its two blocks. An empty list has no allocation.
+pub struct List<T>(Option<Rc<Block<Box<[T]>>>>);
+
+impl<T> List<T> {
+    /// True if the two are the same allocation, or if both are empty.
+    pub fn ptr_eq(a: &List<T>, b: &List<T>) -> bool {
+        match (&a.0, &b.0) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// The address of the allocation: a key for a table. An empty list has 0.
+    pub fn address(&self) -> usize {
+        self.0.as_ref().map_or(0, |b| Rc::as_ptr(b) as *const u8 as usize)
+    }
+
+    /// The number of the owners. An empty list has 0.
+    pub fn owners(&self) -> usize {
+        self.0.as_ref().map_or(0, Rc::strong_count)
+    }
+}
+
+impl<T: Deep> List<T> {
+    /// Puts a changed copy of the list in the place of the list.
+    pub fn edit(&mut self, change: impl FnOnce(&mut [T]))
+    where
+        T: Clone,
+    {
+        if !self.is_empty() {
+            let mut items = self.to_vec();
+            change(&mut items);
+            *self = items.into();
+        }
+    }
+}
+
+impl<T: Deep> From<Vec<T>> for List<T> {
+    fn from(items: Vec<T>) -> List<T> {
+        if items.is_empty() {
+            return List(None);
+        }
+        let items = items.into_boxed_slice();
+        let deep: usize = items.iter().map(Deep::deep).sum();
+        let bytes = std::mem::size_of::<Block<Box<[T]>>>() + RC + BLOCK + std::mem::size_of_val(&*items) + BLOCK + deep;
+        List(Some(Rc::new(Block { _tally: Tally::new(bytes), value: items })))
+    }
+}
+
+impl<T: Deep, const N: usize> From<[T; N]> for List<T> {
+    fn from(items: [T; N]) -> List<T> {
+        Vec::from(items).into()
+    }
+}
+
+impl<T: Deep + Clone> From<&[T]> for List<T> {
+    fn from(items: &[T]) -> List<T> {
+        items.to_vec().into()
+    }
+}
+
+impl<T: Deep> FromIterator<T> for List<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> List<T> {
+        iter.into_iter().collect::<Vec<T>>().into()
+    }
+}
+
+impl<T> Default for List<T> {
+    fn default() -> List<T> {
+        List(None)
+    }
+}
+
+impl<T> Clone for List<T> {
+    fn clone(&self) -> List<T> {
+        List(self.0.clone())
+    }
+}
+
+impl<T> std::ops::Deref for List<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        match &self.0 {
+            Some(block) => &block.value,
+            None => &[],
+        }
+    }
+}
+
+impl<'a, T> IntoIterator for &'a List<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<T: PartialEq> PartialEq for List<T> {
+    fn eq(&self, other: &List<T>) -> bool {
+        List::ptr_eq(self, other) || **self == **other
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for List<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
+}
+
+/// A shared string, in the place of `Rc<str>`. A text that the code makes from a `str` counts its bytes and its
+/// block. A text from an `Rc<str>` shares that string, which has another owner (a sheet, a table): it counts
+/// nothing.
+pub struct Text {
+    text: Rc<str>,
+    counter: Option<Rc<Counter>>,
+}
+
+impl Text {
+    fn bytes(&self) -> usize {
+        self.text.len() + RC + BLOCK
+    }
+
+    /// True if the two are the same allocation.
+    pub fn ptr_eq(a: &Text, b: &Text) -> bool {
+        Rc::ptr_eq(&a.text, &b.text)
+    }
+
+    /// The address of the allocation: a key for a table.
+    pub fn address(&self) -> usize {
+        Rc::as_ptr(&self.text) as *const u8 as usize
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+}
+
+impl From<&str> for Text {
+    fn from(text: &str) -> Text {
+        let text = Text { text: text.into(), counter: current() };
+        if let Some(c) = &text.counter {
+            c.add(text.bytes());
+        }
+        text
+    }
+}
+
+impl From<String> for Text {
+    fn from(text: String) -> Text {
+        Text::from(&*text)
+    }
+}
+
+impl From<&String> for Text {
+    fn from(text: &String) -> Text {
+        Text::from(&**text)
+    }
+}
+
+impl From<Rc<str>> for Text {
+    fn from(text: Rc<str>) -> Text {
+        Text { text, counter: None }
+    }
+}
+
+impl From<&Rc<str>> for Text {
+    fn from(text: &Rc<str>) -> Text {
+        Text { text: text.clone(), counter: None }
+    }
+}
+
+impl Clone for Text {
+    fn clone(&self) -> Text {
+        Text { text: self.text.clone(), counter: self.counter.clone() }
+    }
+}
+
+impl Drop for Text {
+    fn drop(&mut self) {
+        // Each owner of a string with a counter is a `Text` with that counter: the last one gives the bytes back.
+        if let Some(c) = &self.counter {
+            if Rc::strong_count(&self.text) == 1 {
+                c.sub(self.bytes());
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for Text {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl std::borrow::Borrow<str> for Text {
+    fn borrow(&self) -> &str {
+        &self.text
+    }
+}
+
+impl AsRef<str> for Text {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl PartialEq for Text {
+    fn eq(&self, other: &Text) -> bool {
+        Rc::ptr_eq(&self.text, &other.text) || self.text == other.text
+    }
+}
+
+impl Eq for Text {}
+
+impl PartialEq<str> for Text {
+    fn eq(&self, other: &str) -> bool {
+        &*self.text == other
+    }
+}
+
+impl PartialEq<&str> for Text {
+    fn eq(&self, other: &&str) -> bool {
+        &*self.text == *other
+    }
+}
+
+impl std::hash::Hash for Text {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.text.hash(state);
+    }
+}
+
+impl std::fmt::Debug for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.text.fmt(f)
+    }
+}
+
+impl std::fmt::Display for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.text.fmt(f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn counter(limit: usize) -> (Rc<Budget>, Rc<Counter>) {
+        let budget = Rc::new(Budget::new(limit, usize::MAX));
+        let counter = Counter::new(&budget, false);
+        (budget, counter)
+    }
+
+    #[test]
+    fn an_allocation_counts_one_time_for_each_number_of_owners() {
+        let (budget, c) = counter(1 << 20);
+        let scope = enter(&c);
+        let list: List<u32> = vec![1, 2, 3].into();
+        let one = budget.get();
+        assert!(one >= 12);
+        let copies: Vec<List<u32>> = (0..10).map(|_| list.clone()).collect();
+        let text = Text::from("abc");
+        let texts: Vec<Text> = (0..10).map(|_| text.clone()).collect();
+        let kept = Kept::new(vec![String::from("abcdef")]);
+        let with_all = budget.get();
+        assert!(with_all >= one + 3 + 6 + std::mem::size_of::<String>());
+        drop(scope);
+        // A copy outside of the work of the page shares the allocation. A new value there has no counter.
+        let later = list.clone();
+        let free: List<u32> = vec![1].into();
+        assert_eq!(budget.get(), with_all);
+        drop((list, copies, text, free));
+        assert_eq!(budget.get(), with_all);
+        drop((later, texts, kept));
+        assert_eq!((budget.get(), c.bytes()), (0, 0));
+        // An empty list has no allocation.
+        let _scope = enter(&c);
+        let empty: List<u32> = Vec::new().into();
+        assert_eq!((budget.get(), empty.len()), (0, 0));
+    }
+
+    #[test]
+    fn a_copy_of_a_structure_counts_for_the_counter_of_its_source() {
+        struct S;
+        let (budget, c) = counter(1 << 20);
+        let free: Fixed<S> = Fixed::new();
+        let scope = enter(&c);
+        let a: Fixed<S> = Fixed::new();
+        let from_free = free.clone();
+        assert_eq!(budget.get(), 2 * Fixed::<S>::BYTES);
+        drop(scope);
+        let b = a.clone();
+        assert_eq!(budget.get(), 3 * Fixed::<S>::BYTES);
+        drop((a, b, from_free, free));
+        assert_eq!(budget.get(), 0);
+    }
+
+    #[test]
+    fn a_text_from_a_shared_string_counts_nothing() {
+        let (budget, c) = counter(1 << 20);
+        let _scope = enter(&c);
+        let shared: Rc<str> = Rc::from("a text of a sheet");
+        let text = Text::from(&shared);
+        assert_eq!((budget.get(), &*text), (0, "a text of a sheet"));
+    }
+
+    #[test]
+    fn a_style_above_the_limit_ends_the_pass() {
+        let (budget, c) = counter(100);
+        let _scope = enter(&c);
+        meter::begin(budget.room(false));
+        let a: List<u8> = vec![0; 10].into();
+        assert!(!meter::over());
+        let b: List<u8> = vec![0; 100].into();
+        assert!(meter::over());
+        drop((a, b));
+        assert_eq!(meter::end(), (0, true));
+        // The bytes of the pass that are not of a style have the room that the styles leave.
+        meter::begin(budget.room(false));
+        let a: List<u8> = vec![0; 10].into();
+        meter::add(100 - budget.get());
+        assert!(!meter::over());
+        meter::add(1);
+        assert!(meter::over());
+        drop(a);
+        meter::end();
+    }
+
+    #[test]
+    fn a_foreign_document_counts_in_the_part_of_the_foreign_documents() {
+        let (budget, c) = counter(1 << 20);
+        let _scope = enter(&c);
+        let list: List<u32> = vec![1, 2, 3].into();
+        assert_eq!(budget.foreign(), 0);
+        c.set_foreign(true);
+        assert_eq!((budget.foreign(), budget.get()), (c.bytes(), c.bytes()));
+        drop(list);
+        assert_eq!((budget.foreign(), budget.get()), (0, 0));
+    }
+}

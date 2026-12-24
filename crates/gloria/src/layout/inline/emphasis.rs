@@ -79,7 +79,6 @@ pub(super) fn mark(cx: &mut LayoutCx, style: &Rc<ComputedStyle>) -> Option<Mark>
     s.letter_spacing = 0.0;
     s.word_spacing = 0.0;
     let s = crate::writing::logical_style(&Rc::new(s), style.space);
-    crate::layout::meter::add(2 * crate::layout::meter::STYLE + s.group_bytes());
     // The marks of vertical text are upright. The text of the `sideways` modes is horizontal text that is rotated.
     let vertical = matches!(style.writing_mode, WritingMode::VerticalRl | WritingMode::VerticalLr) && style.space.is_vertical();
     let flow = if vertical { TextFlow::Upright } else { crate::writing::text_flow(style, 'x') };

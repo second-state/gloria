@@ -7,7 +7,8 @@ use crate::css::vars::CustomMap;
 use crate::geom::{Color, Edges};
 pub use crate::shape::ShapeValue;
 pub use crate::paint::BorderStyle;
-use std::rc::{Rc, Weak};
+use crate::count::Fixed;
+use std::rc::Rc;
 
 mod align;
 mod anchor;
@@ -196,13 +197,6 @@ impl CounterStyle {
         })
     }
 
-    /// The bytes that the value holds.
-    fn bytes(&self) -> usize {
-        match self {
-            CounterStyle::Name(name) => part(name, name.len()),
-            CounterStyle::Symbols(d) => part(d, d.bytes()),
-        }
-    }
 }
 
 /// The value of `list-style-type`: a counter style, a string, or `none`.
@@ -1374,11 +1368,6 @@ impl TransformOp<LP> {
     }
 }
 
-fn transform_bytes(list: &Rc<[TransformOp<LP>]>) -> usize {
-    let matrices = list.iter().filter(|op| matches!(op, TransformOp::Matrix3(_))).count() * std::mem::size_of::<[f32; 16]>();
-    part(list, std::mem::size_of_val(&**list) + matrices)
-}
-
 impl FromSv for Rc<[TransformOp<LP>]> {
     fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Rc<[TransformOp<LP>]>> {
         match sv {
@@ -1973,12 +1962,19 @@ impl FromSv for DecorLines {
 ///
 /// An assignment makes the copy also if the new value is the old one. A place that can assign the same value for
 /// many elements compares the two first (`Prop::apply`, `Prop::copy`).
-#[derive(Debug)]
-pub struct Shared<T>(Rc<T>);
+pub struct Shared<T>(Rc<Group<T>>);
+
+/// The allocation of a group. It counts itself for the layout limit (`crate::count`): the first group of a kind
+/// has no counter, and a copy has the counter of the style that the cascade works for.
+#[derive(Clone)]
+struct Group<T> {
+    _count: Fixed<Group<T>>,
+    value: T,
+}
 
 impl<T> Shared<T> {
     fn new(value: T) -> Shared<T> {
-        Shared(Rc::new(value))
+        Shared(Rc::new(Group { _count: Fixed::new(), value }))
     }
 
     /// The address of the group: a key for a table of one pass. Two styles with one address have the same values.
@@ -1986,24 +1982,15 @@ impl<T> Shared<T> {
         Rc::as_ptr(&self.0) as *const u8 as usize
     }
 
-    /// The part of the group that one owner counts (`ComputedStyle::list_bytes`). `lists` gives the bytes that
-    /// the group owns outside of the structure.
-    fn bytes(&self, initial: &Shared<T>, lists: impl FnOnce(&T) -> usize) -> usize {
-        if Rc::ptr_eq(&self.0, &initial.0) {
-            return 0;
-        }
-        part(&self.0, std::mem::size_of::<T>() + crate::layout::meter::BLOCK + lists(&self.0))
+    /// True if the two are the same allocation.
+    pub(crate) fn same(&self, other: &Shared<T>) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
     }
+}
 
-    /// The same for a group in a group. A style with a copy of the outer group has this group from the first outer
-    /// group: the group counts nothing if `other`, the style that the count compares with, has it too. A kept style
-    /// (`ComputedStyle::kept_bytes`) counts the structure only while no other group has it; the lists count as in `part`.
-    fn inner_bytes(&self, initial: &Shared<T>, other: Option<&Shared<T>>, lists: impl FnOnce(&T) -> usize) -> usize {
-        if Rc::ptr_eq(&self.0, &initial.0) || other.is_some_and(|other| Rc::ptr_eq(&self.0, &other.0)) {
-            return 0;
-        }
-        let structure = if KEPT.get() && Rc::strong_count(&self.0) > 1 { 0 } else { std::mem::size_of::<T>() + crate::layout::meter::BLOCK };
-        structure + lists(&self.0)
+impl<T: std::fmt::Debug> std::fmt::Debug for Shared<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.value.fmt(f)
     }
 }
 
@@ -2015,20 +2002,20 @@ impl<T> Clone for Shared<T> {
 
 impl<T: PartialEq> PartialEq for Shared<T> {
     fn eq(&self, other: &Shared<T>) -> bool {
-        Rc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+        Rc::ptr_eq(&self.0, &other.0) || self.0.value == other.0.value
     }
 }
 
 impl<T> std::ops::Deref for Shared<T> {
     type Target = T;
     fn deref(&self) -> &T {
-        &self.0
+        &self.0.value
     }
 }
 
 impl<T: Clone> std::ops::DerefMut for Shared<T> {
     fn deref_mut(&mut self) -> &mut T {
-        Rc::make_mut(&mut self.0)
+        &mut Rc::make_mut(&mut self.0).value
     }
 }
 
@@ -2096,8 +2083,8 @@ pub struct ComputedStyle {
     pub(crate) overflow_of_viewport: bool,
     /// The style of the root element.
     pub(crate) is_root: bool,
-    /// The bytes that the page counted for this style (`ComputedStyle::count_in`).
-    pub(crate) counted: Counted,
+    /// The count of this structure for the layout limit (`crate::count`). It is not a property.
+    pub(crate) count: Fixed<ComputedStyle>,
     pub(crate) quirk: QuirkBits,
     pub z_index: Option<i32>,
     pub opacity: f32,
@@ -2496,410 +2483,24 @@ pub struct RarerStyle {
 }
 
 thread_local! {
-    /// True while `ComputedStyle::kept_bytes` counts a style.
-    static KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// The bytes that the page counted for a style of a style slot, and true if a layout pass counted them
-/// (`ComputedStyle::count_in`). The number is not a property: two styles with different numbers are equal, and a copy of
-/// a style has no number.
-#[derive(Debug, Default)]
-pub(crate) struct Counted(std::cell::Cell<usize>);
-
-impl Clone for Counted {
-    fn clone(&self) -> Counted {
-        Counted::default()
-    }
-}
-
-impl PartialEq for Counted {
-    fn eq(&self, _: &Counted) -> bool {
-        true
-    }
-}
-
-/// The bytes of a shared value that a style counts. A style counts a value in full: the count does not read the number of
-/// the owners, which changes when a style that no pass counts comes or goes. A style of an element does not count the
-/// values that it has from the style of its parent (`ComputedStyle::count_in`).
-pub(crate) fn part<T: ?Sized>(owner: &Rc<T>, bytes: usize) -> usize {
-    if KEPT.get() {
-        // A style that the animator keeps is no owner of a value that it has a weak pointer to: it counts the value only
-        // while no owner has it. A value in a group without such a pointer counts as one part for each owner: the kept
-        // styles of an element have copies of a group with the same lists.
-        return match Rc::weak_count(owner) {
-            0 => bytes / Rc::strong_count(owner),
-            weak if Rc::strong_count(owner) > weak => 0,
-            _ => bytes,
-        };
-    }
-    bytes
-}
-
-/// The part of `bytes` that one value of a transition counts for a list that it shares (`animate::Value`): one part
-/// for each owner that is not a kept style.
-pub(crate) fn shared_part<T: ?Sized>(owner: &Rc<T>, bytes: usize) -> usize {
-    bytes / Rc::strong_count(owner).saturating_sub(Rc::weak_count(owner)).max(1)
-}
-
-/// The lists and the groups that a style of the tree builder has from the style that it is made from
-/// (`ComputedStyle::borrowed`). The style of the element counts them. A style that the animator keeps has such a value
-/// for all its lists and groups: it counts a list only while no style without such a value has the list
-/// (`ComputedStyle::kept_bytes`).
-///
-/// A weak pointer is the mark: no other code makes a weak pointer to a list or to a group of a style. No code reads the
-/// fields.
-#[allow(dead_code)]
-pub(crate) struct Borrowed {
-    text_shadow: Option<Weak<[Shadow]>>,
-    font_family: Option<Weak<[String]>>,
-    decorations: Option<Weak<[Decoration]>>,
-    custom: Option<Weak<CustomMap>>,
-    quotes: Option<Weak<[(String, String)]>>,
-    list_text: Option<Weak<str>>,
-    list_image: Option<Weak<ImageSet>>,
-    inherited: Option<Weak<InheritedStyle>>,
-    rare: Option<Weak<RareStyle>>,
-}
-
-/// Most elements share the map of an ancestor, and each of them calls this function: it must not read the entries
-/// (`CustomMap::bytes`).
-fn custom_bytes(map: &Rc<CustomMap>) -> usize {
-    part(map, map.bytes())
-}
-
-fn layers_bytes<T>(layers: &Layers<T>) -> usize {
-    part(&layers.0, std::mem::size_of_val(&*layers.0))
-}
-
-fn images_bytes(layers: &Layers<BgImage>) -> usize {
-    let urls: usize = layers.0.iter().map(image_bytes).sum();
-    part(&layers.0, std::mem::size_of_val(&*layers.0) + urls)
-}
-
-pub(crate) fn image_bytes(image: &BgImage) -> usize {
-    match image {
-        BgImage::Url(url) => url.capacity(),
-        BgImage::Set(set) => part(set, set.options.iter().map(|o| std::mem::size_of::<SetOption>() + image_bytes(&o.image) + o.kind.as_ref().map_or(0, String::capacity)).sum()),
-        // The style sheet owns the gradient.
-        _ => 0,
-    }
-}
-
-fn filters_bytes(list: &Rc<[FilterFn<f32>]>) -> usize {
-    let urls: usize = list.iter().map(|f| if let FilterFn::Url(u) = f { u.len() } else { 0 }).sum();
-    part(list, std::mem::size_of_val(&**list) + urls)
-}
-
-fn tracks_bytes(list: &[crate::css::grid::TrackEntry<LP>]) -> usize {
-    use crate::css::grid::TrackEntry;
-    let names = |names: &Vec<String>| names.iter().map(|n| std::mem::size_of::<String>() + n.capacity()).sum::<usize>();
-    let inner: usize = list
-        .iter()
-        .map(|entry| match entry {
-            TrackEntry::Names(n) => names(n),
-            // The parser does not accept a `repeat()` in a `repeat()`, so this call does not recurse again.
-            TrackEntry::Repeat { entries, .. } => tracks_bytes(entries),
-            TrackEntry::NameRepeat(sets) => sets.iter().map(|n| std::mem::size_of::<Vec<String>>() + names(n)).sum(),
-            _ => 0,
-        })
-        .sum();
-    std::mem::size_of_val(list) + inner
-}
-
-thread_local! {
-    static INITIAL: ComputedStyle = ComputedStyle::new_initial();
+    // The values of the thread have no counter (`crate::count`).
+    static INITIAL: ComputedStyle = {
+        let _outside = crate::count::outside();
+        ComputedStyle::new_initial()
+    };
     /// The rare properties of an SVG element without declarations of the page (`ComputedStyle::share_svg`).
     static SVG_RARE: Shared<RareStyle> = {
+        let _outside = crate::count::outside();
         let mut style = ComputedStyle::initial();
         style.transform_origin = [LP::ZERO; 3];
         style.rare.clone()
     };
 }
 
-impl InheritedStyle {
-    /// The bytes of the lists and of the groups of this group. A group that `other` has too counts nothing.
-    fn list_bytes(&self, other: Option<&InheritedStyle>) -> usize {
-        let svg = |v: &SvgValue| v.0.as_ref().map_or(0, |s| part(s, s.len()));
-        // The group with the initial values counts nothing (`group_bytes`).
-        let text = INITIAL.with(|initial| self.text.inner_bytes(&initial.inherited.text, other.map(|o| &o.text), TextStyle::list_bytes));
-        let font = INITIAL.with(|initial| self.font.inner_bytes(&initial.inherited.font, other.map(|o| &o.font), FontProps::list_bytes));
-        let group = INITIAL.with(|initial| self.svg.inner_bytes(&initial.inherited.svg, other.map(|o| &o.svg), |_| 0));
-        svg(&self.fill) + svg(&self.stroke) + svg(&self.stroke_dasharray) + text + font + group
-    }
-}
-
-impl RareStyle {
-    /// The bytes of the lists of this group, without the group `rarer`.
-    fn list_bytes(&self) -> usize {
-        let content = match &self.content {
-            Content::Items(items) => {
-                let text: usize = items
-                    .iter()
-                    .map(|i| match i {
-                        ContentItem::Text(a) | ContentItem::Image(a) => a.capacity(),
-                        ContentItem::Counter(a, style) => a.capacity() + style.bytes(),
-                        ContentItem::Counters(a, b, style) => a.capacity() + b.capacity() + style.bytes(),
-                        _ => 0,
-                    })
-                    .sum();
-                part(items, std::mem::size_of_val(&**items) + text)
-            }
-            _ => 0,
-        };
-        content
-            + self.length_bytes()
-            + images_bytes(&self.background_image)
-            + layers_bytes(&self.background_position_x)
-            + layers_bytes(&self.background_position_y)
-            + layers_bytes(&self.background_size)
-            + layers_bytes(&self.background_repeat)
-            + layers_bytes(&self.background_origin)
-            + layers_bytes(&self.background_clip)
-            + layers_bytes(&self.background_attachment)
-            + part(&self.box_shadow, std::mem::size_of_val(&*self.box_shadow))
-            + filters_bytes(&self.filter)
-            + filters_bytes(&self.backdrop_filter)
-            + [&self.transform, &self.translate, &self.rotate, &self.scale].map(transform_bytes).iter().sum::<usize>()
-    }
-}
-
-impl RarerStyle {
-    fn list_bytes(&self) -> usize {
-        let line = |l: &GridLine| match l {
-            GridLine::Ident(s) | GridLine::Line(_, Some(s)) | GridLine::Span(_, Some(s)) => s.capacity(),
-            _ => 0,
-        };
-        let counters = |l: &CounterList| part(l, l.iter().map(|(n, _)| std::mem::size_of::<(String, i32)>() + n.capacity()).sum());
-        let areas = &self.grid_template_areas;
-        self.length_bytes()
-            + crate::shape::bytes(&self.clip_path)
-            + crate::shape::bytes(&self.shape_outside)
-            + crate::shape::bytes(&self.object_view_box)
-            + images_bytes(&self.mask_image)
-            + layers_bytes(&self.mask_position_x)
-            + layers_bytes(&self.mask_position_y)
-            + layers_bytes(&self.mask_size)
-            + layers_bytes(&self.mask_repeat)
-            + layers_bytes(&self.mask_origin)
-            + layers_bytes(&self.mask_clip)
-            + layers_bytes(&self.mask_composite)
-            + layers_bytes(&self.mask_mode)
-            + layers_bytes(&self.background_blend_mode)
-            + layers_bytes(&self.animation_composition)
-            + if let TextOverflow::Text(s) = &self.text_overflow { part(s, s.len()) } else { 0 }
-            + image_bytes(&self.border_image_source)
-            + part(&self.grid_template_columns, tracks_bytes(&self.grid_template_columns))
-            + part(&self.grid_template_rows, tracks_bytes(&self.grid_template_rows))
-            + part(areas, areas.areas.iter().map(|a| std::mem::size_of::<crate::css::grid::Area>() + a.name.capacity()).sum())
-            + part(&self.grid_auto_columns, std::mem::size_of_val(&*self.grid_auto_columns))
-            + part(&self.grid_auto_rows, std::mem::size_of_val(&*self.grid_auto_rows))
-            + line(&self.grid_row_start)
-            + line(&self.grid_row_end)
-            + line(&self.grid_column_start)
-            + line(&self.grid_column_end)
-            + counters(&self.counter_reset)
-            + counters(&self.counter_increment)
-            + counters(&self.counter_set)
-            + part(&self.container_name, self.container_name.iter().map(|n| std::mem::size_of::<Rc<str>>() + n.len()).sum())
-            + layers_bytes(&self.transition_property)
-            + layers_bytes(&self.transition_duration)
-            + layers_bytes(&self.transition_delay)
-            + layers_bytes(&self.transition_timing_function)
-            + layers_bytes(&self.transition_behavior)
-            + layers_bytes(&self.animation_name)
-            + layers_bytes(&self.animation_duration)
-            + layers_bytes(&self.animation_delay)
-            + layers_bytes(&self.animation_timing_function)
-            + layers_bytes(&self.animation_iteration_count)
-            + layers_bytes(&self.animation_direction)
-            + layers_bytes(&self.animation_fill_mode)
-            + layers_bytes(&self.animation_play_state)
-            + INITIAL.with(|initial| self.anchor.bytes(&initial.anchor, AnchorStyle::list_bytes))
-            + part(&self.will_change.names, self.will_change.names.iter().map(|n| std::mem::size_of::<Rc<str>>() + n.len()).sum())
-            + INITIAL.with(|initial| self.svg.bytes(&initial.rarer.svg, |svg| svg.d.0.as_ref().map_or(0, |d| d.len())))
-            + INITIAL.with(|initial| self.rules.bytes(&initial.rarer.rules, GapRules::bytes))
-            + INITIAL.with(|initial| self.mask_box.bytes(&initial.rarer.mask_box, |m| image_bytes(&m.source)))
-            + self.box_reflect.as_ref().map_or(0, |r| part(r, std::mem::size_of::<Reflect>() + r.offset.bytes() + image_bytes(&r.mask.source)))
-            + INITIAL.with(|initial| self.edge.bytes(&initial.rarer.edge, |e| e.border.iter().map(crate::shape::bytes).sum()))
-            + INITIAL.with(|initial| self.motion.bytes(&initial.rarer.motion, |m| m.path.0.as_ref().map_or(0, |p| part(p, p.bytes()))))
-    }
-}
-
 impl ComputedStyle {
     /// The bytes of one copy of each shared group.
     pub(crate) const GROUPS: usize =
         std::mem::size_of::<InheritedStyle>() + std::mem::size_of::<RareStyle>() + std::mem::size_of::<RarerStyle>() + 3 * crate::layout::meter::BLOCK;
-
-    /// The bytes of the lists, of the strings, and of the shared groups that this style owns, as an estimate. The
-    /// layout limit of the page counts them (`layout::meter`). Each value counts in full; a group with the initial
-    /// values counts nothing. The count of a style of a style slot is `count_in`, which leaves out the values of the
-    /// parent. A style sheet controls the size of each list, and the cascade makes a copy of most lists for each
-    /// element.
-    pub fn list_bytes(&self) -> usize {
-        self.lists(None) + self.length_bytes() + self.group_bytes()
-    }
-
-    /// Counts the style of a style slot for the layout limit, and records the number in the style. `parent` is the style
-    /// that the style inherits from: the style of the parent in the flat tree, or the style of the element for the style
-    /// of a pseudo-element. `None` is the root element. A list or a group that the style has from `parent` counts
-    /// nothing, because `parent` counts it. Each other list counts in full. Thus the sum over the style slots does not
-    /// change when a style without a slot comes or goes. `boxed` is true in a layout pass.
-    pub(crate) fn count_in(&self, parent: Option<&ComputedStyle>, boxed: bool) -> usize {
-        let lists = match parent {
-            Some(parent) => self.own_list_bytes(parent),
-            None => INITIAL.with(|initial| self.own_list_bytes(initial)),
-        };
-        let bytes = (crate::layout::meter::STYLE + lists).min(usize::MAX >> 1);
-        self.counted.0.set(bytes << 1 | boxed as usize);
-        bytes
-    }
-
-    /// The bytes that the last call of `count_in` counted.
-    pub(crate) fn counted(&self) -> usize {
-        self.counted.0.get() >> 1
-    }
-
-    /// True if a layout pass counted the style last: a box of the kept box tree can hold the style.
-    pub(crate) fn boxed(&self) -> bool {
-        self.counted.0.get() & 1 != 0
-    }
-
-    /// Gives the style the lists and the groups of `old` that have the same values: `old` is the style before this one in
-    /// the same style slot. The styles of the children have these values from `old`, and they do not count them
-    /// (`count_in`). So an equal value must stay the same object, or the children hold an object that no style counts.
-    /// A value that the style has from `parent` stays. A new list of `ComputedStyle` outside of the groups that the
-    /// children inherit must be here.
-    pub(crate) fn keep_lists(&mut self, old: &ComputedStyle, parent: &ComputedStyle) {
-        fn keep<T: ?Sized + PartialEq>(new: &mut Rc<T>, old: &Rc<T>, parent: Option<&Rc<T>>) {
-            if !Rc::ptr_eq(new, old) && !parent.is_some_and(|p| Rc::ptr_eq(new, p)) && **new == **old {
-                *new = old.clone();
-            }
-        }
-        keep(&mut self.text_shadow, &old.text_shadow, Some(&parent.text_shadow));
-        keep(&mut self.font_family, &old.font_family, Some(&parent.font_family));
-        keep(&mut self.decorations, &old.decorations, Some(&parent.decorations));
-        if !parent.custom.gives(&self.custom) {
-            keep(&mut self.custom, &old.custom, Some(&parent.custom));
-        }
-        if let (Quotes::Pairs(new), Quotes::Pairs(old)) = (&mut self.quotes, &old.quotes) {
-            keep(new, old, if let Quotes::Pairs(p) = &parent.quotes { Some(p) } else { None });
-        }
-        if let (ListStyleType::Str(new), ListStyleType::Str(old)) = (&mut self.list_style_type, &old.list_style_type) {
-            keep(new, old, if let ListStyleType::Str(p) = &parent.list_style_type { Some(p) } else { None });
-        }
-        if let (BgImage::Set(new), BgImage::Set(old)) = (&mut self.list_style_image, &old.list_style_image) {
-            keep(new, old, if let BgImage::Set(p) = &parent.list_style_image { Some(p) } else { None });
-        }
-        keep(&mut self.inherited.0, &old.inherited.0, Some(&parent.inherited.0));
-        keep(&mut self.rare.0, &old.rare.0, None);
-    }
-
-    /// The bytes of `list_bytes` without the lists and the groups that `other` has too.
-    pub(crate) fn own_list_bytes(&self, other: &ComputedStyle) -> usize {
-        self.lists(Some(other)) + self.length_bytes() + self.own_group_bytes(other)
-    }
-
-    /// The lists of `list_bytes` outside of the groups. With `other`, a list that `other` has too counts nothing.
-    fn lists(&self, other: Option<&ComputedStyle>) -> usize {
-        fn own<T: ?Sized>(list: &Rc<T>, other: Option<&Rc<T>>) -> bool {
-            !other.is_some_and(|other| Rc::ptr_eq(list, other))
-        }
-        let quotes = match &self.quotes {
-            Quotes::Pairs(p) if !matches!(other.map(|o| &o.quotes), Some(Quotes::Pairs(o)) if Rc::ptr_eq(p, o)) => {
-                part(p, p.iter().map(|(a, b)| std::mem::size_of::<(String, String)>() + a.capacity() + b.capacity()).sum())
-            }
-            _ => 0,
-        };
-        let list_type = match &self.list_style_type {
-            ListStyleType::None => 0,
-            ListStyleType::Style(style) => style.bytes(),
-            ListStyleType::Str(s) if matches!(other.map(|o| &o.list_style_type), Some(ListStyleType::Str(o)) if Rc::ptr_eq(s, o)) => 0,
-            ListStyleType::Str(s) => part(s, s.len()),
-        };
-        let image = match (&self.list_style_image, other.map(|o| &o.list_style_image)) {
-            (BgImage::Set(set), Some(BgImage::Set(o))) if Rc::ptr_eq(set, o) => 0,
-            (image, _) => image_bytes(image),
-        };
-        let mut bytes = list_type + quotes + image;
-        if own(&self.decorations, other.map(|o| &o.decorations)) {
-            bytes += part(&self.decorations, std::mem::size_of_val(&*self.decorations));
-        }
-        if own(&self.text_shadow, other.map(|o| &o.text_shadow)) {
-            bytes += part(&self.text_shadow, std::mem::size_of_val(&*self.text_shadow));
-        }
-        if own(&self.font_family, other.map(|o| &o.font_family)) {
-            bytes += part(&self.font_family, self.font_family.iter().map(|f| std::mem::size_of::<String>() + f.capacity()).sum());
-        }
-        // The map of an element counts the map that its children get from it (`CustomMap::bytes`).
-        if own(&self.custom, other.map(|o| &o.custom)) && !other.is_some_and(|o| o.custom.gives(&self.custom)) {
-            bytes += custom_bytes(&self.custom);
-        }
-        bytes
-    }
-
-    /// The bytes of `list_bytes` that a style of the animator counts (`animate::Animator::settle`). The style has a
-    /// `Borrowed` of each of its lists and groups (`self.borrowed(self, None)`), so it is no owner in `part` and takes
-    /// nothing away from the style of its element. A list or a group that the style of an element has counts nothing
-    /// here. A value that only the styles of the animator have counts in full: the caller counts only one of them.
-    pub(crate) fn kept_bytes(&self) -> usize {
-        KEPT.set(true);
-        let bytes = self.list_bytes();
-        KEPT.set(false);
-        bytes
-    }
-
-    /// The part of the shared groups in `list_bytes`. The groups with the initial values count nothing: each style
-    /// of the thread has them.
-    pub(crate) fn group_bytes(&self) -> usize {
-        INITIAL.with(|initial| {
-            let rare = |rare: &RareStyle| rare.list_bytes() + rare.rarer.inner_bytes(&initial.rarer, None, RarerStyle::list_bytes);
-            self.inherited.bytes(&initial.inherited, |i| i.list_bytes(None)) + if self.shares_svg_rare() { 0 } else { self.rare.bytes(&initial.rare, rare) }
-        })
-    }
-
-    /// The lists and the groups that this style of the tree builder has from `from`, the style that it is made from, and
-    /// the font families that it has from `marker`. A new list of `ComputedStyle` outside of the groups must be here.
-    pub(crate) fn borrowed(&self, from: &ComputedStyle, marker: Option<&ComputedStyle>) -> Borrowed {
-        fn same<T: ?Sized>(a: &Rc<T>, b: &Rc<T>) -> Option<Weak<T>> {
-            Rc::ptr_eq(a, b).then(|| Rc::downgrade(a))
-        }
-        Borrowed {
-            text_shadow: same(&self.text_shadow, &from.text_shadow),
-            font_family: same(&self.font_family, &from.font_family).or_else(|| same(&self.font_family, &marker?.font_family)),
-            decorations: same(&self.decorations, &from.decorations),
-            custom: same(&self.custom, &from.custom),
-            quotes: match (&self.quotes, &from.quotes) {
-                (Quotes::Pairs(a), Quotes::Pairs(b)) => same(a, b),
-                _ => None,
-            },
-            list_text: match (&self.list_style_type, &from.list_style_type) {
-                (ListStyleType::Str(a), ListStyleType::Str(b)) => same(a, b),
-                _ => None,
-            },
-            list_image: match (&self.list_style_image, &from.list_style_image) {
-                (BgImage::Set(a), BgImage::Set(b)) => same(a, b),
-                _ => None,
-            },
-            inherited: same(&self.inherited.0, &from.inherited.0),
-            rare: same(&self.rare.0, &from.rare.0),
-        }
-    }
-
-    /// The part of the shared groups that a style of the tree builder counts: the groups that it does not have from
-    /// `from` (`borrowed`).
-    pub(crate) fn own_group_bytes(&self, from: &ComputedStyle) -> usize {
-        INITIAL.with(|initial| {
-            let inherited = if Rc::ptr_eq(&self.inherited.0, &from.inherited.0) { 0 } else { self.inherited.bytes(&initial.inherited, |i| i.list_bytes(Some(&from.inherited))) };
-            let rare = |rare: &RareStyle| rare.list_bytes() + rare.rarer.inner_bytes(&initial.rarer, Some(&from.rare.rarer), RarerStyle::list_bytes);
-            inherited + if Rc::ptr_eq(&self.rare.0, &from.rare.0) || self.shares_svg_rare() { 0 } else { self.rare.bytes(&initial.rare, rare) }
-        })
-    }
-
-    /// True if the style has the one group of the shapes of SVG (`share_svg`): the group counts nothing, as the groups
-    /// with the initial values.
-    fn shares_svg_rare(&self) -> bool {
-        SVG_RARE.with(|shared| Rc::ptr_eq(&self.rare.0, &shared.0))
-    }
 
     /// The initial value of each property. The lists of the result are shared with each other result on the
     /// thread: the function allocates nothing after the first call.
@@ -2920,12 +2521,12 @@ impl ComputedStyle {
 
     /// True if the style shares the initial group of the rare properties.
     pub(crate) fn has_initial_rare(&self) -> bool {
-        INITIAL.with(|i| Rc::ptr_eq(&self.rare.0, &i.rare.0))
+        INITIAL.with(|i| self.rare.same(&i.rare))
     }
 
     /// True if the style shares the initial group `RarerStyle`.
     pub(crate) fn has_initial_rarer(&self) -> bool {
-        INITIAL.with(|i| Rc::ptr_eq(&self.rarer.0, &i.rarer.0))
+        INITIAL.with(|i| self.rarer.same(&i.rarer))
     }
 
     fn new_initial() -> ComputedStyle {
@@ -3165,7 +2766,7 @@ impl ComputedStyle {
             overflow_y: Overflow::Visible,
             overflow_of_viewport: false,
             is_root: false,
-            counted: Counted::default(),
+            count: Fixed::new(),
             quirk: QuirkBits::default(),
             z_index: None,
             opacity: 1.0,
@@ -3279,6 +2880,8 @@ impl ComputedStyle {
             custom: parent.custom.clone(),
             decorations: parent.decorations.clone(),
             inherited: parent.inherited.clone(),
+            // The style counts where the style of its parent counts.
+            count: parent.count.clone(),
             ..ComputedStyle::initial()
         }
     }
@@ -3827,7 +3430,7 @@ mod size_tests {
         use std::mem::size_of;
         // Each element, each text box, and each anonymous box makes a style. A new property that most elements do not
         // set goes into a group (`InheritedStyle`, `RareStyle`, `RarerStyle`): it costs nothing there.
-        // 8 of the bytes are the count of the style for the layout limit (`Counted`).
+        // 8 of the bytes are the count of the style for the layout limit (`count::Fixed`).
         assert!(size_of::<ComputedStyle>() <= 872, "{}", size_of::<ComputedStyle>());
         assert!(size_of::<InheritedStyle>() <= 320, "{}", size_of::<InheritedStyle>());
         assert!(size_of::<RareStyle>() <= 576, "{}", size_of::<RareStyle>());
@@ -3848,12 +3451,12 @@ mod size_tests {
         parent.order = 1;
         let child = ComputedStyle::inherit(&parent);
         // The inherited group is the one of the parent, and the other groups are the ones of the initial values.
-        assert!(Rc::ptr_eq(&child.inherited.0, &parent.inherited.0));
-        assert!(Rc::ptr_eq(&child.rare.0, &ComputedStyle::initial().rare.0));
+        assert!(child.inherited.same(&parent.inherited));
+        assert!(child.rare.same(&ComputedStyle::initial().rare));
         // A change makes a copy of one group, and not of the group below it.
         let mut changed = child.clone();
         changed.order = 2;
-        assert!(!Rc::ptr_eq(&changed.rare.0, &child.rare.0) && Rc::ptr_eq(&changed.rarer.0, &child.rarer.0));
+        assert!(!changed.rare.same(&child.rare) && changed.rarer.same(&child.rarer));
         assert_eq!(child.order, 0);
     }
 }

@@ -47,14 +47,6 @@ impl AnchorStyle {
         }
     }
 
-    /// The bytes of the lists of the group (`ComputedStyle::list_bytes`).
-    pub(super) fn list_bytes(&self) -> usize {
-        let names = |l: &Rc<[Rc<str>]>| super::part(l, l.iter().map(|n| std::mem::size_of::<Rc<str>>() + n.len()).sum());
-        names(&self.names.0)
-            + if let AnchorScope::Names(l) = &self.scope { names(l) } else { 0 }
-            + super::part(&self.tries.0, std::mem::size_of_val(&*self.tries.0))
-            + super::part(&self.styles, self.styles.iter().map(|s| 16 + s.as_ref().map_or(0, |_| crate::layout::meter::STYLE)).sum())
-    }
 }
 
 /// The largest number of items of `position-try-fallbacks` that a box tries. The others have no effect.
@@ -63,7 +55,7 @@ pub const MAX_TRIES: usize = 64;
 impl ComputedStyle {
     /// True if one of the properties of this module has another value than its initial value.
     pub(crate) fn has_anchor_properties(&self) -> bool {
-        super::INITIAL.with(|initial| !Rc::ptr_eq(&self.anchor.0, &initial.anchor.0))
+        super::INITIAL.with(|initial| !self.anchor.same(&initial.anchor))
     }
 
     /// The lengths that can have an anchor function: the insets, the margins, and the sizes. The number is the side of

@@ -77,14 +77,6 @@ impl TextStyle {
         }
     }
 
-    pub(super) fn list_bytes(&self) -> usize {
-        let emphasis = match &self.emphasis_style {
-            TextEmphasisStyle::Str(s) => super::part(s, s.len()),
-            _ => 0,
-        };
-        crate::zoom::Scale::bytes(&self.underline_offset) + self.indent.length.bytes() + emphasis + self.hyphenate_character.0.as_ref().map_or(0, |s| super::part(s, s.len()))
-    }
-
     /// True if the layout is the same with the two groups.
     pub(super) fn same_layout(&self, new: &TextStyle) -> bool {
         let mut s = self.clone();

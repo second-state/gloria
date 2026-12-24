@@ -3,8 +3,9 @@
 //!
 //! A script controls how many boxes a document has, and one node of the DOM tree gives more bytes of style and
 //! of layout than it has bytes in the heap. The page starts the meter before a pass and stops it after the
-//! pass. The cascade adds the bytes of each computed style that it makes. Each box and each fragment adds its
-//! bytes when the pass makes it and subtracts them when the pass drops it. If the pass holds more than its
+//! pass. Each box and each fragment adds its bytes when the pass makes it and subtracts them when the pass drops
+//! it. A computed style counts itself in the counter of its document (`crate::count`), and it takes its bytes
+//! away from the room of the pass. If the pass holds more than its
 //! limit, `over` is true from then on: the cascade makes no more styles, the tree builder makes no more boxes,
 //! and `layout_box` makes empty fragments, so the pass ends quickly with little more memory.
 //!
@@ -28,10 +29,6 @@ struct State {
     over: bool,
     /// The bytes of text that the substitution of `var()` made or gave to a parser.
     text: usize,
-    /// The bytes by which the styles that took the place of a style are larger than the old styles, and by which
-    /// they are smaller (`replace`).
-    more: usize,
-    less: usize,
 }
 
 /// The largest number of bytes of text that the substitution of `var()` makes in one pass, and the size of a text that
@@ -41,12 +38,12 @@ const PASS_TEXT: usize = 256 << 20;
 const SMALL_TEXT: usize = 1024;
 
 thread_local! {
-    static STATE: Cell<State> = const { Cell::new(State { active: false, held: 0, limit: 0, over: false, text: 0, more: 0, less: 0 }) };
+    static STATE: Cell<State> = const { Cell::new(State { active: false, held: 0, limit: 0, over: false, text: 0 }) };
 }
 
 /// Starts the count of a pass that can hold `limit` bytes.
 pub(crate) fn begin(limit: usize) {
-    STATE.with(|s| s.set(State { active: true, held: 0, limit, over: false, text: 0, more: 0, less: 0 }));
+    STATE.with(|s| s.set(State { active: true, held: 0, limit, over: false, text: 0 }));
 }
 
 /// Stops the count. Returns the number of bytes that the results of the pass hold, and true if the pass held
@@ -54,7 +51,7 @@ pub(crate) fn begin(limit: usize) {
 pub(crate) fn end() -> (usize, bool) {
     STATE.with(|s| {
         let state = s.get();
-        s.set(State { active: false, held: 0, limit: 0, over: false, text: 0, more: 0, less: 0 });
+        s.set(State { active: false, held: 0, limit: 0, over: false, text: 0 });
         (state.held, state.over)
     })
 }
@@ -95,18 +92,29 @@ pub(crate) fn sub(bytes: usize) {
     });
 }
 
-/// A style with `new` bytes took the place of a style with `old` bytes in a pass of the cascade for a part of the
-/// document. The difference is not in the result of `end`: the page counts it when it knows that no layout pass follows
-/// (`Core::count_patches`), and a layout pass counts each style again. Here the difference only stops a pass that makes
-/// the styles larger than its limit.
+/// An allocation of a style with `bytes` bytes exists now (`crate::count`). The counter of its document has the
+/// bytes, so they are not in the result of `end`: they take room away from the pass. `full` is true if the budget of
+/// the counter is above its limit.
 #[inline]
-pub(crate) fn replace(old: usize, new: usize) {
+pub(crate) fn style_made(bytes: usize, full: bool) {
     STATE.with(|s| {
         let mut state = s.get();
         if state.active {
-            state.more = state.more.saturating_add(new.saturating_sub(old));
-            state.less = state.less.saturating_add(old.saturating_sub(new));
-            state.over |= state.held.saturating_add(state.more) > state.limit.saturating_add(state.less);
+            state.over |= full || bytes > state.limit;
+            state.limit = state.limit.saturating_sub(bytes);
+            state.over |= state.held > state.limit;
+            s.set(state);
+        }
+    });
+}
+
+/// An allocation of a style with `bytes` bytes went away: the pass has its room again.
+#[inline]
+pub(crate) fn style_freed(bytes: usize) {
+    STATE.with(|s| {
+        let mut state = s.get();
+        if state.active {
+            state.limit = state.limit.saturating_add(bytes);
             s.set(state);
         }
     });
@@ -160,15 +168,15 @@ mod tests {
         assert!(over());
         sub(900);
         assert_eq!(end(), (101, true));
-        // A style that takes the place of a style counts for the limit only, with the difference of the two.
+        // A style takes room away from the pass, and it is not in the result.
         begin(1000);
         add(500);
-        replace(100, 500);
+        style_made(400, false);
         assert!(!over());
-        replace(300, 100);
-        replace(100, 300);
+        style_freed(300);
+        style_made(300, false);
         assert!(!over());
-        replace(100, 500);
+        style_made(101, false);
         assert_eq!(end(), (500, true));
         // The fact goes away with the next pass.
         begin(10);

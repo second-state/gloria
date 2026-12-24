@@ -115,18 +115,6 @@ fn rollback_bound(key: &Key, layer: bool) -> (LayerKey, Option<LayerKey>) {
     }
 }
 
-/// Counts the new style of a pseudo-element for the layout limit. `style` is the style of the element. A pass for a part
-/// of the document counts the difference to the style `old` of the slot (`meter::replace`).
-fn count_pseudo(new: Option<&Rc<ComputedStyle>>, old: Option<&Rc<ComputedStyle>>, style: &ComputedStyle, partial: bool) {
-    let Some(new) = new else { return };
-    match old {
-        // The slot keeps the object: its count stays.
-        Some(old) if partial && Rc::ptr_eq(old, new) => {}
-        Some(old) if partial => crate::layout::meter::replace(old.counted(), new.count_in(Some(style), false)),
-        _ => crate::layout::meter::add(new.count_in(Some(style), false)),
-    }
-}
-
 /// A value that a style sheet has, or a value that the cascade made. The lists of the cascade have one of these
 /// for each declaration that applies to an element: a place in a list is small, and most values are references.
 #[derive(Clone)]
@@ -882,6 +870,8 @@ impl RuleSet {
 
     #[allow(clippy::too_many_arguments)]
     fn context<'a>(&'a self, dom: &Dom, scopes: &'a Scopes, fonts: Fonts<'a>, animator: Option<&'a mut Animator>, containers: &'a mut Containers, partial: Option<Partial>) -> Cx<'a> {
+        // Each style that the cascade makes counts for the document (`crate::count`).
+        let count = crate::count::enter_document(dom);
         let mut has_pseudo = self.has_pseudo;
         let mut has_starting = self.has_starting;
         let mut levels = Levels { on: self.has_container || !containers.is_empty(), styles: self.has_style_query, stack: Vec::new() };
@@ -900,6 +890,7 @@ impl RuleSet {
             initial.custom = self.registry.initial.clone();
         }
         Cx {
+            _count: count,
             containers,
             fonts,
             root: None,
@@ -1277,6 +1268,8 @@ struct Levels {
 pub(crate) type Fonts<'a> = Option<&'a RefCell<crate::font::PageText>>;
 
 struct Cx<'a> {
+    /// The counter of the styles of the document is the current counter while the context lives.
+    _count: crate::count::Scope,
     containers: &'a mut Containers,
     fonts: Fonts<'a>,
     /// The style of the root element, for `rex` and `rcap`.
@@ -1590,7 +1583,6 @@ impl<'a> Cx<'a> {
             style = animated;
         }
         self.recycle(decls);
-        crate::layout::meter::add(style.count_in(Some(&parent), false));
         known.insert(node, Rc::new(style));
         true
     }
@@ -1717,10 +1709,6 @@ impl<'a> Cx<'a> {
             }
         };
         placed(&mut style);
-        // An equal list stays the same object: the styles of the children have it (`ComputedStyle::keep_lists`).
-        if let Some(old) = dom.style(node) {
-            style.keep_lists(old, parent);
-        }
         // ==== The hook of the transitions and the animations ====
         // `style` is the result of the cascade. The style slot holds the style of the last pass, with its effects.
         if let Some(animator) = self.animator.take() {
@@ -1800,15 +1788,6 @@ impl<'a> Cx<'a> {
         };
         let changed = !old.as_ref().is_some_and(|o| Rc::ptr_eq(o, &style));
         if changed {
-            // A pass for the full document counts each style. A partial pass counts the styles that are an
-            // addition: the page counted the other styles before.
-            // A style that takes the place of a style can be larger: the pass stops above its limit, and the page
-            // counts the difference after the pass (`meter::replace`).
-            let bytes = style.count_in((!is_root).then_some(parent), false);
-            match &old {
-                Some(old) if self.partial.is_some() => crate::layout::meter::replace(old.counted(), bytes),
-                _ => crate::layout::meter::add(bytes),
-            }
             dom.set_style(node, Some(style.clone()));
             // All lengths in `rem` and `rlh` read the font size and the line height of the root element.
             if is_root && old.as_ref().is_none_or(|o| o.font_size != style.font_size || o.line_height != style.line_height) {
@@ -2000,7 +1979,6 @@ impl<'a> Cx<'a> {
                 self.set_line_style(dom, node, line_slot, on_line, &mut pseudo_changed, &mut pseudo_paint);
             }
             self.recycle(decls);
-            count_pseudo(slot.as_ref(), dom.pseudo_style(node, pseudo), &style, self.partial.is_some());
             if pseudo == Pseudo::DetailsContent {
                 line_changed |= dom.pseudo_style(node, pseudo).map(|s| &**s) != slot.as_deref();
             }
@@ -2181,10 +2159,6 @@ impl<'a> Cx<'a> {
             (None, None) => return false,
             (Some(old), Some(new)) if Rc::ptr_eq(old, new) || (self.partial.is_some() && !nested && old == new) => return false,
             _ => {}
-        }
-        match dom.style(node) {
-            Some(style) => count_pseudo(new.as_ref(), old.as_ref(), style, self.partial.is_some()),
-            None => count_pseudo(new.as_ref(), old.as_ref(), &ComputedStyle::initial(), self.partial.is_some()),
         }
         match (old, &new) {
             (Some(old), Some(new)) if !nested && old.same_layout(new) => paint.push((old, new.clone())),
