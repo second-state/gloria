@@ -17,3 +17,6 @@ disallowed-methods = [
     { path = "str::trim_end", reason = "use str::trim_ascii_end (HTML, CSS) or trim_end_matches with the set of the standard (src/ascii.rs)" },
     { path = "str::split_whitespace", reason = "use str::split_ascii_whitespace (HTML, CSS); for Unicode White_Space use gloria_js::unicode::is_white_space" },
 ]
+
+# The hash and the order of a `Text` come from its string only. The counter in it is not a part of the key.
+ignore-interior-mutability = ["gloria::count::Text"]
