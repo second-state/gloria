@@ -1112,6 +1112,9 @@ frame_core! {
     boxes: std::cell::OnceCell<(crate::layout::boxes::Boxes, crate::budget::Charge)> = std::cell::OnceCell::new(),
     list_charge: Option<crate::budget::Charge> = None,
     layout_refused: bool = false,
+    layout_quiet: bool = false,
+    collect_wanted: bool = false,
+    garbage_seen: usize = 0,
     list_refused: bool = false,
     list: DisplayList = DisplayList::default(),
     content: Size = Size::default(),
@@ -1618,6 +1621,13 @@ pub(crate) struct Core {
     list_charge: Option<crate::budget::Charge>,
     /// True if the last layout pass, or the last display list, needed more memory than the layout limit.
     pub(crate) layout_refused: bool,
+    /// True while the page refused the document without a report: a collection of the engine can free styles that only
+    /// objects without a reference keep, and the page tries one time more after it (`Page::collect_for_layout`).
+    layout_quiet: bool,
+    /// The page asks for that collection.
+    collect_wanted: bool,
+    /// The bytes that only objects of scripts kept after the last such collection (`Animator::garbage_bytes`).
+    garbage_seen: usize,
     list_refused: bool,
     pub(crate) list: DisplayList,
     pub(crate) content: Size,
@@ -1917,6 +1927,10 @@ struct ShapeImages<'a> {
 }
 
 /// The rows of the images by their URLs and the bits of the threshold, with the number of the last layout pass that read them.
+/// The bytes by which the styles that only objects of scripts keep must grow before the page collects again for the
+/// layout limit (`Core::refuse_layout`).
+const COLLECT_BYTES: usize = 4096;
+
 type ShapeRowsCache = HashMap<(String, u32), (Rc<crate::shape::ImageRows>, u64)>;
 
 /// The inputs of a walk of `Core::move_boxes` that the fragment tree does not have (the viewport, the scroll offset of the
@@ -3721,6 +3735,7 @@ impl Core {
                 break;
             }
             self.layout_refused = false;
+            self.layout_quiet = false;
             self.containers.layout_changed();
             let kept_bytes = self.widths.bytes();
             self.kept_charge = Some(crate::budget::Charge::force(&self.layout_held, kept_bytes, foreign));
@@ -3920,6 +3935,20 @@ impl Core {
             self.scroll_to(self.scroll.x, self.scroll.y);
             self.paint_dirty = true;
         }
+        // An animation that has no effect lives while a script has its object, and the engine frees an object without
+        // a reference only in a collection. If such animations hold more than at the last collection, the page
+        // collects one time and tries again before it tells the host. A page that is above the limit without such
+        // bytes gets no collection for each pass.
+        let garbage = self.animator.garbage_bytes();
+        if garbage > self.garbage_seen + self.garbage_seen / 8 + COLLECT_BYTES {
+            // The host knows a refusal that started before.
+            self.layout_quiet |= !self.layout_refused;
+            self.layout_refused = true;
+            self.collect_wanted = true;
+            return;
+        }
+        // The host gets the event of the refusal with the next display list.
+        self.paint_dirty |= self.layout_quiet;
         self.refuse(true);
     }
 
@@ -4095,7 +4124,8 @@ impl Core {
     /// Records that the layout (`layout` true) or the display list of the document needed more memory than
     /// the layout limit of the page. The host gets one `PageEvent::OutOfMemory` when the state starts.
     pub(crate) fn refuse(&mut self, layout: bool) {
-        let first = !self.layout_refused && !self.list_refused;
+        // A refusal without a report is the start of the state too.
+        let first = (!self.layout_refused || std::mem::take(&mut self.layout_quiet)) && !self.list_refused;
         if layout {
             self.layout_refused = true;
         } else {
@@ -4883,6 +4913,9 @@ impl Page {
             boxes: std::cell::OnceCell::new(),
             list_charge: None,
             layout_refused: false,
+            layout_quiet: false,
+            collect_wanted: false,
+            garbage_seen: 0,
             list_refused: false,
             list: DisplayList::default(),
             content: Size::default(),
@@ -6593,6 +6626,9 @@ impl Page {
         });
         self.sync_all_frames();
         let mut needs_paint = self.update();
+        if self.collect_for_layout() {
+            needs_paint |= self.update();
+        }
         // The lazy elements whose boxes came near the viewport start their loads (`crate::lazy`).
         self.each_frame(false, |page| page.lazy_loads());
         self.each_frame(true, |page| page.stage_after_update());
@@ -7138,6 +7174,28 @@ impl Page {
             });
         }
         refused && !gone.is_empty()
+    }
+
+    /// A document did not fit in the layout limit, and animations that only an object of a script keeps hold styles
+    /// (`Core::refuse_layout`): collects the heap one time, so that the animations of the objects without a reference go
+    /// away. Returns true if a document must try its styles and its layout again. `pump` calls the function between
+    /// two stages, where a task can run and thus a collection is permitted.
+    fn collect_for_layout(&mut self) -> bool {
+        let wanted = std::cell::Cell::new(false);
+        self.each_frame(false, |page| wanted.set(wanted.get() | page.c.collect_wanted));
+        if !wanted.get() {
+            return false;
+        }
+        self.gc();
+        self.each_frame(false, |page| {
+            let garbage = page.c.animator.collected();
+            page.c.garbage_seen = garbage;
+            if std::mem::take(&mut page.c.collect_wanted) {
+                // The pass after a refusal computes all styles.
+                page.c.style_dirty = true;
+            }
+        });
+        true
     }
 
     /// Runs the stages that are not current. Returns true if the display list changed.

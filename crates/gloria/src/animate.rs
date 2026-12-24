@@ -3532,16 +3532,35 @@ impl Animator {
     /// The bytes of the styles that the animator keeps, and of the values of the transitions. No style of an element
     /// counts them: a kept style is no owner of the lists that it has from the cascade (`ComputedStyle::kept_bytes`).
     fn style_bytes(&self) -> usize {
-        let frames = self.anims.values().filter_map(|a| a.effect.as_ref()).flat_map(|e| &e.frames).map(|f| f.bytes);
         let bases = self.elements.values().map(Element::bytes);
-        let ends = self.anims.values().map(|a| match &a.owner {
+        self.anims.values().map(|a| self.anim_bytes(a)).chain(bases).sum()
+    }
+
+    /// The bytes of the keyframes of an animation, and of the values of a transition.
+    fn anim_bytes(&self, a: &Anim) -> usize {
+        let frames: usize = a.effect.iter().flat_map(|e| &e.frames).map(|f| f.bytes).sum();
+        let ends = match &a.owner {
             Owner::Transition { node, from, to, reversing_start, .. } => {
                 let base = self.elements.get(node).map(|el| &el.base);
                 [from, to, reversing_start].into_iter().map(|v| v.bytes(base)).sum()
             }
             _ => 0,
-        });
-        frames.chain(bases).chain(ends).sum()
+        };
+        frames + ends
+    }
+
+    /// The bytes of the animations that have no effect now and that live only while a script has their objects
+    /// (`sweep`). A collection of the engine frees the ones whose objects have no reference.
+    pub(crate) fn garbage_bytes(&self) -> usize {
+        let t = self.time();
+        let kept = |a: &&Anim| a.watched() && !a.relevant(t) && !a.owned() && a.play.pending == Pending::None;
+        self.anims.values().filter(kept).map(|a| self.anim_bytes(a)).sum()
+    }
+
+    /// The engine collected: drops the animations whose objects went away. Returns `garbage_bytes` after that.
+    pub(crate) fn collected(&mut self) -> usize {
+        self.sweep(self.time());
+        self.garbage_bytes()
     }
 
     /// Puts the styles that the animator keeps into the layout budget (docs/browser-design.md, section 9, "The layout

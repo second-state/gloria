@@ -251,8 +251,8 @@ fn an_effect_that_waits_for_its_delay_does_not_end_a_document_that_fits() {
     assert_eq!(ends(&mut h), [""; 0], "the page counted {before} bytes before the effect, and the limit is {LIMIT}");
 }
 
-// DEFECT: an animation that no script can reach holds its keyframes and its values in the count until the engine
-// collects, and the page does not collect before it refuses a document.
+/// An animation that no script can reach holds its keyframes and its values in the count until the engine collects. The
+/// page collects before it refuses a document.
 #[test]
 fn transitions_that_a_script_canceled_do_not_end_an_empty_document() {
     // Each round makes a paragraph, starts a transition of a list of 266 shadows (12 768 bytes), cancels it with the
@@ -343,8 +343,8 @@ fn the_peak_with_keyframes_is_not_above_the_limit() {
     assert!(held <= peak && peak <= LIMIT, "the page held {held} bytes, the peak is {peak}, and the limit is {LIMIT}");
 }
 
-// DEFECT: the keyframes of the animations of `animate()` that ended stay in the count until the engine collects. A
-// limit of two times the largest count of the animations that live ends the document.
+/// The keyframes of the animations of `animate()` that ended stay in the count until the engine collects. A limit of two
+/// times the largest count of the animations that live does not end the document.
 #[test]
 fn a_long_run_of_animate_calls_holds_the_bytes_of_the_animations_that_live() {
     let (name, script) = RUNS[4];
@@ -384,3 +384,24 @@ fn the_bytes_of_an_effect_go_away_with_its_element() {
     }
 }
 
+
+/// A script keeps the objects of the animations that it canceled, so a collection frees nothing: the page refuses the
+/// document, tells the host one time, and shows the document again when the script lets the objects go.
+#[test]
+fn canceled_animations_that_a_script_keeps_end_the_document_one_time() {
+    let mut h = limited("<!doctype html><body style='visibility:hidden'><p id=p>x</p></body>");
+    eval(&mut h, &format!("{LIST} var kept = []; var p = document.getElementById('p'); 0"));
+    let mut found = Vec::new();
+    for round in 0..60 {
+        eval(&mut h, &format!("{{ const a = p.animate({{ textShadow: [list(300, {round}), list(300, 1)] }}, 1e8); a.cancel(); kept.push(a); }} 0"));
+        run_frames(&mut h, 2, 100.0);
+        found.extend(ends(&mut h));
+    }
+    assert_eq!(found.len(), 1, "the page held {} bytes", h.page.layout_memory().0);
+    assert_eq!(eval(&mut h, "p.getBoundingClientRect().height"), "0");
+    eval(&mut h, "kept = []; p.style.outlineColor = 'red'; 0");
+    run_frames(&mut h, 2, 100.0);
+    assert_eq!(ends(&mut h), [""; 0]);
+    assert_ne!(eval(&mut h, "p.getBoundingClientRect().height"), "0");
+    assert!(h.page.layout_memory().0 < LIMIT / 4, "{}", h.page.layout_memory().0);
+}
