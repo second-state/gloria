@@ -203,9 +203,10 @@ fn the_values_of_the_keyframes_are_in_the_layout_budget() {
             assert!(!out_of_memory(&mut h));
         }
     }
-    // The values count until they do not fit, and then the page refuses the styles.
+    // The values count until they do not fit, and then the page refuses the styles. The style of an element counts its
+    // map of custom properties in full: the styles that the animator keeps take no part of it.
     let (_, peak) = h.page.layout_memory();
-    assert!(counted > 16 << 20 && peak <= 40 << 20, "{counted} {peak}");
+    assert!(counted > 16 << 20 && peak <= 44 << 20, "{counted} {peak}");
     assert!(out_of_memory(&mut h));
     // The bytes go back with the animations, and the page shows the document.
     eval(&mut h, "for (const p of document.body.children) p.className = ''; 0");

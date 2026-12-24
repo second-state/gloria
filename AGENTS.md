@@ -139,7 +139,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   `meter::sub` when it goes away in the pass), and a new loop over such items must stop when `meter::over()`
   is true. A new list or string of `ComputedStyle` or of one of its groups must be in `list_bytes` there. A style of the tree builder
   (`tree::Derived`) counts no part of a list (`style::Borrowed`): a new shared list of `ComputedStyle` outside of the groups
-  must be in `ComputedStyle::borrowed`, and no other code makes a weak pointer to a list or to a group of a style. `gloria-ref` has
+  must be in `ComputedStyle::borrowed`, and no other code makes a weak pointer to a list or to a group of a style. The styles that
+  the animator keeps (the base style, the keyframes) are no owners too, and they count in a `Charge` of the animator
+  (`Animator::settle`): a new style or value that the animator keeps must be in `Animator::style_bytes`, and a style there needs a
+  `Borrowed` of itself. `gloria-ref` has
   `--layout-limit MIB`; the record of `--events` has the line `layout`.
 - The images of a page have a memory limit (`Page::set_image_limit`, 256 MiB; `Page::image_memory`;
   `crates/gloria/src/pictures.rs`; `docs/browser-design.md`, section 6, "The memory of images"; tests:
@@ -650,7 +653,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   first, then the events). A new operation that changes an animation must set `dirty` and `unscanned`, ask for a new
   style of the target (`dom::request_restyle`), and push the animation to `notes.changed`. A cascade pass that
   changes an animation whose effect is on another element records that element (`Animator::moved`). The keyframes of
-  a script count in the Blob budget. The thing that has effects is an element or its `::before`, `::after`, or
+  a script count in the Blob budget; the styles of the keyframes for a target count for the layout limit. The thing that has effects is an element or its `::before`, `::after`, or
   `::marker` (`animate::Who`): each has its own style slot and its own effect stack, and the cascade gives the
   style of the pseudo-element to `restyle` too. New code that reads or writes the style slot of a target uses
   `Who::style` and `Who::set_style`, not `dom.style`. `getComputedStyle` reads the slot of these three

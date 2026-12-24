@@ -33,6 +33,7 @@ use crate::layout::tree::Patch;
 use crate::matrix::{Matrix4, Quaternion};
 use crate::page::{Core, DomEvent, EventField, Page, StyleCounts};
 use crate::style::*;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::{Rc, Weak};
 pub(crate) use timing::{Fill, Phase, PlayState, Timing};
@@ -147,6 +148,26 @@ pub(crate) enum Value {
     /// `offset-position`.
     Place(OffsetPosition),
     OffsetRotate(OffsetRotate),
+}
+
+impl Value {
+    /// The part of the lists of a value of a transition that the animator counts (`Animator::settle`). `base` is the
+    /// base style of the element: the animator counts that style in another place. The lists in a shape, in a track
+    /// list, and in a path count nothing.
+    fn bytes(&self, base: Option<&Rc<ComputedStyle>>) -> usize {
+        match self {
+            Value::Transform(list) => part(list, std::mem::size_of_val(&**list)),
+            Value::Shadows(list) => part(list, std::mem::size_of_val(&**list)),
+            Value::Filters(list) => part(list, std::mem::size_of_val(&**list)),
+            Value::AutoTracks(list) => part(list, std::mem::size_of_val(&**list)),
+            Value::Positions(Layers(list)) => part(list, std::mem::size_of_val(&**list)),
+            Value::BgSizes(Layers(list)) => part(list, std::mem::size_of_val(&**list)),
+            Value::Svg(text) => part(text, text.len()),
+            // The style before a change lives only in the values of the transitions that the change started.
+            Value::Discrete(Whole { style, .. }) if base.is_none_or(|b| !Rc::ptr_eq(b, style)) => (meter::STYLE + style.list_bytes()) / Rc::strong_count(style),
+            _ => 0,
+        }
+    }
 }
 
 /// The computed value of a custom property.
@@ -1608,6 +1629,10 @@ struct Frame {
     style: ComputedStyle,
     /// The properties that the keyframe sets.
     props: Vec<Prop>,
+    /// The style is no owner of its lists for the layout limit (`ComputedStyle::kept_bytes`).
+    _lists: Borrowed,
+    /// The bytes of the style and of the lists that only this keyframe has, from the time when the cascade made it.
+    bytes: usize,
 }
 
 /// One keyframe with its custom properties.
@@ -1930,6 +1955,11 @@ struct Element {
     waits: Vec<Prop>,
     /// The memory of the large values of custom properties that the effects of the element hold, in the layout budget.
     _texts: Option<Charge>,
+    /// `base` and the style of `shown` are no owners of their lists for the layout limit (`ComputedStyle::kept_bytes`).
+    /// `None` while the cascade makes the keyframes: then the lists of these styles count nothing for a keyframe.
+    _lists: Option<(Borrowed, Option<Borrowed>)>,
+    /// The bytes of the two styles (`Animator::settle`), and true if the number is current.
+    count: Cell<(usize, bool)>,
 }
 
 impl Element {
@@ -1937,7 +1967,27 @@ impl Element {
     fn under(&self) -> &Rc<ComputedStyle> {
         self.shown.as_ref().map_or(&self.base, |s| &s.1)
     }
+
+    /// The bytes of the styles that the animator keeps for the element: the structures, and the lists and the groups
+    /// that no style of an element has. An effect can give the style slot another list in each frame: then only the
+    /// base style has the list of the cascade. So the function counts again in each call if the lists are large.
+    fn bytes(&self) -> usize {
+        let (bytes, current) = self.count.get();
+        if current {
+            return bytes;
+        }
+        let styles = || std::iter::once(&self.base).chain(self.shown.as_ref().map(|s| &s.1));
+        let bytes = styles().map(|s| meter::STYLE + s.kept_bytes()).sum();
+        // The bytes that the count can change by: the lists that the style slot has now.
+        let lists: usize = styles().map(|s| s.list_bytes()).sum();
+        self.count.set((bytes, lists < LARGE_LISTS));
+        bytes
+    }
 }
+
+/// The size of the lists of the kept styles of an element from which on each count reads them again. Below it, a count
+/// can be wrong by this number of bytes.
+const LARGE_LISTS: usize = 4096;
 
 impl Effect {
     fn who(&self) -> Option<Who> {
@@ -2060,6 +2110,12 @@ pub(crate) struct Animator {
     update: Update,
     /// The layout budget of the page, and true for a foreign document.
     budget: Option<(Rc<Budget>, bool)>,
+    /// The memory of the kept styles in the layout budget (`settle`).
+    held: Option<Charge>,
+    /// The styles that a frame took out of a style slot, while a box or a fragment has them. Such a style has lists
+    /// of the base style of its element that the new style of the slot has too: it is no owner of them for the layout
+    /// limit, or the new style counts only a part.
+    retired: Vec<(std::rc::Weak<ComputedStyle>, Borrowed)>,
 }
 
 /// What the animator keeps while the page makes the styles and the layout current one time. If the size of a container
@@ -2221,7 +2277,8 @@ fn frames_of(e: &Effect, owner: &Owner, base: &ComputedStyle, parent: &ComputedS
     let (mut frames, mut all) = (Vec::new(), Vec::new());
     let mut add = |offset: f64, easing: Option<Easing>, composite: Option<Composite>, decls: &[Declaration]| {
         // An SVG file has a limit for this work: an animation without keyframes has no effect.
-        if !crate::css::select::use_steps(STEPS_PER_KEYFRAME + 64 * decls.len() as u64) || (file && meter::over()) {
+        // The keyframes of a page are in the layout limit: a pass above it makes no more of them.
+        if !crate::css::select::use_steps(STEPS_PER_KEYFRAME + 64 * decls.len() as u64) || meter::over() {
             return;
         }
         let (style, props) = source.keyframe_style(decls, base, parent);
@@ -2229,13 +2286,19 @@ fn frames_of(e: &Effect, owner: &Owner, base: &ComputedStyle, parent: &ComputedS
         if file {
             meter::add(meter::STYLE + style.list_bytes());
         }
+        // The base style is an owner here (`Element::_lists`), so the keyframe counts only what it does not have from it.
+        let lists = style.borrowed(&style, None);
+        let bytes = meter::STYLE + style.kept_bytes();
+        if !file {
+            meter::replace(0, bytes);
+        }
         let props: Vec<Prop> = props.into_iter().filter(|p| animated(*p)).collect();
         for p in &props {
             if !all.contains(p) {
                 all.push(*p);
             }
         }
-        frames.push(Frame { offset, easing, composite, style, props });
+        frames.push(Frame { offset, easing, composite, style, props, _lists: lists, bytes });
     };
     match (&e.body, owner) {
         (Body::Transition, Owner::Transition { prop: Name::Prop(prop), .. }) => return (frames, vec![*prop]),
@@ -2427,6 +2490,8 @@ impl Animator {
 
     pub(crate) fn end_update(&mut self) {
         self.update = Update::default();
+        // A layout pass dropped the boxes that had these styles.
+        self.retired.retain(|(style, _)| style.strong_count() != 0);
     }
 
     /// Records the style of an element in a container before the first pass of the update that computes it.
@@ -2695,8 +2760,13 @@ impl Animator {
     fn compile(&mut self, id: AnimId, base: &ComputedStyle, parent: &ComputedStyle, source: &dyn KeyframeSource) {
         // The keyframes of an SVG file are in the limit for its styles.
         let file = self.budget.is_none();
+        let counted = self.held.is_some();
         let Some(a) = self.anims.get_mut(&id) else { return };
         let Some(e) = &a.effect else { return };
+        // The new keyframes take the place of the old ones, which the budget has.
+        if counted {
+            meter::replace(e.frames.iter().map(|f| f.bytes).sum(), 0);
+        }
         let (frames, props) = frames_of(e, &a.owner, base, parent, source, file);
         if let Some(e) = &mut a.effect {
             (e.frames, e.props) = (frames, props);
@@ -3023,10 +3093,11 @@ impl Animator {
                 el.base = base.clone();
                 el.pass = pass;
                 el.important = important;
+                el._lists = None;
             }
             None => {
                 self.next_order += 1;
-                self.elements.insert(node, Element { base: base.clone(), pass, order: self.next_order, customs: Vec::new(), shown: None, stale: false, important, waits: Vec::new(), _texts: None });
+                self.elements.insert(node, Element { base: base.clone(), pass, order: self.next_order, customs: Vec::new(), shown: None, stale: false, important, waits: Vec::new(), _texts: None, _lists: None, count: Cell::default() });
             }
         }
 
@@ -3215,6 +3286,15 @@ impl Animator {
         } else if !self.targets.contains_key(&node) && !self.owned.contains_key(&node) {
             self.elements.remove(&node);
         }
+        // The style of the result has the lists of the kept styles from now on, and the page counts them there.
+        let (counted, file) = (self.held.is_some(), self.budget.is_none());
+        if let Some(el) = self.elements.get_mut(&node) {
+            el._lists = Some((el.base.borrowed(&el.base, None), el.shown.as_ref().map(|s| s.1.borrowed(&s.1, None))));
+            let old = el.count.replace((0, false)).0;
+            if !file {
+                meter::replace(if counted { old } else { 0 }, meter::STYLE * (1 + el.shown.iter().count()));
+            }
+        }
         out
     }
 
@@ -3371,8 +3451,12 @@ impl Animator {
                 continue;
             }
             let new = Rc::new(new);
-            let before = counts.get(&(Rc::as_ptr(&old) as usize)).map_or_else(|| meter::STYLE + old.list_bytes(), |count| count.1);
-            meter::replace(before, meter::STYLE + new.list_bytes());
+            let before = counts.get(&(Rc::as_ptr(&old) as usize)).map_or_else(|| meter::STYLE + old.own_list_bytes(&new), |count| count.1);
+            meter::replace(before, meter::STYLE + new.own_list_bytes(&old));
+            // An element with small lists does not need the record.
+            if self.budget.is_some() && self.elements.get(&node).is_some_and(|el| !el.count.get().1) {
+                self.retired.push((Rc::downgrade(&old), old.borrowed(&new, None)));
+            }
             written.push((node, old.clone()));
             node.set_style(dom, new.clone());
             // The content of a pseudo-element has the style of the pseudo-element: no other style reads it.
@@ -3437,12 +3521,48 @@ impl Animator {
     /// The bytes of the styles and of the custom properties that the effects hold.
     pub(crate) fn bytes(&self) -> usize {
         let effects = self.anims.values().filter_map(|a| a.effect.as_ref());
-        let frames = effects.flat_map(|e| {
-            let styles = e.frames.iter().map(|f| meter::STYLE + f.style.list_bytes());
-            styles.chain(e.custom_frames.iter().flat_map(|f| &f.values).map(|(_, v)| v.bytes()))
+        let frames = effects.flat_map(|e| e.custom_frames.iter().flat_map(|f| &f.values).map(|(_, v)| v.bytes()));
+        let bases = self.elements.values().map(|el| el.customs.iter().map(|(_, v)| v.bytes()).sum::<usize>());
+        self.style_bytes() + frames.chain(bases).sum::<usize>()
+    }
+
+    /// The bytes of the styles that the animator keeps, and of the values of the transitions. No style of an element
+    /// counts them: a kept style is no owner of the lists that it has from the cascade (`ComputedStyle::kept_bytes`).
+    fn style_bytes(&self) -> usize {
+        let frames = self.anims.values().filter_map(|a| a.effect.as_ref()).flat_map(|e| &e.frames).map(|f| f.bytes);
+        let bases = self.elements.values().map(Element::bytes);
+        let ends = self.anims.values().map(|a| match &a.owner {
+            Owner::Transition { node, from, to, reversing_start, .. } => {
+                let base = self.elements.get(node).map(|el| &el.base);
+                [from, to, reversing_start].into_iter().map(|v| v.bytes(base)).sum()
+            }
+            _ => 0,
         });
-        let bases = self.elements.values().map(|el| meter::STYLE + el.base.list_bytes() + el.customs.iter().map(|(_, v)| v.bytes()).sum::<usize>());
-        frames.chain(bases).sum()
+        frames.chain(bases).chain(ends).sum()
+    }
+
+    /// Puts the styles that the animator keeps into the layout budget (docs/browser-design.md, section 9, "The layout
+    /// limit"). The page calls it after each pass of the cascade and after each frame, when the style slots have their
+    /// new styles. Returns false if the budget has no room: the page refuses the document.
+    pub(crate) fn settle(&mut self) -> bool {
+        let Some((budget, foreign)) = &self.budget else { return true };
+        let (budget, foreign) = (budget.clone(), *foreign);
+        self.retired.retain(|(style, _)| style.strong_count() != 0);
+        let old = self.held.take().map_or(0, |c| c.bytes());
+        // Styles that became smaller always fit.
+        let take = |bytes: usize| if bytes <= old { Some(Charge::force(&budget, bytes, foreign)) } else { Charge::take(&budget, bytes, foreign) };
+        self.held = take(self.style_bytes());
+        if self.held.is_none() {
+            // The cascade stopped animations in this pass, and the next frame drops them: their keyframes go away now.
+            self.sweep(self.time());
+            self.held = take(self.style_bytes());
+        }
+        self.held.is_some()
+    }
+
+    /// The page refused the document: the budget has nothing of the animator until the next pass of the cascade.
+    pub(crate) fn unsettle(&mut self) {
+        self.held = None;
     }
 
     /// The work of one frame in steps of the drawings of SVG (`svg::sheet`): the effects read the lists in the keyframes.
@@ -3739,8 +3859,15 @@ pub(crate) fn sample(core: &mut Core, dom: &mut Dom) {
         // Only paint properties changed: the fragment tree stays, and its fragments get the new styles.
         // The page counts the new styles for the layout limit there.
         Damage::Paint => {
-            core.patch_styles(dom, &patches);
+            if !core.patch_styles(dom, &patches) {
+                return;
+            }
         }
+    }
+    // The old styles of the slots went away: a list that only a kept style has now counts for the animator.
+    drop(patches);
+    if !core.animator.settle() {
+        core.refuse_layout(dom);
     }
 }
 

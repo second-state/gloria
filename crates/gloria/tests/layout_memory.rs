@@ -447,7 +447,7 @@ fn the_frames_of_an_animation_of_a_paint_property_hold_the_same_bytes() {
         "p { transition: color 100s linear } p.on { color: red }",
     ] {
         let mut h = harness(&format!("<!doctype html><style>{sheet}</style><body></body>"));
-        h.page.set_layout_limit(1 << 20);
+        h.page.set_layout_limit(3 << 19);
         eval(&mut h, &format!("{ADD} add(100, '<p>x</p>')"));
         eval(&mut h, "for (const p of document.querySelectorAll('p')) p.className = 'on'; 0");
         // The first frame after the layout pass adds its styles to the styles that the kept box tree holds.
@@ -466,7 +466,9 @@ fn the_frames_of_an_animation_of_a_paint_property_hold_the_same_bytes() {
             h.page.display_list();
             let now = h.page.layout_memory().0;
             // The estimate of a style changes a little with the owners of its groups. It does not grow with the frames.
-            assert!(now.abs_diff(first) < 100 * 256, "{sheet}: frame {frame}: {first} {now}");
+            // The base style that the animator keeps has groups of its own while the slot has the style of a frame, and
+            // the first new style of an element after a layout pass is an addition.
+            assert!(now.abs_diff(first) < 100 * 4096, "{sheet}: frame {frame}: {first} {now}");
         }
         // The frames gave new styles.
         assert_ne!(eval(&mut h, color), start, "{sheet}");
@@ -615,19 +617,23 @@ fn the_styles_of_the_frames_of_an_animation_count() {
     }
 }
 
-/// The number of the elements whose style has a `text-shadow` list of more than 1000 shadows.
+/// The number of the elements whose style has a `text-shadow` list of more than 100 shadows.
 fn long_lists(h: &Harness) -> usize {
     let dom = h.page.dom();
-    dom.descendants(dom.document()).into_iter().filter(|n| dom.style(*n).is_some_and(|s| s.text_shadow.len() > 1000)).count()
+    dom.descendants(dom.document()).into_iter().filter(|n| dom.style(*n).is_some_and(|s| s.text_shadow.len() > 100)).count()
 }
 
 #[test]
 fn one_frame_of_an_animation_stops_at_the_limit() {
     // The bytes of the list of one paragraph in a frame.
-    const LIST: usize = 2000 * std::mem::size_of::<gloria::style::Shadow>();
-    let list = (0..2000).map(|i| format!("{i}px 0 red")).collect::<Vec<_>>().join(",");
-    // The effects start after a delay, so the pass of the cascade makes small styles. The first frame after the delay
-    // gives each paragraph a list of its own: 60 lists have more than 5 MiB.
+    const LIST: usize = 1200 * std::mem::size_of::<gloria::style::Shadow>();
+    // The paragraphs. The last keyframe of each paragraph has a list too, and the page counts it: the keyframes and the
+    // lists of a frame for each paragraph do not fit in one pass.
+    const COUNT: usize = 6;
+    let list = (0..1200).map(|i| format!("{i}px 0 red")).collect::<Vec<_>>().join(",");
+    // The effects start after a delay, so the pass of the cascade makes small styles and the keyframes, which fit. The
+    // first frame after the delay gives each paragraph a list of its own: the lists of the keyframes and of the
+    // frame have more than the limit.
     for (sheet, start) in [
         (
             format!("@keyframes k {{ from {{ text-shadow: 0 0 red }} to {{ text-shadow: {list} }} }} p.on {{ animation: k 100s linear 1s infinite }}"),
@@ -637,7 +643,7 @@ fn one_frame_of_an_animation_stops_at_the_limit() {
     ] {
         let name = if sheet.is_empty() { "animate()" } else { "@keyframes" };
         let mut h = limited();
-        eval(&mut h, &format!("{ADD} const s = document.createElement('style'); s.textContent = '{sheet}'; document.head.appendChild(s); add(60, '{HIDDEN}')"));
+        eval(&mut h, &format!("{ADD} const s = document.createElement('style'); s.textContent = '{sheet}'; document.head.appendChild(s); add({COUNT}, '{HIDDEN}')"));
         eval(&mut h, &start);
         h.page.display_list();
         assert_eq!((ends(&mut h), long_lists(&h)), (vec![], 0), "{name}");
@@ -648,14 +654,14 @@ fn one_frame_of_an_animation_stops_at_the_limit() {
         // stay are the ones of the pass of the cascade that tried again.
         assert_eq!(ends(&mut h), ["http://portal.test/"], "{name}: {:?}", h.page.layout_memory());
         let made = long_lists(&h);
-        assert!(made * LIST <= LIMIT + LIST, "{name}: {made} paragraphs have a list of {LIST} bytes");
+        assert!(2 * COUNT * LIST > LIMIT && made < COUNT, "{name}: {made} paragraphs have a list of {LIST} bytes");
         // The frames after the refusal make no more.
         for frame in 0..5 {
             h.clock.advance(100.0);
             h.page.pump();
             h.page.display_list();
             let now = long_lists(&h);
-            assert!(now * LIST <= LIMIT + LIST, "{name}: frame {frame}: {now} paragraphs have a list of {LIST} bytes");
+            assert!(now < COUNT, "{name}: frame {frame}: {now} paragraphs have a list of {LIST} bytes");
         }
         assert_eq!(ends(&mut h), [""; 0], "{name}");
         assert!(h.page.layout_memory().1 <= LIMIT, "{name}");
@@ -828,4 +834,140 @@ fn maps_of_custom_properties_with_many_owners_are_too_large() {
     assert!(h.page.layout_memory().1 <= LIMIT, "{:?}", h.page.layout_memory());
     // The same elements without the texts are small.
     assert_eq!(ends(&mut small), [""; 0]);
+}
+
+/// Advances the time of the page by `frames` frames of 100 ms.
+fn run_frames(h: &mut Harness, frames: usize) {
+    for _ in 0..frames {
+        h.clock.advance(100.0);
+        h.page.pump();
+        h.page.display_list();
+    }
+}
+
+#[test]
+fn the_styles_that_the_animator_keeps_take_no_part_of_the_lists_of_their_elements() {
+    // Each paragraph has its own list of 2000 shadows, and an effect on another property. The animator keeps the base
+    // style of the cascade and a style for each keyframe: they have the list too.
+    let lists = 50 * 2000 * std::mem::size_of::<gloria::style::Shadow>();
+    for sheet in [
+        "@keyframes k { from { opacity: 0.5 } to { opacity: 1 } } p { animation: k 100s linear infinite }",
+        "@keyframes k { from { opacity: 0.5 } 50% { opacity: 0.2 } to { opacity: 1 } } p { animation: k 100s linear infinite }",
+        "@keyframes k { from { transform: scale(0.5) } to { transform: none } } p { animation: k 100s linear infinite }",
+        "p { opacity: 0.9; transition: opacity 100s linear } p.on { opacity: 0.5 }",
+    ] {
+        let mut h = harness(&format!("<!doctype html><style>{sheet}</style><body></body>"));
+        eval(&mut h, &format!("{ADD} {SHADOWS} add(50, '{HIDDEN}')"));
+        eval(&mut h, "for (const p of document.querySelectorAll('p')) p.className = 'on'; 0");
+        run_frames(&mut h, 2);
+        let small = h.page.layout_memory().0;
+        let mut counts = Vec::new();
+        eval(&mut h, "shadows(2000)");
+        h.page.display_list();
+        counts.push(h.page.layout_memory().0);
+        // A layout pass counts the style of each paragraph again.
+        eval(&mut h, "document.body.appendChild(document.createElement('i')); 0");
+        counts.push(h.page.layout_memory().0);
+        // Each frame gives the style slot a new style with the list, while a box has the style before it.
+        run_frames(&mut h, 3);
+        counts.push(h.page.layout_memory().0);
+        eval(&mut h, "document.body.appendChild(document.createElement('i')); 0");
+        counts.push(h.page.layout_memory().0);
+        h.page.check_incremental().unwrap();
+        counts.push(h.page.layout_memory().0);
+        for count in &counts {
+            assert!(*count + lists / 16 >= small + lists && *count < 2 * small + lists + lists / 16, "{sheet}: {small} {lists} {counts:?}");
+        }
+        assert_eq!(ends(&mut h), [""; 0], "{sheet}");
+    }
+}
+
+#[test]
+fn the_keyframes_of_an_element_count() {
+    // One paragraph has 20 animations with 20 keyframes each, and each keyframe has its own list of 500 shadows.
+    let lists = 20 * 20 * 500 * std::mem::size_of::<gloria::style::Shadow>();
+    let list = (0..500).map(|i| format!("{i}px 0 red")).collect::<Vec<_>>().join(",");
+    let frames = (0..20).map(|i| format!("{}% {{ text-shadow: {i}px {list} }}", i * 5)).collect::<Vec<_>>().join(" ");
+    let rules = (0..20).map(|i| format!("@keyframes k{i} {{ {frames} }}")).collect::<Vec<_>>().join(" ");
+    let names = (0..20).map(|i| format!("k{i} 100s")).collect::<Vec<_>>().join(",");
+    let starts = [
+        ("@keyframes", format!("document.querySelector('p').style.animation = '{names}'; 0")),
+        ("animate()", format!("for (let i = 0; i < 20; i++) document.querySelector('p').animate(Array.from({{ length: 20 }}, (_, j) => ({{ textShadow: j + 'px {list}' }})), 100000); 0")),
+    ];
+    for (name, start) in &starts {
+        let mut h = harness(&format!("<!doctype html><style>{rules}</style><body>{HIDDEN}</body>"));
+        h.page.display_list();
+        let small = h.page.layout_memory().0;
+        eval(&mut h, start);
+        h.page.display_list();
+        let held = h.page.layout_memory().0;
+        assert!(held >= small + lists && held < 2 * small + lists + lists / 4, "{name}: {small} {lists} {held}");
+        run_frames(&mut h, 3);
+        let held = h.page.layout_memory().0;
+        assert!(held >= small + lists && held < 2 * small + lists + lists / 4, "{name}: {small} {lists} {held}");
+        // The bytes go back with the animations.
+        eval(&mut h, "const p = document.querySelector('p'); p.style.animation = ''; for (const a of p.getAnimations()) a.effect = null; 0");
+        run_frames(&mut h, 2);
+        assert!(h.page.layout_memory().0 < 2 * small, "{name}: {small} {:?}", h.page.layout_memory());
+        assert_eq!(ends(&mut h), [""; 0], "{name}");
+        // With a small limit, the page refuses the keyframes, and the pass stops before it makes all of them.
+        let mut h = limited();
+        eval(&mut h, &format!("const s = document.createElement('style'); s.textContent = '{rules}'; document.head.appendChild(s); document.body.innerHTML = '{HIDDEN}'; 0"));
+        assert_eq!(ends(&mut h), [""; 0], "{name}");
+        eval(&mut h, start);
+        assert_eq!(ends(&mut h), ["http://portal.test/"], "{name}: {:?}", h.page.layout_memory());
+        run_frames(&mut h, 3);
+        assert_eq!(ends(&mut h), [""; 0], "{name}");
+        assert!(h.page.layout_memory().1 <= LIMIT, "{name}");
+        eval(&mut h, "const p = document.querySelector('p'); p.style.animation = ''; for (const a of p.getAnimations()) a.effect = null; 0");
+        assert_eq!(eval(&mut h, "document.querySelector('p').getBoundingClientRect().width > 0"), "true", "{name}");
+        assert_eq!(ends(&mut h), [""; 0], "{name}");
+    }
+}
+
+#[test]
+fn the_values_of_a_transition_and_the_base_style_under_an_effect_count() {
+    let lists = 50 * 2000 * std::mem::size_of::<gloria::style::Shadow>();
+    // A transition keeps its start value and its end value, and the base style has the list of the cascade. The style
+    // slot has the list of the frame.
+    let mut h = harness("<!doctype html><style>p { transition: text-shadow 100s linear }</style><body></body>");
+    eval(&mut h, &format!("{ADD} {SHADOWS} add(50, '{HIDDEN}')"));
+    h.page.display_list();
+    let small = h.page.layout_memory().0;
+    eval(&mut h, "shadows(1999)");
+    h.page.display_list();
+    eval(&mut h, "shadows(2000)");
+    run_frames(&mut h, 3);
+    let mut counts = vec![h.page.layout_memory().0];
+    eval(&mut h, "document.body.appendChild(document.createElement('i')); 0");
+    counts.push(h.page.layout_memory().0);
+    h.page.check_incremental().unwrap();
+    counts.push(h.page.layout_memory().0);
+    for count in &counts {
+        assert!(*count + lists / 16 >= small + 4 * lists && *count < 2 * small + 5 * lists + lists / 16, "{small} {lists} {counts:?}");
+    }
+    // An animation gives the style slot small lists after its delay. Then only the base style has the list of the
+    // cascade.
+    let sheet = "@keyframes k { from { text-shadow: 0 0 red } to { text-shadow: 3px 3px blue } } p { animation: k 100s linear 1s infinite }";
+    let mut h = harness(&format!("<!doctype html><style>{sheet}</style><body></body>"));
+    eval(&mut h, &format!("{ADD} {SHADOWS} add(50, '{HIDDEN}')"));
+    h.page.display_list();
+    let small = h.page.layout_memory().0;
+    eval(&mut h, "shadows(2000)");
+    h.page.display_list();
+    let mut counts = vec![h.page.layout_memory().0];
+    run_frames(&mut h, 15);
+    assert_eq!(long_lists(&h), 0);
+    counts.push(h.page.layout_memory().0);
+    eval(&mut h, "document.body.appendChild(document.createElement('i')); 0");
+    run_frames(&mut h, 1);
+    counts.push(h.page.layout_memory().0);
+    h.page.check_incremental().unwrap();
+    run_frames(&mut h, 1);
+    counts.push(h.page.layout_memory().0);
+    // Before the next layout pass, the count has the list also for the style that the boxes had.
+    for count in &counts {
+        assert!(*count >= small + lists && *count < 2 * (small + lists) + lists / 16, "{small} {lists} {counts:?}");
+    }
+    assert!(counts[2] < 2 * small + lists + lists / 16 && counts[3] < 2 * small + lists + lists / 16, "{small} {lists} {counts:?}");
 }

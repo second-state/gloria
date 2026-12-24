@@ -1295,7 +1295,7 @@ fn modes(root: &mut LayoutBox, principal: Mode, forced: Option<Mode>, derived: &
             let anon = Rc::new(ComputedStyle::anonymous(&style, Display::Block));
             let bytes = super::meter::STYLE + std::mem::size_of::<Derived>();
             super::meter::add(bytes);
-            derived.push(Derived { borrowed: anon.borrowed(&style, None), from: style.clone(), style: anon.clone(), marker: None, part: DerivedPart::Anonymous, bytes });
+            derived.push(Derived { borrowed: anon.borrowed(&style, None), kept: None, from: style.clone(), style: anon.clone(), marker: None, part: DerivedPart::Anonymous, bytes });
             let mut inner = LayoutBox::new(logical(&anon, own), None, BoxKind::Block);
             inner.children = b.children.take().into();
             let mut facade = LayoutBox::new(logical(&anon, outer), None, BoxKind::Orthogonal);
@@ -1352,6 +1352,9 @@ pub(crate) struct Derived {
     part: DerivedPart,
     /// The lists and the groups that `style` has from `from`: `style` counts no part of them.
     borrowed: Borrowed,
+    /// The same for the style that a box of the kept box tree has, after `patch_styles` made `style` again: that box
+    /// keeps its style until the next layout pass.
+    kept: Option<Box<(std::rc::Weak<ComputedStyle>, Borrowed)>>,
     /// The bytes that the record and its style hold in the count of the layout pass.
     bytes: usize,
 }
@@ -1469,14 +1472,22 @@ pub(crate) fn patch_styles(root: &mut Fragment, derived: &mut [Derived], pairs: 
     // looks up the style of each fragment: the hash of `FastMap` costs less than the hash of `HashMap`.
     let mut map: FastMap<*const ComputedStyle, (Patch, bool)> = pairs.iter().map(|p| (Rc::as_ptr(&p.0), (p.clone(), false))).collect();
     // A style comes after the style that it is made from.
-    for d in derived.iter_mut() {
+    // The records whose old style has an owner other than the record and the fragments: a box of the kept box tree.
+    let mut boxed = Vec::new();
+    for (i, d) in derived.iter_mut().enumerate() {
+        if d.kept.as_ref().is_some_and(|kept| kept.0.strong_count() == 0) {
+            d.kept = None;
+        }
         let Some((pair, found)) = map.get_mut(&Rc::as_ptr(&d.from)) else { continue };
         *found = true;
         let from = pair.1.clone();
         let style = Rc::new(Derived::make(&from, d.style.display, &d.marker, d.part));
-        d.borrowed = style.borrowed(&from, d.marker.as_ref().and_then(|m| m.as_deref()));
+        let borrowed = std::mem::replace(&mut d.borrowed, style.borrowed(&from, d.marker.as_ref().and_then(|m| m.as_deref())));
         let old = std::mem::replace(&mut d.style, style.clone());
         d.from = from;
+        if d.kept.is_none() {
+            boxed.push((i, Rc::downgrade(&old), borrowed));
+        }
         map.insert(Rc::as_ptr(&old), ((old, style), true));
     }
     fn walk(f: &mut Fragment, map: &mut FastMap<*const ComputedStyle, (Patch, bool)>) {
@@ -1497,7 +1508,16 @@ pub(crate) fn patch_styles(root: &mut Fragment, derived: &mut [Derived], pairs: 
         }
     }
     walk(root, &mut map);
-    map.values().all(|(_, found)| *found)
+    let all = map.values().all(|(_, found)| *found);
+    // The old style of such a record has the lists of the new style of its element, if an effect made that style. It
+    // stays no owner of them (`style::Borrowed`).
+    drop(map);
+    for (i, old, borrowed) in boxed {
+        if old.strong_count() != 0 {
+            derived[i].kept = Some(Box::new((old, borrowed)));
+        }
+    }
+    all
 }
 
 /// The styles of the text boxes of one element: an element can have many text nodes.
@@ -2032,7 +2052,7 @@ impl Builder<'_> {
         let bytes = super::meter::STYLE + std::mem::size_of::<Derived>() + groups;
         super::meter::add(bytes);
         let borrowed = style.borrowed(from, marker.as_ref().and_then(|m| m.as_deref()));
-        self.derived.borrow_mut().push(Derived { from: from.clone(), style: style.clone(), marker, part, borrowed, bytes });
+        self.derived.borrow_mut().push(Derived { from: from.clone(), style: style.clone(), marker, part, borrowed, kept: None, bytes });
         style
     }
 

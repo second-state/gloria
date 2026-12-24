@@ -3257,7 +3257,8 @@ impl Core {
         }
         // The bytes of the new styles before the fragment tree has them: the styles that the tree builder made from a style
         // have its lists too, and a layout pass counts a style before it makes them.
-        let sizes: Vec<usize> = pairs.iter().map(|(_, new)| crate::layout::meter::STYLE + new.list_bytes()).collect();
+        // A list that the old style has too is in the count of the old style.
+        let sizes: Vec<usize> = pairs.iter().map(|(old, new)| crate::layout::meter::STYLE + new.own_list_bytes(old)).collect();
         self.patch_fragments(dom, pairs);
         // A layout pass counts each style again.
         if self.layout_dirty || self.count_patches(dom, pairs, &sizes) {
@@ -3275,7 +3276,9 @@ impl Core {
     /// the page records the bytes that it counted for each new style and takes away the same number later. The first
     /// style of an element after a layout pass has no record. If the page keeps the box tree, the box of the element
     /// holds that style and its bytes until the next layout pass: the new style is an addition. If not, the layout
-    /// pass counted approximately the bytes that the style has now.
+    /// pass counted approximately the bytes that the style has now. A list that the two styles of a pair share stays
+    /// in the count of the layout pass (`ComputedStyle::own_list_bytes`): a frame of an effect gives the slot a style
+    /// with the lists of the style before it.
     fn count_patches(&mut self, dom: &mut Dom, pairs: &[tree::Patch], sizes: &[usize]) -> bool {
         /// The estimate for one record.
         const RECORD: usize = std::mem::size_of::<(usize, (Rc<crate::style::ComputedStyle>, usize))>() + crate::layout::meter::BLOCK;
@@ -3285,7 +3288,7 @@ impl Core {
             less += match self.style_counts.remove(&(Rc::as_ptr(old) as usize)) {
                 Some((_, bytes)) => bytes,
                 None if kept => 0,
-                None => crate::layout::meter::STYLE + old.list_bytes(),
+                None => crate::layout::meter::STYLE + old.own_list_bytes(new),
             };
             let bytes = size + RECORD;
             more += bytes;
@@ -3900,6 +3903,11 @@ impl Core {
             let old = self.layout_charge.take().map_or(0, |c| c.bytes());
             self.layout_charge = Some(crate::budget::Charge::force(&self.layout_held, old + bytes, foreign));
         }
+        // The styles that the animator keeps for the effects are in the budget too.
+        if !self.animator.settle() {
+            self.refuse_layout(dom);
+            return true;
+        }
         false
     }
 
@@ -3909,6 +3917,7 @@ impl Core {
     pub(crate) fn refuse_layout(&mut self, dom: &mut Dom) {
         self.drop_layout();
         self.clear_kept();
+        self.animator.unsettle();
         self.style_dirty = false;
         self.layout_dirty = false;
         if !self.layout_refused {
