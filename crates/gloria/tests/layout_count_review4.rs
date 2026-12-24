@@ -922,7 +922,8 @@ fn foreign_frame_above_the_limit(holds: &[(&str, &str)]) -> Vec<String> {
         if found.is_empty() {
             failed.push(format!("{name}: the frame did not go above its part, and the case tests nothing (the count is {with})"));
         }
-        if !(found.iter().chain(&later).all(|url| url.starts_with(B)) && widths.iter().all(|w| w == "384,384") && texts.iter().any(|t| t == "top")) {
+        // The document of the frame in the frame has the URL `about:srcdoc`.
+        if !(found.iter().chain(&later).all(|url| url.starts_with(B) || (name.ends_with("in the frame") && url == "about:srcdoc")) && widths.iter().all(|w| w == "384,384") && texts.iter().any(|t| t == "top")) {
             failed.push(format!("{name}: the limit is {LIMIT}, and the page counts {last} bytes. The refusals: {found:?}, then {later:?}. The widths of the first and of the last paragraph of the page in 5 frames: {widths:?}. The page shows {texts:?}"));
         }
         // The frame goes away, and its bytes go away: the page shows its document.
@@ -944,7 +945,6 @@ fn the_styles_of_a_foreign_frame_above_the_limit_do_not_end_the_document_of_the_
 
 #[test]
 fn the_sheets_of_a_foreign_frame_above_the_limit_do_not_end_the_document_of_the_page() {
-    // DEFECT: the values of a sheet of a foreign frame stay in the count after the page refused the frame, so the count stays above the limit, and the page refuses its own document too while the frame lives.
     let failed = foreign_frame_above_the_limit(FOREIGN_SHEETS);
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
@@ -1035,7 +1035,8 @@ fn a_refusal_for_the_sheet_of_a_link_ends_when_the_sheet_goes_away() {
         let (after, width_after, later) = (rest(&mut h), eval(&mut h, "document.getElementById('v').getBoundingClientRect().width"), ends(&mut h));
         eprintln!("{name}: the page counts {before} bytes before the sheet, {with} with it (refusals {found:?}, width {width}), and {after} after it (refusals {later:?}, width {width_after})");
         // A sheet that the page does not parse counts nothing, and the document shows.
-        let refused = found.len() == 1 && width == "0" && with > 3_000_000;
+        // A refused document counts no sheet: the page dropped the parsed form of each of them.
+        let refused = found.len() == 1 && width == "0" && with <= before;
         let free = found.is_empty() && width == "384" && with < before + 4096;
         if !(refused || free) || after > before + 4096 || width_after != "384" || !later.is_empty() {
             failed.push(format!("{name}: the page counts {before} bytes before the sheet, {with} with it (refusals {found:?}, width {width}), and {after} after it (refusals {later:?}, width {width_after})"));

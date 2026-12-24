@@ -55,6 +55,11 @@ impl Counter {
         }
     }
 
+    /// True if the budget is above its limit for the document of the counter.
+    fn is_over(&self) -> bool {
+        self.budget.is_over(self.foreign.get())
+    }
+
     fn add(&self, bytes: usize) {
         self.bytes.set(self.bytes.get().saturating_add(bytes));
         self.budget.grow(bytes, self.foreign.get());
@@ -103,6 +108,12 @@ pub(crate) fn outside() -> Scope {
 /// The bytes of the current counter: a measure of what a piece of work adds. Without a counter the result is 0.
 pub(crate) fn current_bytes() -> usize {
     CURRENT.with_borrow(|c| c.as_ref().map_or(0, |c| c.bytes()))
+}
+
+/// True if the budget of the current counter is above its limit: the document of the counter has no room for one
+/// more value. A parser of a style sheet stops then (`css::sheet`). Without a counter the result is false.
+pub(crate) fn full() -> bool {
+    CURRENT.with_borrow(|c| c.as_ref().is_some_and(|c| c.is_over()))
 }
 
 fn current() -> Option<Rc<Counter>> {
@@ -671,6 +682,27 @@ mod tests {
         assert!(meter::over());
         drop(a);
         meter::end();
+    }
+
+    #[test]
+    fn a_counter_is_full_when_its_budget_is_above_the_limit() {
+        let (budget, c) = counter(100);
+        assert!(!full());
+        let _scope = enter(&c);
+        let a: List<u8> = vec![0; 10].into();
+        assert!(!full());
+        // A foreign document has one half of the limit.
+        c.set_foreign(true);
+        assert!(full());
+        c.set_foreign(false);
+        let b: List<u8> = vec![0; 100].into();
+        assert!(full());
+        drop(b);
+        assert!(!full());
+        let _outside = outside();
+        budget.set_limit(1);
+        assert!(!full());
+        drop(a);
     }
 
     #[test]

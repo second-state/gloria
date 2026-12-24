@@ -320,11 +320,16 @@ pub(crate) struct ScriptErrorInfo {
 #[derive(Default)]
 pub(crate) struct SheetSlot {
     sheet: Option<Rc<Stylesheet>>,
+    /// How the page parses the text of the sheet. A slot with it and without `sheet` waits: the page refused the
+    /// document, and it parses the sheet again in the next pass (`Core::restore_sheets`).
+    source: Option<SheetSource>,
     imports: Vec<usize>,
     /// The file of the sheet of a `link` element or of an `@import` rule.
     file: Option<SheetFile>,
     /// How to parse the sheet of an `@import` rule again (`Core::edit_imports`).
     import: Option<(Vec<Rc<MediaList>>, u32, ImportLayers)>,
+    /// The URL of the `@import` rule of the sheet.
+    import_url: String,
     /// The rules that a script gave to the sheet of an `@import` rule, and their version.
     edited: Option<(crate::js::sheets::SharedRules, u64)>,
     /// The document must not read the file, or the sheet that imports it. The files that it loads have no entry in the
@@ -334,15 +339,36 @@ pub(crate) struct SheetSlot {
     blocking: bool,
 }
 
+/// The arguments of `Core::install_sheet` without the text. The text of a sheet stays in one place: the content of
+/// its `style` element, the rules of a script, or the file of the slot (`Core::restore_sheets`).
+#[derive(Clone)]
+struct SheetSource {
+    base: String,
+    media: Vec<Rc<MediaList>>,
+    depth: u32,
+    layers: ImportLayers,
+    /// True after the page made the slots and the loads of the `@import` rules of the sheet.
+    imported: bool,
+}
+
 /// The file of a sheet, for the bindings (`link.sheet` and `styleSheet` of a `CSSImportRule`).
 struct SheetFile {
     /// The number of the file. No other file of the document has it: a slot gets more than one file in its life.
     id: usize,
     /// The URL of the response: the base URL of the sheet.
     base: String,
-    /// The text, or `None` if the document must not read it: the file is of another origin, and no CORS check
-    /// permitted it (the origin-clean flag of CSSOM, section 6.1).
-    text: Option<String>,
+    /// The text. The page parses it again after a refusal of the document (`Core::restore_sheets`).
+    text: String,
+    /// False if the document must not read the text: the file is of another origin, and no CORS check permitted
+    /// it (the origin-clean flag of CSSOM, section 6.1).
+    readable: bool,
+}
+
+impl SheetFile {
+    /// The text, if the document can read it.
+    fn open_text(&self) -> Option<&str> {
+        self.readable.then_some(&*self.text)
+    }
 }
 
 /// What the bindings get for the sheet of a file (`Core::link_sheet`, `Core::import_sheet`).
@@ -1114,6 +1140,8 @@ frame_core! {
     list_charge: Option<crate::budget::Charge> = None,
     layout_refused: bool = false,
     read_refused: bool = false,
+    sheets_out: bool = false,
+    sheets_cut: bool = false,
     layout_quiet: bool = false,
     collect_wanted: bool = false,
     collected: bool = false,
@@ -1628,6 +1656,11 @@ pub(crate) struct Core {
     /// True if the style that a script read for an element without a box did not fit in the layout limit
     /// (`style_of`): the next pass refuses the document.
     read_refused: bool,
+    /// True while the document has no parsed style sheet: the page refused it, or a sheet did not fit (`drop_sheets`).
+    /// A new sheet waits until the next pass parses all of them (`restore_sheets`).
+    sheets_out: bool,
+    /// True if the values of a sheet did not fit in the layout limit, and no pass handled it (`parse_sheet`).
+    sheets_cut: bool,
     /// True while the page refused the document without a report: a collection of the engine can free styles that only
     /// objects without a reference keep, and the page tries one time more after it (`Page::collect_for_layout`).
     layout_quiet: bool,
@@ -2371,9 +2404,9 @@ impl Core {
         }
     }
 
-    fn set_file(&mut self, slot: usize, base: String, text: Option<String>) {
+    fn set_file(&mut self, slot: usize, base: String, text: String, readable: bool) {
         self.file_count += 1;
-        self.slots[slot].file = Some(SheetFile { id: self.file_count, base, text });
+        self.slots[slot].file = Some(SheetFile { id: self.file_count, base, text, readable });
     }
 
     fn load_sheet(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: ImportLayers) {
@@ -2401,7 +2434,7 @@ impl Core {
                 self.sheet_done.push((slot, true));
             }
             self.install_sheet(slot, &css, "", media, depth, &layers);
-            self.set_file(slot, String::new(), Some(css));
+            self.set_file(slot, String::new(), css, true);
         } else {
             let blocking = self.slots[slot].blocking;
             self.request_with(target, Pending::Sheet { slot, media, depth, layers }, LoadOptions { blocking, ..link });
@@ -2413,18 +2446,40 @@ impl Core {
         self.quirks == QuirksMode::Quirks
     }
 
-    /// Parses a style sheet into a slot and starts the loads of its imports. `layers` are the cascade layers that
-    /// the `@import` rule of the sheet gives to it.
+    /// Gives a slot the text of a style sheet, parses it, and starts the loads of its imports. `layers` are the cascade
+    /// layers that the `@import` rule of the sheet gives to it. A sheet of a document that the page refused waits: the
+    /// next pass of that document parses it (`restore_sheets`).
     fn install_sheet(&mut self, slot: usize, css: &str, base: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: &ImportLayers) {
+        self.slots[slot].sheet = None;
+        self.slots[slot].source = Some(SheetSource { base: base.to_string(), media, depth, layers: layers.clone(), imported: false });
+        self.style_dirty = true;
+        if !self.sheets_out {
+            self.parse_sheet(slot, css);
+        }
+    }
+
+    /// Parses the text of the sheet of a slot. Returns false if the values of the sheet do not fit in the layout limit
+    /// with the other values of the page: then the document has no parsed sheet, and the next pass handles the refusal
+    /// (`sheets_cut`).
+    fn parse_sheet(&mut self, slot: usize, css: &str) -> bool {
+        let Some(SheetSource { base, media, depth, layers, imported }) = self.slots[slot].source.clone() else { return true };
         // The values of the sheet count for the document (`crate::count`), as the values that the cascade makes do.
         let _count = crate::count::enter(self.styles_counter());
+        crate::work::sheet();
         let mut sheet = parse_page_stylesheet(css, self.has_quirks(), crate::font::page_formats(self.hosts.text.get_mut().font_formats()));
-        sheet.resolve_urls(base);
+        sheet.resolve_urls(&base);
+        // The parser stopped at the limit, or the last rule went above it.
+        if crate::count::full() {
+            drop(sheet);
+            self.drop_sheets();
+            self.sheets_cut = true;
+            return false;
+        }
         let closed = self.slots[slot].closed;
         if closed {
             sheet.each_url(&mut |url| self.hidden_files.add(url));
         }
-        sheet.enter_layers(layers);
+        sheet.enter_layers(&layers);
         for rule in &mut sheet.rules {
             rule.media.extend(media.iter().cloned());
         }
@@ -2436,7 +2491,7 @@ impl Core {
                 face.media.extend(media.iter().cloned());
             }
         }
-        if depth < MAX_IMPORT_DEPTH {
+        if depth < MAX_IMPORT_DEPTH && !imported {
             let imports: Vec<(String, Rc<MediaList>, ImportLayers)> =
                 sheet.imports.iter().enumerate().map(|(n, i)| (i.url.clone(), i.media.clone(), sheet.import_layers(n))).collect();
             for (target, import_media, layers) in imports {
@@ -2444,13 +2499,101 @@ impl Core {
                 all.push(import_media);
                 let child = self.new_slot(Some(slot));
                 self.slots[child].import = Some((all.clone(), depth + 1, layers.clone()));
+                self.slots[child].import_url.clone_from(&target);
                 self.slots[child].closed = closed;
                 self.slots[child].blocking = self.slots[slot].blocking;
                 self.load_sheet(child, &target, all, depth + 1, layers);
             }
         }
-        self.slots[slot].sheet = Some(Rc::new(sheet));
-        self.style_dirty = true;
+        if let Some(source) = &mut self.slots[slot].source {
+            source.imported = true;
+        }
+        // The load of an import with a `data:` URL can end the parsed sheets of the document.
+        if !self.sheets_out {
+            self.slots[slot].sheet = Some(Rc::new(sheet));
+        }
+        !self.sheets_out
+    }
+
+    /// Frees the parsed form of each style sheet of the document: the rules, the keyframes, the registered properties,
+    /// and the rule sets of the document and of its shadow trees. Their values go out of the count of the layout limit
+    /// (docs/browser-design.md, section 9, "The layout limit"). The text of each sheet stays in its place, and the slots
+    /// stay, so the sheet objects of the scripts are the same. Until `restore_sheets`, a new sheet waits.
+    fn drop_sheets(&mut self) {
+        for slot in &mut self.slots {
+            slot.sheet = None;
+        }
+        self.rules = None;
+        self.scope_rules = Scopes::default();
+        // The kept box tree names its rule set.
+        self.drop_boxes();
+        self.svgs.get_mut().forget_styles();
+        self.sheets_out = true;
+    }
+
+    /// The text of the sheet of each slot that waits, in the order of the document: the sheet of an element or of a
+    /// script first, then the sheets that it imports.
+    fn waiting_sheets(&self, dom: &Dom) -> Vec<(usize, Rc<str>)> {
+        let mut out: Vec<(usize, Rc<str>)> = Vec::new();
+        let mut seen = vec![false; self.slots.len()];
+        let waits = |slot: usize| self.slots[slot].sheet.is_none() && self.slots[slot].source.is_some();
+        let file_text = |slot: usize| self.slots[slot].file.as_ref().map(|f| Rc::from(&*f.text));
+        for s in &self.doc_sheets {
+            // A `link` element whose rules a script changed keeps the sheet of its file, with the imports of the file.
+            let mut todo: Vec<usize> = Vec::new();
+            if let Some(file) = s.file.filter(|f| *f != s.slot && !std::mem::replace(&mut seen[*f], true)) {
+                if waits(file) {
+                    out.extend(file_text(file).map(|text| (file, text)));
+                }
+                todo.push(file);
+            }
+            if !std::mem::replace(&mut seen[s.slot], true) {
+                if waits(s.slot) {
+                    let text = match (&s.edited, s.file) {
+                        (Some(edited), _) => Some(edited.0.clone()),
+                        (None, Some(file)) => file_text(file),
+                        (None, None) if s.key.starts_with('a') => {
+                            crate::dom::adopted_sheets(dom, s.node).iter().map(|a| a.rules.text()).find(|text| s.key.strip_prefix('a').and_then(|k| k.split_once('\0')).is_some_and(|k| k.1 == &**text))
+                        }
+                        (None, None) => crate::dom::is_live(dom, s.node).then(|| Rc::from(dom.sheet_text(s.node))),
+                    };
+                    out.extend(text.map(|text| (s.slot, text)));
+                }
+                todo.push(s.slot);
+            }
+            // A sheet that waits has no imports: `parse_sheet` makes them.
+            while let Some(slot) = todo.pop() {
+                for &child in &self.slots[slot].imports {
+                    if !std::mem::replace(&mut seen[child], true) {
+                        if waits(child) {
+                            let text = match &self.slots[child].edited {
+                                Some((rules, _)) => Some(rules.text()),
+                                None => file_text(child),
+                            };
+                            out.extend(text.map(|text| (child, text)));
+                        }
+                        todo.push(child);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Parses the sheets of the document again after a refusal, in the order of the document, each under the layout
+    /// limit. Returns false if they do not fit: then the document has no parsed sheet again.
+    fn restore_sheets(&mut self, dom: &Dom) -> bool {
+        self.sheets_out = false;
+        self.sheets_cut = false;
+        for (slot, text) in self.waiting_sheets(dom) {
+            if !self.parse_sheet(slot, &text) {
+                self.sheets_cut = false;
+                return false;
+            }
+        }
+        // The import of a sheet that waited can have a `data:` URL: its sheet is there now, or it did not fit.
+        self.sheets_cut = false;
+        !self.sheets_out
     }
 
     /// `initiator`: the type of the element, for the performance timeline.
@@ -2536,7 +2679,7 @@ impl Core {
                     let readable = !load.foreign || load.cors.is_some();
                     self.slots[slot].closed = !readable || (depth > 0 && self.slots[slot].closed);
                     self.install_sheet(slot, &css, &load.url, media, depth, &layers);
-                    self.set_file(slot, load.url, readable.then_some(css));
+                    self.set_file(slot, load.url, css, readable);
                     if depth > 0 && self.edited_imports {
                         // `collect` gives the sheet the rules of the script again.
                         self.seen_tree = None;
@@ -2869,7 +3012,7 @@ impl Core {
         let source = self.link_source(dom, n)?;
         let slot = self.doc_sheets.iter().find(|s| s.node == n && s.key == source.key)?.file?;
         let file = self.slots[slot].file.as_ref()?;
-        Some(LinkSheet { id: file.id, href: source.target, readable: file.text.is_some() })
+        Some(LinkSheet { id: file.id, href: source.target, readable: file.readable })
     }
 
     /// The sheet of an `@import` rule whose file is complete. `path` has the index of each `@import` rule, from the sheet
@@ -2881,11 +3024,11 @@ impl Core {
         let mut slot = self.doc_sheets.iter().find(|s| s.node == n)?.slot;
         let mut href = String::new();
         for i in path {
-            href = self.slots[slot].sheet.as_ref()?.imports.get(*i as usize)?.url.clone();
             slot = *self.slots[slot].imports.get(*i as usize)?;
+            href.clone_from(&self.slots[slot].import_url);
         }
         let file = self.slots[slot].file.as_ref()?;
-        Some(LinkSheet { id: file.id, href, readable: file.text.is_some() })
+        Some(LinkSheet { id: file.id, href, readable: file.readable })
     }
 
     /// Gives the imported sheets below a slot the rules that a script gave them. Returns true if a sheet changed.
@@ -2896,7 +3039,7 @@ impl Core {
             let Some(slot) = found.filter(|s| *s != root) else { continue };
             let entry = &self.slots[slot];
             let (Some(file), Some(import)) = (&entry.file, &entry.import) else { continue };
-            if file.text.is_none() || entry.edited.as_ref().is_some_and(|(r, v)| Rc::ptr_eq(r, rules) && *v == rules.version()) {
+            if !file.readable || entry.edited.as_ref().is_some_and(|(r, v)| Rc::ptr_eq(r, rules) && *v == rules.version()) {
                 continue;
             }
             let (base, (media, depth, layers)) = (file.base.clone(), import.clone());
@@ -2910,7 +3053,7 @@ impl Core {
 
     /// The text of the file of a `LinkSheet`, if the document can read it.
     pub(crate) fn link_sheet_text(&self, id: usize) -> Option<&str> {
-        self.slots.iter().filter_map(|s| s.file.as_ref()).find(|f| f.id == id)?.text.as_deref()
+        self.slots.iter().filter_map(|s| s.file.as_ref()).find(|f| f.id == id)?.open_text()
     }
 
     /// The slot that the document uses for a `link` element: the slot of its file, or a slot with the rules or the media
@@ -2918,9 +3061,9 @@ impl Core {
     fn edited_slot(&mut self, dom: &Dom, n: NodeId, file: usize, media: &str, old: &[DocSheet]) -> (usize, Option<EditedText>) {
         let Some(source) = self.slots[file].file.as_ref() else { return (file, None) };
         let Some(edit) = crate::dom::sheet_edit(dom, n, &source.id.to_string()).filter(|e| e.rules.is_some() || e.media.is_some()) else { return (file, None) };
-        let rules = match (&edit.rules, &source.text) {
+        let rules = match (&edit.rules, source.open_text()) {
             (Some(rules), _) => rules.text(),
-            (None, Some(text)) => Rc::from(&**text),
+            (None, Some(text)) => Rc::from(text),
             // The document has no text of a file that it must not read: its media queries do not change.
             (None, None) => return (file, None),
         };
@@ -3491,6 +3634,25 @@ impl Core {
         // The rule sets have values too: the initial values of the registered properties, for example.
         let foreign = crate::frames::foreign_core(dom, self);
         let _count = self.count_styles(dom);
+        // The values of a sheet did not fit beside the results that the document holds. The page frees all that the
+        // document counts, without a report, and this pass makes all of it again: the sheets, the styles, the layout.
+        // The host gets the event only if that does not fit.
+        let again = std::mem::take(&mut self.sheets_cut) && !self.layout_refused;
+        if again {
+            self.refuse_quietly(dom);
+        }
+        if self.sheets_out {
+            // The document has no parsed sheet, so no rule says which changes need new styles: each change of the
+            // document starts a new pass, and only in the next `Page::update`, as below.
+            let change = again || self.style_dirty || self.layout_dirty || changes.as_ref().is_none_or(|c| !c.is_empty());
+            self.style_dirty |= change;
+            if !change || !(self.layout_retry || again) {
+                return;
+            }
+            if !self.restore_sheets(dom) {
+                return self.refuse_layout(dom);
+            }
+        }
         let rules = self.rule_set();
         let hosts = self.scope_rule_sets(dom, &rules);
         self.sync_fonts(&rules);
@@ -3531,7 +3693,7 @@ impl Core {
                 // The styles are not complete: the pass computes all of them.
                 self.style_dirty = true;
             }
-            if !change || !self.layout_retry {
+            if !change || !(self.layout_retry || again) {
                 return;
             }
         }
@@ -3903,26 +4065,9 @@ impl Core {
     /// nothing, and each node has no box (docs/browser-design.md, section 9, "The layout limit"). The page
     /// tries again after the next change of the document, and that pass computes all styles.
     pub(crate) fn refuse_layout(&mut self, dom: &mut Dom) {
-        self.drop_layout();
-        self.clear_kept();
         // The animations that live only while a script has their objects, before the kept styles go away.
         let garbage = self.animator.has_garbage();
-        // The document shows nothing, so its styles go away: the budget gets their bytes back, and the other
-        // documents of the page have room.
-        self.animator.forget_styles();
-        self.hidden_styles = Default::default();
-        self.looks.clear();
-        let document = dom.document();
-        crate::dom::forget_styles(dom, document);
-        self.style_dirty = false;
-        self.layout_dirty = false;
-        if !self.layout_refused {
-            crate::layout::clear_rects(dom);
-            self.has_sticky = false;
-            self.measure_content(dom);
-            self.scroll_to(self.scroll.x, self.scroll.y);
-            self.paint_dirty = true;
-        }
+        self.free_document(dom);
         // An animation that has no effect lives while a script has its object, and the engine frees an object without
         // a reference only in a collection. If there are such animations, the page collects one time and tries
         // again before it tells the host. The kept styles of the animator went away above, and a pass makes the
@@ -3938,6 +4083,39 @@ impl Core {
         // The host gets the event of the refusal with the next display list.
         self.paint_dirty |= self.layout_quiet;
         self.refuse(true);
+    }
+
+    /// Frees the results, the styles, and the parsed sheets of the document, as a refusal does, without a report to the
+    /// host. The caller starts a pass that makes all of them again; the host gets the event if that pass does not fit.
+    fn refuse_quietly(&mut self, dom: &mut Dom) {
+        self.free_document(dom);
+        self.layout_quiet |= !self.layout_refused;
+        self.layout_refused = true;
+    }
+
+    /// Frees all that the document counts in the layout limit: the results of the layout, the styles, and the parsed
+    /// form of the style sheets. A new kind of value that a document counts must go away here.
+    fn free_document(&mut self, dom: &mut Dom) {
+        self.drop_layout();
+        self.clear_kept();
+        // The document shows nothing, so its styles go away: the budget gets their bytes back, and the other
+        // documents of the page have room.
+        self.animator.forget_styles();
+        self.hidden_styles = Default::default();
+        self.looks.clear();
+        let document = dom.document();
+        crate::dom::forget_styles(dom, document);
+        // The parsed sheets have no reader either, and their values are in the count. The next pass parses them again.
+        self.drop_sheets();
+        self.style_dirty = false;
+        self.layout_dirty = false;
+        if !self.layout_refused {
+            crate::layout::clear_rects(dom);
+            self.has_sticky = false;
+            self.measure_content(dom);
+            self.scroll_to(self.scroll.x, self.scroll.y);
+            self.paint_dirty = true;
+        }
     }
 
     /// Removes the intrinsic widths that the page keeps between the layout passes (`layout::kept`): a fact that each of
@@ -4918,6 +5096,8 @@ impl Page {
             list_charge: None,
             layout_refused: false,
             read_refused: false,
+            sheets_out: false,
+            sheets_cut: false,
             layout_quiet: false,
             collect_wanted: false,
             collected: false,
@@ -6023,6 +6203,8 @@ impl Page {
         core.clear_kept();
         core.layout_refused = false;
         core.list_refused = false;
+        core.sheets_out = false;
+        core.sheets_cut = false;
         core.seen_tree = None;
         core.find = None;
         self.find = None;

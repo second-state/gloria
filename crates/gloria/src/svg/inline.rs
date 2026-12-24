@@ -1147,6 +1147,12 @@ impl Store {
         *self = Store::default();
     }
 
+    /// The page refused the document: the styles of the elements without a box go away, and the rule set that made
+    /// them (`Hidden`). The next paint makes them again.
+    pub(crate) fn forget_styles(&mut self) {
+        self.hidden = Hidden::default();
+    }
+
     /// The natural size of an SVG file in CSS pixels, rounded up.
     pub fn natural(&self, id: ImageId) -> Option<(u32, u32)> {
         let n = self.files.get(&id.0)?.document.natural();
