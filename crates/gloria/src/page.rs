@@ -3896,7 +3896,8 @@ impl Core {
         self.animator.forget_styles();
         self.hidden_styles = Default::default();
         self.looks.clear();
-        crate::dom::forget_styles(dom);
+        let document = dom.document();
+        crate::dom::forget_styles(dom, document);
         self.style_dirty = false;
         self.layout_dirty = false;
         if !self.layout_refused {

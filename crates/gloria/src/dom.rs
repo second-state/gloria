@@ -1861,11 +1861,10 @@ fn focus_within(vm: &mut Vm, from: Option<NodeId>, on: bool) {
     }
 }
 
-/// Takes the styles away from each node of the document and of its shadow trees. The page refused the styles of a
-/// pass: the document shows nothing, the budget gets the bytes of its styles back, and the next pass computes all styles
-/// (docs/browser-design.md, section 9, "The layout limit").
-pub(crate) fn forget_styles(vm: &mut Vm) {
-    let document = vm.document();
+/// Takes the styles away from each node of a document and of its shadow trees. The page refused the styles of a
+/// pass, or the document left its frame: the document shows nothing, the budget gets the bytes of its styles back, and
+/// the next pass, if there is one, computes all styles (docs/browser-design.md, section 9, "The layout limit").
+pub(crate) fn forget_styles(vm: &mut Vm, document: NodeId) {
     for n in vm.composed_descendants(document) {
         let node = node_mut(vm, n);
         node.style = None;

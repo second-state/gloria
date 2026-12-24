@@ -187,7 +187,7 @@ fn texts(h: &Harness, name: &str) -> usize {
 /// with `var()` gives each element a tree of its own, and the text of the tree is one time in the document.
 #[test]
 fn the_tree_of_a_color_of_each_element_counts() {
-    // DEFECT: 40 elements hold 40 trees of 16 383 nodes each; the count has only the styles and the boxes.
+    // 40 elements hold 40 trees of 16 383 nodes each: the trees count, and they do not fit in the limit.
     let mut h = harness("<!doctype html><style id=s>body { visibility: hidden } i { display: block }</style><body></body>");
     h.page.set_layout_limit(2 << 20);
     eval(&mut h, "function t(d) { return d == 0 ? 'currentColor' : 'color-mix(in srgb, ' + t(d - 1) + ', ' + t(d - 1) + ')'; } var tree = t(13); document.getElementById('s').textContent += ':root { --c: ' + tree + ' } i { background-color: var(--c) }'; tree.length");
@@ -256,7 +256,7 @@ fn the_texts_of_a_sheet_count_after_the_sheet_went_away() {
 /// script gives each context a list of its own.
 #[test]
 fn the_families_of_the_font_of_a_context_have_a_limit() {
-    // DEFECT: 100 contexts with one font text of 10 000 families hold 32 MiB to 52 MiB that no limit counts (the heap grows by 86 392 bytes).
+    // A font text of 10 000 families is above the limit of the text of `font`: the contexts keep their font.
     let mut h = limited("<!doctype html><body></body>");
     eval(&mut h, "var held = [], font = '10px ' + Array.from({ length: 10000 }, (_, i) => 'f' + i).join(','); 0");
     h.page.gc();
@@ -271,7 +271,7 @@ fn the_families_of_the_font_of_a_context_have_a_limit() {
 /// `save()` keeps a copy of the state, and the state has the text of the font.
 #[test]
 fn the_states_of_a_context_do_not_each_hold_the_text_of_the_font() {
-    // DEFECT: 1000 calls of `save()` copy a font text of 200 000 bytes 1000 times (178 MiB) that no limit counts (the heap grows by 3840 bytes).
+    // The states of a context share the font, and a font text of 200 000 bytes is above the limit.
     let mut h = limited("<!doctype html><body></body>");
     eval(&mut h, "var held = [], font = '10px ' + 'f'.repeat(200000); 0");
     h.page.gc();
@@ -287,7 +287,7 @@ fn the_states_of_a_context_do_not_each_hold_the_text_of_the_font() {
 /// frame are garbage of the heap. The limit is 3/2 of the largest count of one round.
 #[test]
 fn the_styles_of_removed_frames_do_not_end_the_document() {
-    // DEFECT: the styles of a removed frame stay in the count until a collection of the heap: 44 refusals in 60 rounds with a limit of 3/2 of the count with one frame.
+    // The styles of a removed frame go away with the frame, not at the next collection of the heap.
     let run = |limit: Option<usize>| {
         let mut h = harness("<!doctype html><body><p>text</p></body>");
         if let Some(limit) = limit {
@@ -318,7 +318,7 @@ fn the_styles_of_removed_frames_do_not_end_the_document() {
 /// code reads the style of a node that left its document.
 #[test]
 fn the_document_of_a_removed_frame_that_a_script_keeps_has_no_styles() {
-    // DEFECT: each kept document of a removed frame holds its styles (626 000 bytes for 300 paragraphs) for all time.
+    // A kept document of a removed frame holds no styles (626 000 bytes for 300 paragraphs before).
     let mut h = harness("<!doctype html><body><p>text</p></body>");
     eval(&mut h, "var kept = []; 0");
     run_frames(&mut h, 2, 20.0);
@@ -344,7 +344,7 @@ fn the_document_of_a_removed_frame_that_a_script_keeps_has_no_styles() {
 /// keeps nothing for it.
 #[test]
 fn the_effects_of_an_element_that_went_to_another_document_go_away() {
-    // DEFECT: a removed frame keeps the styles of its nodes, and an effect of the first document keeps its target: each element that went to a frame leaves 4200 bytes in the count for all time.
+    // An effect of the first document keeps its target, and the target has no style after its frame went away.
     let mut failed = Vec::new();
     for (name, to) in [("a frame", "f.contentDocument.body"), ("a document of a script", "document.implementation.createHTMLDocument('').body"), ("the content of a template", "document.createElement('template').content")] {
         let mut h = harness("<!doctype html><body><div id=w></div></body>");

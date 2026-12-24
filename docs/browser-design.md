@@ -6627,7 +6627,12 @@ are `crates/gloria/tests/layout_memory.rs`.
   (`dom::forget_styles`, `Animator::forget_styles`). The count does not need this rule. It is there because the
   document shows nothing, so its styles have no reader, and their bytes are room that the other documents of
   the page can use. A node that leaves the document loses its style for the same reason (`dom::set_tree_flags`):
-  no code reads it, and a script can keep the node for a long time. The text search of the host reads the
+  no code reads it, and a script can keep the node for a long time. A document that leaves its frame (the
+  `iframe` element left its document, or the frame got another document) loses the styles of its nodes at once
+  too (`Page::unload_frame`, `install_frame_document`): the engine frees its nodes only in a collection, a script
+  can keep the document, and an effect of another document can keep one of its nodes. Before this rule, a page
+  that showed one frame after the other had 44 refusals in 60 rounds with a limit of 3/2 of its count with one
+  frame. The text search of the host reads the
   styles (section 12, "The text search"), so it finds no text in such a document.
   The console log gets an error line, and the host gets `PageEvent::OutOfMemory { url }` with the URL of the
   document. The event comes one time when the state starts, not for each pass. The scripts continue: the heap
