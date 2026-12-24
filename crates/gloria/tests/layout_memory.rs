@@ -974,3 +974,108 @@ fn the_values_of_a_transition_and_the_base_style_under_an_effect_count() {
     }
     assert!(counts[2] < 2 * small + lists + lists / 16 && counts[3] < 2 * small + lists + lists / 16, "{small} {lists} {counts:?}");
 }
+
+// ---- The count at the allocation (`crate::count`) ----
+
+/// `list(n)` is the text of a `text-shadow` list with `n` shadows.
+const LIST: &str = "function list(n) { return Array.from({ length: n }, (_, i) => i + 'px 0 red').join(','); }";
+/// The bytes of one shadow of a `text-shadow` list.
+const SHADOW: usize = std::mem::size_of::<gloria::style::Shadow>();
+
+fn counted(h: &mut Harness) -> usize {
+    h.page.display_list();
+    h.page.layout_memory().0
+}
+
+/// A node that leaves the document loses its style. A script that keeps the node keeps no list of the style: the
+/// bytes leave the count with the node, and they come back with it.
+#[test]
+fn a_list_of_a_removed_node_that_a_script_keeps_leaves_the_count() {
+    let list = 2000 * SHADOW;
+    let mut h = harness("<!doctype html><body><p id=p>x</p></body>");
+    eval(&mut h, &format!("{LIST} var p = document.getElementById('p'); p.style.textShadow = list(2000); 0"));
+    let with = counted(&mut h);
+    assert!(with > list, "{with}");
+    eval(&mut h, "p.remove(); 0");
+    let without = counted(&mut h);
+    assert!(without + list <= with, "{with} {without}");
+    assert_eq!(eval(&mut h, "p.style.textShadow.split(',').length"), "2000");
+    eval(&mut h, "document.body.appendChild(p); 0");
+    let again = counted(&mut h);
+    assert!(again >= without + list && again < with + 1024, "{with} {without} {again}");
+}
+
+/// The page keeps the styles that a script reads in an element without a box (`Core::style_of`). Each of them counts
+/// with its list while the page keeps it.
+#[test]
+fn the_kept_styles_of_the_reads_of_a_script_are_in_the_count() {
+    let each = STYLE + 100 * SHADOW;
+    let mut h = harness("<!doctype html><body><div id=w style='display:none'></div></body>");
+    eval(&mut h, &format!("{LIST} var w = document.getElementById('w'); w.innerHTML = '<p></p>'.repeat(500); for (const c of w.children) c.style.textShadow = list(100); 0"));
+    let before = counted(&mut h);
+    assert!(before < 100 * each, "{before}");
+    h.page.eval("var n = 0; for (const c of w.children) n += getComputedStyle(c).textShadow.length; 0").unwrap();
+    let read = h.page.layout_memory().0;
+    assert!(read >= before + 500 * each, "{before} {read}");
+    // A change of the tree makes the kept styles old: the next read drops them.
+    h.page.eval("w.lastChild.remove(); getComputedStyle(w.firstChild).display").unwrap();
+    let after = h.page.layout_memory().0;
+    assert!(after < before + 4 * each, "{before} {after}");
+}
+
+/// An element with `display: contents` has a style and no box. Its lists count.
+#[test]
+fn the_lists_of_the_elements_without_a_box_are_in_the_count() {
+    let mut h = harness("<!doctype html><body></body>");
+    eval(&mut h, &format!("{LIST} document.body.innerHTML = '<div style=\"display:contents\">x</div>'.repeat(50); 0"));
+    let before = counted(&mut h);
+    eval(&mut h, "for (const d of document.body.children) d.style.textShadow = list(200); 0");
+    let after = counted(&mut h);
+    assert!(after >= before + 50 * 200 * SHADOW, "{before} {after}");
+}
+
+/// Lists, custom properties, effects, pseudo-elements, and reads in an element without a box: when the script removes
+/// all of them and the engine collects, the page counts the bytes of the empty document again.
+#[test]
+fn the_count_goes_back_to_the_count_of_the_empty_document() {
+    let mut h = harness("<!doctype html><style>p::before { content: 'a' } .k { animation: k 9s infinite; transition: text-shadow 5s } @keyframes k { to { --x: 1px; text-shadow: 1px 1px red, 2px 2px blue } } @property --x { syntax: '<length>'; inherits: false; initial-value: 0px }</style><body></body>");
+    let frames = |h: &mut Harness| {
+        for _ in 0..3 {
+            h.clock.advance(100.0);
+            h.page.pump();
+            h.page.display_list();
+        }
+    };
+    frames(&mut h);
+    let empty = h.page.layout_memory().0;
+    eval(&mut h, &format!("{LIST} var kept = []; for (let i = 0; i < 60; i++) {{ const p = document.createElement('p'); p.textContent = 'x'; p.style.textShadow = list(50 + i); p.style.setProperty('--y', 'v'.repeat(1000 + i)); if (i % 3 == 0) p.className = 'k'; if (i % 4 == 0) kept.push(p.animate({{ textShadow: [list(20), list(30)] }}, 1e6)); if (i % 5 == 0) p.style.display = 'none'; p.innerHTML += '<b>y</b>'; document.body.appendChild(p); kept.push(p); }} 0"));
+    frames(&mut h);
+    eval(&mut h, "for (const b of document.querySelectorAll('b')) getComputedStyle(b).color; for (const p of document.querySelectorAll('p')) p.style.textShadow = list(40); 0");
+    frames(&mut h);
+    let full = h.page.layout_memory().0;
+    assert!(full > empty + 60 * (STYLE + 40 * SHADOW), "{empty} {full}");
+    assert_eq!(ends(&mut h), [""; 0]);
+    eval(&mut h, "document.body.textContent = ''; kept = null; 0");
+    frames(&mut h);
+    h.page.gc();
+    frames(&mut h);
+    assert_eq!(h.page.layout_memory().0, empty, "the page with the content counted {full}");
+}
+
+/// The lists of the styles of a foreign frame count in the part of the foreign documents. 30 lists of 9600 bytes
+/// are more than one half of 512 KiB. The text does not show, so the display list has no copy of a list.
+#[test]
+fn the_lists_of_a_foreign_frame_are_in_its_half() {
+    let script = format!("{LIST} document.body.style.visibility = 'hidden'; document.body.innerHTML = '<p>x</p>'.repeat(30); for (const p of document.querySelectorAll('p')) p.style.textShadow = list(200); 0");
+    let mut h = framed(&format!("{B}/frame"));
+    eval_frame(&mut h, &script);
+    assert_eq!(ends(&mut h), [format!("{B}/frame")]);
+    assert_eq!(eval_frame(&mut h, WIDTH), "0");
+    assert_eq!(eval(&mut h, "document.getElementById('top').getBoundingClientRect().width > 0"), "true");
+    assert!(h.page.layout_memory().0 < 30 * 200 * SHADOW);
+    // A frame of the origin of the page has the limit of the page.
+    let mut h = framed(&format!("{A}/frame"));
+    eval_frame(&mut h, &script);
+    assert_eq!(ends(&mut h), [""; 0]);
+    assert!(h.page.layout_memory().0 > 30 * 200 * SHADOW);
+}

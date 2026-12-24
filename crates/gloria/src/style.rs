@@ -3475,10 +3475,11 @@ mod size_tests {
         use std::mem::size_of;
         // Each element, each text box, and each anonymous box makes a style. A new property that most elements do not
         // set goes into a group (`InheritedStyle`, `RareStyle`, `RarerStyle`): it costs nothing there.
-        // 8 of the bytes are the count of the style for the layout limit (`count::Fixed`).
-        assert!(size_of::<ComputedStyle>() <= 872, "{}", size_of::<ComputedStyle>());
-        assert!(size_of::<InheritedStyle>() <= 320, "{}", size_of::<InheritedStyle>());
-        assert!(size_of::<RareStyle>() <= 576, "{}", size_of::<RareStyle>());
+        // 8 of the bytes are the count of the style for the layout limit (`count::Fixed`). A list, a text, and a shared
+        // value are one pointer each (`count::List`, `Text`, `Kept`). The sizes are 824, 216, and 440 bytes now.
+        assert!(size_of::<ComputedStyle>() <= 832, "{}", size_of::<ComputedStyle>());
+        assert!(size_of::<InheritedStyle>() <= 224, "{}", size_of::<InheritedStyle>());
+        assert!(size_of::<RareStyle>() <= 448, "{}", size_of::<RareStyle>());
     }
 
     /// Each property with a bit is in the list of `same_drawing`.

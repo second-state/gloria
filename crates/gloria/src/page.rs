@@ -1930,7 +1930,6 @@ struct ShapeImages<'a> {
 }
 
 /// The rows of the images by their URLs and the bits of the threshold, with the number of the last layout pass that read them.
-
 type ShapeRowsCache = HashMap<(String, u32), (Rc<crate::shape::ImageRows>, u64)>;
 
 /// The inputs of a walk of `Core::move_boxes` that the fragment tree does not have (the viewport, the scroll offset of the
@@ -3532,6 +3531,8 @@ impl Core {
         if self.style_dirty {
             self.style_dirty = false;
             self.style_version += 1;
+            // The styles that the page kept for the reads of a script are old now.
+            self.hidden_styles = Default::default();
             // The fragment tree and the box tree keep the old styles in memory. All styles are new after this pass, and
             // layout runs after it, so the old results go away first.
             self.drop_layout();
@@ -3798,6 +3799,7 @@ impl Core {
     /// `styled`. Layout runs after it only if it can give another result. Returns false if the page refused the styles.
     fn restyle_roots(&mut self, dom: &mut Dom, rules: &RuleSet, roots: &[(NodeId, bool)], foreign: bool, styled: &mut Vec<NodeId>) -> bool {
         self.style_version += 1;
+        self.hidden_styles = Default::default();
         crate::layout::meter::begin(self.style_room(dom, foreign));
         let changed = rules.restyle(dom, &self.scope_rules, Some(&self.hosts.text), roots, Some(&mut self.animator), &mut self.containers);
         crate::policy::report_styles(dom, self);
