@@ -289,7 +289,7 @@ impl FontSet {
         let mut selections: HashMap<(usize, u16, bool, u32), Vec<usize>> = HashMap::new();
         let mut add = |style: &ComputedStyle, text: &str| {
             let query = Wanted::of(style);
-            let key = (Rc::as_ptr(&style.font_family) as *const u8 as usize, query.weight, query.italic, query.width.to_bits());
+            let key = (style.font_family.address(), query.weight, query.italic, query.width.to_bits());
             let faces = selections.entry(key).or_insert_with(|| {
                 let mut faces = self.best(&style.font_family, &query);
                 faces.retain(|i| self.at(*i).state == FaceState::Unloaded);

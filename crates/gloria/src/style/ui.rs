@@ -1,15 +1,15 @@
 //! The properties of the user interface that few pages set: the scroll bars and the resize handle.
 
+use crate::count::{Kept};
 use super::{keywords, FromSv};
 use crate::css::color::CssColor;
 use crate::css::properties::Sv;
 use crate::css::values::Ctx;
 use crate::writing::Mode;
-use std::rc::Rc;
 
 /// `scrollbar-color`: the color of the thumb and the color of the track. `auto` is `None`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ScrollbarColor(pub Option<Rc<[CssColor; 2]>>);
+pub struct ScrollbarColor(pub Option<Kept<[CssColor; 2]>>);
 
 impl FromSv for ScrollbarColor {
     fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<ScrollbarColor> {
@@ -17,7 +17,7 @@ impl FromSv for ScrollbarColor {
             Sv::Kw(_) => Some(ScrollbarColor(None)),
             Sv::List(list) => {
                 let [thumb, track] = list.as_slice() else { return None };
-                Some(ScrollbarColor(Some(Rc::new([CssColor::from_sv(thumb, ctx)?, CssColor::from_sv(track, ctx)?]))))
+                Some(ScrollbarColor(Some(Kept::new([CssColor::from_sv(thumb, ctx)?, CssColor::from_sv(track, ctx)?]))))
             }
             _ => None,
         }

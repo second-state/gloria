@@ -243,14 +243,9 @@ impl Looks {
         self.charge = None;
     }
 
-    /// The bytes of the looks. The style of a part does not count the lists that it has from the style of its element,
-    /// which the page counts (`ComputedStyle::own_list_bytes`).
-    pub fn bytes(&self, dom: &Dom) -> usize {
-        let styles = |node: NodeId, l: &Look| {
-            let from = Some(node).filter(|n| crate::dom::is_live(dom, *n)).and_then(|n| dom.style(n));
-            l.styles().map(|s| crate::layout::meter::STYLE + from.map_or_else(|| s.list_bytes(), |from| s.own_list_bytes(from))).sum::<usize>()
-        };
-        self.known.values().map(|(key, l)| std::mem::size_of::<(Key, Look)>() + styles(key.1, l)).sum()
+    /// The bytes of the records of the looks. Each style counts itself (`crate::count`).
+    pub fn bytes(&self) -> usize {
+        self.known.len() * std::mem::size_of::<(Key, Look)>()
     }
 
     /// Keeps the looks that are current and makes the others. Returns the new looks.

@@ -15,7 +15,7 @@ use crate::css::select::{use_steps, with_steps};
 use crate::css::sheet::{parse_stylesheet, ColorScheme, Contrast, Device, MediaList, Stylesheet};
 use crate::css::ua;
 use crate::animate::Animator;
-use crate::dom::{new_dom, take_changes, Attr, Change, Dom, DomTree, NodeId, Pseudo};
+use crate::dom::{new_dom, take_changes, Attr, Change, Dom, DomTree, NodeId};
 use crate::geom::Color;
 use crate::layout::meter;
 use crate::layout::tree::transform_text;
@@ -212,6 +212,8 @@ pub(super) struct Styler {
     /// The style of each node at the last call of `write`.
     written: Vec<Option<Rc<ComputedStyle>>>,
     first: bool,
+    /// The counter of the bytes of the styles of the file.
+    count: Rc<crate::count::Counter>,
 }
 
 /// The name of an element or of an attribute. A prefix that is not a prefix of SVG gives a namespace of its own.
@@ -259,7 +261,10 @@ impl Styler {
         }
         let written = vec![None; nodes.len()];
         let rules = RuleSet::new(sheets, device, &[]);
-        let mut styler = Styler { dom, nodes, parents, hidden: Hidden::default(), rules, scopes: Scopes::default(), containers: Containers::default(), animator: Animator::default(), written, first: true };
+        // The styles of the file count in a budget of the file: the limit ends the pass (`crate::count`).
+        let count = crate::count::Counter::new(&Rc::new(crate::budget::Budget::new(MAX_STYLE_BYTES, usize::MAX)), false);
+        dom.document_data_mut().styles = Some(count.clone());
+        let mut styler = Styler { dom, nodes, parents, hidden: Hidden::default(), rules, scopes: Scopes::default(), containers: Containers::default(), animator: Animator::default(), written, first: true, count };
         meter::within(MAX_STYLE_BYTES, || {
             if let Some(start) = start {
                 styler.animator.sync(start, start);
@@ -319,19 +324,14 @@ impl Styler {
     }
 
     /// The memory of the lists and of the texts in the styles in bytes. The properties of a document have copies of them.
-    /// `kept`: the document keeps the styles too.
+    /// `kept`: the document keeps the styles too. The counter of the file has the bytes of all its styles.
     pub fn bytes(&self, kept: bool) -> usize {
-        let pseudo = |n: NodeId| Pseudo::ALL.iter().filter_map(move |p| self.dom.pseudo_style(n, *p));
-        // The cascade counted each style without the lists that it has from its parent (`ComputedStyle::count_in`).
-        let lists = |s: &Rc<ComputedStyle>| match s.counted() {
-            0 => s.list_bytes(),
-            bytes => bytes.saturating_sub(meter::STYLE),
-        };
-        let properties: usize = self.written.iter().flatten().map(lists).sum();
+        let structures = self.written.iter().flatten().count() * meter::STYLE;
+        let properties = self.count.bytes().saturating_sub(structures);
         if !kept {
             return properties;
         }
-        2 * properties + self.nodes.iter().flat_map(|n| pseudo(*n)).map(|s| meter::STYLE + lists(s)).sum::<usize>() + self.animator.bytes()
+        properties + self.count.bytes()
     }
 
     /// Gives the nodes of a document the properties of their styles. Returns the steps of the nodes that changed.

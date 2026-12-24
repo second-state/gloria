@@ -1105,7 +1105,8 @@ frame_core! {
     box_facts: Option<(Rc<RuleSet>, String)> = None,
     boxes_version: u64 = 0,
     layout_charge: Option<crate::budget::Charge> = None,
-    style_debt: usize = 0,
+    styles: Option<Rc<crate::count::Counter>> = None,
+    styles_told: usize = 0,
     widths: crate::layout::kept::KeptWidths = Default::default(),
     kept_facts: Option<KeptFacts> = None,
     kept_charge: Option<crate::budget::Charge> = None,
@@ -1608,9 +1609,11 @@ pub(crate) struct Core {
     boxes_version: u64,
     /// The bytes of `fragment`, and the bytes of `list`, in the budget of the layout.
     layout_charge: Option<crate::budget::Charge>,
-    /// The bytes that the page could not take out of `layout_charge` for the styles that became smaller since the last
-    /// layout pass (`count_patches`).
-    style_debt: usize,
+    /// The count of the bytes of the styles of the document (`crate::count`). The bytes are in `layout_held` from the
+    /// time when a style exists.
+    styles: Option<Rc<crate::count::Counter>>,
+    /// The bytes of `styles` that the heap knows, for a foreign document (`styles_refused`).
+    styles_told: usize,
     /// The intrinsic widths that stay between the layout passes, the facts that they read, and their bytes in the budget
     /// of the layout (`layout::kept`).
     widths: crate::layout::kept::KeptWidths,
@@ -1927,16 +1930,10 @@ struct ShapeImages<'a> {
 }
 
 /// The rows of the images by their URLs and the bits of the threshold, with the number of the last layout pass that read them.
-/// The bytes of keyframes that only objects of scripts keep from which on the page collects before it refuses a document
-/// for the layout limit (`Core::refuse_layout`).
-const COLLECT_BYTES: usize = 4096;
-
 type ShapeRowsCache = HashMap<(String, u32), (Rc<crate::shape::ImageRows>, u64)>;
 
 /// The inputs of a walk of `Core::move_boxes` that the fragment tree does not have (the viewport, the scroll offset of the
 /// viewport, and `fresh`), and its results. A change of the fragment tree or of a scroll offset of an element forgets it.
-/// The styles that took the place of other styles without a layout pass (`Core::count_patches`): the address of each
-/// style, the style, and the bytes that the page counted for it.
 type StickyMemo = ((Size, Point, bool), Rc<HashMap<NodeId, Point>>, bool);
 
 /// The facts besides the fragment tree that `Page::boxes` reads (`Core::boxes_key`), and its result.
@@ -3267,53 +3264,12 @@ impl Core {
             return true;
         }
         self.patch_fragments(dom, pairs);
-        // A layout pass counts each style again.
-        if self.layout_dirty || self.count_patches(dom, pairs) {
+        // The new styles are in the count (`crate::count`). The old ones go away with `pairs`.
+        if !self.layout_held.is_over(crate::frames::foreign_core(dom, self)) {
             return true;
         }
         self.refuse_layout(dom);
         false
-    }
-
-    /// Counts the styles that took the place of other styles without a layout pass. Only a layout pass counts the styles
-    /// of all elements, so the charge of the results changes here by the bytes of each new style less the bytes of the
-    /// style before it. Returns false if the new styles need more memory than the layout limit.
-    ///
-    /// Each style has the bytes that the page counted for it (`ComputedStyle::count_in`): the pass that made a style
-    /// counted it with the style of its parent, and this function takes away the same number later. If the page keeps
-    /// the box tree, the box of the element holds the style of the last layout pass and its bytes until the next layout
-    /// pass. So the first new style of an element after a layout pass takes away only the lists that it has from that
-    /// style. The sum has also the lists that the two styles have from the parent, which the old style did not count:
-    /// then the count loses bytes of the old style, which is at most the count of the last layout pass.
-    fn count_patches(&mut self, dom: &mut Dom, pairs: &[tree::Patch]) -> bool {
-        let kept = self.kept_boxes.is_some();
-        let (mut more, mut less) = (0usize, 0usize);
-        for (old, new) in pairs.iter().filter(|(old, new)| !Rc::ptr_eq(old, new)) {
-            less += match kept && old.boxed() {
-                true => old.counted().min(new.list_bytes().saturating_sub(new.own_list_bytes(old))),
-                false => old.counted(),
-            };
-            more += match new.counted() {
-                // No pass counted the style.
-                0 => new.count_in(None, false),
-                bytes => bytes,
-            };
-        }
-        let foreign = crate::frames::foreign_core(dom, self);
-        let held = self.layout_charge.take().map_or(0, |c| c.bytes());
-        // The bytes that an earlier call could not take away come first.
-        let grown = more.saturating_sub(less).saturating_sub(self.style_debt);
-        let shrunk = less.saturating_sub(more);
-        self.style_debt = (self.style_debt.saturating_sub(more.saturating_sub(less)) + shrunk.saturating_sub(held)).min(usize::MAX / 2);
-        let fits = grown <= self.style_room(dom, foreign);
-        if fits && foreign && grown != 0 {
-            dom.note_host_bytes(grown);
-        }
-        // The page refuses styles that do not fit, and it drops them: they do not go into the budget, also not for the
-        // largest value of the count.
-        let grown = if fits { grown } else { 0 };
-        self.layout_charge = Some(crate::budget::Charge::force(&self.layout_held, (held + grown).saturating_sub(shrunk), foreign));
-        fits
     }
 
     fn patch_fragments(&mut self, dom: &Dom, pairs: &[tree::Patch]) {
@@ -3568,10 +3524,13 @@ impl Core {
             }
         }
         let foreign = crate::frames::foreign_core(dom, self);
-        self.animator.begin_update(&self.layout_held, foreign, self.device().device_pixel_ratio);
+        let _count = self.count_styles(dom);
+        self.animator.begin_update(self.device().device_pixel_ratio);
         if self.style_dirty {
             self.style_dirty = false;
             self.style_version += 1;
+            // The styles that the page kept for the reads of a script are old now.
+            self.hidden_styles = Default::default();
             // The fragment tree and the box tree keep the old styles in memory. All styles are new after this pass, and
             // layout runs after it, so the old results go away first.
             self.drop_layout();
@@ -3838,8 +3797,8 @@ impl Core {
     /// `styled`. Layout runs after it only if it can give another result. Returns false if the page refused the styles.
     fn restyle_roots(&mut self, dom: &mut Dom, rules: &RuleSet, roots: &[(NodeId, bool)], foreign: bool, styled: &mut Vec<NodeId>) -> bool {
         self.style_version += 1;
-        // A style can become smaller by the bytes that `count_patches` could not take away.
-        crate::layout::meter::begin(self.style_room(dom, foreign).saturating_add(self.style_debt));
+        self.hidden_styles = Default::default();
+        crate::layout::meter::begin(self.style_room(dom, foreign));
         let changed = rules.restyle(dom, &self.scope_rules, Some(&self.hosts.text), roots, Some(&mut self.animator), &mut self.containers);
         crate::policy::report_styles(dom, self);
         if self.styles_refused(dom, foreign) {
@@ -3891,30 +3850,35 @@ impl Core {
     /// The bytes by which the styles of one frame of the effects can be larger than the styles before them
     /// (`animate::sample`), as for a pass of the cascade for a part of the document (`restyle_roots`).
     pub(crate) fn frame_room(&self, dom: &Dom) -> usize {
-        self.style_room(dom, crate::frames::foreign_core(dom, self)).saturating_add(self.style_debt)
+        self.style_room(dom, crate::frames::foreign_core(dom, self))
     }
 
-    /// Ends the count of a pass of the cascade. The new styles are in the budget with the results of the last
-    /// layout. Returns true if the styles needed more memory than the layout limit: then the page refused the pass.
+    /// Makes the counter of the styles of the document the current counter (`crate::count`), and gives it to the
+    /// document: the cascade, the tree builder, and the animator count their styles there.
+    pub(crate) fn count_styles(&mut self, dom: &mut Dom) -> crate::count::Scope {
+        let foreign = crate::frames::foreign_core(dom, self);
+        let held = &self.layout_held;
+        let counter = self.styles.get_or_insert_with(|| crate::count::Counter::new(held, foreign));
+        counter.set_foreign(foreign);
+        if !dom.document_data().styles.as_ref().is_some_and(|c| Rc::ptr_eq(c, counter)) {
+            dom.document_data_mut().styles = Some(counter.clone());
+        }
+        crate::count::enter(counter)
+    }
+
+    /// Ends the count of a pass of the cascade. Returns true if the styles needed more memory than the layout limit:
+    /// then the page refused the pass.
     fn styles_refused(&mut self, dom: &mut Dom, foreign: bool) -> bool {
-        let (bytes, over) = crate::layout::meter::end();
-        if over {
+        let (_, over) = crate::layout::meter::end();
+        if over || self.layout_held.is_over(foreign) {
             self.refuse_layout(dom);
             return true;
         }
-        if bytes != 0 {
-            if foreign {
-                // The heap finds the size of a node at its next collection. Tell it now: the styles of
-                // the next pass must fit in the part of the foreign documents with the styles of this pass.
-                dom.note_host_bytes(bytes);
-            }
-            let old = self.layout_charge.take().map_or(0, |c| c.bytes());
-            self.layout_charge = Some(crate::budget::Charge::force(&self.layout_held, old + bytes, foreign));
-        }
-        // The styles that the animator keeps for the effects are in the budget too.
-        if !self.animator.settle() {
-            self.refuse_layout(dom);
-            return true;
+        if foreign {
+            // The heap finds the size of a node at its next collection. Tell it now: the styles of
+            // the next pass must fit in the part of the foreign documents with the styles of this pass.
+            let now = self.styles.as_ref().map_or(0, |c| c.bytes());
+            dom.note_host_bytes(now.saturating_sub(std::mem::replace(&mut self.styles_told, now)));
         }
         false
     }
@@ -3925,11 +3889,13 @@ impl Core {
     pub(crate) fn refuse_layout(&mut self, dom: &mut Dom) {
         self.drop_layout();
         self.clear_kept();
-        // The bytes of the animations that live only while a script has their objects, before the kept styles go away.
-        let garbage = self.animator.garbage_bytes();
-        self.animator.unsettle();
-        // The nodes must not keep the styles of a pass that stopped: a later pass can stop before it reaches them, and
-        // then no pass counts them.
+        // The animations that live only while a script has their objects, before the kept styles go away.
+        let garbage = self.animator.has_garbage();
+        // The document shows nothing, so its styles go away: the budget gets their bytes back, and the other
+        // documents of the page have room.
+        self.animator.forget_styles();
+        self.hidden_styles = Default::default();
+        self.looks.clear();
         crate::dom::forget_styles(dom);
         self.style_dirty = false;
         self.layout_dirty = false;
@@ -3941,11 +3907,11 @@ impl Core {
             self.paint_dirty = true;
         }
         // An animation that has no effect lives while a script has its object, and the engine frees an object without
-        // a reference only in a collection. If such animations held keyframes, the page collects one time and tries
+        // a reference only in a collection. If there are such animations, the page collects one time and tries
         // again before it tells the host. The kept styles of the animator went away above, and a pass makes the
         // keyframes only of the animations with an effect. Thus a page that is above the limit without new animations
         // of that kind gets no collection for each pass.
-        if garbage > COLLECT_BYTES && !self.collected {
+        if garbage && !self.collected {
             // The host knows a refusal that started before.
             self.layout_quiet |= !self.layout_refused;
             self.layout_refused = true;
@@ -4096,8 +4062,6 @@ impl Core {
         self.fragment = None;
         self.derived = Vec::new();
         self.layout_charge = None;
-        // The next pass counts each style again.
-        self.style_debt = 0;
         self.highlights = None;
         self.layout_count += 1;
         self.boxes.take();
@@ -4223,7 +4187,7 @@ impl Core {
     /// makes its style now, and keeps it until something changes. The style in the slot of an element with
     /// `display: none` has no effects, so the page adds the effects of the animations of scripts in the same way.
     pub(crate) fn style_of(&mut self, dom: &Dom, node: NodeId) -> Option<Rc<crate::style::ComputedStyle>> {
-        /// A script can read the styles of many elements, and the meter of the layout does not count these styles.
+        /// A script can read the styles of many elements.
         const MAX_KEPT: usize = 1000;
         if let Some(style) = dom.style(node) {
             if style.display != crate::style::Display::None || !self.animator.has_script_effects(crate::animate::Who::element(node)) {
@@ -4238,6 +4202,11 @@ impl Core {
         }
         let (style, walk) = rules.hidden_style(dom, &self.scope_rules, Some(&self.hosts.text), Some(&self.animator), node, &mut self.hidden_styles.1);
         self.style_work += walk as u64 * STEPS_PER_STYLE;
+        // The styles count themselves (`crate::count`). Above the layout limit the page keeps none of them.
+        if self.layout_held.is_over(crate::frames::foreign_core(dom, self)) {
+            self.hidden_styles = Default::default();
+            return None;
+        }
         style
     }
 
@@ -4297,10 +4266,11 @@ impl Core {
         if !made.is_empty() {
             let foreign = crate::frames::foreign_core(dom, self);
             looks.charge = None;
-            if looks.bytes(dom) > self.layout_held.room(foreign) {
+            // The styles of the looks count themselves (`crate::count`).
+            if looks.bytes() > self.layout_held.room(foreign) || self.layout_held.is_over(foreign) {
                 looks.clear();
             }
-            looks.charge = Some(crate::budget::Charge::force(&self.layout_held, looks.bytes(dom), foreign));
+            looks.charge = Some(crate::budget::Charge::force(&self.layout_held, looks.bytes(), foreign));
         }
         self.looks = looks;
         for url in urls {
@@ -4911,7 +4881,8 @@ impl Page {
             box_facts: None,
             boxes_version: 0,
             layout_charge: None,
-            style_debt: 0,
+            styles: None,
+            styles_told: 0,
             widths: Default::default(),
             kept_facts: None,
             kept_charge: None,
@@ -7699,7 +7670,10 @@ impl Page {
         self.c.clear_kept();
         self.c.style_dirty = true;
         self.c.containers = Default::default();
+        // The copy of the styles of the first update counts until the end of this function. It is not memory of the page.
+        let limit = self.c.layout_held.suspend();
         self.update();
+        self.c.layout_held.restore(limit);
         self.c.dirty = dirty;
         self.c.find = find;
         let full = snapshot(self);

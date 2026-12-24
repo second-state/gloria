@@ -737,7 +737,7 @@ pub(super) fn position_axes(source: &str) -> (String, String) {
 }
 
 /// The text of `will-change`.
-pub fn will_change_text(names: &[std::rc::Rc<str>]) -> String {
+pub fn will_change_text(names: &[crate::style::Text]) -> String {
     if names.is_empty() {
         return "auto".to_string();
     }
@@ -1583,7 +1583,7 @@ fn areas_text(areas: &GridAreas) -> String {
     cells.iter().map(|row| quoted(&row.join(" "))).collect::<Vec<_>>().join(" ")
 }
 
-fn names_text(list: &[std::rc::Rc<str>]) -> String {
+fn names_text(list: &[crate::style::Text]) -> String {
     let names: Vec<String> = list.iter().map(|n| ident(n)).collect();
     if names.is_empty() { "none".to_string() } else { names.join(" ") }
 }
@@ -1725,7 +1725,7 @@ pub struct Computed<'a> {
 }
 
 /// The values of a mask property. The values after the last image have no effect, and Chrome does not give them.
-fn of_masks<T: Clone>(s: &ComputedStyle, layers: &Layers<T>) -> Layers<T> {
+fn of_masks<T: Clone + crate::style::Deep>(s: &ComputedStyle, layers: &Layers<T>) -> Layers<T> {
     Layers(layers.0.iter().take(s.mask_image.0.len()).cloned().collect())
 }
 

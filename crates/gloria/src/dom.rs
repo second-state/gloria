@@ -707,6 +707,8 @@ pub enum ReadyState {
 /// The data of a document node.
 pub struct DocumentData {
     quirks: QuirksMode,
+    /// The counter of the bytes of the styles of the document (`crate::count`), if a page or an SVG file counts them.
+    pub(crate) styles: Option<Rc<crate::count::Counter>>,
     /// True for an HTML document. False for an XML document (`DOMParser`, `createDocument`, `responseXML`).
     pub html: bool,
     /// The MIME type of the document (`document.contentType`).
@@ -1187,7 +1189,7 @@ impl Node {
             NodeData::Fragment(None) => 0,
         };
         // Many nodes can have the same computed style: each node counts its part.
-        let style = |s: &Option<Rc<ComputedStyle>>| s.as_ref().map_or(0, |s| (std::mem::size_of::<ComputedStyle>() + BLOCK + s.length_bytes() + s.group_bytes()) / Rc::strong_count(s));
+        let style = |s: &Option<Rc<ComputedStyle>>| s.as_ref().map_or(0, |s| (std::mem::size_of::<ComputedStyle>() + BLOCK) / Rc::strong_count(s));
         let styles = style(&self.style) + self.pseudo_styles.as_ref().map_or(0, |p| std::mem::size_of::<PseudoStyles>() + BLOCK + p.iter().map(style).sum::<usize>());
         let js = self.js.as_ref().map_or(0, |js| {
             std::mem::size_of::<JsData>() + BLOCK + js.listeners.capacity() * (std::mem::size_of::<Listener>() + BLOCK) + (js.slots.capacity() + js.attrs.capacity()) * 8
@@ -1371,6 +1373,7 @@ pub struct DomState {
 impl DocumentData {
     fn new(html: bool, content_type: &str) -> DocumentData {
         DocumentData {
+            styles: None,
             quirks: QuirksMode::NoQuirks,
             html,
             content_type: content_type.to_string(),
@@ -1859,8 +1862,8 @@ fn focus_within(vm: &mut Vm, from: Option<NodeId>, on: bool) {
 }
 
 /// Takes the styles away from each node of the document and of its shadow trees. The page refused the styles of a
-/// pass: no pass counts them, and the next pass computes all styles (docs/browser-design.md, section 9, "The layout
-/// limit").
+/// pass: the document shows nothing, the budget gets the bytes of its styles back, and the next pass computes all styles
+/// (docs/browser-design.md, section 9, "The layout limit").
 pub(crate) fn forget_styles(vm: &mut Vm) {
     let document = vm.document();
     for n in vm.composed_descendants(document) {
@@ -1896,8 +1899,7 @@ fn set_tree_flags(vm: &mut Vm, n: NodeId, in_doc: bool, connected: bool) -> Vec<
         let comes = connected && !node.connected;
         if node.connected && !connected {
             // A node outside of the document that the page shows has no style, as a node in an element without a box.
-            // No pass counts such a style for the layout limit, and it would take a part of each list that it shares
-            // with a style of the document (`style::part`).
+            // No code reads such a style, and its bytes would stay in the layout limit until a collection frees the node.
             node.style = None;
             node.pseudo_styles = None;
         }
@@ -3166,6 +3168,9 @@ pub trait DomTree {
         node(self.vm(), n).style.as_ref()
     }
     fn set_style(&mut self, n: NodeId, style: Option<Rc<ComputedStyle>>) {
+        // Each style of a document with a counter counts its bytes (`crate::count`): a style without a count is a hole
+        // in the layout limit.
+        debug_assert!(style.as_ref().is_none_or(|s| s.count.is_counted()) || self.document_data().styles.is_none(), "a style without a count");
         // Only another style object can change the layout. The log is in the document: most calls do not read it.
         let (doc, other) = {
             let old = node(self.vm(), n);
@@ -3191,6 +3196,7 @@ pub trait DomTree {
         node(self.vm(), n).pseudo_styles.as_ref()?[pseudo as usize].as_ref()
     }
     fn set_pseudo_style(&mut self, n: NodeId, pseudo: Pseudo, style: Option<Rc<ComputedStyle>>) {
+        debug_assert!(style.as_ref().is_none_or(|s| s.count.is_counted()) || self.document_data().styles.is_none(), "a style without a count");
         // The cascade calls this for each pseudo-element of each element, and most have no style: such a call does
         // not read the log.
         let (doc, other) = {

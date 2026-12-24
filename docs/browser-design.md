@@ -627,7 +627,8 @@ is a cost of each page. The properties that most elements do not set are in thre
 no element sets). A group is a `Shared` value: the styles share it until one of them changes a property, and that
 style gets a copy then. A child shares the inherited group of its parent. The properties of the last two groups
 read and write as fields of the style. A new property that most elements do not set goes into a group: into the
-structure, into its `list_bytes` if it has a list or a string, and into its part of `same_layout`. Code that
+structure and into its part of `same_layout`; a list, a string, or a shared value in it is a `List`, a `Text`, or a `Kept`
+(section 9, "The layout limit"). Code that
 writes a property of a group in a loop compares the values first, because each write makes the copy
 (`Prop::apply` does this). The test `a_style_is_small` has the limits of the sizes.
 
@@ -945,9 +946,8 @@ of selector, and calls the check. `GLORIA_INCREMENTAL_ROUNDS=50` makes the searc
 - **The owner of a formula.** The limits, the step, and the formula are in `LP::more`, behind a shared pointer. The length
   owns them. There is no table of formulas: in a table, the formulas of a hostile frame remove or replace the
   formulas of the page, and the page gets wrong lengths, also with a text of another origin. A copy of a style
-  shares the formula. A length without these parts pays one pointer that is null, and `LP` is not `Copy`. The bytes are in
-  `ComputedStyle::list_bytes` (`LP::bytes`; the lengths that share a formula count one part each), so they are in the
-  layout meter of the document, and the foreign documents have one half of that limit. A formula has at most 256 parts and
+  shares the formula. A length without these parts pays one pointer that is null, and `LP` is not `Copy`. The pointer is a
+  `Kept`, so the formula counts one time in the layout budget of the document (section 9, "The layout limit"), and the foreign documents have one half of that limit. A formula has at most 256 parts and
   48 levels: its `Clone`, `Drop`, and `PartialEq` then need a small stack. With more, the value does not parse. A result of
   an animation above the limits changes at the middle.
 - **Negative results.** A calculation with a percentage can give a negative length in the layout. Code that reads a property
@@ -1362,7 +1362,7 @@ are `crates/gloria/tests/css_property.rs`; the expected values come from Chrome.
 - **The computed value.** `ComputedStyle::custom` keeps the computed value as text: a length is in pixels, a math function
   has its result, and a color has its serialization. `var()` puts this text into a declaration. A value that is not valid
   for the syntax is `unset`. A property with `inherits: false` has its initial value in each element without a
-  declaration (`Registry::reset_own`). The map of an element keeps the map that its children get (`CustomMap::child`): the children of the elements with one map get the same map. A new registry makes a new one. A length in an initial value follows the size of the viewport.
+  declaration (`Registry::reset_own`). The map of an element keeps the map that its children get (`CustomMap::child`): the children of the elements with one map get the same map, so the memory does not grow with the number of the children. A new registry makes a new one. A length in an initial value follows the size of the viewport.
 - **The units of the font.** A value with `em` needs the font size of the element, and the font size can need a custom
   property. `Cx::font_units` first calculates the font size without the registered properties that have such a unit, then
   the line height, and then these properties. If the font size reads one of them, the two are in a cycle: the
@@ -1398,13 +1398,11 @@ not trusted: without limits, `--a1: var(--a0) var(--a0); --a2: var(--a1) var(--a
 - **One value** has at most 2 MiB (`MAX_VALUE_BYTES`, the number of Chrome). A declaration with a longer text is not
   valid. A longer result of a substitution is invalid at computed-value time, so the fallback of a reference to it runs.
 - **Two texts stay two tokens.** `--a: x` and `var(--a)px` give `x/**/px`, as in Chrome.
-- **Shared texts.** The map of a style has `Rc<str>` names and values. A property whose full value is one reference shares
+- **Shared texts.** The map of a style has `Rc<str>` names and `Text` values. A property whose full value is one reference shares
   the text. An element with its own custom property copies the map, not the texts.
-- **The memory.** `list_bytes` counts the map and the texts of each style for the layout limit (section 9). The new texts of
-  an element are in the meter from the time at which `Customs` makes them (`Customs::count`). The map that gets them
-  records their bytes (`CustomMap::set_made`), and the style that does not have the map from its parent counts them. The values that the
-  keyframes and the transitions of an element hold are a `Charge` of the layout budget when they have more than 4 KiB
-  (`Animator::charge_texts`). Without room the effects change no custom property.
+- **The memory.** The map is a `Kept` and each value is a `Text`, so each counts one time in the layout budget when the
+  code makes it (section 9, "The layout limit"). The values that the keyframes and the transitions of an element hold are
+  such texts too. Without room the pass stops.
 - **The work of one pass.** The meter counts the bytes that the substitution makes or gives to a parser
   (`meter::text`): declarations, fallbacks of `env()`, keyframes, conditions with `style()`, and registered properties (one byte
   for the parser of a syntax counts as 16). After 256 MiB in one pass, a result with more than 1 KiB has no value. A result up to 1 KiB
@@ -6556,101 +6554,60 @@ are `crates/gloria/tests/layout_memory.rs`.
   and their largest value. The limit is a `budget::Budget`, as for the canvases, the messages, and the Blob
   objects: the document of the page and the documents of its frames have the limit together, and each document
   owns a `Charge` for its results.
-- **What counts.** The computed styles of the elements and of their pseudo-elements, with the groups that each
-  style owns (a group with the initial values counts nothing); the styles that the tree
-  builder makes for the boxes without an element (`tree::Derived`: one for each text box); the boxes; the
-  fragments with their text; the units of the inline layout (one for each word and each space); the table of
-  the widths of words; the copies of fragments that `layout_box` keeps; the display items with their text and
-  their gradient stops.
+- **What counts.** The computed styles with their groups, lists, texts, and maps of custom properties, whoever
+  keeps them; the boxes; the fragments with their text; the units of the inline layout (one for each word and
+  each space); the table of the widths of words; the copies of fragments that `layout_box` keeps; the display
+  items with their text and their gradient stops.
+- **The styles count themselves.** The code is `crates/gloria/src/count.rs`. Each allocation of a style counts
+  its bytes when the code makes it, and it gives them back when it goes away (`Drop`). These are the allocations:
+  a `ComputedStyle` and the block of a group (`count::Fixed`), a shared value (`Kept<T>`, in the place of
+  `Rc<T>`), a shared list (`List<T>`, in the place of `Rc<[T]>`), and a shared string (`Text`, in the place of
+  `Rc<str>`). A value in a `Kept` or a `List` states the bytes that it owns in a `String`, a `Vec`, or a `Box`
+  (`count::Deep`). The owners have no part in the count: a list that 1000 styles share is one allocation, and it
+  counts one time. So the count does not need to know who keeps a style: the style of a removed node that a
+  script keeps, the styles of the animator, the styles of the boxes, and the styles that a script read for an
+  element without a box are all in the count while they live. The estimate that was here before counted a list
+  for each style that did not inherit it, and it lost the styles that no pass reached: 8 tests of a review
+  (`layout_count_review2.rs`) failed with it.
+- **The counter of a document.** Each document has a `count::Counter`, and the styles of an SVG file have one
+  (`svg::sheet::Styler`). A counter changes the layout budget directly, so `Page::layout_memory()` is the bytes
+  that exist now. The page makes the counter of a document the current counter of the thread while it works for
+  the document (`count::enter`, `enter_document`). A new allocation takes the current counter. A copy takes the
+  counter of its source. An allocation that the code makes with no current counter counts nothing. Only these
+  values are made that way: the tables of the thread (the initial style, for example; `count::outside`), and
+  the values that the parser of a style sheet makes. A value of a sheet is a part of the sheet, as its selectors
+  are, and each style with the declaration shares it. The text of a sheet is in the heap limit or in the size of
+  a response; the parsed rules of a sheet have no limit of their own. A value that the cascade parses for one
+  element (a declaration with `var()`, for example) is made with the counter of the document.
 - **A pass counts what it makes.** The meter is a value of the thread, as the stack limit is: the page starts it
-  before a pass of the cascade or of the layout, and stops it after the pass. The cascade adds each style that
-  it makes. A box and a fragment add their bytes when the pass makes them (`LayoutBox::new`, `Fragment::new`)
-  and subtract them when the pass drops them (`Drop`). Thus the number is the bytes that exist, not the bytes
-  that the pass allocated: a flex item that has two layouts does not count two times. The limit of a pass is
-  the room that the budget has. At the end of a layout pass the tables are gone, and the number is the bytes
-  of the results, of the box tree that the page keeps (section 6, "The box tree between passes"), and of the
-  styles of the elements: the document owns `Charge` values of that size. The styles are in the nodes, and only
-  the layout pass counts them again, so a style that a pass does not count is a hole in the limit.
-- **A style that takes the place of a style.** A pass of the cascade for a part of the document counts a style that
-  is an addition. A style that takes the place of a style can be larger (a longer `text-shadow` list, for
-  example), and no layout pass follows a change of a paint property. Thus `Core::patch_styles`, the one place
-  that puts new styles into the fragment tree without a layout, counts each pair (`Core::count_patches`): the
-  charge of the results changes by the bytes of the new style less the bytes of the old one. Each style keeps the
-  bytes that the page counted for it (`ComputedStyle::counted`): the pass that made the style counted it with the
-  style of its parent (`ComputedStyle::count_in`), and the page takes away the same number later. A box tree that
-  the page keeps holds the styles of the last layout pass until the next one, so the first new style of an element
-  after a layout pass takes away only the lists that it has from the old style. That sum has also the lists that
-  the two styles have from the parent, which the old style did not count: then the count loses bytes of the old
-  style, at most the count of the last layout pass. The bytes that the charge cannot give back wait in
-  `Core::style_debt`. The next layout pass counts each style again. The frames of an animation go the same way
-  (`animate::sample`). A frame makes a style for each element with an effect, so `Animator::tick` runs in a
-  meter too: it gives each new style to `meter::replace`, with the bytes of the old style, and
-  it stops when the styles of the frame are larger than the limit. Then it puts the old styles back into the
-  slots, and the page refuses the document. While the page refuses the document, a frame writes no style: it
-  asks for a new pass, and the cascade makes the styles of the effects in its limit. In the pass of the
-  cascade, `meter::replace` stops a pass that makes the styles larger than the limit; it adds nothing to the
-  result of the pass. Above the limit the page refuses the document, as after a layout pass. The styles that the
-  page refuses do not go into the budget, also not for the largest value of the count.
-- **The styles of the animator.** The animator keeps the base style of each element with an effect, a style for
-  each keyframe of each effect, and the two values of each transition. A script controls their number: one
-  element can have many animations with many keyframes, and each keyframe can have a list of its own. They
-  count in the budget as a `Charge` of the animator (`Animator::settle`), which the page asks for after each
-  pass of the cascade and after each frame; without room the page refuses the document. A keyframe counts when
-  the cascade makes it (`meter::replace`), and a pass above the limit makes no more keyframes. The text of the
-  keyframes of a script is in the Blob budget (section 5); the styles are here. A value of a transition that is
-  a shape, a track list, or a path counts nothing. While the page refuses the document, the budget has nothing
-  of the animator, and the animator has no kept style: the next pass makes them and counts them again.
-- **The estimate of a list.** A style of a style slot counts each of its lists and groups in full, but not a list
-  or a group that it has from the style that it inherits from: the style of the parent in the flat tree, or the
-  style of the element for the style of a pseudo-element (`ComputedStyle::count_in`). That style counts it. The
-  count does not read the number of the owners of a list. One value comes from the parent and is not the same
-  object: the map of the custom properties in which the registered properties that do not inherit have their
-  initial values. The map of the parent keeps it and counts it (`CustomMap::gives`, `CustomMap::bytes`). The
-  count has its bytes from the start, also for an element without children: at most two times the table of a
-  map that declares such a property. Before this rule, a list counted as one part for each
-  owner, and the number of the owners was the reference count: each owner that no pass counts made the count too
-  small (the style of a removed node that a script keeps, a style that a box keeps), and a part did not change
-  when another owner went away. A review found an under-count without a bound in four cases
-  (`layout_count_review.rs`): 40 paragraphs whose 30 children a script removed and kept counted 140 872 bytes
-  of 2 559 360.
-  The rule needs two facts. First, a style that has a list from its parent must be a style of the tree of the
-  document: a node outside of the document that the page shows has no style (`dom::set_tree_flags`). Second,
-  the children must not hold an object that the parent does not have: a new style of an element keeps the
-  object of each list and group that is equal to the one of its old style (`ComputedStyle::keep_lists`), and a
-  change of an inherited value gives the children new styles. This also makes a new map of custom properties
-  with equal values the old map: a copy of a map counts no text, so the map that made the texts must live while
-  a copy lives (`CustomMap::bytes`).
-  The count is too large for a list that more than one style has for another reason: the cascade takes the layer
-  lists of the transitions and of the animations, and `content`, from the declaration without a copy, so each
-  element with the declaration counts the list. 100 elements with four transitions count 6 % more than their
-  memory. A list in a group counts for each style of a slot that has a copy of the group.
-  A style that the tree builder made (`tree::Derived`) has the lists and the groups of the style that it is made
-  from: it counts only a group of its own. A style of the animator has a weak pointer to each of its lists and
-  groups (`style::Borrowed`), and it counts a list or a group only while no style without such a pointer has it
-  (`ComputedStyle::kept_bytes`): the base value of a property, while an effect gives the slot another value, and
-  the value of a keyframe. A list in a copy of a group has no such pointer: it counts as one part for each
-  owner there, and the structure of a group in a group counts only while no other group has it. A base style
-  with less than 4096 bytes of lists keeps its first count. A frame takes a style out of the slot while a box of
-  the kept box tree has it: that style, and the style that the tree builder made from it, have such pointers too
-  (`Animator::retired`, `Derived::kept`), so a kept style still counts a list that only they have.
-  The count can have a list two times until the next layout pass: the base style counts a list from the frame in
-  which the slot gets another value, and the page keeps the count of the style that the boxes had.
-- **The room of a pass.** A layout pass that updates the kept box tree makes the new boxes of the changed elements
-  while their old boxes live (`tree::update`), and each element with an effect has a new style, and thus a new box,
-  after each frame. So a pass needs room for the styles and the boxes of the changed elements a second time: at
-  most the bytes of the box tree. A page with 24 elements of which 12 have an effect held 429 161 bytes in a pass
-  whose results have 310 797 bytes, and a limit of 9/8 of its largest count ended it in each second frame; a
-  limit of 5/4 did not (`layout_count_review.rs`). A page whose count is near the limit can lose its layout for
-  that reason.
+  before a pass of the cascade or of the layout, and stops it after the pass. A box and a fragment add their
+  bytes when the pass makes them (`LayoutBox::new`, `Fragment::new`) and subtract them when the pass drops them
+  (`Drop`). The limit of a pass is the room that the budget has, and a style that the pass makes takes its
+  bytes away from that room (`meter::style_made`). At the end of a layout pass the tables are gone, and the
+  number of the meter is the bytes of the results and of the box tree that the page keeps (section 6, "The box
+  tree between passes"): the document owns `Charge` values of that size. A frame of an animation runs in a
+  meter too (`Animator::tick`), so it stops when its styles do not fit.
+- **The largest value.** The largest value of the budget is the largest count that the page kept. An allocation
+  above the limit does not change it: the pass that made the allocation stops, and the page refuses the
+  document.
+- **Equal lists are one list.** A new style of an element takes the object of each list, text, map, and group
+  that is equal to the one of the old style of its slot (`ComputedStyle::keep_lists`). Without it, each frame of
+  an animation and each pass of the cascade would give an element its own copy of a value that its children
+  share with the old style. This rule is for the memory only; the count is correct without it.
+- **The room of a pass.** A new style of an element exists while the slot has the old style, and a layout pass
+  that updates the kept box tree makes the new boxes of the changed elements while their old boxes live
+  (`tree::update`). So a pass needs room for the styles and the boxes of the changed elements a second time.
+  Measured as the limit that a run needs, in percent of its largest count after a frame: the runs of
+  `layout_count_review.rs` (animations, changes of classes, new elements) have no refusal with 110 %, and the
+  busy runs of `layout_count_review2.rs` have none with 135 %. The run that changes a custom property of the
+  root has refusals with 125 %: each element gets a new style while the boxes hold the old ones. The tests use
+  5/4 and 3/2. A page whose count is nearer to the limit than that can lose its layout.
 - **A collection before a refusal.** An animation that a script canceled, or that ended, lives while its object
-  lives, and the engine frees an object without a reference only in a collection. Its keyframes are in the
-  count. When a pass does not fit and such animations held more than 4096 bytes (`Animator::garbage_bytes`),
-  the page refuses the document without a report, `Page::pump` collects the heap between two stages
+  lives, and the engine frees an object without a reference only in a collection. Its keyframes and values are
+  in the count. When a pass does not fit and the animator has such an animation (`Animator::has_garbage`), the
+  page refuses the document without a report, `Page::pump` collects the heap between two stages
   (`Page::collect_for_layout`), and the pass runs again. The host gets the event only if that pass does not fit.
-  The page does not collect two times for one pass. A refusal drops the keyframes of all animations, and a pass
-  makes only the keyframes of the animations of the elements that it reaches: a page that is above the limit for
-  another reason gets no collection for each pass. A document that the page refused comes back after the next
-  collection of the engine and the next change.
+  The page does not collect two times for one pass.
 - **Above the limit the pass stops.** `meter::over()` is true from then on. The cascade makes no more styles,
   the tree builder makes no more boxes, `layout_box` makes an empty fragment, and the inline layout makes no
   more units and no more lines. So the rest of the pass needs little time and little memory. The display list
@@ -6660,11 +6617,12 @@ are `crates/gloria/tests/layout_memory.rs`.
   document and before each layout pass. Before this rule, the peak was two times the results.
 - **The document above the limit shows nothing.** The page drops the results of the pass. The document has no
   fragment tree: its display list is empty, each node has no box, and a script reads zero for each rectangle.
-  Each node loses its style, and the animator loses its kept styles (`dom::forget_styles`, `Animator::unsettle`):
-  a pass that stops does not reach each node, so a style that stays would be a style that no pass counts. Before
-  this rule, 12 passes that stopped at different places left 6 240 000 bytes of lists in the nodes with a limit of
-  524 288. The text search of the host reads the styles (section 12, "The text search"), so it finds no text in
-  such a document.
+  Each node loses its style and the styles of its pseudo-elements, and the animator loses its kept styles
+  (`dom::forget_styles`, `Animator::forget_styles`). The count does not need this rule. It is there because the
+  document shows nothing, so its styles have no reader, and their bytes are room that the other documents of
+  the page can use. A node that leaves the document loses its style for the same reason (`dom::set_tree_flags`):
+  no code reads it, and a script can keep the node for a long time. The text search of the host reads the
+  styles (section 12, "The text search"), so it finds no text in such a document.
   The console log gets an error line, and the host gets `PageEvent::OutOfMemory { url }` with the URL of the
   document. The event comes one time when the state starts, not for each pass. The scripts continue: the heap
   is not full.

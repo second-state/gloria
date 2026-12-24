@@ -115,18 +115,6 @@ fn rollback_bound(key: &Key, layer: bool) -> (LayerKey, Option<LayerKey>) {
     }
 }
 
-/// Counts the new style of a pseudo-element for the layout limit. `style` is the style of the element. A pass for a part
-/// of the document counts the difference to the style `old` of the slot (`meter::replace`).
-fn count_pseudo(new: Option<&Rc<ComputedStyle>>, old: Option<&Rc<ComputedStyle>>, style: &ComputedStyle, partial: bool) {
-    let Some(new) = new else { return };
-    match old {
-        // The slot keeps the object: its count stays.
-        Some(old) if partial && Rc::ptr_eq(old, new) => {}
-        Some(old) if partial => crate::layout::meter::replace(old.counted(), new.count_in(Some(style), false)),
-        _ => crate::layout::meter::add(new.count_in(Some(style), false)),
-    }
-}
-
 /// A value that a style sheet has, or a value that the cascade made. The lists of the cascade have one of these
 /// for each declaration that applies to an element: a place in a list is small, and most values are references.
 #[derive(Clone)]
@@ -882,6 +870,8 @@ impl RuleSet {
 
     #[allow(clippy::too_many_arguments)]
     fn context<'a>(&'a self, dom: &Dom, scopes: &'a Scopes, fonts: Fonts<'a>, animator: Option<&'a mut Animator>, containers: &'a mut Containers, partial: Option<Partial>) -> Cx<'a> {
+        // Each style that the cascade makes counts for the document (`crate::count`).
+        let count = crate::count::enter_document(dom);
         let mut has_pseudo = self.has_pseudo;
         let mut has_starting = self.has_starting;
         let mut levels = Levels { on: self.has_container || !containers.is_empty(), styles: self.has_style_query, stack: Vec::new() };
@@ -900,6 +890,7 @@ impl RuleSet {
             initial.custom = self.registry.initial.clone();
         }
         Cx {
+            _count: count,
             containers,
             fonts,
             root: None,
@@ -1277,6 +1268,8 @@ struct Levels {
 pub(crate) type Fonts<'a> = Option<&'a RefCell<crate::font::PageText>>;
 
 struct Cx<'a> {
+    /// The counter of the styles of the document is the current counter while the context lives.
+    _count: crate::count::Scope,
     containers: &'a mut Containers,
     fonts: Fonts<'a>,
     /// The style of the root element, for `rex` and `rcap`.
@@ -1590,7 +1583,6 @@ impl<'a> Cx<'a> {
             style = animated;
         }
         self.recycle(decls);
-        crate::layout::meter::add(style.count_in(Some(&parent), false));
         known.insert(node, Rc::new(style));
         true
     }
@@ -1717,9 +1709,9 @@ impl<'a> Cx<'a> {
             }
         };
         placed(&mut style);
-        // An equal list stays the same object: the styles of the children have it (`ComputedStyle::keep_lists`).
+        // An equal list stays the same object (`ComputedStyle::keep_lists`).
         if let Some(old) = dom.style(node) {
-            style.keep_lists(old, parent);
+            style.keep_lists(old);
         }
         // ==== The hook of the transitions and the animations ====
         // `style` is the result of the cascade. The style slot holds the style of the last pass, with its effects.
@@ -1800,15 +1792,6 @@ impl<'a> Cx<'a> {
         };
         let changed = !old.as_ref().is_some_and(|o| Rc::ptr_eq(o, &style));
         if changed {
-            // A pass for the full document counts each style. A partial pass counts the styles that are an
-            // addition: the page counted the other styles before.
-            // A style that takes the place of a style can be larger: the pass stops above its limit, and the page
-            // counts the difference after the pass (`meter::replace`).
-            let bytes = style.count_in((!is_root).then_some(parent), false);
-            match &old {
-                Some(old) if self.partial.is_some() => crate::layout::meter::replace(old.counted(), bytes),
-                _ => crate::layout::meter::add(bytes),
-            }
             dom.set_style(node, Some(style.clone()));
             // All lengths in `rem` and `rlh` read the font size and the line height of the root element.
             if is_root && old.as_ref().is_none_or(|o| o.font_size != style.font_size || o.line_height != style.line_height) {
@@ -2000,7 +1983,6 @@ impl<'a> Cx<'a> {
                 self.set_line_style(dom, node, line_slot, on_line, &mut pseudo_changed, &mut pseudo_paint);
             }
             self.recycle(decls);
-            count_pseudo(slot.as_ref(), dom.pseudo_style(node, pseudo), &style, self.partial.is_some());
             if pseudo == Pseudo::DetailsContent {
                 line_changed |= dom.pseudo_style(node, pseudo).map(|s| &**s) != slot.as_deref();
             }
@@ -2070,7 +2052,7 @@ impl<'a> Cx<'a> {
             TryItem::Rule(Some(name), _) => find(name).map(|rule| Rc::new(self.keyframe_style(&rule.declarations, style, parent).0)),
             _ => None,
         });
-        let styles: Rc<[Option<Rc<ComputedStyle>>]> = styles.collect();
+        let styles: List<Option<Rc<ComputedStyle>>> = styles.collect();
         style.anchor.styles = styles;
     }
 
@@ -2087,7 +2069,7 @@ impl<'a> Cx<'a> {
                 let mut s = self.compute(&own, style, false);
                 // The box of the line has only a background.
                 s.opacity = 1.0;
-                s.box_shadow = Rc::from([]);
+                s.box_shadow = List::from([]);
                 Rc::new(s)
             });
             self.recycle(own);
@@ -2182,10 +2164,6 @@ impl<'a> Cx<'a> {
             (Some(old), Some(new)) if Rc::ptr_eq(old, new) || (self.partial.is_some() && !nested && old == new) => return false,
             _ => {}
         }
-        match dom.style(node) {
-            Some(style) => count_pseudo(new.as_ref(), old.as_ref(), style, self.partial.is_some()),
-            None => count_pseudo(new.as_ref(), old.as_ref(), &ComputedStyle::initial(), self.partial.is_some()),
-        }
         match (old, &new) {
             (Some(old), Some(new)) if !nested && old.same_layout(new) => paint.push((old, new.clone())),
             _ => *changed = true,
@@ -2229,6 +2207,12 @@ impl<'a> Cx<'a> {
             }
             let old = dom.style(d).cloned();
             dom.set_style(d, None);
+            // A pseudo-element of an element without a style has no box.
+            for pseudo in Pseudo::ALL {
+                if dom.pseudo_style(d, pseudo).is_some() {
+                    dom.set_pseudo_style(d, pseudo, None);
+                }
+            }
             if let Some(p) = &mut self.partial {
                 p.done.insert(d);
                 if old.is_some() {
@@ -2316,7 +2300,7 @@ impl<'a> Cx<'a> {
                 (found, from) = (*answer, i + 1);
                 break;
             }
-            let named = q.name.as_ref().is_none_or(|n| level.style.container_name.contains(n));
+            let named = q.name.as_ref().is_none_or(|n| level.style.container_name.iter().any(|c| c == n));
             if named && q.needs.accepts(&level.style) {
                 let around = i.checked_sub(1).map(|i| &stack[i]);
                 let mut ctx = self.ctx;
@@ -2687,17 +2671,13 @@ impl<'a> Cx<'a> {
                 ctx: self.ctx,
                 held: HashSet::new(),
                 effects,
-                made: Cell::new(0),
                 facts: self.facts(),
                 units: false,
             };
             let functions = customs.has_functions();
-            let values = |customs: &Customs| -> Rc<CustomMap> {
+            let values = |customs: &Customs| -> Kept<CustomMap> {
                 let mut map = (*others).clone();
-                let before = customs.made.get();
                 let mut values = customs.values();
-                // The other texts are texts of the parent, of a sheet, of the registry, or of the animations.
-                map.set_made(customs.made.get() - before);
                 for name in names.iter().copied().chain(effects.iter().map(|e| &e.0)) {
                     match values.remove(&**name) {
                         Some(Some(v)) => _ = map.insert(name.clone(), v),
@@ -2708,7 +2688,7 @@ impl<'a> Cx<'a> {
                 }
                 let resets = names.iter().copied().chain(effects.iter().map(|e| &e.0)).any(|name| self.rules.registry.resets(name, map.get(&**name)));
                 map.set_resets(resets);
-                Rc::new(map)
+                Kept::new(map)
             };
             if !self.rules.registry.is_empty() || functions {
                 customs.ctx.dark = self.early_scheme(&customs, decls, parent, is_root, &values);
@@ -2779,7 +2759,7 @@ impl<'a> Cx<'a> {
         decls: &[(Key, Found<Declaration>)],
         parent: &ComputedStyle,
         is_root: bool,
-        values: &dyn Fn(&Customs) -> Rc<CustomMap>,
+        values: &dyn Fn(&Customs) -> Kept<CustomMap>,
     ) -> bool {
         let schemes: Vec<(Key, Found<Declaration>)> = decls
             .iter()
@@ -2813,7 +2793,7 @@ impl<'a> Cx<'a> {
         parent: &ComputedStyle,
         is_root: bool,
         functions: bool,
-        values: &dyn Fn(&Customs) -> Rc<CustomMap>,
+        values: &dyn Fn(&Customs) -> Kept<CustomMap>,
     ) -> Cycle {
         // The registered properties with a text that has a unit of the font, also through `var()`.
         let all = customs.with_units(registered::FONT | if is_root { registered::ROOT_FONT } else { 0 });
@@ -3268,16 +3248,16 @@ impl KeyframeSource for Cx<'_> {
         if !self.rules.registry.is_empty() {
             (ctx.font, ctx.root_font) = (self.font_parts(base), self.root_parts());
         }
-        let customs = Customs { declared: declared.collect(), others: &base.custom, parent: &parent.custom, registry: &self.rules.registry, ctx, held: HashSet::new(), effects: &[], made: Cell::new(0), facts: self.facts(), units: true };
-        let mut values: Vec<(&str, Option<Rc<str>>)> = customs.values().into_iter().collect();
+        let customs = Customs { declared: declared.collect(), others: &base.custom, parent: &parent.custom, registry: &self.rules.registry, ctx, held: HashSet::new(), effects: &[], facts: self.facts(), units: true };
+        let mut values: Vec<(&str, Option<Text>)> = customs.values().into_iter().collect();
         values.sort_unstable_by_key(|(name, _)| *name);
         values.into_iter().map(|(name, text)| (Rc::from(name), self.custom_value(name, text))).collect()
     }
 
-    fn custom_value(&self, name: &str, text: Option<Rc<str>>) -> CustomValue {
+    fn custom_value(&self, name: &str, text: Option<Text>) -> CustomValue {
         // An animation holds the value, so the size of the text has the limit of the text that a pass makes.
         let value = text.as_ref().filter(|t| t.len() <= crate::layout::meter::text_room()).and_then(|text| self.rules.registry.get(name)?.def.syntax.value(&super::functions::without_marks(text), &self.ctx));
-        CustomValue { text, value }
+        CustomValue { text, value: value.map(Kept::new) }
     }
 
     fn is_registered(&self, name: &str) -> bool {

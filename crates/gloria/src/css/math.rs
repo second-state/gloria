@@ -12,7 +12,6 @@ use super::values::{Cq, Ctx, FontUnit, Len, LP, PR};
 use cssparser::{Parser, Token};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
 
 /// The step of `round()`, `mod()`, and `rem()`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -489,7 +488,7 @@ enum Node {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnchorFn {
     /// The name of the anchor. Without it, the function uses the default anchor of the box.
-    pub name: Option<Rc<str>>,
+    pub name: Option<crate::style::Text>,
     pub part: AnchorPart,
     fallback: Option<Node>,
 }

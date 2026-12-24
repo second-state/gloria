@@ -6,6 +6,7 @@
 //!
 //! The text is horizontal. `writing-mode`, `unicode-bidi`, `text-decoration`, and color glyphs are not implemented.
 
+use crate::count::{List};
 use super::path::{self, Seg, Sub};
 use super::render::{Renderer, State, Viewport};
 use super::style::{parse_len, Anchor, Baseline, Len, Shift, TextSpec, Weight};
@@ -25,7 +26,7 @@ const HOST_SIZES: std::ops::RangeInclusive<f32> = 4.0..=1000.0;
 /// The inherited text properties.
 #[derive(Clone)]
 pub(super) struct TextState {
-    families: Rc<[String]>,
+    families: List<String>,
     weight: u16,
     italic: bool,
     font: Rc<FontProps>,

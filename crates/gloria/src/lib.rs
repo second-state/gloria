@@ -36,6 +36,7 @@ pub mod bidi;
 pub mod brotli;
 mod broadcast;
 pub mod budget;
+mod count;
 pub mod canvas;
 pub(crate) mod crypto;
 mod csp;

@@ -4,6 +4,7 @@
 //! The limits for input that is not trusted, and the rule for the data of an attribute in a URL, are in
 //! docs/browser-design.md, section 5, "The limits of `var()`" and "Functions in values".
 
+use crate::count::{Text};
 use super::container::StyleQuery;
 use super::registered::{self, Registry, Syntax};
 use super::sheet::{Device, MediaList};
@@ -211,7 +212,7 @@ fn type_argument(input: &mut Parser) -> Option<Syntax> {
 // ---- if() ----
 
 /// The values of the texts with references in a condition, by the address of the text.
-pub(super) type Texts = HashMap<*const VarText, Option<Rc<str>>>;
+pub(super) type Texts = HashMap<*const VarText, Option<Text>>;
 
 /// The condition of a branch of `if()`.
 #[derive(Debug)]
@@ -520,7 +521,7 @@ pub(super) fn add_local(body: &mut Vec<Local>, name: &str, value: &str, media: &
 
 /// A local property of a running function.
 enum Value {
-    Text(Option<Rc<str>>),
+    Text(Option<Text>),
     /// The value waits for other values.
     Busy,
 }
@@ -529,7 +530,7 @@ enum Value {
 /// element. A call has two frames: one with the parameters, whose default values do not see the body, and one in it with the body.
 pub(super) struct Frame<'f> {
     body: HashMap<&'f str, &'f VarText>,
-    params: HashMap<&'f str, (&'f Param, Option<Rc<str>>)>,
+    params: HashMap<&'f str, (&'f Param, Option<Text>)>,
     values: RefCell<HashMap<String, Value>>,
     /// The frame around this one. For the body, it is the frame of the parameters.
     caller: Option<&'f Frame<'f>>,
@@ -678,7 +679,7 @@ impl Env<'_> {
             meter::text(work.work(OP_WORK));
             return Found::Later;
         }
-        Found::Value(work.end(text).0)
+        Found::Value(work.end(text))
     }
 
     /// Runs the evaluation of a function or of an attribute. Its depth and its work have limits.
@@ -694,7 +695,7 @@ impl Env<'_> {
     }
 
     /// The text if it is valid for the syntax: its computed value, if the units of the element are known.
-    fn typed(&self, syntax: &Syntax, text: Rc<str>) -> Option<Rc<str>> {
+    fn typed(&self, syntax: &Syntax, text: Text) -> Option<Text> {
         if syntax.is_any() {
             return Some(text);
         }
@@ -734,7 +735,7 @@ impl Env<'_> {
                     Found::Value(text) => text,
                     other => return other,
                 };
-                let valid = |t: &Rc<str>| {
+                let valid = |t: &Text| {
                     syntax.is_any() || {
                         meter::text(t.len());
                         super::math::with_element("attr", Some(facts.place), || syntax.value(&without_marks(t), self.ctx)).0.is_some()

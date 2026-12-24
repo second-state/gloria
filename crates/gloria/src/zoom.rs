@@ -8,7 +8,6 @@ use crate::css::values::{Ctx, LP};
 use crate::geom::Edges;
 use crate::layout::boxes::ElementBox;
 use crate::style::*;
-use std::rc::Rc;
 
 /// The limits of the zoom that an element uses: the product of many factors stays a finite number.
 const LIMITS: (f32, f32) = (1e-4, 1e4);
@@ -39,14 +38,6 @@ impl Zoom {
 /// A value with lengths that a factor changes. A percentage stays.
 pub(crate) trait Scale {
     fn scale(&mut self, f: f32);
-    /// The bytes that the lengths of the value own (`LP::bytes`). A value with `LP` must have this function.
-    fn bytes(&self) -> usize {
-        0
-    }
-}
-
-fn sum<'a, T: Scale + 'a>(values: impl IntoIterator<Item = &'a T>) -> usize {
-    values.into_iter().map(Scale::bytes).sum()
 }
 
 impl Scale for f32 {
@@ -59,17 +50,11 @@ impl Scale for LP {
     fn scale(&mut self, f: f32) {
         *self = self.scaled(f);
     }
-    fn bytes(&self) -> usize {
-        LP::bytes(self)
-    }
 }
 
 impl<T: Scale> Scale for Option<T> {
     fn scale(&mut self, f: f32) {
         self.iter_mut().for_each(|v| v.scale(f));
-    }
-    fn bytes(&self) -> usize {
-        sum(self)
     }
 }
 
@@ -77,29 +62,18 @@ impl<T: Scale, const N: usize> Scale for [T; N] {
     fn scale(&mut self, f: f32) {
         self.iter_mut().for_each(|v| v.scale(f));
     }
-    fn bytes(&self) -> usize {
-        sum(self)
-    }
 }
 
 /// A list that is empty stays shared.
-impl<T: Scale + Clone> Scale for Rc<[T]> {
+impl<T: Scale + Clone + Deep> Scale for List<T> {
     fn scale(&mut self, f: f32) {
-        if !self.is_empty() {
-            Rc::make_mut(self).iter_mut().for_each(|v| v.scale(f));
-        }
-    }
-    fn bytes(&self) -> usize {
-        part(self, sum(self.iter()))
+        self.edit(|list| list.iter_mut().for_each(|v| v.scale(f)));
     }
 }
 
-impl<T: Scale + Clone> Scale for Layers<T> {
+impl<T: Scale + Clone + Deep> Scale for Layers<T> {
     fn scale(&mut self, f: f32) {
         self.0.scale(f);
-    }
-    fn bytes(&self) -> usize {
-        self.0.bytes()
     }
 }
 
@@ -109,13 +83,6 @@ impl Scale for Size {
             Size::Lp(l) | Size::FitContentFn(l) => l.scale(f),
             Size::Calc(c) => c.add.scale(f),
             Size::Auto | Size::MinContent | Size::MaxContent | Size::FitContent | Size::Stretch => {}
-        }
-    }
-    fn bytes(&self) -> usize {
-        match self {
-            Size::Lp(l) | Size::FitContentFn(l) => l.bytes(),
-            Size::Calc(c) => c.add.bytes(),
-            Size::Auto | Size::MinContent | Size::MaxContent | Size::FitContent | Size::Stretch => 0,
         }
     }
 }
@@ -140,9 +107,6 @@ impl Scale for TextIndent {
     fn scale(&mut self, f: f32) {
         self.length.scale(f);
     }
-    fn bytes(&self) -> usize {
-        self.length.bytes()
-    }
 }
 
 impl Scale for DecorInset {
@@ -153,9 +117,6 @@ impl Scale for DecorInset {
         }
     }
 
-    fn bytes(&self) -> usize {
-        if let DecorInset::Sides(a, b) = self { a.bytes() + b.bytes() } else { 0 }
-    }
 }
 
 impl Scale for DecorThickness {
@@ -164,9 +125,6 @@ impl Scale for DecorThickness {
             v.scale(f);
         }
     }
-    fn bytes(&self) -> usize {
-        if let DecorThickness::Lp(v) = self { v.bytes() } else { 0 }
-    }
 }
 
 impl Scale for VerticalAlign {
@@ -174,9 +132,6 @@ impl Scale for VerticalAlign {
         if let VerticalAlign::Length(v) = self {
             v.scale(f);
         }
-    }
-    fn bytes(&self) -> usize {
-        if let VerticalAlign::Length(v) = self { v.bytes() } else { 0 }
     }
 }
 
@@ -187,9 +142,6 @@ impl Scale for BgSize {
             h.scale(f);
         }
     }
-    fn bytes(&self) -> usize {
-        if let BgSize::Explicit(w, h) = self { w.bytes() + h.bytes() } else { 0 }
-    }
 }
 
 impl Scale for BorderImageEdge {
@@ -197,9 +149,6 @@ impl Scale for BorderImageEdge {
         if let BorderImageEdge::Lp(v) = self {
             v.scale(f);
         }
-    }
-    fn bytes(&self) -> usize {
-        if let BorderImageEdge::Lp(v) = self { v.bytes() } else { 0 }
     }
 }
 
@@ -236,14 +185,6 @@ impl Scale for TransformOp<LP> {
             TransformOp::Scale(..) | TransformOp::Rotate(_) | TransformOp::Skew(..) | TransformOp::Scale3(_) | TransformOp::Rotate3(..) => {}
         }
     }
-    fn bytes(&self) -> usize {
-        match self {
-            TransformOp::Translate(x, y) => x.bytes() + y.bytes(),
-            TransformOp::Translate3(x, y, z) => x.bytes() + y.bytes() + z.bytes(),
-            TransformOp::Perspective(d) => d.bytes(),
-            _ => 0,
-        }
-    }
 }
 
 impl Scale for Breadth<LP> {
@@ -252,18 +193,12 @@ impl Scale for Breadth<LP> {
             v.scale(f);
         }
     }
-    fn bytes(&self) -> usize {
-        if let Breadth::Len(v) | Breadth::FitContent(v) = self { v.bytes() } else { 0 }
-    }
 }
 
 impl Scale for TrackSize<LP> {
     fn scale(&mut self, f: f32) {
         self.min.scale(f);
         self.max.scale(f);
-    }
-    fn bytes(&self) -> usize {
-        self.min.bytes() + self.max.bytes()
     }
 }
 
@@ -276,27 +211,17 @@ impl Scale for TrackEntry<LP> {
             TrackEntry::Names(_) | TrackEntry::Subgrid | TrackEntry::NameRepeat(_) => {}
         }
     }
-    fn bytes(&self) -> usize {
-        match self {
-            TrackEntry::Track(t) => t.bytes(),
-            TrackEntry::Repeat { entries, .. } => entries.iter().map(|e| if let TrackEntry::Track(t) = e { t.bytes() } else { 0 }).sum(),
-            TrackEntry::Names(_) | TrackEntry::Subgrid | TrackEntry::NameRepeat(_) => 0,
-        }
-    }
 }
 
-impl Scale for Rc<Vec<TrackEntry<LP>>> {
+impl Scale for Kept<Vec<TrackEntry<LP>>> {
     fn scale(&mut self, f: f32) {
         if !self.is_empty() {
-            Rc::make_mut(self).iter_mut().for_each(|e| e.scale(f));
+            self.edit(|list| list.iter_mut().for_each(|e| e.scale(f)));
         }
-    }
-    fn bytes(&self) -> usize {
-        part(self, sum(self.iter()))
     }
 }
 
-impl Scale for Rc<crate::shape::Shape<LP>> {
+impl Scale for Kept<crate::shape::Shape<LP>> {
     fn scale(&mut self, f: f32) {
         let form = self.form.map(&mut |l: &LP| {
             let mut l = l.clone();
@@ -304,16 +229,8 @@ impl Scale for Rc<crate::shape::Shape<LP>> {
             Some(l)
         });
         if let Some(form) = form {
-            *self = Rc::new(crate::shape::Shape { form, area: self.area });
+            *self = Kept::new(crate::shape::Shape { form, area: self.area });
         }
-    }
-    fn bytes(&self) -> usize {
-        let mut bytes = 0;
-        self.form.map(&mut |l: &LP| {
-            bytes += l.bytes();
-            Some(())
-        });
-        part(self, bytes)
     }
 }
 
@@ -345,10 +262,6 @@ impl Scale for ElementBox {
 
 macro_rules! scale {
     ($style:expr, $f:expr; $($field:ident)*) => { $($style.$field.scale($f);)* };
-}
-
-macro_rules! bytes {
-    ($style:expr, $sum:expr; $($field:ident)*) => { $($sum += $style.$field.bytes();)* };
 }
 
 // The properties with lengths: the fields of `ComputedStyle`, of `RareStyle`, and of `RarerStyle`. `$then` is one of the
@@ -387,42 +300,15 @@ macro_rules! rarer_lengths {
 }
 
 impl RareStyle {
-    /// The bytes that the lengths of the group own, without the group `rarer`.
-    pub(crate) fn length_bytes(&self) -> usize {
-        let mut sum = 0;
-        rare_lengths!(bytes, self, sum);
-        sum
-    }
 }
 
 impl RarerStyle {
-    /// The bytes that the lengths of the group own.
-    pub(crate) fn length_bytes(&self) -> usize {
-        // A percentage is no length for `scale_lengths`, but it can have a formula.
-        let mut sum = self.border_image_slice.edges.bytes();
-        rarer_lengths!(bytes, self, sum);
-        sum += self.edge.border.bytes();
-        sum += self.mask_box.slice.edges.bytes() + self.mask_box.width.bytes() + self.mask_box.outset.bytes();
-        sum += self.box_reflect.as_ref().map_or(0, |r| r.mask.slice.edges.bytes() + r.mask.width.bytes() + r.mask.outset.bytes());
-        sum += self.motion.distance.bytes() + self.motion.anchor.iter().flatten().map(LP::bytes).sum::<usize>();
-        if let OffsetPosition::At(at) = &self.motion.position {
-            sum += at.iter().map(LP::bytes).sum::<usize>();
-        }
-        sum
-    }
 }
 
 impl ComputedStyle {
     /// The factor of the lengths of this style: the product of the `zoom` of the element and of the elements around it.
     pub fn used_zoom(&self) -> f32 {
         self.inherited.used_zoom
-    }
-
-    /// The bytes that the lengths outside of the shared groups own.
-    pub(crate) fn length_bytes(&self) -> usize {
-        let mut sum = 0;
-        lengths!(bytes, self, sum);
-        sum
     }
 
     /// The font size without the zoom. For the root element, it is the length `rem`.
@@ -483,10 +369,11 @@ impl ComputedStyle {
             rarer.mask_box.outset.scale(f);
         }
         if let Some(reflect) = &mut rarer.box_reflect {
-            let reflect = Rc::make_mut(reflect);
-            reflect.offset.scale(f);
-            reflect.mask.width.scale(f);
-            reflect.mask.outset.scale(f);
+            reflect.edit(|reflect| {
+                reflect.offset.scale(f);
+                reflect.mask.width.scale(f);
+                reflect.mask.outset.scale(f);
+            });
         }
         if rarer.motion.path.0.is_some() {
             let motion = &mut *rarer.motion;

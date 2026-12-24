@@ -1,12 +1,12 @@
 //! The properties of text that few pages set: `TextStyle`, the group of the inherited ones, and the types of the
 //! text decorations.
 
+use crate::count::{Text};
 use super::{keywords, DecorLines, FromSv, ScrollbarColor, Size, TextEmphasisStyle};
 use crate::css::color::CssColor;
 use crate::css::properties::Sv;
 use crate::css::values::{Ctx, LP};
 use crate::geom::Color;
-use std::rc::Rc;
 
 /// The inherited properties of text, of the caret, and of the scroll bars that few pages set. `InheritedStyle` shares the group.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,14 +75,6 @@ impl TextStyle {
             ruby_overhang: RubyOverhang::Auto,
             touch_callout: super::TouchCallout::Default,
         }
-    }
-
-    pub(super) fn list_bytes(&self) -> usize {
-        let emphasis = match &self.emphasis_style {
-            TextEmphasisStyle::Str(s) => super::part(s, s.len()),
-            _ => 0,
-        };
-        crate::zoom::Scale::bytes(&self.underline_offset) + self.indent.length.bytes() + emphasis + self.hyphenate_character.0.as_ref().map_or(0, |s| super::part(s, s.len()))
     }
 
     /// True if the layout is the same with the two groups.
@@ -242,7 +234,7 @@ impl FromSv for TabSize {
 
 /// The characters that a line shows at the place of a hyphenation.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Hyphen(pub Option<Rc<str>>);
+pub struct Hyphen(pub Option<Text>);
 
 impl Hyphen {
     pub fn text(&self) -> &str {
@@ -254,7 +246,7 @@ impl FromSv for Hyphen {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Hyphen> {
         match sv {
             Sv::Kw(_) => Some(Hyphen(None)),
-            Sv::Str(s) => Some(Hyphen(Some(Rc::from(s.as_str())))),
+            Sv::Str(s) => Some(Hyphen(Some(Text::from(s.as_str())))),
             _ => None,
         }
     }

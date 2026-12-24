@@ -1,11 +1,11 @@
 //! The basic shapes of CSS Shapes 1 and 2: the values of `clip-path` and `shape-outside`, the outline of a shape in
 //! its reference box, the values between two shapes, and the space that a float with a shape takes.
 
+use crate::count::{Kept, Text};
 use crate::css::values::{Ctx, Len, LP};
 use crate::geom::{Edges, Point, Radii, Rect};
 use crate::style::{BgImage, FromSv};
 use crate::svg::path::{self, Seg};
-use std::rc::Rc;
 
 /// The largest number of points of the outline of a path. The text of a page controls the number of its curves.
 const MAX_POINTS: usize = 1 << 16;
@@ -64,7 +64,7 @@ pub enum Form<L> {
     /// The reference box with its corners.
     Box,
     /// A `clipPath` element (`clip-path` only).
-    Url(Rc<str>),
+    Url(Text),
     /// The distances from the top, right, bottom, and left edges, and the radii of the four corners (horizontal,
     /// vertical).
     Inset([L; 4], [[L; 2]; 4]),
@@ -105,7 +105,7 @@ pub enum PathCommand<L> {
 }
 
 /// The value of `clip-path` and `shape-outside`. `None` is `none`.
-pub type ShapeValue<L> = Option<Rc<Shape<L>>>;
+pub type ShapeValue<L> = Option<Kept<Shape<L>>>;
 
 impl<L> PathCommand<L> {
     fn map<M>(&self, f: &mut dyn FnMut(&L) -> Option<M>) -> Option<PathCommand<M>> {
@@ -172,13 +172,8 @@ impl FromSv for ShapeValue<LP> {
             Form::Image(image) => Form::Image(BgImage::from_sv(&crate::css::properties::Sv::Image(image.clone()), ctx)?),
             form => form.map(&mut |l: &Len| Some(l.to_lp(ctx)))?,
         };
-        Some(Some(Rc::new(Shape { form, area: shape.area })))
+        Some(Some(Kept::new(Shape { form, area: shape.area })))
     }
-}
-
-/// The bytes of a computed shape, for `ComputedStyle::list_bytes`.
-pub fn bytes(shape: &ShapeValue<LP>) -> usize {
-    shape.as_ref().map_or(0, |s| std::mem::size_of::<Shape<LP>>() + form_bytes(&s.form))
 }
 
 /// The bytes of the lists of a form.
@@ -186,10 +181,11 @@ pub(crate) fn form_bytes(form: &Form<LP>) -> usize {
     match form {
         Form::Polygon(points, _) => std::mem::size_of_val(points.as_slice()),
         Form::Path(p) => std::mem::size_of_val(p.commands.as_slice()),
-        Form::Image(image) => crate::style::image_bytes(image),
+        Form::Image(_) => 0,
         _ => 0,
     }
 }
+
 
 /// The shape between two shapes (CSS Shapes 1, section 4.3), or `None` if they have no values between them: the two
 /// have the same function, the same reference box, the same fill rule, and the same commands or the same number of
@@ -199,7 +195,7 @@ pub fn mix(a: &ShapeValue<LP>, b: &ShapeValue<LP>, t: f32, lp: &dyn Fn(&LP, &LP)
     if a.area != b.area {
         return None;
     }
-    Some(Some(Rc::new(Shape { form: mix_form(&a.form, &b.form, t, lp)?, area: a.area })))
+    Some(Some(Kept::new(Shape { form: mix_form(&a.form, &b.form, t, lp)?, area: a.area })))
 }
 
 /// `mix` for two forms.

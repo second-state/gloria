@@ -47,7 +47,7 @@ fn texts(h: &Harness, name: &str) -> usize {
     let mut seen = std::collections::HashMap::new();
     for n in dom.descendants(dom.document()) {
         if let Some(text) = dom.style(n).and_then(|s| s.custom.get(name).cloned()) {
-            seen.insert(std::rc::Rc::as_ptr(&text) as *const u8 as usize, text.len());
+            seen.insert(text.address(), text.len());
         }
     }
     seen.values().sum()
@@ -59,7 +59,7 @@ fn shadow_bytes(h: &Harness) -> usize {
     let mut seen = std::collections::HashMap::new();
     for n in dom.descendants(dom.document()) {
         if let Some(s) = dom.style(n) {
-            seen.insert(std::rc::Rc::as_ptr(&s.text_shadow) as *const u8 as usize, s.text_shadow.len() * SHADOW);
+            seen.insert(s.text_shadow.address(), s.text_shadow.len() * SHADOW);
         }
     }
     seen.values().sum()
@@ -238,11 +238,12 @@ fn an_effect_that_waits_for_its_delay_counts_the_lists_one_time() {
     assert!(after < before + list / 2, "one list of {list} bytes: the page counted {before} bytes before the effect and {after} bytes with it");
 }
 
-/// The same, as a refusal that is false: one paragraph with a list of 288 000 bytes fits in 512 KiB.
+/// The same, as a refusal that is false: one paragraph with a list of 192 000 bytes fits in 512 KiB. The cascade makes
+/// the new list of an element while the style slot has the old one, so a pass needs the room for two lists.
 #[test]
 fn an_effect_that_waits_for_its_delay_does_not_end_a_document_that_fits() {
     let mut h = limited("<!doctype html><body style='visibility:hidden'><p id=p>x</p></body>");
-    eval(&mut h, &format!("{LIST} var p = document.getElementById('p'); p.style.textShadow = list(6000); 0"));
+    eval(&mut h, &format!("{LIST} var p = document.getElementById('p'); p.style.textShadow = list(4000); 0"));
     eval(&mut h, "document.body.appendChild(document.createElement('b')); 0");
     assert_eq!(ends(&mut h), [""; 0]);
     let before = h.page.layout_memory().0;
@@ -310,17 +311,18 @@ fn a_long_run_of_an_ordinary_page_holds_the_same_bytes() {
         let max = |r: std::ops::Range<usize>| counts[r].iter().copied().max().unwrap();
         assert_eq!(found, [""; 0], "{name}");
         assert!(max(900..1000) <= max(0..200) + 1024, "{name}: the first 200 frames held {} bytes, and the last 100 frames held {}", max(0..200), max(900..1000));
-        let limit = peak + peak / 8;
+        let top = max(0..1000);
+        let limit = top + top / 4;
         let (_, found, _) = long_run(name, script, Some(limit), 1000, false);
-        assert_eq!(found, [""; 0], "{name}: the largest count without a limit is {peak}, and the limit is {limit}");
+        assert_eq!(found, [""; 0], "{name}: the largest count after a frame is {top}, the largest count in a pass is {peak}, and the limit is {limit}");
     }
 }
 
 /// A page that puts a new element in the place of an element in each frame holds the same bytes, and a limit of 5/4 of
-/// its largest count does not end the document. A limit of 9/8 ends it: a layout pass that updates the kept box tree
-/// makes the new boxes of the changed elements while the old boxes live, and each element with an effect has a new
-/// style in each frame. Here 12 of the 24 cards have an effect, and a pass held 429 161 bytes for results of 310 797
-/// bytes (docs/browser-design.md, section 9, "The layout limit", "The room of a pass").
+/// its largest count after a frame does not end the document. A pass makes the new styles and the new boxes of the
+/// changed elements while the old ones live. Without a limit the page also keeps its box tree, and a pass held 621 708
+/// bytes for results of 403 358 bytes; with a limit of 11/10 the page fits, because it does not keep a box tree that
+/// has no room (docs/browser-design.md, section 9, "The layout limit", "The room of a pass").
 #[test]
 fn a_long_run_with_new_elements_fits_in_a_limit_a_little_above_its_count() {
     let (name, script) = RUNS[3];
@@ -328,9 +330,10 @@ fn a_long_run_with_new_elements_fits_in_a_limit_a_little_above_its_count() {
     let max = |r: std::ops::Range<usize>| counts[r].iter().copied().max().unwrap();
     assert_eq!(found, [""; 0]);
     assert!(max(900..1000) <= max(0..200) + 1024, "the first 200 frames held {} bytes, and the last 100 frames held {}", max(0..200), max(900..1000));
-    let limit = peak + peak / 4;
+    let top = max(0..1000);
+    let limit = top + top / 4;
     let (_, found, _) = long_run(name, script, Some(limit), 300, false);
-    assert_eq!(found.len(), 0, "the largest count without a limit is {peak}, the limit is {limit}, and 300 frames gave {} refusals", found.len());
+    assert_eq!(found.len(), 0, "the largest count after a frame is {top}, the largest count in a pass is {peak}, the limit is {limit}, and 300 frames gave {} refusals", found.len());
 }
 
 /// The largest value of the count is not above the limit after a frame whose styles the page refused.

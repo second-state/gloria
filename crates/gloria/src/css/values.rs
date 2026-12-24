@@ -1,9 +1,9 @@
 //! CSS values: lengths, percentages, `calc()`, and colors.
 
+use crate::count::{Kept};
 use super::math::{is_math, Calc, Formula, Kind, Percent, Step};
 use cssparser::{Parser, Token};
 use std::cell::Cell;
-use std::rc::Rc;
 
 pub use super::math::{dimension, AnchorUse};
 
@@ -18,7 +18,7 @@ pub type PR<T> = Result<T, ()>;
 pub struct LP {
     pub px: f32,
     pub percent: f32,
-    more: Option<Rc<More>>,
+    more: Option<Kept<More>>,
 }
 
 /// The part of a length that two numbers cannot hold.
@@ -36,7 +36,7 @@ impl PartialEq for LP {
     fn eq(&self, other: &LP) -> bool {
         let same = match (&self.more, &other.more) {
             (None, None) => true,
-            (Some(a), Some(b)) => Rc::ptr_eq(a, b) || a == b,
+            (Some(a), Some(b)) => a == b,
             _ => false,
         };
         (self.px, self.percent) == (other.px, other.percent) && same && self.has_percent() == other.has_percent() && self.is_normal() == other.is_normal()
@@ -100,7 +100,7 @@ impl LP {
     }
     /// A length with a formula.
     pub(super) fn formula(formula: Formula) -> LP {
-        LP { px: 0.0, percent: 1.0, more: Some(Rc::new(More::Formula(formula))) }
+        LP { px: 0.0, percent: 1.0, more: Some(Kept::new(More::Formula(formula))) }
     }
     /// The formula of the length, if it has one.
     pub(crate) fn as_formula(&self) -> Option<&Formula> {
@@ -111,7 +111,7 @@ impl LP {
     }
     /// The length with a step: `round()`, `mod()`, or `rem()` of a percentage.
     pub fn stepped(self, step: Step, by: f32) -> LP {
-        LP { more: Some(Rc::new(More::Step(step, by))), ..self }
+        LP { more: Some(Kept::new(More::Step(step, by))), ..self }
     }
     /// The function and the size of the step.
     pub fn step(&self) -> Option<(Step, f32)> {
@@ -125,7 +125,7 @@ impl LP {
         if self.percent == 0.0 && !matches!(self.more.as_deref(), Some(More::Step(..) | More::Formula(_))) {
             LP::px(self.px.min(hi).max(lo))
         } else {
-            LP { more: (lo > f32::NEG_INFINITY || hi < f32::INFINITY).then(|| Rc::new(More::Range(lo, hi))), ..self }
+            LP { more: (lo > f32::NEG_INFINITY || hi < f32::INFINITY).then(|| Kept::new(More::Range(lo, hi))), ..self }
         }
     }
     /// The limits in pixels. A length without limits has infinite ones.
@@ -159,18 +159,17 @@ impl LP {
     pub(crate) fn scaled(&self, f: f32) -> LP {
         let more = match self.more.as_deref() {
             Some(More::Formula(formula)) => return formula.scaled(f),
-            Some(More::Range(lo, hi)) => Some(Rc::new(More::Range(lo * f, hi * f))),
-            Some(More::Step(step, by)) => Some(Rc::new(More::Step(*step, by * f))),
+            Some(More::Range(lo, hi)) => Some(Kept::new(More::Range(lo * f, hi * f))),
+            Some(More::Step(step, by)) => Some(Kept::new(More::Step(*step, by * f))),
             None => None,
         };
         LP { px: self.px * f, percent: self.percent, more }
     }
-    /// The bytes of the limits, of the step, or of the formula that this length owns. Lengths that share them have one
-    /// part each (`ComputedStyle::list_bytes`).
-    pub(crate) fn bytes(&self) -> usize {
-        let Some(more) = &self.more else { return 0 };
-        let formula = if let More::Formula(f) = &**more { f.bytes() } else { 0 };
-        (std::mem::size_of::<More>() + 2 * std::mem::size_of::<usize>() + formula) / Rc::strong_count(more)
+}
+
+impl crate::count::Deep for More {
+    fn deep(&self) -> usize {
+        if let More::Formula(f) = self { f.bytes() } else { 0 }
     }
 }
 

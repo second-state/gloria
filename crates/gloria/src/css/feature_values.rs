@@ -1,6 +1,7 @@
 //! `@font-feature-values` (CSS Fonts 4, section 6.9): the names that a page gives to the numbers of OpenType features. The
 //! functions of `font-variant-alternates` read them.
 
+use crate::count::{Text};
 use super::properties::{families_of_rule, is_wide_keyword};
 use super::sheet::MediaList;
 use super::values::parse_integer;
@@ -230,7 +231,7 @@ impl FeatureValues {
         let mut out = Vec::new();
         for (kind, names) in uses.iter() {
             for name in names {
-                let Some(found) = values.get(&(*kind, name.clone())) else { continue };
+                let Some(found) = values.get(&(*kind, Rc::from(&**name))) else { continue };
                 let first = found.first().copied().unwrap_or(0);
                 let numbered = |tag: [u8; 2], n: u32| [tag[0], tag[1], b'0' + (n / 10) as u8, b'0' + (n % 10) as u8];
                 match kind {
@@ -257,20 +258,20 @@ fn key(family: &str) -> String {
 }
 
 /// Parses one part of `font-variant-alternates`: `historical-forms`, or a function with names.
-pub(super) fn alternate(input: &mut Parser) -> Result<(Alternate, Vec<Rc<str>>), ()> {
+pub(super) fn alternate(input: &mut Parser) -> Result<(Alternate, Vec<Text>), ()> {
     if input.try_parse(|i| i.expect_ident_matching("historical-forms")).is_ok() {
         return Ok((Alternate::HistoricalForms, Vec::new()));
     }
     let function = input.expect_function().map_err(|_| ())?.clone();
     let kind = BLOCKS.iter().find(|b| function.eq_ignore_ascii_case(b.1)).ok_or(())?.0;
-    let name = |i: &mut Parser| i.expect_ident().ok().filter(|n| !is_wide_keyword(n) && !n.eq_ignore_ascii_case("default")).map(|n| Rc::from(&**n));
+    let name = |i: &mut Parser| i.expect_ident().ok().filter(|n| !is_wide_keyword(n) && !n.eq_ignore_ascii_case("default")).map(|n| Text::from(&**n));
     let names = input.parse_nested_block(|i| i.parse_comma_separated(|i| name(i).ok_or_else(|| i.new_custom_error::<(), ()>(())))).map_err(|_| ())?;
     let most = if matches!(kind, Alternate::Styleset | Alternate::CharacterVariant) { MAX_USES } else { 1 };
     if names.len() > most { Err(()) } else { Ok((kind, names)) }
 }
 
 /// Adds a part to a list. A function can be there one time.
-pub(super) fn add_alternate(list: &mut Vec<(Alternate, Vec<Rc<str>>)>, part: (Alternate, Vec<Rc<str>>)) -> Result<(), ()> {
+pub(super) fn add_alternate(list: &mut Vec<(Alternate, Vec<Text>)>, part: (Alternate, Vec<Text>)) -> Result<(), ()> {
     match list.binary_search_by_key(&part.0, |p| p.0) {
         Ok(_) if part.0 == Alternate::HistoricalForms => {}
         Ok(_) => return Err(()),

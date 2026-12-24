@@ -1,5 +1,6 @@
 //! The properties of CSS Anchor Positioning. The layout of a box that uses them is in `crate::layout::anchor`.
 
+use crate::count::{List, Text};
 use super::FromSv;
 use crate::css::properties::Sv;
 use crate::css::math::AnchorFn;
@@ -29,32 +30,24 @@ pub struct AnchorStyle {
     pub trees: [Option<NodeId>; 2],
     /// Not a property: the style of the element with the `@position-try` rule of each item of `tries`. `None`: the
     /// item has no name, or no rule has the name.
-    pub styles: Rc<[Option<Rc<ComputedStyle>>]>,
+    pub styles: List<Option<Rc<ComputedStyle>>>,
 }
 
 impl AnchorStyle {
     pub(super) fn initial() -> AnchorStyle {
         AnchorStyle {
-            names: AnchorNames(Rc::from([])),
+            names: AnchorNames(List::from([])),
             scope: AnchorScope::None,
             anchor: PositionAnchor::Normal,
             area: PositionArea::NONE,
-            tries: TryList(Rc::from([])),
+            tries: TryList(List::from([])),
             order: TryOrder::Normal,
             visibility: PositionVisibility { anchor: true, overflow: false },
             trees: [None; 2],
-            styles: Rc::from([]),
+            styles: List::from([]),
         }
     }
 
-    /// The bytes of the lists of the group (`ComputedStyle::list_bytes`).
-    pub(super) fn list_bytes(&self) -> usize {
-        let names = |l: &Rc<[Rc<str>]>| super::part(l, l.iter().map(|n| std::mem::size_of::<Rc<str>>() + n.len()).sum());
-        names(&self.names.0)
-            + if let AnchorScope::Names(l) = &self.scope { names(l) } else { 0 }
-            + super::part(&self.tries.0, std::mem::size_of_val(&*self.tries.0))
-            + super::part(&self.styles, self.styles.iter().map(|s| 16 + s.as_ref().map_or(0, |_| crate::layout::meter::STYLE)).sum())
-    }
 }
 
 /// The largest number of items of `position-try-fallbacks` that a box tries. The others have no effect.
@@ -63,7 +56,7 @@ pub const MAX_TRIES: usize = 64;
 impl ComputedStyle {
     /// True if one of the properties of this module has another value than its initial value.
     pub(crate) fn has_anchor_properties(&self) -> bool {
-        super::INITIAL.with(|initial| !Rc::ptr_eq(&self.anchor.0, &initial.anchor.0))
+        super::INITIAL.with(|initial| !self.anchor.same(&initial.anchor))
     }
 
     /// The lengths that can have an anchor function: the insets, the margins, and the sizes. The number is the side of
@@ -156,13 +149,13 @@ pub enum AnchorSyn {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct AnchorNames(pub Rc<[Rc<str>]>);
+pub struct AnchorNames(pub List<Text>);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum AnchorScope {
     None,
     All,
-    Names(Rc<[Rc<str>]>),
+    Names(List<Text>),
 }
 
 impl AnchorScope {
@@ -183,6 +176,7 @@ pub struct ScopeLink {
     node: NodeId,
     up: Option<Rc<ScopeLink>>,
     depth: u16,
+    _count: crate::count::Fixed<ScopeLink>,
 }
 
 /// The largest number of elements with `anchor-scope` around an element. A deeper one has no effect.
@@ -194,7 +188,7 @@ impl ScopeLink {
         if depth > MAX_SCOPES {
             return up.clone();
         }
-        Some(Rc::new(ScopeLink { scope: scope.clone(), node, up: up.clone(), depth }))
+        Some(Rc::new(ScopeLink { scope: scope.clone(), node, up: up.clone(), depth, _count: crate::count::Fixed::new() }))
     }
 
     /// The number of elements in the list.
@@ -233,7 +227,7 @@ pub enum PositionAnchor {
     /// The implicit anchor: the element that opened a popover.
     Auto,
     None,
-    Name(Rc<str>),
+    Name(Text),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -622,12 +616,12 @@ impl Tactic {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TryItem {
     /// The name of an `@position-try` rule, then the tactics.
-    Rule(Option<Rc<str>>, [Option<Tactic>; 5]),
+    Rule(Option<Text>, [Option<Tactic>; 5]),
     Area(PositionArea),
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct TryList(pub Rc<[TryItem]>);
+pub struct TryList(pub List<TryItem>);
 
 impl TryItem {
     fn parse(input: &mut Parser) -> PR<TryItem> {
@@ -640,7 +634,7 @@ impl TryItem {
                 if name.is_some() {
                     return Err(());
                 }
-                name = Some(Rc::from(&*word));
+                name = Some(Text::from(&*word));
                 continue;
             }
             let word = word.to_ascii_lowercase();
@@ -732,9 +726,9 @@ fn name_text(name: &str) -> String {
 }
 
 /// Parses a name with two hyphens at its start.
-pub(crate) fn parse_dashed(input: &mut Parser) -> PR<Rc<str>> {
+pub(crate) fn parse_dashed(input: &mut Parser) -> PR<Text> {
     input.try_parse(|i| match i.next() {
-        Ok(Token::Ident(name)) if name.starts_with("--") => Ok(Rc::from(&**name)),
+        Ok(Token::Ident(name)) if name.starts_with("--") => Ok(Text::from(&**name)),
         _ => Err(()),
     })
 }
@@ -743,9 +737,9 @@ pub(crate) fn parse_dashed(input: &mut Parser) -> PR<Rc<str>> {
 pub(crate) fn parse_anchor(syn: AnchorSyn, input: &mut Parser) -> PR<AnchorValue> {
     crate::css::math::note_anchors();
     let word = |input: &mut Parser, w: &str| input.try_parse(|i| i.expect_ident_matching(w)).is_ok();
-    let names = |input: &mut Parser| input.parse_comma_separated(|i| parse_dashed(i).map_err(|_| i.new_custom_error::<(), ()>(()))).map(Rc::from).map_err(|_| ());
+    let names = |input: &mut Parser| input.parse_comma_separated(|i| parse_dashed(i).map_err(|_| i.new_custom_error::<(), ()>(()))).map(List::from).map_err(|_| ());
     Ok(match syn {
-        AnchorSyn::Names if word(input, "none") => AnchorValue::Names(AnchorNames(Rc::from([]))),
+        AnchorSyn::Names if word(input, "none") => AnchorValue::Names(AnchorNames(List::from([]))),
         AnchorSyn::Names => AnchorValue::Names(AnchorNames(names(input)?)),
         AnchorSyn::Scope if word(input, "none") => AnchorValue::Scope(AnchorScope::None),
         AnchorSyn::Scope if word(input, "all") => AnchorValue::Scope(AnchorScope::All),
@@ -756,7 +750,7 @@ pub(crate) fn parse_anchor(syn: AnchorSyn, input: &mut Parser) -> PR<AnchorValue
         AnchorSyn::Anchor => AnchorValue::Anchor(PositionAnchor::Name(parse_dashed(input)?)),
         AnchorSyn::Area if word(input, "none") => AnchorValue::Area(PositionArea::NONE),
         AnchorSyn::Area => AnchorValue::Area(PositionArea::parse(input)?),
-        AnchorSyn::Tries if word(input, "none") => AnchorValue::Tries(TryList(Rc::from([]))),
+        AnchorSyn::Tries if word(input, "none") => AnchorValue::Tries(TryList(List::from([]))),
         AnchorSyn::Tries => {
             let list = input.parse_comma_separated(|i| TryItem::parse(i).map_err(|_| i.new_custom_error::<(), ()>(()))).map_err(|_| ())?;
             AnchorValue::Tries(TryList(list.into()))
@@ -788,7 +782,7 @@ pub(crate) fn parse_anchor(syn: AnchorSyn, input: &mut Parser) -> PR<AnchorValue
 
 impl AnchorValue {
     pub fn text(&self) -> String {
-        let names = |l: &[Rc<str>]| if l.is_empty() { "none".to_string() } else { l.iter().map(|n| name_text(n)).collect::<Vec<_>>().join(", ") };
+        let names = |l: &[Text]| if l.is_empty() { "none".to_string() } else { l.iter().map(|n| name_text(n)).collect::<Vec<_>>().join(", ") };
         match self {
             AnchorValue::Names(l) => names(&l.0),
             AnchorValue::Scope(AnchorScope::None) => "none".to_string(),

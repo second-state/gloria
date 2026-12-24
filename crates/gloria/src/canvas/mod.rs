@@ -14,6 +14,7 @@ pub mod path;
 mod jpeg;
 mod png;
 
+use crate::count::{List};
 use crate::geom::Color;
 use crate::svg::path::{flatten, Seg, Sub};
 use crate::svg::raster::{Gradient, GradientKind, Spread};
@@ -167,7 +168,7 @@ impl Paint {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Font {
     pub text: String,
-    pub families: Rc<[String]>,
+    pub families: List<String>,
     pub size: f32,
     pub weight: u16,
     pub italic: bool,
@@ -175,7 +176,7 @@ pub struct Font {
 
 impl Default for Font {
     fn default() -> Font {
-        Font { text: "10px sans-serif".to_string(), families: Rc::from(vec!["sans-serif".to_string()]), size: 10.0, weight: 400, italic: false }
+        Font { text: "10px sans-serif".to_string(), families: List::from(vec!["sans-serif".to_string()]), size: 10.0, weight: 400, italic: false }
     }
 }
 

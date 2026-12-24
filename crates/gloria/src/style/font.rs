@@ -1,5 +1,6 @@
 //! The font properties that few pages set (CSS Fonts 4): `FontProps`, and the settings that they give to the host.
 
+use crate::count::{List, Text};
 use super::{keywords, FromSv};
 use crate::css::properties::Sv;
 use crate::css::values::Ctx;
@@ -45,12 +46,6 @@ impl FontProps {
             synthesis_style: FontSwitch::Auto,
             synthesis_small_caps: FontSwitch::Auto,
         }
-    }
-
-    pub(super) fn list_bytes(&self) -> usize {
-        let names = |l: &Rc<AlternateNames>| super::part(l, l.iter().map(|(_, names)| size_of::<(Alternate, Vec<Rc<str>>)>() + names.iter().map(|n| size_of::<Rc<str>>() + n.len()).sum::<usize>()).sum());
-        let features = self.alternates.features.as_ref().map_or(0, |l| super::part(l, size_of_val::<[_]>(l)));
-        self.alternates.names.as_ref().map_or(0, names) + features + [&self.features, &self.variations].into_iter().flat_map(|l| &l.0).map(|l| super::part(l, std::mem::size_of_val::<[_]>(l))).sum::<usize>()
     }
 
     /// What the host gets for these properties. `None`: each property has its initial value, or it is a property
@@ -199,7 +194,7 @@ impl Alternate {
 }
 
 /// The functions of `font-variant-alternates` with their names. `historical-forms` has no names.
-pub type AlternateNames = [(Alternate, Vec<Rc<str>>)];
+pub type AlternateNames = [(Alternate, Vec<Text>)];
 
 /// The tag and the value of each feature of a font.
 pub type FeatureValues = [([u8; 4], u32)];
@@ -208,7 +203,7 @@ pub type FeatureValues = [([u8; 4], u32)];
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Alternates {
     /// `None` is `normal`.
-    pub names: Option<Rc<AlternateNames>>,
+    pub names: Option<List<(Alternate, Vec<Text>)>>,
     /// The features that the `@font-feature-values` rules give to the names. The cascade finds them.
     pub features: Option<Rc<FeatureValues>>,
 }
@@ -216,7 +211,7 @@ pub struct Alternates {
 impl Alternates {
     /// The text of a list of parts.
     pub(crate) fn text_of(list: &AlternateNames) -> String {
-        let one = |(kind, names): &(Alternate, Vec<Rc<str>>)| {
+        let one = |(kind, names): &(Alternate, Vec<Text>)| {
             let mut out = kind.name().to_string();
             for (i, name) in names.iter().enumerate() {
                 out.push_str(if i == 0 { "(" } else { ", " });
@@ -253,7 +248,7 @@ impl FromSv for Alternates {
 /// `font-feature-settings` and `font-variation-settings`: the tags in their order, each one time with its last
 /// value. `None` is `normal`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct FontTags(pub Option<Rc<[FontTag]>>);
+pub struct FontTags(pub Option<List<FontTag>>);
 
 /// A tag and its value.
 pub type FontTag = ([u8; 4], f32);

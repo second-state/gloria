@@ -5,6 +5,7 @@
 //! is different from the value of the parent. An element that a `use` element shows thus inherits from the `use`
 //! element, as SVG says.
 
+use crate::count::{List};
 use super::outline::Outline;
 use super::sheet::{document_bytes, styler_bytes, Css, Styler};
 use super::style::{mixed_color, parse_len, parse_transform, Len, MotionSpec, PaintSpec, Spec, TransformSpec, Weight, MAX_STYLE_WORK, PRESENTATION};
@@ -394,7 +395,7 @@ pub(super) fn spec_of(dom: &Dom, hidden: &Hidden, node: NodeId, el: &ElementData
 fn text_of(el: &ElementData, s: &ComputedStyle, parent: Option<&ComputedStyle>, spec: &mut Spec) {
     let own = |p: Prop| s.inherited.declared & p.drawing_bit() != 0;
     let differs = |p: Prop, same: fn(&ComputedStyle, &ComputedStyle) -> bool| own(p) || parent.is_none_or(|p| !same(p, s));
-    if differs(Prop::FontFamily, |a, b| Rc::ptr_eq(&a.font_family, &b.font_family) || a.font_family == b.font_family) {
+    if differs(Prop::FontFamily, |a, b| List::ptr_eq(&a.font_family, &b.font_family) || a.font_family == b.font_family) {
         spec.text().families = Some(s.font_family.clone());
     }
     if differs(Prop::FontWeight, |a, b| a.font_weight == b.font_weight) {
