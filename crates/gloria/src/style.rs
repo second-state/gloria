@@ -2482,8 +2482,18 @@ pub struct RarerStyle {
     pub bars: Edges,
 }
 
+thread_local! {
+    /// True while `ComputedStyle::kept_bytes` counts a style.
+    static KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The part of `bytes` that one owner of a shared value counts.
 pub(crate) fn part<T: ?Sized>(owner: &Rc<T>, bytes: usize) -> usize {
+    // A style that the animator keeps is no owner of a value that it has a weak pointer to: it counts the value only
+    // while no owner has it.
+    if Rc::weak_count(owner) != 0 && KEPT.get() {
+        return if Rc::strong_count(owner) > Rc::weak_count(owner) { 0 } else { bytes };
+    }
     bytes / owners(owner)
 }
 
@@ -2496,7 +2506,8 @@ fn owners<T: ?Sized>(value: &Rc<T>) -> usize {
 /// The lists and the groups that a style of the tree builder has from the style that it is made from
 /// (`ComputedStyle::borrowed`). The count of the layout limit has their bytes from the other owners: while this value
 /// lives, its style is no owner in `part`. The number of the styles of the tree builder for one element has no limit, so
-/// the parts of the elements must not become smaller with it.
+/// the parts of the elements must not become smaller with it. A style that the animator keeps has such a value for all
+/// its lists and groups (`ComputedStyle::kept_bytes`).
 ///
 /// A weak pointer is the mark: no other code makes a weak pointer to a list or to a group of a style. No code reads the
 /// fields.
@@ -2689,24 +2700,62 @@ impl ComputedStyle {
     /// value, an initial value) counts as one part for each owner. A style sheet controls the size of each list,
     /// and the cascade makes a copy of most lists for each element.
     pub fn list_bytes(&self) -> usize {
+        self.lists(None) + self.length_bytes() + self.group_bytes()
+    }
+
+    /// The bytes of `list_bytes` without the lists and the groups that `other` has too. A style that takes the place of
+    /// the style `other` of its element counts these bytes while the page has the count of `other` (`Core::count_patches`):
+    /// a frame of an effect gives the style slot a style with the lists of the style before it.
+    pub(crate) fn own_list_bytes(&self, other: &ComputedStyle) -> usize {
+        self.lists(Some(other)) + self.length_bytes() + self.own_group_bytes(other)
+    }
+
+    /// The lists of `list_bytes` outside of the groups. With `other`, a list that `other` has too counts nothing.
+    fn lists(&self, other: Option<&ComputedStyle>) -> usize {
+        fn own<T: ?Sized>(list: &Rc<T>, other: Option<&Rc<T>>) -> bool {
+            !other.is_some_and(|other| Rc::ptr_eq(list, other))
+        }
         let quotes = match &self.quotes {
-            Quotes::Pairs(p) => part(p, p.iter().map(|(a, b)| std::mem::size_of::<(String, String)>() + a.capacity() + b.capacity()).sum()),
+            Quotes::Pairs(p) if !matches!(other.map(|o| &o.quotes), Some(Quotes::Pairs(o)) if Rc::ptr_eq(p, o)) => {
+                part(p, p.iter().map(|(a, b)| std::mem::size_of::<(String, String)>() + a.capacity() + b.capacity()).sum())
+            }
             _ => 0,
         };
         let list_type = match &self.list_style_type {
             ListStyleType::None => 0,
             ListStyleType::Style(style) => style.bytes(),
+            ListStyleType::Str(s) if matches!(other.map(|o| &o.list_style_type), Some(ListStyleType::Str(o)) if Rc::ptr_eq(s, o)) => 0,
             ListStyleType::Str(s) => part(s, s.len()),
         };
-        list_type
-            + quotes
-            + part(&self.decorations, std::mem::size_of_val(&*self.decorations))
-            + part(&self.text_shadow, std::mem::size_of_val(&*self.text_shadow))
-            + part(&self.font_family, self.font_family.iter().map(|f| std::mem::size_of::<String>() + f.capacity()).sum())
-            + image_bytes(&self.list_style_image)
-            + custom_bytes(&self.custom)
-            + self.length_bytes()
-            + self.group_bytes()
+        let image = match (&self.list_style_image, other.map(|o| &o.list_style_image)) {
+            (BgImage::Set(set), Some(BgImage::Set(o))) if Rc::ptr_eq(set, o) => 0,
+            (image, _) => image_bytes(image),
+        };
+        let mut bytes = list_type + quotes + image;
+        if own(&self.decorations, other.map(|o| &o.decorations)) {
+            bytes += part(&self.decorations, std::mem::size_of_val(&*self.decorations));
+        }
+        if own(&self.text_shadow, other.map(|o| &o.text_shadow)) {
+            bytes += part(&self.text_shadow, std::mem::size_of_val(&*self.text_shadow));
+        }
+        if own(&self.font_family, other.map(|o| &o.font_family)) {
+            bytes += part(&self.font_family, self.font_family.iter().map(|f| std::mem::size_of::<String>() + f.capacity()).sum());
+        }
+        if own(&self.custom, other.map(|o| &o.custom)) {
+            bytes += custom_bytes(&self.custom);
+        }
+        bytes
+    }
+
+    /// The bytes of `list_bytes` that a style of the animator counts (`animate::Animator::settle`). The style has a
+    /// `Borrowed` of each of its lists and groups (`self.borrowed(self, None)`), so it is no owner in `part` and takes
+    /// nothing away from the style of its element. A list or a group that the style of an element has counts nothing
+    /// here. A value that only the styles of the animator have counts in full: the caller counts only one of them.
+    pub(crate) fn kept_bytes(&self) -> usize {
+        KEPT.set(true);
+        let bytes = self.list_bytes();
+        KEPT.set(false);
+        bytes
     }
 
     /// The part of the shared groups in `list_bytes`. The groups with the initial values count nothing: each style

@@ -1808,7 +1808,9 @@ Animations 2 and CSS Transitions 2.
 - *The limits.* A document has at most 65536 animations with an `Animation` object (`MAX_SCRIPT_ANIMATIONS`), and
   an effect has at most 4096 keyframes (`MAX_KEYFRAMES`): a `RangeError` above them. The keyframes that Rust holds
   for an animation of a script count in the Blob budget of the page (section 9), with the part of the foreign
-  documents; a `RangeError` without room. A call that must read all animations counts them as steps of its task.
+  documents; a `RangeError` without room. These are the declarations. The styles that the cascade makes from the
+  keyframes for a target count for the layout limit (section 9, "The layout limit", "The styles of the
+  animator"). A call that must read all animations counts them as steps of its task.
 - *The incremental update.* A change of an animation asks for a new style of its target (`dom::request_restyle`),
   and `tick` gives the damage as it does for the effects of CSS, so an animation of a paint property runs no
   layout. When a cascade pass changes an animation of CSS whose effect is on another element, the page runs one
@@ -6585,6 +6587,18 @@ are `crates/gloria/tests/layout_memory.rs`.
   asks for a new pass, and the cascade makes the styles of the effects in its limit. In the pass of the
   cascade, `meter::replace` stops a pass that makes the styles larger than the limit; it adds nothing to the
   result of the pass. Above the limit the page refuses the document, as after a layout pass.
+  A frame gives the slot a style with the lists of the style before it, so a pair counts only what one style of
+  it has and the other does not have (`ComputedStyle::own_list_bytes`): a list of both stays in the count of the
+  layout pass.
+- **The styles of the animator.** The animator keeps the base style of each element with an effect, a style for
+  each keyframe of each effect, and the two values of each transition. A script controls their number: one
+  element can have many animations with many keyframes, and each keyframe can have a list of its own. They
+  count in the budget as a `Charge` of the animator (`Animator::settle`), which the page asks for after each
+  pass of the cascade and after each frame; without room the page refuses the document. A keyframe counts when
+  the cascade makes it (`meter::replace`), and a pass above the limit makes no more keyframes. The text of the
+  keyframes of a script is in the Blob budget (section 5); the styles are here. A value of a transition that is
+  a shape, a track list, or a path counts nothing. While the page refuses the document, the budget has nothing
+  of the animator, and the next pass counts the styles again.
 - **The estimate of a list.** A list counts as one part for each style of an element or of a pseudo-element that
   has it, at the time of the count. A style that the tree builder made (`tree::Derived`) has the lists and the
   groups of the style that it is made from, and it is no owner: it counts no part, and it takes no part away from
@@ -6593,9 +6607,20 @@ are `crates/gloria/tests/layout_memory.rs`.
   anonymous block for each run of text between its block children), and an update of the box tree counts an
   element while the styles of its old boxes live. Before this rule, 50 paragraphs with a list of 96 000
   bytes each, a text box, and nine anonymous blocks counted 439 246 bytes for their lists after the next layout
-  pass (`layout_memory.rs`). Two counts of the same styles can
-  still be different: the number of the elements that have a list changes, and an old style of an element lives
-  until its boxes go away.
+  pass (`layout_memory.rs`). A style of the animator is no owner too: it has a weak pointer to each of its
+  lists and groups, so the style of the element counts them in full. Such a style counts a list or a group only
+  while no owner has it (`ComputedStyle::kept_bytes`): the base value of a property, while an effect gives the
+  slot another value, and the value of a keyframe. A base style with less than 4096 bytes of lists keeps its
+  first count. A frame takes a style out of the slot while a box of the kept box tree has it: that style, and the
+  style that the tree builder made from it, stay no owners of the lists that the new style has too
+  (`Animator::retired`, `Derived::kept`). Before these rules, 50 paragraphs with a list of 96 000 bytes each
+  and an animation of `opacity` counted 1 387 164 bytes of 4 800 000, and one paragraph with 20 animations of 20
+  keyframes with a list of 24 000 bytes each counted 31 678 bytes of 9 600 000. Two counts of the same styles can
+  still be different: the number of the elements that have a list changes, an old style of an element lives
+  until its boxes go away, and a list in a group that a keyframe has a copy of counts as one part for each copy
+  at the time of each count. The count can have a list two times until the next layout pass: the base style
+  counts a list from the frame in which the slot gets another value, and the page keeps the count of the style
+  that the boxes had.
 - **Above the limit the pass stops.** `meter::over()` is true from then on. The cascade makes no more styles,
   the tree builder makes no more boxes, `layout_box` makes an empty fragment, and the inline layout makes no
   more units and no more lines. So the rest of the pass needs little time and little memory. The display list
