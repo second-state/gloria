@@ -769,3 +769,63 @@ fn lists_behind_the_styles_of_the_tree_builder_are_too_large() {
         assert!(h.page.layout_memory().1 <= LIMIT, "{content}");
     }
 }
+
+/// A sheet with a text of 50 000 bytes in `--x`, and a rule that makes a text of 100 001 bytes from it.
+fn doubled(selector: &str) -> String {
+    format!("<!doctype html><style>:root {{ --x: {} }} body {{ visibility: hidden }} {selector} {{ --y: var(--x) var(--x) }}</style><body></body>", "x".repeat(50000))
+}
+
+#[test]
+fn a_map_of_custom_properties_counts_in_full_for_each_number_of_owners() {
+    // Each `div` makes a text of 100 001 bytes. Its children inherit its map: the map has 1, 2, 10, or 41 owners.
+    let texts = 50 * 100_001;
+    for kids in [0, 1, 9, 40] {
+        let content = format!("<div>{}</div>", "<i></i>".repeat(kids));
+        let mut small = harness(&doubled("s"));
+        eval(&mut small, &format!("{ADD} add(50, '{content}')"));
+        let small = small.page.layout_memory().0;
+        let mut h = harness(&doubled("div"));
+        eval(&mut h, &format!("{ADD} add(50, '{content}')"));
+        let mut counts = vec![h.page.layout_memory().0];
+        // A layout pass.
+        eval(&mut h, "document.body.appendChild(document.createElement('b')); 0");
+        counts.push(h.page.layout_memory().0);
+        h.page.check_incremental().unwrap();
+        counts.push(h.page.layout_memory().0);
+        for count in &counts {
+            assert!(*count >= small + texts && *count < small + texts + texts / 16, "{kids} children: {small} {texts} {counts:?}");
+        }
+    }
+    // A map that the body makes and that 2000 elements inherit counts one time.
+    let mut small = harness(&doubled("s"));
+    eval(&mut small, &format!("{ADD} add(2000, '<p></p>')"));
+    let small = small.page.layout_memory().0;
+    let mut h = harness(&doubled("body"));
+    eval(&mut h, &format!("{ADD} add(2000, '<p></p>')"));
+    let count = h.page.layout_memory().0;
+    assert!(count + 4096 >= small + 100_001 && count < small + 100_001 + 4096, "{small} {count}");
+}
+
+#[test]
+fn maps_of_custom_properties_with_many_owners_are_too_large() {
+    // Each task adds a `div` whose map holds 100 001 bytes of text and has ten owners: six of them are above the limit.
+    let content = format!("<div>{}</div>", "<i></i>".repeat(9));
+    let mut small = harness(&doubled("s"));
+    small.page.set_layout_limit(LIMIT);
+    let mut h = harness(&doubled("div"));
+    h.page.set_layout_limit(LIMIT);
+    let mut steps = 0;
+    let mut found = Vec::new();
+    while found.is_empty() && steps < 40 {
+        steps += 1;
+        eval(&mut small, &format!("{ADD} add(1, '{content}')"));
+        eval(&mut h, &format!("{ADD} add(1, '{content}')"));
+        found = ends(&mut h);
+    }
+    assert_eq!(found, ["http://portal.test/"], "{:?} after {steps} elements", h.page.layout_memory());
+    assert!(steps <= 6, "{steps}");
+    assert!(h.page.display_list().items.is_empty());
+    assert!(h.page.layout_memory().1 <= LIMIT, "{:?}", h.page.layout_memory());
+    // The same elements without the texts are small.
+    assert_eq!(ends(&mut small), [""; 0]);
+}

@@ -13,7 +13,65 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 /// The custom properties of a style: the names with `--`, and the texts of the computed values.
-pub type CustomMap = HashMap<Rc<str>, Rc<str>>;
+///
+/// The styles that inherit the properties share one map, and a map shares each text that it did not make with the map
+/// or with the sheet that the text comes from.
+#[derive(Debug, Default)]
+pub struct CustomMap {
+    values: HashMap<Rc<str>, Rc<str>>,
+    /// The bytes of the texts that the cascade made for this map (`set_made`).
+    made: usize,
+}
+
+impl CustomMap {
+    pub fn new() -> CustomMap {
+        CustomMap::default()
+    }
+
+    /// Records the bytes of the texts of the map that no other map and no sheet has.
+    pub(crate) fn set_made(&mut self, bytes: usize) {
+        self.made = bytes;
+    }
+
+    /// The bytes that the map owns, as an estimate for the layout limit: its table and the texts that it made. The
+    /// function does not read the entries, because each style with the map calls it (`style::ComputedStyle::list_bytes`).
+    pub(crate) fn bytes(&self) -> usize {
+        self.values.len() * 2 * std::mem::size_of::<Rc<str>>() + self.made
+    }
+}
+
+/// A copy has the texts of the map that it is made from. That map counts them.
+impl Clone for CustomMap {
+    fn clone(&self) -> CustomMap {
+        CustomMap { values: self.values.clone(), made: 0 }
+    }
+}
+
+impl PartialEq for CustomMap {
+    fn eq(&self, other: &CustomMap) -> bool {
+        self.values == other.values
+    }
+}
+
+impl std::ops::Deref for CustomMap {
+    type Target = HashMap<Rc<str>, Rc<str>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.values
+    }
+}
+
+impl std::ops::DerefMut for CustomMap {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.values
+    }
+}
+
+impl FromIterator<(Rc<str>, Rc<str>)> for CustomMap {
+    fn from_iter<I: IntoIterator<Item = (Rc<str>, Rc<str>)>>(iter: I) -> CustomMap {
+        CustomMap { values: iter.into_iter().collect(), made: 0 }
+    }
+}
 
 /// The largest number of bytes of the value of a custom property, and of a value after the substitution. Chrome has the
 /// same number.

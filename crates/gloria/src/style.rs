@@ -2513,13 +2513,10 @@ pub(crate) struct Borrowed {
     rare: Option<Weak<RareStyle>>,
 }
 
-/// Most elements share the map of an ancestor, and their parts of a map with many owners are near zero: the loop runs only
-/// for a map with few owners.
+/// Most elements share the map of an ancestor, and each of them calls this function: it must not read the entries
+/// (`CustomMap::bytes`).
 fn custom_bytes(map: &Rc<CustomMap>) -> usize {
-    if map.is_empty() || owners(map) > 8 {
-        return 0;
-    }
-    part(map, map.iter().map(|(name, value)| 2 * std::mem::size_of::<Rc<str>>() + part(name, name.len()) + part(value, value.len())).sum())
+    part(map, map.bytes())
 }
 
 fn layers_bytes<T>(layers: &Layers<T>) -> usize {

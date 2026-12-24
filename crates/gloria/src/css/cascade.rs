@@ -2682,7 +2682,10 @@ impl<'a> Cx<'a> {
             let functions = customs.has_functions();
             let values = |customs: &Customs| -> Rc<CustomMap> {
                 let mut map = (*others).clone();
+                let before = customs.made.get();
                 let mut values = customs.values();
+                // The other texts are texts of the parent, of a sheet, of the registry, or of the animations.
+                map.set_made(customs.made.get() - before);
                 for name in names.iter().copied().chain(effects.iter().map(|e| &e.0)) {
                     match values.remove(&**name) {
                         Some(Some(v)) => _ = map.insert(name.clone(), v),
