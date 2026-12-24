@@ -1034,7 +1034,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   outside of `Builder::element` drops it in `tree::styles_stay` and gives the bytes to another box
   (tests: `crates/gloria/tests/layout_memory.rs`). New styles without a layout pass go into the fragment tree only
   through `Core::patch_styles`, which counts the bytes of each new style less the bytes of the old one; a new place
-  of the cascade that puts a style in the place of a style calls `meter::replace`.
+  of the cascade that puts a style in the place of a style calls `meter::replace`. `Animator::tick` does the same for
+  the styles of a frame and stops when `meter::over()` is true: a new place of the animator that writes a style slot
+  outside of a pass of the cascade must be in that count.
   A new property of `ComputedStyle` counts as a layout property until it is in the list of `same_layout`.
   A new value of a text control without `field-sizing: content` lays out only the content of the control
   (`Core::relayout_controls`), so the size and the baselines of such a control must not come from its value.

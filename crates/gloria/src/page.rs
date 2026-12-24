@@ -1608,7 +1608,7 @@ pub(crate) struct Core {
     layout_charge: Option<crate::budget::Charge>,
     /// The styles that took the place of other styles since the last layout pass, and the bytes that the page could
     /// not take out of `layout_charge` for the styles that became smaller (`count_patches`).
-    style_counts: StyleCounts,
+    pub(crate) style_counts: StyleCounts,
     style_debt: usize,
     /// The intrinsic widths that stay between the layout passes, the facts that they read, and their bytes in the budget
     /// of the layout (`layout::kept`).
@@ -1619,7 +1619,7 @@ pub(crate) struct Core {
     boxes: std::cell::OnceCell<(crate::layout::boxes::Boxes, crate::budget::Charge)>,
     list_charge: Option<crate::budget::Charge>,
     /// True if the last layout pass, or the last display list, needed more memory than the layout limit.
-    layout_refused: bool,
+    pub(crate) layout_refused: bool,
     list_refused: bool,
     pub(crate) list: DisplayList,
     pub(crate) content: Size,
@@ -1925,7 +1925,7 @@ type ShapeRowsCache = HashMap<(String, u32), (Rc<crate::shape::ImageRows>, u64)>
 /// viewport, and `fresh`), and its results. A change of the fragment tree or of a scroll offset of an element forgets it.
 /// The styles that took the place of other styles without a layout pass (`Core::count_patches`): the address of each
 /// style, the style, and the bytes that the page counted for it.
-type StyleCounts = gloria_js::heap::FastMap<usize, (Rc<crate::style::ComputedStyle>, usize)>;
+pub(crate) type StyleCounts = gloria_js::heap::FastMap<usize, (Rc<crate::style::ComputedStyle>, usize)>;
 type StickyMemo = ((Size, Point, bool), Rc<HashMap<NodeId, Point>>, bool);
 
 /// The facts besides the fragment tree that `Page::boxes` reads (`Core::boxes_key`), and its result.
@@ -3877,6 +3877,12 @@ impl Core {
         }
     }
 
+    /// The bytes by which the styles of one frame of the effects can be larger than the styles before them
+    /// (`animate::sample`), as for a pass of the cascade for a part of the document (`restyle_roots`).
+    pub(crate) fn frame_room(&self, dom: &Dom) -> usize {
+        self.style_room(dom, crate::frames::foreign_core(dom, self)).saturating_add(self.style_debt)
+    }
+
     /// Ends the count of a pass of the cascade. The new styles are in the budget with the results of the last
     /// layout. Returns true if the styles needed more memory than the layout limit: then the page refused the pass.
     fn styles_refused(&mut self, dom: &mut Dom, foreign: bool) -> bool {
@@ -3900,7 +3906,7 @@ impl Core {
     /// The styles or the layout of the document needed more memory than the layout limit: the document shows
     /// nothing, and each node has no box (docs/browser-design.md, section 9, "The layout limit"). The page
     /// tries again after the next change of the document, and that pass computes all styles.
-    fn refuse_layout(&mut self, dom: &mut Dom) {
+    pub(crate) fn refuse_layout(&mut self, dom: &mut Dom) {
         self.drop_layout();
         self.clear_kept();
         self.style_dirty = false;

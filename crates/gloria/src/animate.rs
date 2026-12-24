@@ -31,7 +31,7 @@ use crate::geom::Color;
 use crate::layout::meter;
 use crate::layout::tree::Patch;
 use crate::matrix::{Matrix4, Quaternion};
-use crate::page::{Core, DomEvent, EventField, Page};
+use crate::page::{Core, DomEvent, EventField, Page, StyleCounts};
 use crate::style::*;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::{Rc, Weak};
@@ -3282,7 +3282,12 @@ impl Animator {
     /// damage (`None`, `Paint`, or `Layout`), and for each element whose new style needs no layout the old and the
     /// new style of its slot. For each element with a change of an inherited property, the function asks the
     /// document for new styles for the descendants.
-    pub(crate) fn tick(&mut self, now: f64, dom: &mut Dom, restyle_follows: bool) -> (Damage, Vec<Patch>) {
+    ///
+    /// The function makes a style for each element in each frame, so it counts for the layout limit as a pass of the
+    /// cascade does: each new style goes to `meter::replace`, with the bytes that the page counted for the style before
+    /// it (`counts`). When `meter::over()` is true, the function writes no more slots and puts the old styles back
+    /// into the slots that it wrote. The caller starts the meter.
+    pub(crate) fn tick(&mut self, now: f64, dom: &mut Dom, restyle_follows: bool, counts: &StyleCounts) -> (Damage, Vec<Patch>) {
         let mut damage = Damage::None;
         let mut patches = Vec::new();
         if self.anims.is_empty() || (now == self.now && !self.dirty) {
@@ -3321,9 +3326,14 @@ impl Animator {
         }
         self.remove_replaced(t);
         let mut room = crate::layout::TRANSFORM_WALK;
+        // The slots that this frame wrote, with the styles before it.
+        let mut written: Vec<(Who, Rc<ComputedStyle>)> = Vec::new();
         for ((_, node), props) in nodes.iter().zip(props) {
             if restyle_follows {
                 continue;
+            }
+            if meter::over() {
+                break;
             }
             let node = *node;
             // The animation of a property stopped, and a transition of the property waited for that.
@@ -3361,6 +3371,9 @@ impl Animator {
                 continue;
             }
             let new = Rc::new(new);
+            let before = counts.get(&(Rc::as_ptr(&old) as usize)).map_or_else(|| meter::STYLE + old.list_bytes(), |count| count.1);
+            meter::replace(before, meter::STYLE + new.list_bytes());
+            written.push((node, old.clone()));
             node.set_style(dom, new.clone());
             // The content of a pseudo-element has the style of the pseudo-element: no other style reads it.
             if d == Damage::Inherit && node.part == Part::Element {
@@ -3385,10 +3398,18 @@ impl Animator {
                 damage = damage.max(Damage::Layout);
             }
         }
+        // The new styles of this frame are larger than the limit. The page refuses them, so the slots get the styles
+        // that the page counted again: a frame leaves no style that no pass counts.
+        if meter::over() {
+            for (node, old) in written {
+                node.set_style(dom, old);
+            }
+        }
         self.sweep(t);
-        if !restyle_follows {
+        if !restyle_follows && !meter::over() {
             // An element whose effects ended has its base values in the slot now. Before a cascade pass the element
-            // stays: its slot has the values of the last frame, and `restyle` needs its base style.
+            // stays: its slot has the values of the last frame, and `restyle` needs its base style. A frame that
+            // stopped did not write each slot, and the next pass of the cascade computes all styles.
             let (targets, owned) = (&self.targets, &self.owned);
             self.elements.retain(|n, el| el.stale || targets.contains_key(n) || owned.contains_key(n));
         }
@@ -3694,9 +3715,24 @@ impl Animator {
 /// `Page::pump` calls it before style and layout.
 pub(crate) fn sample(core: &mut Core, dom: &mut Dom) {
     let now = core.script_clock();
-    let restyle_follows = core.full_restyle_follows(dom);
     core.animator.zero = core.time_origin();
-    let (damage, patches) = core.animator.tick(now, dom, restyle_follows);
+    if core.layout_refused {
+        // The page refused the styles of the document, so a frame writes no style: the frames must not fill the
+        // nodes with styles that no pass counts. A frame that can change a style is a change of the document: the
+        // page tries again, and that pass of the cascade makes the styles of the effects in its limit.
+        let due = core.animator.next_change().is_some_and(|at| at <= now);
+        core.animator.tick(now, dom, true, &core.style_counts);
+        core.layout_dirty |= due;
+        return;
+    }
+    let restyle_follows = core.full_restyle_follows(dom);
+    // The styles of one frame can be larger than the styles before them by the room of the layout limit.
+    meter::begin(core.frame_room(dom));
+    let (damage, patches) = core.animator.tick(now, dom, restyle_follows, &core.style_counts);
+    if meter::end().1 {
+        core.refuse_layout(dom);
+        return;
+    }
     match damage {
         Damage::None => {}
         Damage::Inherit | Damage::Layout => core.layout_dirty = true,

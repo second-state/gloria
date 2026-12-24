@@ -9,6 +9,7 @@ mod common;
 
 use common::{empty, harness, Harness};
 use gloria::budget::DEFAULT_LAYOUT_BYTES;
+use gloria::dom::DomTree;
 use gloria::host::ScriptedResponse;
 use gloria::navigate::PageEvent;
 use gloria::page::LogLevel;
@@ -611,5 +612,82 @@ fn the_styles_of_the_frames_of_an_animation_count() {
         }
         assert_eq!(found, ["http://portal.test/"], "{name}: {:?}", h.page.layout_memory());
         assert!(h.page.layout_memory().1 <= LIMIT, "{name}");
+    }
+}
+
+/// The number of the elements whose style has a `text-shadow` list of more than 1000 shadows.
+fn long_lists(h: &Harness) -> usize {
+    let dom = h.page.dom();
+    dom.descendants(dom.document()).into_iter().filter(|n| dom.style(*n).is_some_and(|s| s.text_shadow.len() > 1000)).count()
+}
+
+#[test]
+fn one_frame_of_an_animation_stops_at_the_limit() {
+    // The bytes of the list of one paragraph in a frame.
+    const LIST: usize = 2000 * std::mem::size_of::<gloria::style::Shadow>();
+    let list = (0..2000).map(|i| format!("{i}px 0 red")).collect::<Vec<_>>().join(",");
+    // The effects start after a delay, so the pass of the cascade makes small styles. The first frame after the delay
+    // gives each paragraph a list of its own: 60 lists have more than 5 MiB.
+    for (sheet, start) in [
+        (
+            format!("@keyframes k {{ from {{ text-shadow: 0 0 red }} to {{ text-shadow: {list} }} }} p.on {{ animation: k 100s linear 1s infinite }}"),
+            "for (const p of document.querySelectorAll('p')) p.className = 'on'; 0".to_string(),
+        ),
+        (String::new(), format!("for (const p of document.querySelectorAll('p')) p.animate({{ textShadow: ['0 0 red', '{list}'] }}, {{ duration: 100000, delay: 1000 }}); 0")),
+    ] {
+        let name = if sheet.is_empty() { "animate()" } else { "@keyframes" };
+        let mut h = limited();
+        eval(&mut h, &format!("{ADD} const s = document.createElement('style'); s.textContent = '{sheet}'; document.head.appendChild(s); add(60, '{HIDDEN}')"));
+        eval(&mut h, &start);
+        h.page.display_list();
+        assert_eq!((ends(&mut h), long_lists(&h)), (vec![], 0), "{name}");
+        h.clock.advance(1100.0);
+        h.page.pump();
+        h.page.display_list();
+        // The page refuses the frame. The frame stopped before it made a list for each paragraph, and the lists that
+        // stay are the ones of the pass of the cascade that tried again.
+        assert_eq!(ends(&mut h), ["http://portal.test/"], "{name}: {:?}", h.page.layout_memory());
+        let made = long_lists(&h);
+        assert!(made * LIST <= LIMIT + LIST, "{name}: {made} paragraphs have a list of {LIST} bytes");
+        // The frames after the refusal make no more.
+        for frame in 0..5 {
+            h.clock.advance(100.0);
+            h.page.pump();
+            h.page.display_list();
+            let now = long_lists(&h);
+            assert!(now * LIST <= LIMIT + LIST, "{name}: frame {frame}: {now} paragraphs have a list of {LIST} bytes");
+        }
+        assert_eq!(ends(&mut h), [""; 0], "{name}");
+        assert!(h.page.layout_memory().1 <= LIMIT, "{name}");
+        // The page shows the document again after the effects go away.
+        eval(&mut h, "for (const p of document.querySelectorAll('p')) { p.className = ''; for (const a of p.getAnimations()) a.cancel(); } 0");
+        assert_eq!(eval(&mut h, "document.body.getBoundingClientRect().width > 0"), "true", "{name}");
+        assert_eq!((ends(&mut h), long_lists(&h)), (vec![], 0), "{name}");
+    }
+}
+
+#[test]
+fn the_frames_of_an_animation_near_the_limit_run() {
+    // The styles of a frame take the place of the styles of the frame before it, so the frames need no room for a
+    // second set of styles.
+    let list = (0..1000).map(|i| format!("{i}px 0 red")).collect::<Vec<_>>().join(",");
+    let sheet = format!("@keyframes k {{ from {{ text-shadow: 0 0 red }} to {{ text-shadow: {list} }} }} p.on {{ animation: k 100s linear infinite }}");
+    let mut peak = DEFAULT_LAYOUT_BYTES;
+    for limit in [None, Some(5)] {
+        let mut h = harness(&format!("<!doctype html><style>{sheet}</style><body></body>"));
+        if let Some(part) = limit {
+            h.page.set_layout_limit(peak / 4 * part);
+        }
+        eval(&mut h, &format!("{ADD} add(50, '{HIDDEN}')"));
+        eval(&mut h, "for (const p of document.querySelectorAll('p')) p.className = 'on'; 0");
+        for _ in 0..60 {
+            h.clock.advance(100.0);
+            h.page.pump();
+            h.page.display_list();
+        }
+        assert_eq!(ends(&mut h), [""; 0], "{limit:?}: {:?}", h.page.layout_memory());
+        assert!(eval(&mut h, "getComputedStyle(document.querySelector('p')).textShadow.split('px,').length") == "1000", "{limit:?}");
+        peak = h.page.layout_memory().1;
+        assert!(peak > 50 * 1000 * 16, "{limit:?}: {peak}");
     }
 }
