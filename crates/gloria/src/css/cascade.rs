@@ -2706,6 +2706,8 @@ impl<'a> Cx<'a> {
                         None => {}
                     }
                 }
+                let resets = names.iter().copied().chain(effects.iter().map(|e| &e.0)).any(|name| self.rules.registry.resets(name, map.get(&**name)));
+                map.set_resets(resets);
                 Rc::new(map)
             };
             if !self.rules.registry.is_empty() || functions {

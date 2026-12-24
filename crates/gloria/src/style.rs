@@ -2778,7 +2778,9 @@ impl ComputedStyle {
         keep(&mut self.text_shadow, &old.text_shadow, Some(&parent.text_shadow));
         keep(&mut self.font_family, &old.font_family, Some(&parent.font_family));
         keep(&mut self.decorations, &old.decorations, Some(&parent.decorations));
-        keep(&mut self.custom, &old.custom, Some(&parent.custom));
+        if !parent.custom.gives(&self.custom) {
+            keep(&mut self.custom, &old.custom, Some(&parent.custom));
+        }
         if let (Quotes::Pairs(new), Quotes::Pairs(old)) = (&mut self.quotes, &old.quotes) {
             keep(new, old, if let Quotes::Pairs(p) = &parent.quotes { Some(p) } else { None });
         }
@@ -2828,7 +2830,8 @@ impl ComputedStyle {
         if own(&self.font_family, other.map(|o| &o.font_family)) {
             bytes += part(&self.font_family, self.font_family.iter().map(|f| std::mem::size_of::<String>() + f.capacity()).sum());
         }
-        if own(&self.custom, other.map(|o| &o.custom)) {
+        // The map of an element counts the map that its children get from it (`CustomMap::bytes`).
+        if own(&self.custom, other.map(|o| &o.custom)) && !other.is_some_and(|o| o.custom.gives(&self.custom)) {
             bytes += custom_bytes(&self.custom);
         }
         bytes

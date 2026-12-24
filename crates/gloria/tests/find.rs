@@ -290,6 +290,9 @@ fn a_shadow_tree_gives_its_text_in_the_flat_order() {
 #[test]
 fn a_large_document_takes_more_calls_and_limits() {
     let mut h = harness(&format!("{PLAIN}<pre id=p></pre>"));
+    // A layout pass for this document is above the default layout limit, and a document above the limit has no styles
+    // and no text for the search.
+    h.page.set_layout_limit(1 << 30);
     js(&mut h, "p.textContent = 'lorem ipsum dolor\\n'.repeat(300000) + 'needle'; p.style.display = 'contents'");
     let start = std::time::Instant::now();
     let r = h.page.find("needle", FindOptions::default());

@@ -143,7 +143,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   list. New code that puts a style into a style slot calls `count_in` with the style that the new style inherits from,
   and it takes away `counted()` of the style before it. A new list of `ComputedStyle` outside of the groups that the
   children inherit must be in `ComputedStyle::keep_lists` and in `ComputedStyle::borrowed`: a new style of an element
-  keeps the object of an equal list, because the styles of the children do not count it. A new group in a group must
+  keeps the object of an equal list, because the styles of the children do not count it. A new value that the children
+  get from a value of their parent, and that is another object, is kept in the value of the parent, which counts it
+  (`CustomMap::child`, `CustomMap::gives`): the cascade must not share it in another way. A new group in a group must
   use `Shared::inner_bytes`. No other code makes a weak pointer to a list or to a group of a style. The styles that
   the animator keeps (the base style, the keyframes) count a list only while no style of a slot has it, in a `Charge`
   of the animator (`Animator::settle`): a new style or value that the animator keeps must be in

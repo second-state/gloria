@@ -1362,7 +1362,7 @@ are `crates/gloria/tests/css_property.rs`; the expected values come from Chrome.
 - **The computed value.** `ComputedStyle::custom` keeps the computed value as text: a length is in pixels, a math function
   has its result, and a color has its serialization. `var()` puts this text into a declaration. A value that is not valid
   for the syntax is `unset`. A property with `inherits: false` has its initial value in each element without a
-  declaration (`Registry::reset_own`). The registry keeps the last result: the children of one element get the same map. A length in an initial value follows the size of the viewport.
+  declaration (`Registry::reset_own`). The map of an element keeps the map that its children get (`CustomMap::child`): the children of the elements with one map get the same map. A new registry makes a new one. A length in an initial value follows the size of the viewport.
 - **The units of the font.** A value with `em` needs the font size of the element, and the font size can need a custom
   property. `Cx::font_units` first calculates the font size without the registered properties that have such a unit, then
   the line height, and then these properties. If the font size reads one of them, the two are in a cycle: the
@@ -6603,7 +6603,11 @@ are `crates/gloria/tests/layout_memory.rs`.
 - **The estimate of a list.** A style of a style slot counts each of its lists and groups in full, but not a list
   or a group that it has from the style that it inherits from: the style of the parent in the flat tree, or the
   style of the element for the style of a pseudo-element (`ComputedStyle::count_in`). That style counts it. The
-  count does not read the number of the owners of a list. Before this rule, a list counted as one part for each
+  count does not read the number of the owners of a list. One value comes from the parent and is not the same
+  object: the map of the custom properties in which the registered properties that do not inherit have their
+  initial values. The map of the parent keeps it and counts it (`CustomMap::gives`, `CustomMap::bytes`). The
+  count has its bytes from the start, also for an element without children: at most two times the table of a
+  map that declares such a property. Before this rule, a list counted as one part for each
   owner, and the number of the owners was the reference count: each owner that no pass counts made the count too
   small (the style of a removed node that a script keeps, a style that a box keeps), and a part did not change
   when another owner went away. A review found an under-count without a bound in four cases
@@ -6659,7 +6663,8 @@ are `crates/gloria/tests/layout_memory.rs`.
   Each node loses its style, and the animator loses its kept styles (`dom::forget_styles`, `Animator::unsettle`):
   a pass that stops does not reach each node, so a style that stays would be a style that no pass counts. Before
   this rule, 12 passes that stopped at different places left 6 240 000 bytes of lists in the nodes with a limit of
-  524 288.
+  524 288. The text search of the host reads the styles (section 12, "The text search"), so it finds no text in
+  such a document.
   The console log gets an error line, and the host gets `PageEvent::OutOfMemory { url }` with the URL of the
   document. The event comes one time when the state starts, not for each pass. The scripts continue: the heap
   is not full.

@@ -469,3 +469,33 @@ fn a_pass_counts_an_inherited_list_one_time() {
     let after = h.page.layout_memory().0;
     assert!(after >= real && after < count + count / 2, "{count} {after}");
 }
+
+/// The children of an element with a registered property that does not inherit get one map without the value of the
+/// element. The style of the element counts that map one time, and a new registration makes a new map.
+#[test]
+fn the_children_count_the_map_without_the_values_of_their_parent_one_time() {
+    let count = |children: usize| {
+        let mut h = limited("<!doctype html><body style='visibility:hidden'></body>");
+        eval(&mut h, "let t = '@property --own { syntax: \"*\"; inherits: false; initial-value: 1 }'; for (let i = 0; i < 400; i++) t += `@property --a${i} { syntax: '*'; inherits: false; initial-value: 1 }`; document.head.append(Object.assign(document.createElement('style'), { textContent: t })); 0");
+        eval(&mut h, &format!("document.body.innerHTML = '<div style=\"--own: 2; --late: 5\">' + '<p><i>x</i></p>'.repeat({children}) + '</div>'; 0"));
+        run_frames(&mut h, 2, 100.0);
+        assert_eq!(ends(&mut h), [""; 0]);
+        assert_eq!(eval(&mut h, "['div', 'p', 'i'].map((s) => getComputedStyle(document.querySelector(s)).getPropertyValue('--own') + getComputedStyle(document.querySelector(s)).getPropertyValue('--late')).join()"), "25,15,15");
+        (h.page.layout_memory().0, h)
+    };
+    // A map has 401 entries of 32 bytes. The element counts its map and the map of the children.
+    let ((one, _), (many, mut h)) = (count(1), count(20));
+    let map = 401 * 32;
+    // The 19 other children do not count a map each.
+    assert!(one >= 2 * map && (many - one) / 19 < map / 2, "{one} {many}");
+    // A change of the style of each of the 20 children, without a layout pass, keeps the one map.
+    eval(&mut h, "for (const c of document.querySelectorAll('p')) c.style.outlineColor = 'red'; 0");
+    run_frames(&mut h, 2, 100.0);
+    assert!(h.page.layout_memory().0 < many + 4 * map, "{many} {:?}", h.page.layout_memory());
+    // A new registration: the map that the element kept for its children is wrong now.
+    eval(&mut h, "CSS.registerProperty({ name: '--late', syntax: '*', inherits: false, initialValue: '7' }); 0");
+    run_frames(&mut h, 2, 100.0);
+    assert_eq!(eval(&mut h, "['div', 'p', 'i'].map((s) => getComputedStyle(document.querySelector(s)).getPropertyValue('--own') + getComputedStyle(document.querySelector(s)).getPropertyValue('--late')).join()"), "25,17,17");
+    assert!(h.page.layout_memory().0 < many + 6 * map, "{many} {:?}", h.page.layout_memory());
+    assert_eq!(h.page.check_incremental(), Ok(()));
+}
