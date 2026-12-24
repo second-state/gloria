@@ -1189,7 +1189,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   (`canvas::paint::Work`; the costs are in the design, "The work of a draw").
   The canvases of the documents whose origin is not the origin of the page hold at most one half of the memory
   limit (`budget::Budget`, `frames::foreign_document`; tests: `tests/canvas_frames.rs`).
-  The limits are in the design (`tests/canvas_limits.rs`). WebGL is not implemented. `ctx.filter` draws the shape into a buffer and applies `filter::apply` (the design, "Canvas",
+  The limits are in the design (`tests/canvas_limits.rs`). A new value of a script that a drawing state keeps needs a limit
+  for its text, an `Rc` (`save()` copies the state), and a `Charge` of the canvas budget, as the font has (`Context::set_font`). WebGL is not implemented. `ctx.filter` draws the shape into a buffer and applies `filter::apply` (the design, "Canvas",
   "The filter"). The tests are `crates/gloria/tests/canvas_*.rs` and `crates/gloria-ref/pages/canvas.html`.
   `tests/canvas_review.rs` has the attack tests of an independent review.
   `OffscreenCanvas`, `OffscreenCanvasRenderingContext2D`, `ImageBitmap`, `createImageBitmap`,
