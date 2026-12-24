@@ -1105,7 +1105,6 @@ frame_core! {
     box_facts: Option<(Rc<RuleSet>, String)> = None,
     boxes_version: u64 = 0,
     layout_charge: Option<crate::budget::Charge> = None,
-    style_counts: StyleCounts = Default::default(),
     style_debt: usize = 0,
     widths: crate::layout::kept::KeptWidths = Default::default(),
     kept_facts: Option<KeptFacts> = None,
@@ -1606,9 +1605,8 @@ pub(crate) struct Core {
     boxes_version: u64,
     /// The bytes of `fragment`, and the bytes of `list`, in the budget of the layout.
     layout_charge: Option<crate::budget::Charge>,
-    /// The styles that took the place of other styles since the last layout pass, and the bytes that the page could
-    /// not take out of `layout_charge` for the styles that became smaller (`count_patches`).
-    pub(crate) style_counts: StyleCounts,
+    /// The bytes that the page could not take out of `layout_charge` for the styles that became smaller since the last
+    /// layout pass (`count_patches`).
     style_debt: usize,
     /// The intrinsic widths that stay between the layout passes, the facts that they read, and their bytes in the budget
     /// of the layout (`layout::kept`).
@@ -1925,7 +1923,6 @@ type ShapeRowsCache = HashMap<(String, u32), (Rc<crate::shape::ImageRows>, u64)>
 /// viewport, and `fresh`), and its results. A change of the fragment tree or of a scroll offset of an element forgets it.
 /// The styles that took the place of other styles without a layout pass (`Core::count_patches`): the address of each
 /// style, the style, and the bytes that the page counted for it.
-pub(crate) type StyleCounts = gloria_js::heap::FastMap<usize, (Rc<crate::style::ComputedStyle>, usize)>;
 type StickyMemo = ((Size, Point, bool), Rc<HashMap<NodeId, Point>>, bool);
 
 /// The facts besides the fragment tree that `Page::boxes` reads (`Core::boxes_key`), and its result.
@@ -3255,13 +3252,9 @@ impl Core {
         if pairs.is_empty() {
             return true;
         }
-        // The bytes of the new styles before the fragment tree has them: the styles that the tree builder made from a style
-        // have its lists too, and a layout pass counts a style before it makes them.
-        // A list that the old style has too is in the count of the old style.
-        let sizes: Vec<usize> = pairs.iter().map(|(old, new)| crate::layout::meter::STYLE + new.own_list_bytes(old)).collect();
         self.patch_fragments(dom, pairs);
         // A layout pass counts each style again.
-        if self.layout_dirty || self.count_patches(dom, pairs, &sizes) {
+        if self.layout_dirty || self.count_patches(dom, pairs) {
             return true;
         }
         self.refuse_layout(dom);
@@ -3272,28 +3265,25 @@ impl Core {
     /// of all elements, so the charge of the results changes here by the bytes of each new style less the bytes of the
     /// style before it. Returns false if the new styles need more memory than the layout limit.
     ///
-    /// The bytes of a style are an estimate that changes with the owners of its lists (`ComputedStyle::list_bytes`), so
-    /// the page records the bytes that it counted for each new style and takes away the same number later. The first
-    /// style of an element after a layout pass has no record. If the page keeps the box tree, the box of the element
-    /// holds that style and its bytes until the next layout pass: the new style is an addition. If not, the layout
-    /// pass counted approximately the bytes that the style has now. A list that the two styles of a pair share stays
-    /// in the count of the layout pass (`ComputedStyle::own_list_bytes`): a frame of an effect gives the slot a style
-    /// with the lists of the style before it.
-    fn count_patches(&mut self, dom: &mut Dom, pairs: &[tree::Patch], sizes: &[usize]) -> bool {
-        /// The estimate for one record.
-        const RECORD: usize = std::mem::size_of::<(usize, (Rc<crate::style::ComputedStyle>, usize))>() + crate::layout::meter::BLOCK;
+    /// Each style has the bytes that the page counted for it (`ComputedStyle::count_in`): the pass that made a style
+    /// counted it with the style of its parent, and this function takes away the same number later. If the page keeps
+    /// the box tree, the box of the element holds the style of the last layout pass and its bytes until the next layout
+    /// pass. So the first new style of an element after a layout pass takes away only the lists that it has from that
+    /// style. The sum has also the lists that the two styles have from the parent, which the old style did not count:
+    /// then the count loses bytes of the old style, which is at most the count of the last layout pass.
+    fn count_patches(&mut self, dom: &mut Dom, pairs: &[tree::Patch]) -> bool {
         let kept = self.kept_boxes.is_some();
         let (mut more, mut less) = (0usize, 0usize);
-        for ((old, new), size) in pairs.iter().zip(sizes).filter(|((old, new), _)| !Rc::ptr_eq(old, new)) {
-            less += match self.style_counts.remove(&(Rc::as_ptr(old) as usize)) {
-                Some((_, bytes)) => bytes,
-                None if kept => 0,
-                None => crate::layout::meter::STYLE + old.own_list_bytes(new),
+        for (old, new) in pairs.iter().filter(|(old, new)| !Rc::ptr_eq(old, new)) {
+            less += match kept && old.boxed() {
+                true => old.counted().min(new.list_bytes().saturating_sub(new.own_list_bytes(old))),
+                false => old.counted(),
             };
-            let bytes = size + RECORD;
-            more += bytes;
-            // The record holds the style: its address is the address of no other style.
-            self.style_counts.insert(Rc::as_ptr(new) as usize, (new.clone(), bytes));
+            more += match new.counted() {
+                // No pass counted the style.
+                0 => new.count_in(None, false),
+                bytes => bytes,
+            };
         }
         let foreign = crate::frames::foreign_core(dom, self);
         let held = self.layout_charge.take().map_or(0, |c| c.bytes());
@@ -4070,7 +4060,6 @@ impl Core {
         self.derived = Vec::new();
         self.layout_charge = None;
         // The next pass counts each style again.
-        self.style_counts = Default::default();
         self.style_debt = 0;
         self.highlights = None;
         self.layout_count += 1;
@@ -4270,10 +4259,10 @@ impl Core {
         if !made.is_empty() {
             let foreign = crate::frames::foreign_core(dom, self);
             looks.charge = None;
-            if looks.bytes() > self.layout_held.room(foreign) {
+            if looks.bytes(dom) > self.layout_held.room(foreign) {
                 looks.clear();
             }
-            looks.charge = Some(crate::budget::Charge::force(&self.layout_held, looks.bytes(), foreign));
+            looks.charge = Some(crate::budget::Charge::force(&self.layout_held, looks.bytes(dom), foreign));
         }
         self.looks = looks;
         for url in urls {
@@ -4884,7 +4873,6 @@ impl Page {
             box_facts: None,
             boxes_version: 0,
             layout_charge: None,
-            style_counts: Default::default(),
             style_debt: 0,
             widths: Default::default(),
             kept_facts: None,

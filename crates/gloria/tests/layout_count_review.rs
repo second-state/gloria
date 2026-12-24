@@ -148,7 +148,7 @@ fn long_run(name: &str, script: &str, limit: Option<usize>, frames: usize, colle
     (counts, found, h.page.layout_memory().1)
 }
 
-// DEFECT: a frame of an effect takes a list out of the count that a record of `Core::count_patches` has in full.
+/// A frame of an effect keeps the count of a list that a new style without a layout pass added.
 #[test]
 fn a_frame_keeps_the_count_of_a_list_that_a_style_without_a_layout_added() {
     // Each paragraph has an animation of `opacity`. A script gives one paragraph after the other a list of 2000 shadows
@@ -171,8 +171,7 @@ fn a_frame_keeps_the_count_of_a_list_that_a_style_without_a_layout_added() {
     assert!(!found.is_empty() || count + 4096 >= real, "the style slots hold {real} bytes of shadows, the page counts {count} bytes, the limit is {LIMIT}, and the page did not refuse the document");
 }
 
-// DEFECT: a copy of a map of custom properties counts no text (`made` is 0), also after the map that made the texts
-// went away.
+/// A copy of a map of custom properties counts no text. So the map that made the texts must stay while a copy lives.
 #[test]
 fn the_texts_of_a_copy_of_a_map_count_after_the_first_map_went_away() {
     // The style of `#p` makes a text of 100 001 bytes. Each `i` has a declaration of its own, so its map is a copy of the
@@ -199,7 +198,7 @@ fn the_texts_of_a_copy_of_a_map_count_after_the_first_map_went_away() {
     assert!(!found.is_empty() || count + 4096 >= real, "the maps hold {real} bytes of texts, the page counts {count} bytes, the limit is {LIMIT}, and the page did not refuse the document");
 }
 
-// DEFECT: the style of a node that is not in the document takes a part of each list that it has from its old parent.
+/// The style of a node that is not in the document takes no part of a list that it has from its old parent.
 #[test]
 fn the_styles_of_removed_nodes_take_no_part_of_a_list() {
     // Each paragraph has a list of 1333 shadows (63 984 bytes) that its 30 children inherit. A script removes the
@@ -220,8 +219,8 @@ fn the_styles_of_removed_nodes_take_no_part_of_a_list() {
     assert!(!found.is_empty() || count + 4096 >= real, "the style slots hold {real} bytes of shadows, the page counts {count} bytes, the limit is {LIMIT}, and the page did not refuse the document");
 }
 
-// DEFECT: before the start of an effect (a delay), the count has each list of the element two times: the style slot
-// has the base style of the animator, and both count the lists. The page refuses a document that fits.
+/// Before the start of an effect (a delay), the style slot and the base style of the animator have the same lists, and
+/// the count has each list one time.
 #[test]
 fn an_effect_that_waits_for_its_delay_counts_the_lists_one_time() {
     let list = 2000 * SHADOW;
@@ -239,7 +238,7 @@ fn an_effect_that_waits_for_its_delay_counts_the_lists_one_time() {
     assert!(after < before + list / 2, "one list of {list} bytes: the page counted {before} bytes before the effect and {after} bytes with it");
 }
 
-// DEFECT: the same, as a refusal that is false: one paragraph with a list of 288 000 bytes fits in 512 KiB.
+/// The same, as a refusal that is false: one paragraph with a list of 288 000 bytes fits in 512 KiB.
 #[test]
 fn an_effect_that_waits_for_its_delay_does_not_end_a_document_that_fits() {
     let mut h = limited("<!doctype html><body style='visibility:hidden'><p id=p>x</p></body>");

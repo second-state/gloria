@@ -31,7 +31,7 @@ use crate::geom::Color;
 use crate::layout::meter;
 use crate::layout::tree::Patch;
 use crate::matrix::{Matrix4, Quaternion};
-use crate::page::{Core, DomEvent, EventField, Page, StyleCounts};
+use crate::page::{Core, DomEvent, EventField, Page};
 use crate::style::*;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
@@ -156,13 +156,13 @@ impl Value {
     /// list, and in a path count nothing.
     fn bytes(&self, base: Option<&Rc<ComputedStyle>>) -> usize {
         match self {
-            Value::Transform(list) => part(list, std::mem::size_of_val(&**list)),
-            Value::Shadows(list) => part(list, std::mem::size_of_val(&**list)),
-            Value::Filters(list) => part(list, std::mem::size_of_val(&**list)),
-            Value::AutoTracks(list) => part(list, std::mem::size_of_val(&**list)),
-            Value::Positions(Layers(list)) => part(list, std::mem::size_of_val(&**list)),
-            Value::BgSizes(Layers(list)) => part(list, std::mem::size_of_val(&**list)),
-            Value::Svg(text) => part(text, text.len()),
+            Value::Transform(list) => shared_part(list, std::mem::size_of_val(&**list)),
+            Value::Shadows(list) => shared_part(list, std::mem::size_of_val(&**list)),
+            Value::Filters(list) => shared_part(list, std::mem::size_of_val(&**list)),
+            Value::AutoTracks(list) => shared_part(list, std::mem::size_of_val(&**list)),
+            Value::Positions(Layers(list)) => shared_part(list, std::mem::size_of_val(&**list)),
+            Value::BgSizes(Layers(list)) => shared_part(list, std::mem::size_of_val(&**list)),
+            Value::Svg(text) => shared_part(text, text.len()),
             // The style before a change lives only in the values of the transitions that the change started.
             Value::Discrete(Whole { style, .. }) if base.is_none_or(|b| !Rc::ptr_eq(b, style)) => (meter::STYLE + style.list_bytes()) / Rc::strong_count(style),
             _ => 0,
@@ -3367,7 +3367,7 @@ impl Animator {
     /// cascade does: each new style goes to `meter::replace`, with the bytes that the page counted for the style before
     /// it (`counts`). When `meter::over()` is true, the function writes no more slots and puts the old styles back
     /// into the slots that it wrote. The caller starts the meter.
-    pub(crate) fn tick(&mut self, now: f64, dom: &mut Dom, restyle_follows: bool, counts: &StyleCounts) -> (Damage, Vec<Patch>) {
+    pub(crate) fn tick(&mut self, now: f64, dom: &mut Dom, restyle_follows: bool) -> (Damage, Vec<Patch>) {
         let mut damage = Damage::None;
         let mut patches = Vec::new();
         if self.anims.is_empty() || (now == self.now && !self.dirty) {
@@ -3451,8 +3451,11 @@ impl Animator {
                 continue;
             }
             let new = Rc::new(new);
-            let before = counts.get(&(Rc::as_ptr(&old) as usize)).map_or_else(|| meter::STYLE + old.own_list_bytes(&new), |count| count.1);
-            meter::replace(before, meter::STYLE + new.own_list_bytes(&old));
+            let bytes = match node.part {
+                Part::Element => new.count_in(dom.flat_parent_element(node.node).and_then(|p| dom.style(p)).map(|s| &**s), false),
+                _ => new.count_in(dom.style(node.node).map(|s| &**s), false),
+            };
+            meter::replace(old.counted(), bytes);
             // An element with small lists does not need the record.
             if self.budget.is_some() && self.elements.get(&node).is_some_and(|el| !el.count.get().1) {
                 self.retired.push((Rc::downgrade(&old), old.borrowed(&new, None)));
@@ -3841,14 +3844,14 @@ pub(crate) fn sample(core: &mut Core, dom: &mut Dom) {
         // nodes with styles that no pass counts. A frame that can change a style is a change of the document: the
         // page tries again, and that pass of the cascade makes the styles of the effects in its limit.
         let due = core.animator.next_change().is_some_and(|at| at <= now);
-        core.animator.tick(now, dom, true, &core.style_counts);
+        core.animator.tick(now, dom, true);
         core.layout_dirty |= due;
         return;
     }
     let restyle_follows = core.full_restyle_follows(dom);
     // The styles of one frame can be larger than the styles before them by the room of the layout limit.
     meter::begin(core.frame_room(dom));
-    let (damage, patches) = core.animator.tick(now, dom, restyle_follows, &core.style_counts);
+    let (damage, patches) = core.animator.tick(now, dom, restyle_follows);
     if meter::end().1 {
         core.refuse_layout(dom);
         return;

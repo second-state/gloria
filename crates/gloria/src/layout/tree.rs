@@ -2184,9 +2184,9 @@ impl Builder<'_> {
         }
         let Some(style) = dom.style(node).cloned() else { return Start::Done(Vec::new()) };
         // The page keeps the styles of the element and of its pseudo-elements with the results of the pass.
-        let pseudos: usize =
-            Pseudo::ALL.iter().filter_map(|p| dom.pseudo_style(node, *p)).map(|s| super::meter::STYLE + s.list_bytes()).sum();
-        let bytes = super::meter::STYLE + style.list_bytes() + pseudos;
+        // The style of the parent counts the lists that the style of the element has from it (`ComputedStyle::count_in`).
+        let pseudos: usize = Pseudo::ALL.iter().filter_map(|p| dom.pseudo_style(node, *p)).map(|s| s.count_in(Some(&style), true)).sum();
+        let bytes = style.count_in(dom.flat_parent_element(node).and_then(|p| dom.style(p)).map(|s| &**s), true) + pseudos;
         super::meter::add(bytes);
         self.styles.set(self.styles.get() + bytes);
         self.pending.set(bytes);
