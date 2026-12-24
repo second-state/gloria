@@ -152,7 +152,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   shared value of `ComputedStyle` goes into `ComputedStyle::keep_lists`, so that a new style of an element does not
   hold a second copy of an equal value. `Core::collect` of a pass frees the old results and the old parsed form of a
   sheet before the parser reads a new sheet of the document (`Core::make_room`): a new path that parses a new text
-  for a sheet of the document in a pass calls it, and a new thing that keeps an `Rc<RuleSet>` goes away there. A node outside of the document has no style, and a refusal takes the styles
+  for a sheet of the document in a pass calls it, and a new thing that keeps an `Rc<RuleSet>` goes away there. The text of the
+  file of a sheet is in the Blob budget, not in the count (`Core::sheet_file`; the design, "The text of a file is in the Blob
+  budget"): a new place that keeps the text of a response for a sheet makes its `SheetFile` there, and a new kind of load
+  whose bytes the page keeps counts them in `Load::copy` while they arrive. A node outside of the document has no style, and a refusal takes the styles
   away from each node and from the animator (`dom::forget_styles`, `Animator::forget_styles`): new code that keeps a
   computed style for an element outside of these places must drop it at a refusal.
   A refusal frees all that the document counts (`Core::free_document`; the design, "A refused document has no parsed
@@ -469,7 +472,7 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - A page has five budgets for memory that its scripts control (`crates/gloria/src/budget.rs`; `docs/browser-design.md`,
   section 9, "The memory of messages and of Blob objects"; tests: `tests/memory_limits.rs`, `tests/memory_review.rs`):
   the images (above), the canvases, the messages that wait (`Page::set_message_limit`, default 128 MiB; it has also the request bodies
-  that the host did not send), the Blob objects with the `blob:` URLs and the data of the `FontFace` objects (`Page::set_blob_limit`, default 256 MiB),
+  that the host did not send), the Blob objects with the `blob:` URLs, the data of the `FontFace` objects, and the text of the files of the style sheets (`Page::set_blob_limit`, default 256 MiB),
   and the states of the session history (`Page::set_history_limit`, default 32 MiB; `history_memory`). The foreign
   documents and their workers get one half of each.
   A new queue of messages, and a new thing of Rust that holds bytes of a script, must own a `budget::Charge`.

@@ -779,13 +779,21 @@ fn memory_child() {
     }
     let (_, origin, kind) = MEMORY_CASES.iter().find(|c| c.0 == case).expect("a case");
     let mut h = empty();
+    if *kind == "values" {
+        // The subject of these cases is the layout limit. The text of the files counts in the Blob budget, in which
+        // the foreign documents have 128 MiB by default: the frame gets room for the text of the 10 files.
+        h.page.set_blob_limit(1 << 30);
+    }
     let links: String = (0..10).map(|i| format!("<link rel=stylesheet href='{origin}/big{i}.css'>")).collect();
     h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(&format!("<!doctype html><body><p id=top>top</p><iframe id=f src='{B}/f'></iframe></body>")));
     h.net.respond("GET", &format!("{B}/f"), ScriptedResponse::html(&format!("<!doctype html>{links}<body><p class=a0>frame</p></body>")));
     {
         let value = "x".repeat(1 << 20);
         for i in 0..10 {
-            let text: String = if *kind == "comment" { format!("/* {} */ .a0 {{ color: rgb({i}, 0, 0) }}", "x".repeat(30 << 20)) } else { (0..30).map(|k| format!(".a{k} {{ --v{i}-{k}: {value} }} ")).collect() };
+            // The text of a comment has a block of its own size. `format!` makes a block of two times the size, and the
+            // allocator gives such a free block, whole, to a later request of 30 MiB: the probe then counts 60 MiB for
+            // one text of the page.
+            let text: String = if *kind == "comment" { ["/* ", &"x".repeat(30 << 20), &format!(" */ .a0 {{ color: rgb({i}, 0, 0) }}")].concat() } else { (0..30).map(|k| format!(".a{k} {{ --v{i}-{k}: {value} }} ")).collect() };
             h.net.respond("GET", &format!("{origin}/big{i}.css"), css(&text));
         }
     }
@@ -818,10 +826,11 @@ fn memory_probe(case: &str) -> (Vec<usize>, String) {
     (n, parts.next().unwrap_or("").to_string())
 }
 
-/// The default limits. A frame of another origin loads 10 sheets of 30 MiB each. The page keeps the text of each
-/// file, to parse it again after a refusal, and no budget counts the text. For a file that the document can read,
-/// the base of the change keeps the text too (338 MiB). For a file that the document must not read, the base keeps
-/// no text (8 MiB), and the change keeps 338 MiB for a document that shows and that no limit refuses.
+/// A frame of another origin loads 10 sheets of 30 MiB each. The page keeps the text of each file, to parse it again
+/// after a refusal, and the text counts in the Blob budget (`Core::sheet_file`). With the default limits the foreign
+/// documents have 128 MiB there: the frame keeps the text of 4 files, and the other 6 files do not load. Before that
+/// rule no budget counted the text: the page kept 338 MiB for a document that shows and that no limit refuses, also
+/// for the files that the document must not read (8 MiB on the base of the change that kept them).
 #[test]
 fn the_text_of_the_sheets_of_a_foreign_frame_is_in_a_budget() {
     // A debug build needs minutes for 300 MB of CSS.
@@ -838,7 +847,6 @@ fn the_text_of_the_sheets_of_a_foreign_frame_is_in_a_budget() {
             failed.push(format!("{case}: the process grew by {} MiB, and the page counts {} bytes ({} refusals)", n[0] >> 20, n[1], n[2]));
         }
     }
-    // DEFECT: the page keeps the text of the files that a document must not read in no budget: 338 MiB for 10 files, and 8 MiB on the base.
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 

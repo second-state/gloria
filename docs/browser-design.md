@@ -6068,7 +6068,7 @@ impl Page {
     pub fn set_worker_limit(&mut self, workers: usize);           // the workers of the page; the default is 8
     pub fn set_message_limit(&mut self, bytes: usize);            // the messages that wait and the request bodies; the default is 128 MiB
     pub fn message_memory(&self) -> usize;
-    pub fn set_blob_limit(&mut self, bytes: usize);               // Blob objects and `blob:` URLs; the default is 256 MiB
+    pub fn set_blob_limit(&mut self, bytes: usize);               // Blob objects, `blob:` URLs, and the text of sheet files; the default is 256 MiB
     pub fn blob_memory(&self) -> usize;
     pub fn set_history_limit(&mut self, bytes: usize);            // the states of the session history; the default is 32 MiB
     pub fn history_memory(&self) -> usize;
@@ -6635,8 +6635,18 @@ are `crates/gloria/tests/layout_memory.rs`.
     script gave to the sheet of an element or of an import), or the text of the file of a `link` element or of
     an `@import` rule (`page::SheetFile`). The file keeps its text also if the document must not read it (a file
     of another origin without a CORS check): before this rule the page dropped that text after the parse. So
-    each sheet can be parsed again without the network. The texts of the files are in no budget; their size is
-    the size of the responses.
+    each sheet can be parsed again without the network.
+  - *The text of a file is in the Blob budget.* A `SheetFile` owns a `Charge` of the Blob budget for the bytes of
+    its text (`Core::sheet_file`; "The memory of messages and of Blob objects" below), and the foreign documents
+    hold at most one half of that budget. The bytes of the response of a sheet count there while they arrive
+    (`Load::copy`), and the text takes their place. A response without room stops: the page cancels the request,
+    the sheet does not load, its `link` element gets an `error` event, the console log gets an error, and the
+    resource timing has a failed load. The text is not in the layout count, because a refusal does not free it:
+    the document needs it to come back. The text of a `style` element is in the heap of the engine, and the rule
+    texts of a script are in the layout count, so no text counts two times. Before this rule no budget had the
+    text of the files: a frame of another origin with 10 sheets of 30 MiB of comments made the process grow by
+    338 MiB with no refusal. Now it keeps 4 of the files, and the process grows by 128 MiB. The test is
+    `the_text_of_a_sheet_file_counts_in_the_blob_budget` of `crates/gloria/tests/layout_sheets_refused.rs`.
     The key by which the page finds the slot of a sheet again (`page::SheetKey`) shares the rule texts of a
     script. Before this rule it held one more copy of them, in no budget. The key of a `style` element that no
     script changed has one copy of the text of the element.
@@ -7367,7 +7377,8 @@ answer, and the two measurements are tests with exact numbers now.
 
 **The memory of messages and of Blob objects.** A page has five budgets for memory that its scripts control
 (`crates/gloria/src/budget.rs`): the canvases (section 6, "Canvas"), the messages that wait, the Blob objects
-with the `blob:` URLs, the states of the session history ("The budget of the session history" below), and the images
+with the `blob:` URLs and the text of the files of the style sheets ("The layout limit" below, "The text of a file
+is in the Blob budget"), the states of the session history ("The budget of the session history" below), and the images
 (section 6, "The memory of images"). A `Budget` has the bytes that the page holds now and a limit. Each thing that holds bytes
 owns a `Charge`, and the bytes go back when the `Charge` drops. Thus the number of a budget is always the sum of
 the things that exist, and no code path gives bytes back by hand. The foreign documents and their workers

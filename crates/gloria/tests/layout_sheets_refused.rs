@@ -385,6 +385,9 @@ fn ten_large_sheets_of_a_foreign_frame_do_not_end_the_page_with_the_default_limi
         return;
     }
     let mut h = empty();
+    // The subject is the layout limit. The text of the files counts in the Blob budget, and the foreign documents have
+    // 128 MiB of its default: the frame gets room for the text of the 10 files.
+    h.page.set_blob_limit(1 << 30);
     let links: String = (0..10).map(|i| format!("<link rel=stylesheet href='/big{i}.css'>")).collect();
     h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(&format!("<!doctype html><body><p id=top>top</p><iframe id=f src='{B}/f'></iframe></body>")));
     h.net.respond("GET", &format!("{B}/f"), ScriptedResponse::html(&format!("<!doctype html>{links}<body><p>frame</p></body>")));
@@ -437,5 +440,43 @@ fn a_style_attribute_that_the_parser_cut_gives_no_style() {
             let got = run(Some(limit), hidden);
             assert!(got == plain || (got.0.is_empty() && got.1 == [format!("{A}/")] && !got.2), "limit {limit}, in a hidden element {hidden}: {got:?}");
         }
+    }
+}
+
+/// The page keeps the text of the file of a sheet, also of a file that the document must not read. The text counts in
+/// the Blob budget, and the foreign documents hold at most one half of it. A file without room does not load: its
+/// `link` element gets an `error` event, and the page does not keep the bytes. The document of the page has the
+/// other half for its own files.
+#[test]
+fn the_text_of_a_sheet_file_counts_in_the_blob_budget() {
+    const LIMIT: usize = 1 << 20;
+    for origin in [B, "http://c.test"] {
+        let mut h = empty();
+        h.page.set_blob_limit(LIMIT);
+        let links: String = (0..10).map(|i| format!("<link rel=stylesheet href='{origin}/part{i}.css' onload='parent.postMessage(\"load\", \"*\")' onerror='parent.postMessage(\"error\", \"*\")'>")).collect();
+        h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(&format!("<!doctype html><script>var got = []; onmessage = e => got.push(e.data);</script><body><p id=top>top</p><iframe id=f src='{B}/f'></iframe></body>")));
+        h.net.respond("GET", &format!("{B}/f"), ScriptedResponse::html(&format!("<!doctype html>{links}<body><p class=a0>frame</p></body>")));
+        h.net.respond("GET", &format!("{A}/own.css"), css(&format!("/* {} */ #top {{ margin-left: 7px }}", "x".repeat(400_000))));
+        h.net.respond("GET", &format!("{A}/large.css"), css(&format!("/* {} */ #top {{ margin-left: 9px }}", "x".repeat(700_000))));
+        for i in 0..10 {
+            h.net.respond("GET", &format!("{origin}/part{i}.css"), css(&format!("/* {} */ .a0 {{ margin-left: {}px }}", "x".repeat(150_000), i + 1)));
+        }
+        h.page.navigate(&format!("{A}/"));
+        run_frames(&mut h, 12);
+        // Three files of 150 KB fit in the half of 512 KiB.
+        assert_eq!(eval(&mut h, "got.join()"), "load,load,load,error,error,error,error,error,error,error", "{origin}");
+        assert_eq!(h.page.eval_in_frame(0, "getComputedStyle(document.querySelector('p')).marginLeft").unwrap(), "3px", "{origin}");
+        let held = h.page.blob_memory();
+        assert!(held > 450_000 && held <= LIMIT / 2, "{origin}: {held}");
+        // The document of the page loads a file of 400 KB, and a file of 700 KB does not fit beside the rest.
+        eval(&mut h, "for (const name of ['own', 'large']) { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/' + name + '.css'; l.onload = () => got.push(name + ' load'); l.onerror = () => got.push(name + ' error'); document.head.appendChild(l); } 0");
+        run_frames(&mut h, 6);
+        assert_eq!(eval(&mut h, "got.slice(10).sort().join() + ' ' + getComputedStyle(document.getElementById('top')).marginLeft"), "large error,own load 7px", "{origin}");
+        assert!(h.page.blob_memory() <= LIMIT, "{origin}: {}", h.page.blob_memory());
+        // The text goes away with its `link` element.
+        h.page.eval_in_frame(0, "for (const l of [...document.querySelectorAll('link')]) l.remove(); 0").unwrap();
+        run_frames(&mut h, 3);
+        assert!(h.page.blob_memory() < 450_000, "{origin}: {}", h.page.blob_memory());
+        assert_eq!(ends(&mut h), [""; 0], "{origin}");
     }
 }

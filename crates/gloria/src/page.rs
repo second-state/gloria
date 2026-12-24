@@ -359,6 +359,8 @@ struct SheetFile {
     base: String,
     /// The text. The page parses it again after a refusal of the document (`Core::restore_sheets`).
     text: String,
+    /// The bytes of the text in the Blob budget of the page (`Core::sheet_file`).
+    _charge: crate::budget::Charge,
     /// False if the document must not read the text: the file is of another origin, and no CORS check permitted
     /// it (the origin-clean flag of CSSOM, section 6.1).
     readable: bool,
@@ -2423,9 +2425,20 @@ impl Core {
         }
     }
 
-    fn set_file(&mut self, slot: usize, base: String, text: String, readable: bool) {
+    /// Makes the file of a sheet. The page keeps the text for the rule objects of the scripts and for the parse after a
+    /// refusal, also if the document must not read it, so a document controls the bytes: they count in the Blob
+    /// budget, and the foreign documents hold at most one half of it. `None`: the budget has no room. Then the file
+    /// did not load.
+    fn sheet_file(&mut self, base: String, mut text: String, readable: bool) -> Option<SheetFile> {
+        let foreign = self.styles_counter().foreign();
+        let Some(charge) = crate::budget::Charge::take(&self.blob_held, text.len(), foreign) else {
+            self.log(LogLevel::Error, format!("The page has no memory for the text of the style sheet {base}. The page does not use the style sheet."));
+            return None;
+        };
+        // A decoder can give a string with room for two times its bytes. The count is the bytes of the text.
+        text.shrink_to_fit();
         self.file_count += 1;
-        self.slots[slot].file = Some(SheetFile { id: self.file_count, base, text, readable });
+        Some(SheetFile { id: self.file_count, base, text, readable, _charge: charge })
     }
 
     fn load_sheet(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: ImportLayers) {
@@ -2448,12 +2461,14 @@ impl Core {
                 self.sheet_done.push((slot, false));
                 return;
             }
-            let css = String::from_utf8_lossy(&bytes).into_owned();
+            let file = self.sheet_file(String::new(), String::from_utf8_lossy(&bytes).into_owned(), true);
             if depth == 0 {
-                self.sheet_done.push((slot, true));
+                self.sheet_done.push((slot, file.is_some()));
             }
-            self.install_sheet(slot, &css, "", media, depth, &layers);
-            self.set_file(slot, String::new(), css, true);
+            if let Some(file) = file {
+                self.install_sheet(slot, &file.text, "", media, depth, &layers);
+                self.slots[slot].file = Some(file);
+            }
         } else {
             let blocking = self.slots[slot].blocking;
             self.request_with(target, Pending::Sheet { slot, media, depth, layers }, LoadOptions { blocking, ..link });
@@ -2718,16 +2733,29 @@ impl Core {
             Pending::Sheet { slot, media, depth, layers } => {
                 // A response with an error status has no style sheet.
                 let ok = ok && !(400..600).contains(&load.status);
-                if depth == 0 {
-                    self.sheet_done.push((slot, ok));
-                }
-                if ok {
-                    let css = crate::navigate::decode_subresource(&load.data, self.encoding);
+                let file = if ok {
+                    // The text takes the place of the bytes of the response in the Blob budget. The usual file is UTF-8
+                    // without a byte order mark: its bytes are the text, and the page makes no second block.
+                    let data = std::mem::take(&mut load.data);
+                    let css = if crate::net::encoding::sniff_bom(&data).is_some() {
+                        crate::navigate::decode_subresource(&data, self.encoding)
+                    } else {
+                        String::from_utf8(data).unwrap_or_else(|e| crate::navigate::decode_subresource(e.as_bytes(), self.encoding))
+                    };
+                    load.copy = None;
                     // A load with a CORS mode ended with an error if its CORS check failed.
                     let readable = !load.foreign || load.cors.is_some();
-                    self.slots[slot].closed = !readable || (depth > 0 && self.slots[slot].closed);
-                    self.install_sheet(slot, &css, &load.url, media, depth, &layers);
-                    self.set_file(slot, load.url, css, readable);
+                    self.sheet_file(load.url, css, readable)
+                } else {
+                    None
+                };
+                if depth == 0 {
+                    self.sheet_done.push((slot, file.is_some()));
+                }
+                if let Some(file) = file {
+                    self.slots[slot].closed = !file.readable || (depth > 0 && self.slots[slot].closed);
+                    self.install_sheet(slot, &file.text, &file.base, media, depth, &layers);
+                    self.slots[slot].file = Some(file);
                     if depth > 0 && self.edited_imports {
                         // `collect` gives the sheet the rules of the script again.
                         self.seen_tree = None;
@@ -7052,11 +7080,28 @@ impl Page {
                     self.media_data(id, &bytes);
                 }
                 NetworkEvent::Data(bytes) => {
+                    let (held, foreign) = (self.c.blob_held.clone(), self.c.styles_counter().foreign());
                     if let Some(load) = self.c.loads.get_mut(&id) {
                         load.data.extend_from_slice(&bytes);
                         if let Some(t) = &mut load.timing {
                             t.data(bytes.len());
                         }
+                        // The page keeps the text of the file of a style sheet (`Core::sheet_file`). The bytes of the response
+                        // count in the Blob budget while they arrive, and a response without room stops here.
+                        if matches!(load.what, Pending::Sheet { .. }) {
+                            load.copy = None;
+                            load.copy = crate::budget::Charge::take(&held, load.data.len(), foreign);
+                            if load.copy.is_none() {
+                                self.c.hosts.network.cancel(id);
+                                if let Some(mut load) = self.c.loads.remove(&id) {
+                                    self.c.log(LogLevel::Error, format!("The page has no memory for the text of the style sheet {}. The page does not use the style sheet.", load.url));
+                                    self.c.end_timing(load.timing.take(), true);
+                                    self.finish(load, false);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(load) = self.c.loads.get_mut(&id) {
                         // A file that is too large stops here: the page does not keep the rest.
                         if matches!(load.what, Pending::Icon(_)) && load.data.len() > crate::icons::MAX_FILE_BYTES {
                             self.c.hosts.network.cancel(id);
@@ -7761,14 +7806,15 @@ impl Page {
         self.c.history_held.set_limit(bytes);
     }
 
-    /// The number of bytes that the Blob objects, the File objects, and the `blob:` URLs of the page hold now.
+    /// The number of bytes that the Blob objects, the File objects, the `blob:` URLs, and the text of the files of
+    /// the style sheets of the page hold now.
     pub fn blob_memory(&self) -> usize {
         self.c.blob_held.get()
     }
 
-    /// Sets the largest number of bytes that the Blob objects, the File objects, and the `blob:` URLs of the
-    /// page hold. The default is `crate::budget::DEFAULT_BLOB_BYTES`. A script that needs more gets a
-    /// `RangeError`. Memory that the page holds already stays. The documents whose origin is not the origin of
+    /// Sets the largest number of bytes that the Blob objects, the File objects, the `blob:` URLs, and the text of
+    /// the files of the style sheets of the page hold. A style sheet without room does not load. The default is
+    /// `crate::budget::DEFAULT_BLOB_BYTES`. A script that needs more gets a `RangeError`. Memory that the page holds already stays. The documents whose origin is not the origin of
     /// the document of the page, and their workers, hold at most one half of the number
     /// (`crate::budget::Budget`).
     pub fn set_blob_limit(&mut self, bytes: usize) {

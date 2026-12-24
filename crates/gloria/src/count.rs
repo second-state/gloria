@@ -49,6 +49,12 @@ impl Counter {
         self.bytes.get()
     }
 
+    /// True if the document of the counter is a foreign document. The document of a frame is one until the page
+    /// knows its origin.
+    pub(crate) fn foreign(&self) -> bool {
+        self.foreign.get()
+    }
+
     /// Tells the counter if its document is a foreign document now.
     pub(crate) fn set_foreign(&self, foreign: bool) {
         if self.foreign.replace(foreign) != foreign {
