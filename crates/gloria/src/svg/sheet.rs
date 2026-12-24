@@ -289,7 +289,7 @@ impl Styler {
 
     /// Moves the animations to a time of the page. The styles of the descendants follow.
     fn tick(&mut self, now: f64) {
-        self.animator.tick(now, &mut self.dom, false);
+        self.animator.tick(now, &mut self.dom, false, &Default::default());
         let roots: Vec<(NodeId, bool)> = match take_changes(&mut self.dom) {
             None => vec![(self.nodes[0], true)],
             Some(changes) => changes.iter().filter_map(|c| if let Change::Restyle(n) = c { Some((*n, true)) } else { None }).collect(),

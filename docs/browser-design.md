@@ -6578,9 +6578,13 @@ are `crates/gloria/tests/layout_memory.rs`.
   the styles of the last layout pass until the next one, so the first new style of an element after a layout
   pass is an addition. The bytes that the charge cannot give back wait in `Core::style_debt`. The next layout
   pass counts each style again and clears the records. The frames of an animation go the same way
-  (`animate::sample`). In the pass of the cascade, `meter::replace` stops a pass that makes the styles larger
-  than the limit; it adds nothing to the result of the pass. Above the limit the page refuses the document, as
-  after a layout pass.
+  (`animate::sample`). A frame makes a style for each element with an effect, so `Animator::tick` runs in a
+  meter too: it gives each new style to `meter::replace`, with the bytes of the record of the old style, and
+  it stops when the styles of the frame are larger than the limit. Then it puts the old styles back into the
+  slots, and the page refuses the document. While the page refuses the document, a frame writes no style: it
+  asks for a new pass, and the cascade makes the styles of the effects in its limit. In the pass of the
+  cascade, `meter::replace` stops a pass that makes the styles larger than the limit; it adds nothing to the
+  result of the pass. Above the limit the page refuses the document, as after a layout pass.
 - **The estimate of a list.** A list counts as one part for each style that has it, at the time of the count.
   A style that the tree builder made (`tree::Derived`) has the lists of its element and counts no part. Thus
   two counts of the same styles can be different by the part of such a style.
