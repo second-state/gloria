@@ -126,12 +126,39 @@ fn a_read_of_a_sheet_object_in_the_task_of_a_new_text_gives_no_refusal() {
         let shown = h.texts().iter().any(|t| t == "text 7");
         let margin = eval(&mut h, "getComputedStyle(document.querySelector('.a7')).marginLeft");
         eprintln!("{name}: refusals {events:?}, the document shows: {shown}, margin {margin:?}");
-        // DEFECT: a read of a sheet object in the task parses the new text beside the old sheet and the old results, and the page refuses a document that fits.
         if !events.is_empty() || !shown || margin != "2px" {
             failed.push(format!("{name}: refusals {events:?}, the document shows: {shown}, margin {margin:?}"));
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The read of a sheet object in the task of a new text frees the old sheet, its rule set, and the results of the
+/// layout before the pass. The next reads of the same task get the values of the new sheet, as in a task without
+/// the read of the sheet object: the styles of an element with and without a box, of a pseudo-element, and of a
+/// highlight, a rectangle, the element at a point, and the transition from the style before the change.
+#[test]
+fn the_reads_after_a_read_of_a_sheet_object_get_the_new_sheet() {
+    let sheet = |k: usize| format!("#t {{ margin-left: {k}px; transition: margin-left 1s linear }} #t::before {{ content: 'b{k}' }} #t::highlight(h) {{ color: rgb({k}, 0, 0) }} #in {{ padding-left: {k}px }} #none {{ display: none }}");
+    let state = "[getComputedStyle(t).marginLeft, getComputedStyle(t, '::before').content, getComputedStyle(t, '::highlight(h)').color, getComputedStyle(document.getElementById('in')).paddingLeft, \
+        t.getBoundingClientRect().x, document.elementFromPoint(60, 5).id, document.getAnimations().length].join('|')";
+    let mut got = Vec::new();
+    for (name, read) in READS {
+        let mut h = empty();
+        h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html(&format!("<!doctype html><style id=s>{}</style><style id=i>@import url(\"data:text/css,.q%7Btop:0%7D\"); body, p {{ margin: 0 }}</style><body><p id=t>target</p><div id=none><b id=in>in</b></div></body>", sheet(10))));
+        h.net.respond("GET", &format!("{A}/small.css"), css(".small { top: 0 }"));
+        load(&mut h);
+        eval(&mut h, "var s = document.getElementById('s'), t = document.getElementById('t'); t.getBoundingClientRect().x");
+        let in_task = eval(&mut h, &format!("s.textContent = {:?}; {read}; {state}", sheet(40)));
+        run_frames(&mut h, 2);
+        let later = eval(&mut h, state);
+        eprintln!("{name}: {in_task} / {later}");
+        assert_eq!(ends(&mut h), [""; 0], "{name}");
+        got.push((in_task, later));
+    }
+    assert_eq!(got[0].0, "10px|\"b40\"|rgb(40, 0, 0)|40px|10|t|1");
+    assert!(got.iter().all(|g| g.0 == got[0].0), "{got:?}");
+    assert!(got.iter().all(|g| g.1.split('|').nth(1) == Some("\"b40\"") && g.1.ends_with("|t|1")), "{got:?}");
 }
 
 /// A script adds a rule to the sheet of a `style` element near the limit, as a library for styles does. The page
@@ -166,7 +193,6 @@ fn a_second_change_of_the_rules_of_a_link_near_the_limit_gives_no_refusal() {
     let shown = h.texts().iter().any(|t| t == "text 7");
     let state = eval(&mut h, "getComputedStyle(document.querySelector('.a7')).marginLeft + ' ' + l.sheet.cssRules.length");
     eprintln!("the page counts {steady} bytes with the rules of one change; after the second change: refusals {events:?}, shows {shown}, {state}");
-    // DEFECT: the parser reads the rules of the second change beside the sheet of the first change, and the page refuses a document that fits.
     assert_eq!((events, shown, state.as_str()), (vec![], true, "5px 302"));
 }
 
@@ -194,7 +220,6 @@ fn a_new_sheet_of_a_shadow_tree_near_the_limit_gives_no_refusal() {
         let shown = h.texts().iter().any(|t| t == "text 7");
         let margin = eval(&mut h, "getComputedStyle(root.querySelector('.a7')).marginLeft");
         eprintln!("{name}: the page counts {steady} bytes; refusals {events:?}, the document shows: {shown}, margin {margin:?}");
-        // DEFECT: a new sheet of a shadow tree is parsed beside the old sheet and the old results, and the page refuses a document that fits.
         if !events.is_empty() || !shown || margin != "2px" {
             // What the user sees after the refusal: nothing in the next frames, and the document after the next change.
             run_frames(&mut h, 20);
@@ -202,6 +227,112 @@ fn a_new_sheet_of_a_shadow_tree_near_the_limit_gives_no_refusal() {
             eval(&mut h, "document.body.appendChild(document.createElement('u')); 0");
             run_frames(&mut h, 3);
             eprintln!("{name}: 20 frames later the document shows: {later}; after one more change: {}, refusals {:?}", h.texts().iter().any(|t| t == "text 7"), ends(&mut h));
+            failed.push(format!("{name}: refusals {events:?}, the document shows: {shown}, margin {margin:?}"));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The other ways to a new parsed form of a sheet of 300 KB, each in a document near the limit: the setup, the
+/// changes, and the expression for the paragraph `.a7`. Each change puts a new sheet in the place of an old one, and
+/// the last one gives the paragraph the margin 2px.
+const WAYS: &[(&str, &str, &[&str], &str)] = &[
+    (
+        "new rules of an imported sheet, two times",
+        "document.body.innerHTML = body; var st = document.createElement('style'); st.textContent = '@import url(/big1.css);'; document.head.appendChild(st)",
+        &["var imp = st.sheet.cssRules[0].styleSheet; imp.insertRule('.a7 { margin-left: 5px }', imp.cssRules.length)", "imp.insertRule('.a7 { margin-left: 2px }', imp.cssRules.length)"],
+        "document.querySelector('.a7')",
+    ),
+    (
+        "new rules of a sheet that an imported sheet of a link imports",
+        "document.body.innerHTML = body; var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/outer.css'; document.head.appendChild(l)",
+        &["var imp = l.sheet.cssRules[0].styleSheet.cssRules[0].styleSheet; imp.insertRule('.a7 { margin-left: 5px }', imp.cssRules.length)", "imp.insertRule('.a7 { margin-left: 2px }', imp.cssRules.length)"],
+        "document.querySelector('.a7')",
+    ),
+    (
+        "a new href of a link",
+        "document.body.innerHTML = body; var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/big1.css'; document.head.appendChild(l)",
+        &["l.href = '/big2.css'"],
+        "document.querySelector('.a7')",
+    ),
+    (
+        "a new data: URL of a link",
+        "document.body.innerHTML = body; var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'data:text/css,' + encodeURIComponent(sheets[2]); document.head.appendChild(l)",
+        &["l.href = 'data:text/css,' + encodeURIComponent(sheets[0])"],
+        "document.querySelector('.a7')",
+    ),
+    (
+        // The page keeps the parsed form of the file of a link beside the form with the rules of a script, so the
+        // first change is in the count before the limit.
+        "a deleted rule of a link, after the first change",
+        "document.body.innerHTML = body; var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/big2.css'; document.head.appendChild(l); l.onload = () => l.sheet.deleteRule(0)",
+        &["l.sheet.deleteRule(0)", "l.sheet.deleteRule(0)"],
+        "document.querySelector('.a7')",
+    ),
+    (
+        "replace() of a sheet of the document",
+        "document.body.innerHTML = body; var made = new CSSStyleSheet(); made.replaceSync(first); document.adoptedStyleSheets = [made]",
+        &["made.replace(sheets[0])"],
+        "document.querySelector('.a7')",
+    ),
+    (
+        "another sheet object in adoptedStyleSheets of the document",
+        "document.body.innerHTML = body; var made = new CSSStyleSheet(); made.replaceSync(first); document.adoptedStyleSheets = [made]",
+        &["var next = new CSSStyleSheet(); next.replaceSync(sheets[0]); document.adoptedStyleSheets = [next]"],
+        "document.querySelector('.a7')",
+    ),
+    (
+        "a new media attribute of a style element",
+        "document.body.innerHTML = body; var st = document.createElement('style'); st.textContent = sheets[0]; document.head.appendChild(st)",
+        &["st.media = 'screen'", "st.media = 'all'"],
+        "document.querySelector('.a7')",
+    ),
+    (
+        "a sheet of a script that three shadow roots share",
+        "var made = new CSSStyleSheet(); made.replaceSync(first); var roots = [0, 1, 2].map(() => document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' })); for (const r of roots) { r.innerHTML = body; r.adoptedStyleSheets = [made]; }",
+        &["made.replaceSync(sheets[1])", "made.replaceSync(sheets[0])"],
+        "roots[2].querySelector('.a7')",
+    ),
+    (
+        "the style elements of three shadow trees with one text",
+        "var roots = [0, 1, 2].map(() => document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' })); for (const r of roots) { r.innerHTML = '<style></style>' + body; r.firstChild.textContent = first; }",
+        &["for (const r of roots) r.firstChild.textContent = sheets[0]"],
+        "roots[2].querySelector('.a7')",
+    ),
+];
+
+/// Each way to a new parsed form of a sheet goes through the one function that makes room (`Core::make_room`): the
+/// old form of the sheet and the results of the layout go away before the parser reads the new text. So a
+/// document near the limit gets no refusal, and the new sheet shows.
+#[test]
+fn each_way_to_a_new_form_of_a_sheet_near_the_limit_gives_no_refusal() {
+    let mut failed = Vec::new();
+    for (name, setup, changes, element) in WAYS {
+        let mut h = empty();
+        h.net.respond("GET", &format!("{A}/"), ScriptedResponse::html("<!doctype html><style>p { margin-top: 0; margin-bottom: 0 }</style><body></body>"));
+        h.net.respond("GET", &format!("{A}/big1.css"), css(&margins(1)));
+        h.net.respond("GET", &format!("{A}/big2.css"), css(&margins(2)));
+        h.net.respond("GET", &format!("{A}/outer.css"), css("@import url(/middle.css);"));
+        h.net.respond("GET", &format!("{A}/middle.css"), css("@import url(/big1.css);"));
+        load(&mut h);
+        eval(&mut h, &format!("var sheets = [{:?}, {:?}, {:?}], first = {:?}, body = {:?}; {setup}; 0", margins(2), margins(3), margins(4), margins(1), paragraphs()));
+        run_frames(&mut h, 4);
+        eval(&mut h, &format!("{element}.getBoundingClientRect().x"));
+        run_frames(&mut h, 3);
+        let steady = count(&h);
+        assert_eq!(ends(&mut h), [""; 0], "{name}");
+        assert!(steady > 1_000_000 && h.texts().iter().any(|t| t == "text 7"), "{name}: {steady}");
+        h.page.set_layout_limit(steady + 150_000);
+        let mut events = Vec::new();
+        for change in *changes {
+            eval(&mut h, &format!("{change}; 0"));
+            run_frames(&mut h, 4);
+            events.extend(ends(&mut h));
+        }
+        let shown = h.texts().iter().any(|t| t == "text 7");
+        let margin = eval(&mut h, &format!("getComputedStyle({element}).marginLeft"));
+        eprintln!("{name}: the page counts {steady} bytes; refusals {events:?}, the document shows: {shown}, margin {margin:?}");
+        if !events.is_empty() || !shown || margin != "2px" {
             failed.push(format!("{name}: refusals {events:?}, the document shows: {shown}, margin {margin:?}"));
         }
     }

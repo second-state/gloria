@@ -839,6 +839,11 @@ impl RuleSet {
         self.device == device && self.scripts == scripts.len() && self.has_sheets(sheets)
     }
 
+    /// True if the rule set comes from this style sheet (the same object) and thus keeps it.
+    pub(crate) fn has_sheet(&self, sheet: &Rc<Stylesheet>) -> bool {
+        self.sheets.iter().any(|s| Rc::ptr_eq(&s.1, sheet))
+    }
+
     fn has_sheets(&self, sheets: &Sheets) -> bool {
         self.sheets.len() == sheets.len() && self.sheets.iter().zip(sheets).all(|(a, b)| a.0 == b.0 && Rc::ptr_eq(&a.1, &b.1) && a.2 == b.2)
     }

@@ -6664,14 +6664,43 @@ are `crates/gloria/tests/layout_memory.rs`.
     (`Core::restore_sheets`) parses each sheet that waits, in the order of the document, with the counter of the
     document. If the parser stops again, the document has no parsed sheet again and stays refused. So the work
     of one attempt is at most a parse up to the limit, and the count is at most the limit and one declaration.
-  - *A new sheet in the place of an old one needs no room for two sheets.* When the text of a `style` element
-    or of a sheet of a script changes, the old sheet, the old styles, and the old layout exist while the parser
-    reads the new text. The pass that follows computes all styles with a new rule set, and it frees the old
-    results before its cascade. So `Core::collect` of a pass frees them before the parse (`Core::make_room`): the
-    results of the layout, the kept box tree, and the parsed form of the sheet that the document does not have
-    after the change (the old text of the same element, or a sheet of a script that left the list) with the rule
-    set that keeps it. `collect` of a native function frees nothing: other code of the task can read the rule set.
-    The values of the old sheet that a style has stay until the cascade gives the element its new style.
+  - *The room of a new sheet.* One function makes room before the parser reads the text of a sheet:
+    `Core::make_room`, which `Core::install_sheet` calls for each new parsed form. These are all ways to a new
+    form: the text of a `style` element in the document or in a shadow tree (also from the parser of the document
+    and from `document.write`), its `media` attribute, the file of a `link` element or of an `@import` rule when
+    its load ends, a `data:` URL, the rules that a script gave to a sheet of an element, of a `link`, or of an import
+    (`insertRule`, `deleteRule`, a change of a rule object), and a sheet of `adoptedStyleSheets` of the document or
+    of a shadow root (`replace`, `replaceSync`, a new list). The parse after a refusal (`Core::restore_sheets`) has
+    no old form and no results. The function frees:
+    - the parsed forms that the document does not have after the change, with the sheets that they import. `Core::collect`
+      first reads the key of each sheet that the document has now. An old sheet whose key no element and no root has
+      is in `Core::stale`. A `link` whose rules changed again adds the form of the older change, and an import with
+      new rules adds the sheets that its old rules import. A form that another shadow tree uses stays;
+    - the rule set of the document, and the rule set of each shadow tree, that has one of these forms, and the styles
+      that the SVG store made;
+    - the results of the layout, the kept box tree, and the styles that the page kept for the reads of a script.
+      The pass that follows computes all styles, and it frees these results before its cascade.
+
+    So this is the rule: *the parser has the room that the limit leaves beside the styles of the document, the
+    display list that the page shows, the kept widths, and the parsed forms that the document has after the
+    change.* The styles of the nodes and of the animator stay, with the values of the old sheet that they have:
+    the pass reads them as the styles before the change, and it starts the transitions from them. They go away
+    when the cascade gives each element its new style ("The room of a pass" below). No path parses a new form
+    beside the old form of the same sheet or beside the results of the layout. The test
+    `each_way_to_a_new_form_of_a_sheet_near_the_limit_gives_no_refusal` of `layout_count_review6.rs` has a document
+    for each way, with a sheet of 300 KB and a limit of its count and 150 000 bytes.
+    - *Before this rule* only `collect` of a pass made room, and only for a `style` element and a sheet of a script
+      of the document. A script that read a sheet object in the task of the new text (`link.sheet`, the
+      `styleSheet` of an import rule), a sheet of a shadow tree, a second change of the rules of a `link`, new rules
+      of an import, and a `link` with a `data:` URL had the new form beside the old form and the results, and the
+      page refused a document that fits.
+    - *A native function makes room too.* The code of a task that reads a style, a rectangle, or the element at a
+      point calls `Core::update_layout` first, and that pass makes the rule set and the layout again. A reader of
+      `Core::rules` or of the fragment tree that does not call it gets no value until the pass, in the place of a
+      value of the old sheet (`the_reads_after_a_read_of_a_sheet_object_get_the_new_sheet`).
+    - *The form of the file of a `link` stays.* A `link` whose rules a script changed has two parsed forms: the
+      form of its file, and the form with the rules of the script. The first one has no reader while the second
+      one is there. This is an open defect of the count: such a sheet counts two times.
   - *A sheet that does not fit is a refusal.* If the parser stops, the page refuses the document, and the host
     gets the event. An older form of the page started such a document from nothing without a report. That start
     dropped the styles before the change: a change of a style in the same task started no transition, a
