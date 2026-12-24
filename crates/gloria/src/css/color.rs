@@ -12,7 +12,7 @@ use super::values::PR;
 use super::MAX_NESTING;
 use crate::geom::Color;
 use cssparser::{Parser, Token};
-use std::rc::Rc;
+use crate::count::Kept;
 
 /// A color space. `Hsl` and `Hwb` are forms of sRGB: a color is not stored in them, but `color-mix()` can
 /// interpolate in them and a relative color can read their channels.
@@ -890,6 +890,39 @@ impl Node {
     }
 }
 
+/// The bytes of the boxes of a tree. The function has a list in the place of a recursion.
+impl crate::count::Deep for Node {
+    fn deep(&self) -> usize {
+        use crate::layout::meter::BLOCK;
+        let comp = |c: &Comp| if let Comp::Ops(ops) = c { ops.deep() } else { 0 };
+        let (mut bytes, mut rest) = (0, vec![self]);
+        while let Some(node) = rest.pop() {
+            match node {
+                Node::Current | Node::System(..) | Node::Abs { .. } => {}
+                Node::LightDark(pair) => {
+                    bytes += std::mem::size_of::<[Node; 2]>() + BLOCK;
+                    rest.extend(pair.iter());
+                }
+                Node::Relative(r) => {
+                    bytes += std::mem::size_of::<Relative>() + BLOCK + r.comps.iter().chain(&r.alpha).map(comp).sum::<usize>();
+                    rest.push(&r.origin);
+                }
+                Node::Mix(m) => {
+                    bytes += std::mem::size_of::<Mix>() + BLOCK;
+                    rest.extend(m.colors.iter());
+                }
+                Node::Contrast(inner) => {
+                    bytes += std::mem::size_of::<Node>() + BLOCK;
+                    rest.push(inner);
+                }
+            }
+        }
+        bytes
+    }
+}
+
+crate::count::plain!(Op);
+
 impl From<Relative> for Node {
     /// The value of a relative color with a constant origin, or the expression.
     fn from(relative: Relative) -> Node {
@@ -1046,7 +1079,7 @@ pub enum CssColor {
     Abs(AbsColor),
     /// An expression with `currentColor` in it: its value is known at the time of use. A specified color can have
     /// `light-dark()` and system colors in it: the cascade replaces them (`CssColor::in_scheme`).
-    Expr(Rc<Node>),
+    Expr(Kept<Node>),
 }
 
 // A component is never NaN: `AbsColor::new` changes such a number to zero.
@@ -1115,7 +1148,7 @@ impl From<Node> for CssColor {
             Node::Current => CssColor::Current,
             Node::Abs { color, legacy: true } => CssColor::Rgba(color.to_color()),
             Node::Abs { color, legacy: false } => CssColor::Abs(color),
-            node => CssColor::Expr(Rc::new(node)),
+            node => CssColor::Expr(Kept::new(node)),
         }
     }
 }
