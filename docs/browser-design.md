@@ -6654,13 +6654,28 @@ are `crates/gloria/tests/layout_memory.rs`.
     (`Core::restore_sheets`) parses each sheet that waits, in the order of the document, with the counter of the
     document. If the parser stops again, the document has no parsed sheet again and stays refused. So the work
     of one attempt is at most a parse up to the limit, and the count is at most the limit and one declaration.
-  - *A sheet that does not fit beside the old results is no refusal.* The old sheet, the old styles, and the
-    old layout exist while the parser reads a new sheet. If the parser stops then, and the page did not refuse
-    the document before, the next pass frees all that the document counts without a report
-    (`Core::refuse_quietly`), parses the sheets again, and makes the styles and the layout. This pass runs also
-    for a script that reads the layout. The scroll offsets stay. The host gets the event only if this pass does
-    not fit. Before this rule, a document with room for its results and for one half of a second sheet was
-    refused when a script put a new sheet of the same size in the place of the old one.
+  - *A new sheet in the place of an old one needs no room for two sheets.* When the text of a `style` element
+    or of a sheet of a script changes, the old sheet, the old styles, and the old layout exist while the parser
+    reads the new text. The pass that follows computes all styles with a new rule set, and it frees the old
+    results before its cascade. So `Core::collect` of a pass frees them before the parse (`Core::make_room`): the
+    results of the layout, the kept box tree, and the parsed form of the sheet that the document does not have
+    after the change (the old text of the same element, or a sheet of a script that left the list) with the rule
+    set that keeps it. `collect` of a native function frees nothing: other code of the task can read the rule set.
+    The values of the old sheet that a style has stay until the cascade gives the element its new style.
+  - *A sheet that does not fit is a refusal.* If the parser stops, the page refuses the document, and the host
+    gets the event. An older form of the page started such a document from nothing without a report. That start
+    dropped the styles before the change: a change of a style in the same task started no transition, a
+    transition that turned ran on to its old end, a kept `Animation` object said `running` in place of `idle`,
+    and a script got a `layout-shift` entry. No state of the page goes away without a report now. Measured with
+    the page of `layout_count_review5.rs` (it counts 1 661 547 bytes; a sheet counts 359 290 bytes, and the
+    styles of 300 elements share all its values): with a limit of the count and 150 000 bytes, four changes of a
+    sheet give no refusal, parse 4 sheets as a page with room does, and a script sees no difference. The page
+    refuses the document only with a limit below the count of the document at rest.
+  - *The counter knows the origin before the first parse.* `collect` tells the counter if the document is a
+    foreign document, as `count_styles` does. The first `collect` of a document of a frame runs in the parse of
+    the document, before its first pass, and a counter that does not know the origin has the half of the foreign
+    documents. Without this, the parser stopped for a frame of the origin of the page whose sheet counts more
+    than one half of the limit.
 - **What a sheet does not count.** The rules, the selectors, and the values in plain lists (`Sv`: the shadows, the
   functions of a transform) of a parsed sheet, and the rule set that the page makes from them, are not in the
   count. Their size follows the text of the sheet, which is in the heap limit or in the size of a response.
@@ -6690,6 +6705,11 @@ are `crates/gloria/tests/layout_memory.rs`.
   that is equal to the one of the old style of its slot (`ComputedStyle::keep_lists`). Without it, each frame of
   an animation and each pass of the cascade would give an element its own copy of a value that its children
   share with the old style. This rule is for the memory only; the count is correct without it.
+  A pass for all elements does not use the rule: each element gets a new style, and a child takes the lists of
+  the new style of its parent. An old list has the values of the sheet that made it. With the rule in such a
+  pass, the styles kept the texts of a sheet after a new text took its place, and the new sheet had an equal
+  text for each of them: 359 290 bytes two times in the page of `layout_count_review5.rs`, until the page made
+  the styles from nothing.
 - **The room of a pass.** A new style of an element exists while the slot has the old style, and a layout pass
   that updates the kept box tree makes the new boxes of the changed elements while their old boxes live
   (`tree::update`). So a pass needs room for the styles and the boxes of the changed elements a second time.

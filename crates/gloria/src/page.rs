@@ -2338,7 +2338,7 @@ impl Core {
     /// it, because the script can read the styles (HTML, "has a style sheet that is blocking scripts").
     pub(crate) fn sheets_block_scripts(&mut self, dom: &mut Dom) -> bool {
         if std::mem::take(&mut dom.document_data_mut().parsed_sheets) && self.seen_tree != Some(dom.tree_version()) {
-            self.collect(dom);
+            self.collect(dom, false);
         }
         let device = self.device();
         self.loads.values().any(|load| matches!(&load.what, Pending::Sheet { slot, media, .. } if self.slots[*slot].blocking && media.iter().all(|m| m.matches(&device))))
@@ -2547,6 +2547,29 @@ impl Core {
         self.drop_boxes();
         self.svgs.get_mut().forget_styles();
         self.sheets_out = true;
+    }
+
+    /// Makes room before the parser reads a new sheet of the document in the `collect` of a pass. That pass computes
+    /// all styles with a new rule set, and it frees the results of the layout and the kept box tree before its
+    /// cascade: they go away here, before the parse. `was` is the slot of a sheet that the document does not have
+    /// after this `collect`: the old text of the same element, or a sheet of a script that left the list. Its parsed
+    /// form goes away too, with the sheets that it imports and the things that keep them (the rule set of the
+    /// document and the styles of the SVG store). So the values of the old sheet that no style has are out of the
+    /// count before the parser makes the values of the new sheet, and a new text in the place of an old one needs no
+    /// room for two sheets (docs/browser-design.md, section 9, "The layout limit").
+    fn make_room(&mut self, was: Option<usize>) {
+        if was.is_some() {
+            let mut todo: Vec<usize> = was.into_iter().collect();
+            while let Some(slot) = todo.pop() {
+                self.slots[slot].sheet = None;
+                todo.extend(&self.slots[slot].imports);
+            }
+            self.rules = None;
+            self.svgs.get_mut().forget_styles();
+        }
+        self.drop_layout();
+        self.drop_boxes();
+        self.style_dirty = true;
     }
 
     /// The slots whose sheets wait, in the order of the document: the sheet of an element or of a script first, then
@@ -3028,7 +3051,7 @@ impl Core {
         let key = self.link_source(dom, n)?.key;
         if !self.doc_sheets.iter().any(|s| s.node == n && s.key.head == key) {
             // The element is new, or it has new attributes.
-            self.collect(dom);
+            self.collect(dom, false);
         }
         let source = self.link_source(dom, n)?;
         let slot = self.doc_sheets.iter().find(|s| s.node == n && s.key.head == source.key)?.file?;
@@ -3040,7 +3063,7 @@ impl Core {
     /// of the element on.
     pub(crate) fn import_sheet(&mut self, dom: &Dom, n: NodeId, path: &[u32]) -> Option<LinkSheet> {
         if self.seen_tree != Some(dom.tree_version()) {
-            self.collect(dom);
+            self.collect(dom, false);
         }
         let mut slot = self.doc_sheets.iter().find(|s| s.node == n)?.slot;
         let mut href = String::new();
@@ -3125,7 +3148,16 @@ impl Core {
 
     /// Reads the document for the things that the page keeps outside of the tree: the base URL, the title,
     /// the style sheets, and the images. The page calls it after each change of the tree.
-    fn collect(&mut self, dom: &Dom) {
+    ///
+    /// `replace`: the caller is a pass, which makes the rule set of the document again before other code reads it.
+    /// Then the old results and the parsed form of a sheet whose text changed go away before the parser reads a new
+    /// sheet of the document (`make_room`).
+    fn collect(&mut self, dom: &Dom, replace: bool) {
+        // The parser of a sheet stops when the counter of the document is full, and a foreign document has one half of
+        // the limit. The first `collect` of a document of a frame runs before its first pass: the counter learns here
+        // if the document is a foreign document (`count_styles`).
+        let foreign = crate::frames::foreign_core(dom, self);
+        self.styles_counter().set_foreign(foreign);
         // The style sheets and the images of a shadow tree count too.
         let nodes: Vec<NodeId> = dom.composed_descendants(dom.document());
         let shadow = dom.has_shadow_trees();
@@ -3193,6 +3225,11 @@ impl Core {
                             // A sheet that the policies do not permit keeps its empty slot.
                             None if !self.csp.is_empty() && !self.csp.style_element_ok(dom, n) => {}
                             None => {
+                                if replace && scope.is_none() {
+                                    // The sheet that the element had with another text. No other element has that sheet.
+                                    let was = old.iter().find(|s| s.node == n && s.scope.is_none() && s.file.is_none());
+                                    self.make_room(was.map(|s| s.slot));
+                                }
                                 let base = self.base_url.clone();
                                 self.install_sheet(slot, &key.text, &base, media, 0, &ImportLayers::default());
                             }
@@ -3240,11 +3277,21 @@ impl Core {
         let roots = std::iter::once(dom.document()).chain(nodes.iter().copied().filter(|n| shadow && dom.shadow_data(*n).is_some()));
         for root in roots {
             let scope = (root != dom.document()).then_some(root);
+            if replace && scope.is_none() {
+                // The sheets of scripts that the document had, and that it does not have now.
+                let now: Vec<SheetKey> = crate::dom::adopted_sheets(dom, root).iter().map(|a| SheetKey { head: format!("a{}", a.media), text: a.rules.text() }).collect();
+                for was in old.iter().filter(|s| s.node == root && !now.contains(&s.key)) {
+                    self.make_room(Some(was.slot));
+                }
+            }
             for crate::dom::AdoptedSheet { media, rules, .. } in crate::dom::adopted_sheets(dom, root) {
                 let key = SheetKey { head: format!("a{media}"), text: rules.text() };
                 let same = |s: &&DocSheet| s.key == key && (s.node == root || (scope.is_some() && s.scope.is_some()));
                 let found = old.iter().find(same).or_else(|| self.doc_sheets.iter().find(same)).map(|s| s.slot);
                 let slot = found.unwrap_or_else(|| {
+                    if replace && scope.is_none() {
+                        self.make_room(None);
+                    }
                     let media = media_list(media);
                     let slot = self.new_slot(None);
                     let base = self.base_url.clone();
@@ -3642,7 +3689,8 @@ impl Core {
         // A new viewport can select other image sources.
         let reselect = std::mem::take(&mut self.reselect);
         if reselect || changes.as_ref().is_none_or(|c| c.iter().any(invalidate::changes_resources)) {
-            self.collect(dom);
+            // The rule set is made again below, before a reader of it runs: a sheet that goes away can go away first.
+            self.collect(dom, true);
             crate::policy::report_styles(dom, self);
         }
         // The elements in an `svg` element have no boxes: the paint reads them from the tree.
@@ -3654,19 +3702,16 @@ impl Core {
         // The rule sets have values too: the initial values of the registered properties, for example.
         let foreign = crate::frames::foreign_core(dom, self);
         let _count = self.count_styles(dom);
-        // The values of a sheet did not fit beside the results that the document holds. The page frees all that the
-        // document counts, without a report, and this pass makes all of it again: the sheets, the styles, the layout.
-        // The host gets the event only if that does not fit.
-        let again = std::mem::take(&mut self.sheets_cut) && !self.layout_refused;
-        if again {
-            self.refuse_quietly(dom);
+        // The values of a sheet did not fit beside the results that the document holds: the page refuses the document.
+        if std::mem::take(&mut self.sheets_cut) && !self.layout_refused {
+            return self.refuse_layout(dom);
         }
         if self.sheets_out {
             // The document has no parsed sheet, so no rule says which changes need new styles: each change of the
             // document starts a new pass, and only in the next `Page::update`, as below.
-            let change = again || self.style_dirty || self.layout_dirty || changes.as_ref().is_none_or(|c| !c.is_empty());
+            let change = self.style_dirty || self.layout_dirty || changes.as_ref().is_none_or(|c| !c.is_empty());
             self.style_dirty |= change;
-            if !change || !(self.layout_retry || again) {
+            if !change || !self.layout_retry {
                 return;
             }
             if !self.restore_sheets() {
@@ -3713,7 +3758,7 @@ impl Core {
                 // The styles are not complete: the pass computes all of them.
                 self.style_dirty = true;
             }
-            if !change || !(self.layout_retry || again) {
+            if !change || !self.layout_retry {
                 return;
             }
         }
@@ -4111,15 +4156,6 @@ impl Core {
         // The host gets the event of the refusal with the next display list.
         self.paint_dirty |= self.layout_quiet;
         self.refuse(true);
-    }
-
-    /// Frees the results, the styles, and the parsed sheets of the document, as a refusal does, without a report to the
-    /// host. The caller starts a pass that makes all of them again; the host gets the event if that pass does not fit.
-    /// The scroll offsets stay: the document shows again at the end of that pass.
-    fn refuse_quietly(&mut self, dom: &mut Dom) {
-        self.free_document(dom);
-        self.layout_quiet |= !self.layout_refused;
-        self.layout_refused = true;
     }
 
     /// Frees all that the document counts in the layout limit: the results of the layout, the styles, and the parsed

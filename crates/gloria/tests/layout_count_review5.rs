@@ -1,6 +1,6 @@
 //! Attack tests of a review of the sheets of a refused document (docs/browser-design.md, section 9, "The layout
 //! limit", "A refused document has no parsed sheet"): the text of a sheet that the document must not read, the
-//! document after it comes back, the start from nothing without a report, and the stop of the parser.
+//! document after it comes back, a new sheet in the place of an old one near the limit, and the stop of the parser.
 
 mod common;
 
@@ -470,7 +470,7 @@ fn png() -> Vec<u8> {
     ]
 }
 
-/// The changes of a sheet that do not fit beside the old results of `stateful_page`.
+/// The changes of a sheet of `stateful_page`. The new sheet does not fit beside the old sheet and the old results.
 const RESTARTS: &[&str] = &[
     "document.getElementById('s').textContent = sheets[0]",
     "var n = document.createElement('style'); n.textContent = sheets[1]; document.head.appendChild(n); document.getElementById('s').remove()",
@@ -489,7 +489,9 @@ const WITH_STYLES: &[&str] = &[
 
 /// Makes the changes of `RESTARTS` on a page with room and on a page with a limit that has room for the results and
 /// for one half of a second sheet. Returns the differences of what a script, a user, the host, and the network see.
-fn restart_differences(also: &[&str]) -> Vec<String> {
+/// The page frees the old sheet and the old results before the parser reads the new sheet (`Core::make_room`), so
+/// the page with the limit does what the page with room does: it parses each new sheet one time, and no other sheet.
+fn replacement_differences(also: &[&str]) -> Vec<String> {
     let run = |limited: bool| {
         let mut h = stateful_page();
         let steady = count(&h);
@@ -513,8 +515,8 @@ fn restart_differences(also: &[&str]) -> Vec<String> {
     };
     let ((plain, plain_parsed, steady), (limited, parsed, _)) = (run(false), run(true));
     eprintln!("the page counts {steady} bytes; the 4 changes parse {plain_parsed} sheets on a page with room and {parsed} sheets with the limit");
-    // The page with the limit started from nothing: it parsed the other sheets of the document again.
-    assert!(parsed > plain_parsed, "{parsed} {plain_parsed}");
+    // The page with the limit did not start from nothing: it parsed no other sheet of the document again.
+    assert_eq!(parsed, plain_parsed);
     assert!(plain[0].contains("focus inp 2-5 hello world 150 40") && plain[0].contains("selection selected text") && plain[0].contains("open true,true,true,false,true,false,true,true") && plain[0].contains("pixel 10,20,30,255"), "{}", plain[0]);
     let mut failed = Vec::new();
     for (i, (got, want)) in limited.iter().zip(&plain).enumerate() {
@@ -525,22 +527,58 @@ fn restart_differences(also: &[&str]) -> Vec<String> {
     failed
 }
 
-/// The page starts a document from nothing when a new sheet does not fit beside the old results, and the host gets
-/// no event. A script and a user do not see it: the document has the state, the events, and the requests of the
-/// same document on a page with room.
+/// A new sheet takes the place of an old one in a document near the limit. The two sheets do not fit together beside
+/// the old results. The page frees the old sheet and the old results first, and the host gets no event. A script and
+/// a user see no difference: the document has the state, the events, and the requests of the same document on a
+/// page with room.
 #[test]
-fn a_start_from_nothing_keeps_the_state_of_the_document() {
-    let failed = restart_differences(&[]);
+fn a_new_sheet_near_the_limit_keeps_the_state_of_the_document() {
+    let failed = replacement_differences(&[]);
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// The same, and the task of the new sheet changes styles too. The start from nothing drops the styles before the
-/// change, so the pass after it has no style to start a transition from.
+/// The same, and the task of the new sheet changes styles too. The page keeps the styles before the change, so a
+/// transition starts, a transition turns back, and an animation ends as on the page with room. An older form of the
+/// page started the document from nothing without a report: it dropped the styles before the change, no transition
+/// started, and a script got a `layout-shift` entry that the page with room does not give.
 #[test]
-fn a_start_from_nothing_starts_and_turns_the_transitions_of_its_task() {
-    let failed = restart_differences(WITH_STYLES);
-    // DEFECT: in the pass of a start from nothing no transition starts, a transition whose end value changed runs on to its old end value, and a script gets a layout-shift entry.
+fn a_new_sheet_near_the_limit_starts_and_turns_the_transitions_of_its_task() {
+    let failed = replacement_differences(WITH_STYLES);
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// The document has no room for the new sheet, also without the old sheet and the old results. No state of the page
+/// goes away without a report: the page refuses the document with one event, and the document shows nothing. With
+/// room and a change, the document comes back with the new sheet.
+#[test]
+fn a_new_sheet_without_room_is_one_refusal_and_the_document_comes_back() {
+    for (i, change) in RESTARTS.iter().enumerate().take(2) {
+        let mut h = stateful_page();
+        let steady = count(&h);
+        eval(&mut h, &format!("var sheets = [{:?}, {:?}], adopted = new CSSStyleSheet(); 0", margins(2), margins(3)));
+        run_frames(&mut h, 2);
+        assert_eq!(ends(&mut h), [""; 0]);
+        // The styles and the display list of the document count more than this limit less one sheet.
+        h.page.set_layout_limit(steady - 400_000);
+        eval(&mut h, &format!("{change}; {}; 0", WITH_STYLES[i]));
+        let (parsed, mut shown, mut events) = (gloria::work::sheets(), 0, Vec::new());
+        for _ in 0..20 {
+            run_frames(&mut h, 1);
+            shown += usize::from(h.texts().iter().any(|t| t == "hover"));
+            events.extend(ends(&mut h));
+        }
+        assert_eq!((events, shown), (vec![format!("{A}/")], 0), "{change}");
+        // The values of the animations of the document stay in the count.
+        assert!(count(&h) < 64 << 10, "{change}: {}", count(&h));
+        // Each frame of an animation is a new attempt: the page parses the two sheets of the document again.
+        assert!(gloria::work::sheets() - parsed <= 2 * 20, "{change}: {}", gloria::work::sheets() - parsed);
+        h.page.set_layout_limit(256 << 20);
+        eval(&mut h, "document.body.appendChild(document.createElement('u')).remove(); 0");
+        run_frames(&mut h, 3);
+        assert_eq!(ends(&mut h), [""; 0], "{change}");
+        assert!(h.texts().iter().any(|t| t == "hover"), "{change}");
+        assert_eq!(eval(&mut h, "Math.round(parseFloat(getComputedStyle(document.querySelector('.a7')).marginLeft))"), ["2", "3"][i], "{change}");
+    }
 }
 
 /// A page without a document whose text host takes the fonts of the page.
@@ -923,11 +961,10 @@ fn the_sheets_that_wait_in_a_refused_document_are_text_in_the_heap() {
     assert!(out.is_err() && count(&h) == 0, "{out:?} {}", count(&h));
 }
 
-/// A script gives a document near the limit a new sheet in each frame, so that each frame starts the document from
-/// nothing. The page parses each sheet of the document at most two times for a frame, makes no request, and the
-/// host gets no event.
+/// A script gives a document near the limit a new sheet in each frame. The page parses the new sheet one time for a
+/// frame and no other sheet, as a page with room does. It makes no request, and the host gets no event.
 #[test]
-fn a_start_from_nothing_in_each_frame_parses_each_sheet_at_most_two_times() {
+fn a_new_sheet_in_each_frame_near_the_limit_parses_one_sheet_for_a_frame() {
     let frames = if cfg!(debug_assertions) || std::env::var_os("GLORIA_GC_STRESS").is_some() { 20 } else { 100 };
     let run = |limited: bool| {
         let mut h = stateful_page();
@@ -950,8 +987,7 @@ fn a_start_from_nothing_in_each_frame_parses_each_sheet_at_most_two_times() {
     eprintln!("{frames} frames with a new sheet each: with room {} parses in {:?}; near the limit {} parses in {:?}", plain.0, plain.1, limited.0, limited.1);
     assert_eq!((plain.2, plain.3, plain.4, plain.5.as_str()), (frames, 0, 0, "3px"));
     assert_eq!((limited.2, limited.3, limited.4, &limited.5), (frames, 0, 0, &plain.5));
-    // The document has two sheets.
-    assert!(limited.0 > plain.0 && limited.0 <= 4 * frames as u64, "{}", limited.0);
+    assert_eq!((limited.0, plain.0), (frames as u64, frames as u64));
 }
 
 /// The page refuses a document whose sheet does not fit. A new document in its place shows: after `document.open`,

@@ -339,8 +339,9 @@ fn a_refused_document_parses_no_sheet_in_a_frame_without_a_change() {
 }
 
 /// A document near the limit gets a new sheet in the place of an old one of the same size. The two do not fit
-/// together beside the results of the layout. The page starts from nothing one time, and the host gets no event. On
-/// the base of this file, the page refused the document.
+/// together beside the results of the layout. The page frees the old sheet and the old results before the parser
+/// reads the new sheet (`Core::make_room`), and the host gets no event. On the base of this file, the page refused
+/// the document.
 #[test]
 fn a_sheet_that_fits_only_without_the_old_results_gives_no_refusal() {
     let body: String = (0..300).map(|i| format!("<p class='a{i}'>text {i}</p>")).collect();

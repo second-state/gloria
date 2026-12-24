@@ -150,7 +150,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   a `Text`, never an `Rc<str>`: the style can live longer than the sheet. The rules and the selectors of a parsed sheet
   are not in the count (the design, "What a sheet does not count"). A new list or
   shared value of `ComputedStyle` goes into `ComputedStyle::keep_lists`, so that a new style of an element does not
-  hold a second copy of an equal value. A node outside of the document has no style, and a refusal takes the styles
+  hold a second copy of an equal value. `Core::collect` of a pass frees the old results and the old parsed form of a
+  sheet before the parser reads a new sheet of the document (`Core::make_room`): a new path that parses a new text
+  for a sheet of the document in a pass calls it, and a new thing that keeps an `Rc<RuleSet>` goes away there. A node outside of the document has no style, and a refusal takes the styles
   away from each node and from the animator (`dom::forget_styles`, `Animator::forget_styles`): new code that keeps a
   computed style for an element outside of these places must drop it at a refusal.
   A refusal frees all that the document counts (`Core::free_document`; the design, "A refused document has no parsed
