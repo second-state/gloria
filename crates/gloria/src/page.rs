@@ -415,6 +415,16 @@ struct SheetKey {
 /// The rules and the media queries that a script gave to the sheet of a `link` element.
 type EditedText = (Rc<str>, String);
 
+/// A `style` element or a `link` element that has a sheet now, as `Core::collect` reads it.
+struct SheetElement {
+    node: NodeId,
+    media: String,
+    link: Option<LinkSource>,
+    key: SheetKey,
+    /// The index of the sheet in the list before the change, if the element or a shadow tree had a sheet with this key.
+    was: Option<usize>,
+}
+
 /// A `style` element or a `link` element with its sheet. The key says if the source changed.
 pub(crate) struct DocSheet {
     node: NodeId,
@@ -1128,6 +1138,7 @@ frame_core! {
     quirks: QuirksMode = QuirksMode::NoQuirks,
     slots: Vec<SheetSlot> = Vec::new(),
     free_slots: Vec<usize> = Vec::new(),
+    stale: Vec<usize> = Vec::new(),
     file_count: usize = 0,
     edited_imports: bool = false,
     doc_sheets: Vec<DocSheet> = Vec::new(),
@@ -1591,6 +1602,9 @@ pub(crate) struct Core {
     slots: Vec<SheetSlot>,
     /// The slots of `slots` that no sheet uses (`Core::free_slots`).
     free_slots: Vec<usize>,
+    /// The slots of the sheets that the document does not have after the change that `collect` reads now. Their
+    /// parsed forms go away before the parser reads the next sheet (`Core::make_room`).
+    stale: Vec<usize>,
     /// The number of the last file of a sheet (`SheetFile::id`).
     file_count: usize,
     /// A script changed a sheet that a sheet of the document imports (`Core::edit_imports`).
@@ -2344,7 +2358,7 @@ impl Core {
     /// it, because the script can read the styles (HTML, "has a style sheet that is blocking scripts").
     pub(crate) fn sheets_block_scripts(&mut self, dom: &mut Dom) -> bool {
         if std::mem::take(&mut dom.document_data_mut().parsed_sheets) && self.seen_tree != Some(dom.tree_version()) {
-            self.collect(dom, false);
+            self.collect(dom);
         }
         let device = self.device();
         self.loads.values().any(|load| matches!(&load.what, Pending::Sheet { slot, media, .. } if self.slots[*slot].blocking && media.iter().all(|m| m.matches(&device))))
@@ -2484,7 +2498,7 @@ impl Core {
     /// layers that the `@import` rule of the sheet gives to it. A sheet of a document that the page refused waits: the
     /// next pass of that document parses it (`restore_sheets`).
     fn install_sheet(&mut self, slot: usize, css: &str, base: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: &ImportLayers) {
-        self.slots[slot].sheet = None;
+        self.make_room(slot);
         self.slots[slot].source = Some(SheetSource { base: base.to_string(), media, depth, layers: layers.clone(), imported: false });
         self.style_dirty = true;
         if !self.sheets_out {
@@ -2568,27 +2582,38 @@ impl Core {
         self.sheets_out = true;
     }
 
-    /// Makes room before the parser reads a new sheet of the document in the `collect` of a pass. That pass computes
-    /// all styles with a new rule set, and it frees the results of the layout and the kept box tree before its
-    /// cascade: they go away here, before the parse. `was` is the slot of a sheet that the document does not have
-    /// after this `collect`: the old text of the same element, or a sheet of a script that left the list. Its parsed
-    /// form goes away too, with the sheets that it imports and the things that keep them (the rule set of the
-    /// document and the styles of the SVG store). So the values of the old sheet that no style has are out of the
-    /// count before the parser makes the values of the new sheet, and a new text in the place of an old one needs no
-    /// room for two sheets (docs/browser-design.md, section 9, "The layout limit").
-    fn make_room(&mut self, was: Option<usize>) {
-        if was.is_some() {
-            let mut todo: Vec<usize> = was.into_iter().collect();
-            while let Some(slot) = todo.pop() {
-                self.slots[slot].sheet = None;
-                todo.extend(&self.slots[slot].imports);
+    /// Makes room before the parser reads the text of a sheet for `slot`. It is the one place that does this:
+    /// `install_sheet` calls it for each new parsed form of a sheet (docs/browser-design.md, section 9, "The layout
+    /// limit", "The room of a new sheet").
+    ///
+    /// The parsed forms that the document does not have after the change go away: the form that `slot` has, and the
+    /// forms of the slots of `stale` with the sheets that they import. The things that keep such a form go away with
+    /// it: the rule set of the document or of a shadow tree that has the sheet, and the styles of the SVG store. So
+    /// the values of an old sheet that no style has are out of the count before the parser makes the values of the
+    /// new sheet.
+    ///
+    /// The results that only a pass with the old sheets can use go away too: the results of the layout, the kept box
+    /// tree, and the styles that the page kept for the reads of a script. A new parsed form asks for a pass that
+    /// computes all styles (`style_dirty`), and that pass frees them before its cascade. The styles of the nodes and
+    /// of the animator stay: that pass reads them as the styles before the change.
+    fn make_room(&mut self, slot: usize) {
+        let mut gone: Vec<Rc<Stylesheet>> = self.slots[slot].sheet.take().into_iter().collect();
+        let mut todo = std::mem::take(&mut self.stale);
+        while let Some(slot) = todo.pop() {
+            gone.extend(self.slots[slot].sheet.take());
+            todo.extend(&self.slots[slot].imports);
+        }
+        if !gone.is_empty() {
+            let has = |set: &Rc<RuleSet>| gone.iter().any(|sheet| set.has_sheet(sheet));
+            if self.rules.as_ref().is_some_and(has) {
+                self.rules = None;
             }
-            self.rules = None;
+            self.scope_rules.sets.retain(|_, set| !has(set));
             self.svgs.get_mut().forget_styles();
         }
+        self.hidden_styles = Default::default();
         self.drop_layout();
         self.drop_boxes();
-        self.style_dirty = true;
     }
 
     /// The slots whose sheets wait, in the order of the document: the sheet of an element or of a script first, then
@@ -3083,7 +3108,7 @@ impl Core {
         let key = self.link_source(dom, n)?.key;
         if !self.doc_sheets.iter().any(|s| s.node == n && s.key.head == key) {
             // The element is new, or it has new attributes.
-            self.collect(dom, false);
+            self.collect(dom);
         }
         let source = self.link_source(dom, n)?;
         let slot = self.doc_sheets.iter().find(|s| s.node == n && s.key.head == source.key)?.file?;
@@ -3095,7 +3120,7 @@ impl Core {
     /// of the element on.
     pub(crate) fn import_sheet(&mut self, dom: &Dom, n: NodeId, path: &[u32]) -> Option<LinkSheet> {
         if self.seen_tree != Some(dom.tree_version()) {
-            self.collect(dom, false);
+            self.collect(dom);
         }
         let mut slot = self.doc_sheets.iter().find(|s| s.node == n)?.slot;
         let mut href = String::new();
@@ -3119,7 +3144,9 @@ impl Core {
                 continue;
             }
             let (base, (media, depth, layers)) = (file.base.clone(), import.clone());
-            self.slots[slot].imports.clear();
+            // The sheets that the old rules import go away with the old rules.
+            let imports = std::mem::take(&mut self.slots[slot].imports);
+            self.stale.extend(imports);
             self.install_sheet(slot, &rules.text(), &base, media, depth, &layers);
             self.slots[slot].edited = Some((rules.clone(), rules.version()));
             changed = true;
@@ -3148,6 +3175,8 @@ impl Core {
         let slot = match old.iter().find(|s| s.node == n && s.file == Some(file) && s.edited.as_ref() == Some(&edited)) {
             Some(s) => s.slot,
             None => {
+                // The sheet with the rules of an older change goes away.
+                self.stale.extend(old.iter().filter(|s| s.node == n && s.file == Some(file) && s.slot != file).map(|s| s.slot));
                 let slot = self.new_slot(None);
                 self.install_sheet(slot, &edited.0, &base, media_list(&edited.1), 0, &ImportLayers::default());
                 slot
@@ -3181,10 +3210,9 @@ impl Core {
     /// Reads the document for the things that the page keeps outside of the tree: the base URL, the title,
     /// the style sheets, and the images. The page calls it after each change of the tree.
     ///
-    /// `replace`: the caller is a pass, which makes the rule set of the document again before other code reads it.
-    /// Then the old results and the parsed form of a sheet whose text changed go away before the parser reads a new
-    /// sheet of the document (`make_room`).
-    fn collect(&mut self, dom: &Dom, replace: bool) {
+    /// The function first reads the key of each sheet that the document has now. An old sheet whose key is not there
+    /// is in `stale`, so its parsed form goes away before the parser reads a new sheet (`make_room`).
+    fn collect(&mut self, dom: &Dom) {
         // The parser of a sheet stops when the counter of the document is full, and a foreign document has one half of
         // the limit. The first `collect` of a document of a frame runs before its first pass: the counter learns here
         // if the document is a foreign document (`count_styles`).
@@ -3214,6 +3242,47 @@ impl Core {
         self.icon_version += 1;
         self.read_viewport_tag(dom, &nodes);
         let lazy = std::mem::take(&mut self.lazy.images);
+        // The sheets that the document has now. A `style` element in a shadow tree with the text of another one has
+        // the sheet of that one: each instance of a component has the same text. The shadow roots with the same
+        // sheet of a script share its slot.
+        let same = |s: &DocSheet, node: NodeId, key: &SheetKey, shared: bool| s.key == *key && (s.node == node || (shared && s.scope.is_some()));
+        let mut used = vec![false; old.len()];
+        let mut elements: Vec<SheetElement> = Vec::new();
+        for &n in &nodes {
+            if !(dom.is_html(n, "style") || dom.is_html(n, "link") || crate::svg::inline::is_svg(dom, n, "style")) {
+                continue;
+            }
+            let scope = if shadow { dom.containing_shadow_root(n) } else { None };
+            let media = media_of(n);
+            // A `style` element of SVG is a style sheet of the document, as a `style` element of HTML is.
+            let link = if dom.is_html(n, "link") {
+                let Some(link) = self.link_source(dom, n) else { continue };
+                Some(link)
+            } else {
+                None
+            };
+            let mut key = link.as_ref().map_or_else(|| style_key(dom, n, &media), |l| SheetKey { head: l.key.clone(), text: Rc::from("") });
+            if scope.is_some() && link.is_none() && crate::dom::style_edit(dom, n).is_some_and(|e| !e.imports.is_empty()) {
+                // The sheet belongs to this element only: a script changed a sheet that it imports.
+                key.head.push_str(&format!("\0{n:?}"));
+            }
+            let was = old.iter().position(|s| same(s, n, &key, scope.is_some() && link.is_none()));
+            elements.push(SheetElement { node: n, media, link, key, was });
+        }
+        let roots: Vec<NodeId> = std::iter::once(dom.document()).chain(nodes.iter().copied().filter(|n| shadow && dom.shadow_data(*n).is_some())).collect();
+        let adopted_key = |a: &crate::dom::AdoptedSheet| SheetKey { head: format!("a{}", a.media), text: a.rules.text() };
+        let adopted = roots.iter().flat_map(|root| crate::dom::adopted_sheets(dom, *root).iter().map(|a| (*root, adopted_key(a))));
+        let adopted = adopted.filter_map(|(root, key)| old.iter().position(|s| same(s, root, &key, root != dom.document())));
+        for i in elements.iter().filter_map(|e| e.was).chain(adopted).collect::<Vec<_>>() {
+            used[i] = true;
+        }
+        let mut live = vec![false; self.slots.len()];
+        for s in old.iter().zip(&used).filter(|(_, used)| **used).map(|(s, _)| s) {
+            live[s.slot] = true;
+            live[s.file.unwrap_or(s.slot)] = true;
+        }
+        self.stale = old.iter().flat_map(|s| [Some(s.slot), s.file]).flatten().filter(|slot| !live[*slot]).collect();
+        let mut elements = elements.into_iter().peekable();
         for &n in &nodes {
             let scope = if shadow { dom.containing_shadow_root(n) } else { None };
             if scope.is_none() && dom.is_html(n, "meta") && dom.attr(n, "http-equiv").is_some_and(|v| v.trim_ascii().eq_ignore_ascii_case("default-style")) {
@@ -3225,26 +3294,11 @@ impl Core {
             if dom.is_html(n, "title") && !has_title && scope.is_none() {
                 has_title = true;
                 self.title = dom.text_content(n).split_ascii_whitespace().collect::<Vec<_>>().join(" ");
-            } else if dom.is_html(n, "style") || dom.is_html(n, "link") || crate::svg::inline::is_svg(dom, n, "style") {
-                let media = media_of(n);
-                // A `style` element of SVG is a style sheet of the document, as a `style` element of HTML is.
-                let link = if dom.is_html(n, "link") {
-                    let Some(link) = self.link_source(dom, n) else { continue };
-                    Some(link)
-                } else {
-                    None
-                };
+            } else if let Some(SheetElement { media, link, key, was, .. }) = elements.next_if(|e| e.node == n) {
                 let is_link = link.is_some();
                 let alternate = link.as_ref().is_some_and(|l| l.alternate);
-                let mut key = link.as_ref().map_or_else(|| style_key(dom, n, &media), |l| SheetKey { head: l.key.clone(), text: Rc::from("") });
-                if scope.is_some() && !is_link && crate::dom::style_edit(dom, n).is_some_and(|e| !e.imports.is_empty()) {
-                    // The sheet belongs to this element only: a script changed a sheet that it imports.
-                    key.head.push_str(&format!("\0{n:?}"));
-                }
-                // A `style` element in a shadow tree with the text of another one has the sheet of that one:
-                // each instance of a component has the same text.
-                let same = |s: &&DocSheet| s.key == key && (s.node == n || (scope.is_some() && s.scope.is_some() && !is_link));
-                let found = old.iter().find(same).or_else(|| self.doc_sheets.iter().find(same)).map(|s| s.file.unwrap_or(s.slot));
+                let shared = scope.is_some() && !is_link;
+                let found = was.map(|i| &old[i]).or_else(|| self.doc_sheets.iter().find(|s| same(s, n, &key, shared))).map(|s| s.file.unwrap_or(s.slot));
                 let slot = match found {
                     Some(slot) => slot,
                     None => {
@@ -3257,11 +3311,6 @@ impl Core {
                             // A sheet that the policies do not permit keeps its empty slot.
                             None if !self.csp.is_empty() && !self.csp.style_element_ok(dom, n) => {}
                             None => {
-                                if replace && scope.is_none() {
-                                    // The sheet that the element had with another text. No other element has that sheet.
-                                    let was = old.iter().find(|s| s.node == n && s.scope.is_none() && s.file.is_none());
-                                    self.make_room(was.map(|s| s.slot));
-                                }
                                 let base = self.base_url.clone();
                                 self.install_sheet(slot, &key.text, &base, media, 0, &ImportLayers::default());
                             }
@@ -3305,26 +3354,15 @@ impl Core {
             self.lazy.stale = true;
         }
         // The sheets that a script gave to the document or to a shadow root (`adoptedStyleSheets`) come after the
-        // sheets of the elements of the tree. The shadow roots with the same sheet share its slot.
-        let roots = std::iter::once(dom.document()).chain(nodes.iter().copied().filter(|n| shadow && dom.shadow_data(*n).is_some()));
+        // sheets of the elements of the tree.
         for root in roots {
             let scope = (root != dom.document()).then_some(root);
-            if replace && scope.is_none() {
-                // The sheets of scripts that the document had, and that it does not have now.
-                let now: Vec<SheetKey> = crate::dom::adopted_sheets(dom, root).iter().map(|a| SheetKey { head: format!("a{}", a.media), text: a.rules.text() }).collect();
-                for was in old.iter().filter(|s| s.node == root && !now.contains(&s.key)) {
-                    self.make_room(Some(was.slot));
-                }
-            }
-            for crate::dom::AdoptedSheet { media, rules, .. } in crate::dom::adopted_sheets(dom, root) {
-                let key = SheetKey { head: format!("a{media}"), text: rules.text() };
-                let same = |s: &&DocSheet| s.key == key && (s.node == root || (scope.is_some() && s.scope.is_some()));
+            for sheet in crate::dom::adopted_sheets(dom, root) {
+                let key = adopted_key(sheet);
+                let same = |s: &&DocSheet| same(s, root, &key, scope.is_some());
                 let found = old.iter().find(same).or_else(|| self.doc_sheets.iter().find(same)).map(|s| s.slot);
                 let slot = found.unwrap_or_else(|| {
-                    if replace && scope.is_none() {
-                        self.make_room(None);
-                    }
-                    let media = media_list(media);
+                    let media = media_list(&sheet.media);
                     let slot = self.new_slot(None);
                     let base = self.base_url.clone();
                     self.install_sheet(slot, &key.text, &base, media, 0, &ImportLayers::default());
@@ -3343,6 +3381,7 @@ impl Core {
         if of_document(&old) != of_document(&self.doc_sheets) {
             self.style_dirty = true;
         }
+        self.stale.clear();
         self.free_unused_slots(&old, reparsed);
     }
 
@@ -3721,8 +3760,7 @@ impl Core {
         // A new viewport can select other image sources.
         let reselect = std::mem::take(&mut self.reselect);
         if reselect || changes.as_ref().is_none_or(|c| c.iter().any(invalidate::changes_resources)) {
-            // The rule set is made again below, before a reader of it runs: a sheet that goes away can go away first.
-            self.collect(dom, true);
+            self.collect(dom);
             crate::policy::report_styles(dom, self);
         }
         // The elements in an `svg` element have no boxes: the paint reads them from the tree.
@@ -3734,7 +3772,8 @@ impl Core {
         // The rule sets have values too: the initial values of the registered properties, for example.
         let foreign = crate::frames::foreign_core(dom, self);
         let _count = self.count_styles(dom);
-        // The values of a sheet did not fit beside the results that the document holds: the page refuses the document.
+        // The values of a sheet did not fit beside the styles that the document holds (`make_room` freed the old form
+        // of the sheet and the results of the layout before the parse): the page refuses the document.
         if std::mem::take(&mut self.sheets_cut) && !self.layout_refused {
             return self.refuse_layout(dom);
         }
@@ -4192,9 +4231,11 @@ impl Core {
     }
 
     /// False if the page refused the document, and the layout budget has no more room for the document now than it
-    /// had after that refusal. An attempt for the same document needs the same bytes, so it does not fit. A frame of
-    /// an animation starts a new attempt only if this is true: without the rule, a document that fits only between
-    /// two frames is shown and refused in turns, with an event and a parse of its sheets for each turn. A change of
+    /// had after that refusal. An attempt for the same document needs the same bytes, so it does not fit. Each
+    /// `Page::pump` starts a new attempt for a refused document if this is true (`animate::sample`): the host set a
+    /// larger limit, or another document gave memory back. A frame of an animation starts no attempt without it:
+    /// a document that fits only between two frames would be shown and refused in turns, with an event and a parse
+    /// of its sheets for each turn. A change of
     /// the document, of a sheet, or of the viewport starts an attempt without this question.
     pub(crate) fn retry_fits(&self, dom: &Dom) -> bool {
         self.refused_room.is_none_or(|room| self.room_without(dom) > room)
@@ -5163,6 +5204,7 @@ impl Page {
             quirks: QuirksMode::NoQuirks,
             slots: Vec::new(),
             free_slots: Vec::new(),
+            stale: Vec::new(),
             file_count: 0,
             edited_imports: false,
             doc_sheets: Vec::new(),
@@ -7778,8 +7820,9 @@ impl Page {
     /// `crate::budget::DEFAULT_LAYOUT_BYTES`. A script controls the number of the boxes of a document, so a host
     /// on a small device sets a number that fits its memory. A document whose layout needs more shows nothing,
     /// its nodes have no boxes, and the host gets `PageEvent::OutOfMemory` one time. The page tries again
-    /// after the next change of the document. The documents whose origin is not the origin of the document of
-    /// the page hold at most one half of the number (`crate::budget::Budget`).
+    /// after the next change of the document, and in the next `pump` after a call with a larger number. The
+    /// documents whose origin is not the origin of the document of the page hold at most one half of the number
+    /// (`crate::budget::Budget`).
     pub fn set_layout_limit(&mut self, bytes: usize) {
         self.c.layout_held.set_limit(bytes);
     }

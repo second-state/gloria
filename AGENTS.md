@@ -150,9 +150,12 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   a `Text`, never an `Rc<str>`: the style can live longer than the sheet. The rules and the selectors of a parsed sheet
   are not in the count (the design, "What a sheet does not count"). A new list or
   shared value of `ComputedStyle` goes into `ComputedStyle::keep_lists`, so that a new style of an element does not
-  hold a second copy of an equal value. `Core::collect` of a pass frees the old results and the old parsed form of a
-  sheet before the parser reads a new sheet of the document (`Core::make_room`): a new path that parses a new text
-  for a sheet of the document in a pass calls it, and a new thing that keeps an `Rc<RuleSet>` goes away there. The text of the
+  hold a second copy of an equal value. `Core::install_sheet` is the one way to a new parsed form of a sheet, and it
+  frees the old form of the sheet and the results of the layout before the parser reads the text (`Core::make_room`; the
+  design, "The room of a new sheet"; tests: `each_way_to_a_new_form_of_a_sheet_near_the_limit_gives_no_refusal` of
+  `layout_count_review6.rs`). A new path that gives a sheet a new parsed form calls `install_sheet`, never `parse_sheet`;
+  if it puts the form into another slot, it adds the old slot to `Core::stale` first, or `collect` finds it by its key.
+  A new thing that keeps an `Rc<RuleSet>` or a parsed sheet goes away in `make_room`. The text of the
   file of a sheet is in the Blob budget, not in the count (`Core::sheet_file`; the design, "The text of a file is in the Blob
   budget"): a new place that keeps the text of a response for a sheet makes its `SheetFile` there, and a new kind of load
   whose bytes the page keeps counts them in `Load::copy` while they arrive. A node outside of the document has no style, and a refusal takes the styles

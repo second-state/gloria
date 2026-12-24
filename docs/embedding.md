@@ -1576,7 +1576,9 @@ the largest value. The frames whose origin is not the origin of the page get at 
   `PageEvent::OutOfMemory` with the URL of the document one time, and the log gets an `Error` line. The scripts
   of the document continue.
 - The page tries again after the next change of the document, of a style sheet, or of the viewport. A document
-  that became small shows again.
+  that became small shows again. The page tries again in the next `pump` too when the document has more room
+  than at its refusal: after a call of `set_layout_limit` with a larger number, or after another document of the
+  page gave memory back.
 - A frame above its part shows nothing, and the documents around it keep their layout.
 - The count is an estimate from the sizes of the types. The text that the `TextHost` shaped is the memory of
   the host: the page does not count it.
