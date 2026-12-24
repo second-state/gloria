@@ -6624,6 +6624,12 @@ are `crates/gloria/tests/layout_memory.rs`.
     of another origin without a CORS check): before this rule the page dropped that text after the parse. So
     each sheet can be parsed again without the network. The texts of the files are in no budget; their size is
     the size of the responses.
+    The key by which the page finds the slot of a sheet again (`page::SheetKey`) shares the rule texts of a
+    script. Before this rule it held one more copy of them, in no budget. The key of a `style` element that no
+    script changed has one copy of the text of the element.
+  - *The sheets of an SVG file are not in the count.* A file can stay longer than the document whose pass reads
+    it. Thus its parse has no counter and does not stop; the limit is 1 MiB of CSS text for a file
+    (`svg::sheet`).
   - *The slots stay.* A slot keeps its file, its imports, and the arguments of its parse (`page::SheetSource`).
     The sheet objects, the rule objects, and the rule texts of the scripts do not change: `document.styleSheets`,
     `cssRules`, `insertRule`, `deleteRule`, `adoptedStyleSheets`, and `CSS.registerProperty` work in a refused
