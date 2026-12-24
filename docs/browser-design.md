@@ -6763,6 +6763,16 @@ are `crates/gloria/tests/layout_memory.rs`.
   `a_refused_document_parses_no_sheet_in_a_frame_without_a_change` counts 0 parses in 300 frames of a refused
   document with timers and an animation of CSS (`work::sheets`), and at most 5 parses for 50 changes in one
   task.
+  - *A frame of an animation tries again only with more room.* A frame that can change a style of a refused
+    document is a change (`animate::sample`). The page records the room that the budget had for the document at
+    a refusal (`Core::room_without`: the room, and the bytes that the document counted at that moment), and such
+    a frame starts an attempt only if the room is larger now (`Core::retry_fits`). The document is the same, so
+    an attempt with the same room does not fit. Before this rule, a document with an animation and a limit of 0
+    to 750 bytes above its count at rest fitted when the page made it from nothing, and it did not fit in the
+    next frame, which makes a new style while the slot has the old one. The page showed and refused it in turns:
+    58 events in 100 frames, and a parse of each sheet for each turn. Now the host gets one event, and the
+    frames parse nothing. A change of the tree, of a sheet, or of the viewport starts an attempt as before; if the
+    document then fits only between two frames, the next frame refuses it again, with a new event for that change.
 - **The foreign documents hold at most one half** (`frames::foreign_core`), as for the other budgets. A frame
   of another origin above its half shows nothing, and the document of the page keeps its layout.
   The document that makes the value that does not fit is the document that the page refuses

@@ -1157,6 +1157,7 @@ frame_core! {
     read_refused: bool = false,
     sheets_out: bool = false,
     sheets_cut: bool = false,
+    refused_room: Option<usize> = None,
     layout_quiet: bool = false,
     collect_wanted: bool = false,
     collected: bool = false,
@@ -1676,6 +1677,9 @@ pub(crate) struct Core {
     sheets_out: bool,
     /// True if the values of a sheet did not fit in the layout limit, and no pass handled it (`parse_sheet`).
     sheets_cut: bool,
+    /// The room that the layout budget had for the document at the last refusal (`room_without`): an attempt with
+    /// this room did not fit (`retry_fits`).
+    refused_room: Option<usize>,
     /// True while the page refused the document without a report: a collection of the engine can free styles that only
     /// objects without a reference keep, and the page tries one time more after it (`Page::collect_for_layout`).
     layout_quiet: bool,
@@ -4133,6 +4137,7 @@ impl Core {
         // The animations that live only while a script has their objects, before the kept styles go away.
         let garbage = self.animator.has_garbage();
         self.free_document(dom);
+        self.refused_room = Some(self.room_without(dom));
         // After a refusal without a report, the nodes can have the rectangles of the layout before it.
         if !self.layout_refused || self.layout_quiet {
             crate::layout::clear_rects(dom);
@@ -4156,6 +4161,23 @@ impl Core {
         // The host gets the event of the refusal with the next display list.
         self.paint_dirty |= self.layout_quiet;
         self.refuse(true);
+    }
+
+    /// False if the page refused the document, and the layout budget has no more room for the document now than it
+    /// had after that refusal. An attempt for the same document needs the same bytes, so it does not fit. A frame of
+    /// an animation starts a new attempt only if this is true: without the rule, a document that fits only between
+    /// two frames is shown and refused in turns, with an event and a parse of its sheets for each turn. A change of
+    /// the document, of a sheet, or of the viewport starts an attempt without this question.
+    pub(crate) fn retry_fits(&self, dom: &Dom) -> bool {
+        self.refused_room.is_none_or(|room| self.room_without(dom) > room)
+    }
+
+    /// The room of the layout budget for the document if the document counts nothing: the room of now, and the bytes
+    /// that the document counts now. After a refusal these are the values that live to the end of the pass (a rule
+    /// set) and the display list that the page showed before.
+    fn room_without(&self, dom: &Dom) -> usize {
+        let held = self.styles.as_ref().map_or(0, |c| c.bytes()) + self.list_charge.as_ref().map_or(0, |c| c.bytes());
+        self.layout_held.room(crate::frames::foreign_core(dom, self)).saturating_add(held)
     }
 
     /// Frees all that the document counts in the layout limit: the results of the layout, the styles, and the parsed
@@ -5158,6 +5180,7 @@ impl Page {
             read_refused: false,
             sheets_out: false,
             sheets_cut: false,
+            refused_room: None,
             layout_quiet: false,
             collect_wanted: false,
             collected: false,

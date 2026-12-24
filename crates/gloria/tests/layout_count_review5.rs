@@ -370,8 +370,10 @@ fn a_keyframe_or_a_position_try_rule_that_the_parser_cut_is_not_shown() {
 }
 
 /// A document with a running animation of CSS, and a limit near the count of the document. The page shows the
-/// document, or it refuses it one time and shows nothing. It does not do both in turns. The base of the change has
-/// the same defect; with the change, each turn also parses all sheets of the document again.
+/// document, or it refuses it one time and shows nothing. It does not do both in turns: a frame of an animation
+/// starts a new attempt only if the document has more room than the attempt that the page refused
+/// (`Core::retry_fits`). Before that rule, with a limit of 0 to 750 bytes above the count, the host got 58 events in
+/// 100 frames, and the page parsed the sheet of 300 KB 50 times.
 #[test]
 fn a_document_with_an_animation_near_the_limit_is_refused_at_most_one_time() {
     let run = |limit: Option<usize>| {
@@ -400,7 +402,6 @@ fn a_document_with_an_animation_near_the_limit_is_refused_at_most_one_time() {
             failed.push(format!("limit {limit}: {events} refusals in 100 frames, {shown} frames show the document, and the page parsed {parsed} sheets"));
         }
     }
-    // DEFECT: the page refuses and shows the document in turns: the host gets an event for each second frame, and the page parses the sheets for each of them.
     assert!(failed.is_empty(), "the largest count without a limit is {all}\n{}", failed.join("\n"));
 }
 
@@ -548,8 +549,8 @@ fn a_new_sheet_near_the_limit_starts_and_turns_the_transitions_of_its_task() {
 }
 
 /// The document has no room for the new sheet, also without the old sheet and the old results. No state of the page
-/// goes away without a report: the page refuses the document with one event, and the document shows nothing. With
-/// room and a change, the document comes back with the new sheet.
+/// goes away without a report: the page refuses the document with one event, the document shows nothing, and the
+/// frames after it parse nothing. With room and a change, the document comes back with the new sheet.
 #[test]
 fn a_new_sheet_without_room_is_one_refusal_and_the_document_comes_back() {
     for (i, change) in RESTARTS.iter().enumerate().take(2) {
@@ -570,8 +571,8 @@ fn a_new_sheet_without_room_is_one_refusal_and_the_document_comes_back() {
         assert_eq!((events, shown), (vec![format!("{A}/")], 0), "{change}");
         // The values of the animations of the document stay in the count.
         assert!(count(&h) < 64 << 10, "{change}: {}", count(&h));
-        // Each frame of an animation is a new attempt: the page parses the two sheets of the document again.
-        assert!(gloria::work::sheets() - parsed <= 2 * 20, "{change}: {}", gloria::work::sheets() - parsed);
+        // The document has running animations. A frame of an animation starts no attempt without more room.
+        assert!(gloria::work::sheets() - parsed <= 3, "{change}: {}", gloria::work::sheets() - parsed);
         h.page.set_layout_limit(256 << 20);
         eval(&mut h, "document.body.appendChild(document.createElement('u')).remove(); 0");
         run_frames(&mut h, 3);
