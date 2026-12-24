@@ -9,8 +9,9 @@ use super::functions::{self, AttrRef, Condition, Env, Frame};
 use crate::layout::meter;
 use cssparser::{ParseError, Parser, ParserInput, Token};
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// The custom properties of a style: the names with `--`, and the texts of the computed values.
 ///
@@ -21,6 +22,20 @@ pub struct CustomMap {
     values: HashMap<Rc<str>, Rc<str>>,
     /// The bytes of the texts that the cascade made for this map (`set_made`).
     made: usize,
+    /// True if the children of an element with this map get another map (`set_resets`).
+    resets: bool,
+    /// The map that the children get, for one registry (`child`).
+    child: RefCell<Option<Child>>,
+}
+
+/// The map that the children of an element get from the map of the element: the registered properties that do not
+/// inherit have their initial values there (`registered::Registry::reset_own`).
+#[derive(Debug)]
+struct Child {
+    /// The map `initial` of the registry that made the map. A map can live longer than a registry.
+    registry: Weak<CustomMap>,
+    /// `None`: the children get the map of the element.
+    map: Option<Rc<CustomMap>>,
 }
 
 impl CustomMap {
@@ -33,23 +48,46 @@ impl CustomMap {
         self.made = bytes;
     }
 
+    /// Records if a registered property that does not inherit has another value than its initial value. The cascade
+    /// calls this for each map that it makes from declarations.
+    pub(crate) fn set_resets(&mut self, resets: bool) {
+        self.resets = resets;
+    }
+
     /// The bytes that the map owns, as an estimate for the layout limit: its table and the texts that it made. The
     /// function does not read the entries, because each style with the map calls it (`style::ComputedStyle::list_bytes`).
+    /// The map of the children counts here from the start, because the style with this map is the only style that
+    /// counts it (`gives`), and the cascade makes it after the count of that style.
     pub(crate) fn bytes(&self) -> usize {
-        self.values.len() * 2 * std::mem::size_of::<Rc<str>>() + self.made
+        let table = self.values.len() * 2 * std::mem::size_of::<Rc<str>>();
+        table * (1 + self.resets as usize) + self.made
+    }
+
+    /// The map that the children get, if a registry with the map `initial` made it. `Some(None)`: this map.
+    pub(crate) fn child(&self, initial: &Rc<CustomMap>) -> Option<Option<Rc<CustomMap>>> {
+        self.child.borrow().as_ref().filter(|c| std::ptr::eq(c.registry.as_ptr(), Rc::as_ptr(initial))).map(|c| c.map.clone())
+    }
+
+    pub(crate) fn set_child(&self, initial: &Rc<CustomMap>, map: Option<Rc<CustomMap>>) {
+        *self.child.borrow_mut() = Some(Child { registry: Rc::downgrade(initial), map });
+    }
+
+    /// True if `map` is the map that the children of an element with this map get, and it is not this map.
+    pub(crate) fn gives(&self, map: &Rc<CustomMap>) -> bool {
+        self.child.borrow().as_ref().and_then(|c| c.map.as_ref()).is_some_and(|m| Rc::ptr_eq(m, map))
     }
 }
 
 /// A copy has the texts of the map that it is made from. That map counts them.
 impl Clone for CustomMap {
     fn clone(&self) -> CustomMap {
-        CustomMap { values: self.values.clone(), made: 0 }
+        CustomMap { values: self.values.clone(), made: 0, resets: false, child: RefCell::default() }
     }
 }
 
 impl PartialEq for CustomMap {
     fn eq(&self, other: &CustomMap) -> bool {
-        self.values == other.values
+        self.values == other.values && self.resets == other.resets
     }
 }
 
@@ -63,13 +101,16 @@ impl std::ops::Deref for CustomMap {
 
 impl std::ops::DerefMut for CustomMap {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        // A change of a value makes the map of the children wrong.
+        self.resets = false;
+        *self.child.get_mut() = None;
         &mut self.values
     }
 }
 
 impl FromIterator<(Rc<str>, Rc<str>)> for CustomMap {
     fn from_iter<I: IntoIterator<Item = (Rc<str>, Rc<str>)>>(iter: I) -> CustomMap {
-        CustomMap { values: iter.into_iter().collect(), made: 0 }
+        CustomMap { values: iter.into_iter().collect(), ..CustomMap::default() }
     }
 }
 

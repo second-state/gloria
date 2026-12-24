@@ -137,13 +137,25 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   nothing, and the host gets `PageEvent::OutOfMemory`. The foreign documents get one half. A new structure
   that a pass makes for each element, box, word, or display item must add its bytes to the meter (`meter::add`;
   `meter::sub` when it goes away in the pass), and a new loop over such items must stop when `meter::over()`
-  is true. A new list or string of `ComputedStyle` or of one of its groups must be in `list_bytes` there. A style of the tree builder
-  (`tree::Derived`) counts no part of a list (`style::Borrowed`): a new shared list of `ComputedStyle` outside of the groups
-  must be in `ComputedStyle::borrowed`, and no other code makes a weak pointer to a list or to a group of a style. The styles that
-  the animator keeps (the base style, the keyframes) are no owners too, and they count in a `Charge` of the animator
-  (`Animator::settle`): a new style or value that the animator keeps must be in `Animator::style_bytes`, and a style there needs a
-  `Borrowed` of itself. `gloria-ref` has
-  `--layout-limit MIB`; the record of `--events` has the line `layout`.
+  is true. A new list or string of `ComputedStyle` or of one of its groups must be in `list_bytes` there.
+  A style of a style slot counts each list in full, but not a list that it has from the style of its parent
+  (`ComputedStyle::count_in`; the design, "The estimate of a list"). The count never reads the number of the owners of a
+  list. New code that puts a style into a style slot calls `count_in` with the style that the new style inherits from,
+  and it takes away `counted()` of the style before it. A new list of `ComputedStyle` outside of the groups that the
+  children inherit must be in `ComputedStyle::keep_lists` and in `ComputedStyle::borrowed`: a new style of an element
+  keeps the object of an equal list, because the styles of the children do not count it. A new value that the children
+  get from a value of their parent, and that is another object, is kept in the value of the parent, which counts it
+  (`CustomMap::child`, `CustomMap::gives`): the cascade must not share it in another way. A new group in a group must
+  use `Shared::inner_bytes`. No other code makes a weak pointer to a list or to a group of a style. The styles that
+  the animator keeps (the base style, the keyframes) count a list only while no style of a slot has it, in a `Charge`
+  of the animator (`Animator::settle`): a new style or value that the animator keeps must be in
+  `Animator::style_bytes`, and a style there needs a `Borrowed` of itself. A node outside of the document has no
+  style, and a refusal takes the styles away from each node and from the animator (`dom::forget_styles`,
+  `Animator::unsettle`): new code that keeps a computed style for an element outside of these places must count it or
+  drop it at a refusal. Before the page tells the host a refusal, `pump` collects the heap one time if animations
+  without an effect held keyframes (`Core::refuse_layout`, `Page::collect_for_layout`): a new thing of the layout
+  budget that lives only while an object of a script lives must be in `Animator::garbage_bytes` or in a count like it.
+  `gloria-ref` has `--layout-limit MIB`; the record of `--events` has the line `layout`.
 - The images of a page have a memory limit (`Page::set_image_limit`, 256 MiB; `Page::image_memory`;
   `crates/gloria/src/pictures.rs`; `docs/browser-design.md`, section 6, "The memory of images"; tests:
   `crates/gloria/tests/image_memory.rs`). The page keeps the file, and `Pictures::show` decodes the pixels of what shows.
@@ -1040,7 +1052,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   elements for the layout limit, and a box holds their bytes (`LayoutBox::held`): new code that drops a box of an element
   outside of `Builder::element` drops it in `tree::styles_stay` and gives the bytes to another box
   (tests: `crates/gloria/tests/layout_memory.rs`). New styles without a layout pass go into the fragment tree only
-  through `Core::patch_styles`, which counts the bytes of each new style less the bytes of the old one; a new place
+  through `Core::patch_styles`, which counts the bytes of each new style less the bytes of the old one (the number
+  that each style keeps, `ComputedStyle::counted`); a new place
   of the cascade that puts a style in the place of a style calls `meter::replace`. `Animator::tick` does the same for
   the styles of a frame and stops when `meter::over()` is true: a new place of the animator that writes a style slot
   outside of a pass of the cascade must be in that count.

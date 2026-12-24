@@ -1105,7 +1105,6 @@ frame_core! {
     box_facts: Option<(Rc<RuleSet>, String)> = None,
     boxes_version: u64 = 0,
     layout_charge: Option<crate::budget::Charge> = None,
-    style_counts: StyleCounts = Default::default(),
     style_debt: usize = 0,
     widths: crate::layout::kept::KeptWidths = Default::default(),
     kept_facts: Option<KeptFacts> = None,
@@ -1113,6 +1112,9 @@ frame_core! {
     boxes: std::cell::OnceCell<(crate::layout::boxes::Boxes, crate::budget::Charge)> = std::cell::OnceCell::new(),
     list_charge: Option<crate::budget::Charge> = None,
     layout_refused: bool = false,
+    layout_quiet: bool = false,
+    collect_wanted: bool = false,
+    collected: bool = false,
     list_refused: bool = false,
     list: DisplayList = DisplayList::default(),
     content: Size = Size::default(),
@@ -1606,9 +1608,8 @@ pub(crate) struct Core {
     boxes_version: u64,
     /// The bytes of `fragment`, and the bytes of `list`, in the budget of the layout.
     layout_charge: Option<crate::budget::Charge>,
-    /// The styles that took the place of other styles since the last layout pass, and the bytes that the page could
-    /// not take out of `layout_charge` for the styles that became smaller (`count_patches`).
-    pub(crate) style_counts: StyleCounts,
+    /// The bytes that the page could not take out of `layout_charge` for the styles that became smaller since the last
+    /// layout pass (`count_patches`).
     style_debt: usize,
     /// The intrinsic widths that stay between the layout passes, the facts that they read, and their bytes in the budget
     /// of the layout (`layout::kept`).
@@ -1620,6 +1621,13 @@ pub(crate) struct Core {
     list_charge: Option<crate::budget::Charge>,
     /// True if the last layout pass, or the last display list, needed more memory than the layout limit.
     pub(crate) layout_refused: bool,
+    /// True while the page refused the document without a report: a collection of the engine can free styles that only
+    /// objects without a reference keep, and the page tries one time more after it (`Page::collect_for_layout`).
+    layout_quiet: bool,
+    /// The page asks for that collection.
+    collect_wanted: bool,
+    /// True in the pass that follows that collection: the page does not collect two times for one pass.
+    collected: bool,
     list_refused: bool,
     pub(crate) list: DisplayList,
     pub(crate) content: Size,
@@ -1919,13 +1927,16 @@ struct ShapeImages<'a> {
 }
 
 /// The rows of the images by their URLs and the bits of the threshold, with the number of the last layout pass that read them.
+/// The bytes of keyframes that only objects of scripts keep from which on the page collects before it refuses a document
+/// for the layout limit (`Core::refuse_layout`).
+const COLLECT_BYTES: usize = 4096;
+
 type ShapeRowsCache = HashMap<(String, u32), (Rc<crate::shape::ImageRows>, u64)>;
 
 /// The inputs of a walk of `Core::move_boxes` that the fragment tree does not have (the viewport, the scroll offset of the
 /// viewport, and `fresh`), and its results. A change of the fragment tree or of a scroll offset of an element forgets it.
 /// The styles that took the place of other styles without a layout pass (`Core::count_patches`): the address of each
 /// style, the style, and the bytes that the page counted for it.
-pub(crate) type StyleCounts = gloria_js::heap::FastMap<usize, (Rc<crate::style::ComputedStyle>, usize)>;
 type StickyMemo = ((Size, Point, bool), Rc<HashMap<NodeId, Point>>, bool);
 
 /// The facts besides the fragment tree that `Page::boxes` reads (`Core::boxes_key`), and its result.
@@ -3255,13 +3266,9 @@ impl Core {
         if pairs.is_empty() {
             return true;
         }
-        // The bytes of the new styles before the fragment tree has them: the styles that the tree builder made from a style
-        // have its lists too, and a layout pass counts a style before it makes them.
-        // A list that the old style has too is in the count of the old style.
-        let sizes: Vec<usize> = pairs.iter().map(|(old, new)| crate::layout::meter::STYLE + new.own_list_bytes(old)).collect();
         self.patch_fragments(dom, pairs);
         // A layout pass counts each style again.
-        if self.layout_dirty || self.count_patches(dom, pairs, &sizes) {
+        if self.layout_dirty || self.count_patches(dom, pairs) {
             return true;
         }
         self.refuse_layout(dom);
@@ -3272,28 +3279,25 @@ impl Core {
     /// of all elements, so the charge of the results changes here by the bytes of each new style less the bytes of the
     /// style before it. Returns false if the new styles need more memory than the layout limit.
     ///
-    /// The bytes of a style are an estimate that changes with the owners of its lists (`ComputedStyle::list_bytes`), so
-    /// the page records the bytes that it counted for each new style and takes away the same number later. The first
-    /// style of an element after a layout pass has no record. If the page keeps the box tree, the box of the element
-    /// holds that style and its bytes until the next layout pass: the new style is an addition. If not, the layout
-    /// pass counted approximately the bytes that the style has now. A list that the two styles of a pair share stays
-    /// in the count of the layout pass (`ComputedStyle::own_list_bytes`): a frame of an effect gives the slot a style
-    /// with the lists of the style before it.
-    fn count_patches(&mut self, dom: &mut Dom, pairs: &[tree::Patch], sizes: &[usize]) -> bool {
-        /// The estimate for one record.
-        const RECORD: usize = std::mem::size_of::<(usize, (Rc<crate::style::ComputedStyle>, usize))>() + crate::layout::meter::BLOCK;
+    /// Each style has the bytes that the page counted for it (`ComputedStyle::count_in`): the pass that made a style
+    /// counted it with the style of its parent, and this function takes away the same number later. If the page keeps
+    /// the box tree, the box of the element holds the style of the last layout pass and its bytes until the next layout
+    /// pass. So the first new style of an element after a layout pass takes away only the lists that it has from that
+    /// style. The sum has also the lists that the two styles have from the parent, which the old style did not count:
+    /// then the count loses bytes of the old style, which is at most the count of the last layout pass.
+    fn count_patches(&mut self, dom: &mut Dom, pairs: &[tree::Patch]) -> bool {
         let kept = self.kept_boxes.is_some();
         let (mut more, mut less) = (0usize, 0usize);
-        for ((old, new), size) in pairs.iter().zip(sizes).filter(|((old, new), _)| !Rc::ptr_eq(old, new)) {
-            less += match self.style_counts.remove(&(Rc::as_ptr(old) as usize)) {
-                Some((_, bytes)) => bytes,
-                None if kept => 0,
-                None => crate::layout::meter::STYLE + old.own_list_bytes(new),
+        for (old, new) in pairs.iter().filter(|(old, new)| !Rc::ptr_eq(old, new)) {
+            less += match kept && old.boxed() {
+                true => old.counted().min(new.list_bytes().saturating_sub(new.own_list_bytes(old))),
+                false => old.counted(),
             };
-            let bytes = size + RECORD;
-            more += bytes;
-            // The record holds the style: its address is the address of no other style.
-            self.style_counts.insert(Rc::as_ptr(new) as usize, (new.clone(), bytes));
+            more += match new.counted() {
+                // No pass counted the style.
+                0 => new.count_in(None, false),
+                bytes => bytes,
+            };
         }
         let foreign = crate::frames::foreign_core(dom, self);
         let held = self.layout_charge.take().map_or(0, |c| c.bytes());
@@ -3305,6 +3309,9 @@ impl Core {
         if fits && foreign && grown != 0 {
             dom.note_host_bytes(grown);
         }
+        // The page refuses styles that do not fit, and it drops them: they do not go into the budget, also not for the
+        // largest value of the count.
+        let grown = if fits { grown } else { 0 };
         self.layout_charge = Some(crate::budget::Charge::force(&self.layout_held, (held + grown).saturating_sub(shrunk), foreign));
         fits
     }
@@ -3728,6 +3735,7 @@ impl Core {
                 break;
             }
             self.layout_refused = false;
+            self.layout_quiet = false;
             self.containers.layout_changed();
             let kept_bytes = self.widths.bytes();
             self.kept_charge = Some(crate::budget::Charge::force(&self.layout_held, kept_bytes, foreign));
@@ -3917,7 +3925,12 @@ impl Core {
     pub(crate) fn refuse_layout(&mut self, dom: &mut Dom) {
         self.drop_layout();
         self.clear_kept();
+        // The bytes of the animations that live only while a script has their objects, before the kept styles go away.
+        let garbage = self.animator.garbage_bytes();
         self.animator.unsettle();
+        // The nodes must not keep the styles of a pass that stopped: a later pass can stop before it reaches them, and
+        // then no pass counts them.
+        crate::dom::forget_styles(dom);
         self.style_dirty = false;
         self.layout_dirty = false;
         if !self.layout_refused {
@@ -3927,6 +3940,20 @@ impl Core {
             self.scroll_to(self.scroll.x, self.scroll.y);
             self.paint_dirty = true;
         }
+        // An animation that has no effect lives while a script has its object, and the engine frees an object without
+        // a reference only in a collection. If such animations held keyframes, the page collects one time and tries
+        // again before it tells the host. The kept styles of the animator went away above, and a pass makes the
+        // keyframes only of the animations with an effect. Thus a page that is above the limit without new animations
+        // of that kind gets no collection for each pass.
+        if garbage > COLLECT_BYTES && !self.collected {
+            // The host knows a refusal that started before.
+            self.layout_quiet |= !self.layout_refused;
+            self.layout_refused = true;
+            self.collect_wanted = true;
+            return;
+        }
+        // The host gets the event of the refusal with the next display list.
+        self.paint_dirty |= self.layout_quiet;
         self.refuse(true);
     }
 
@@ -4070,7 +4097,6 @@ impl Core {
         self.derived = Vec::new();
         self.layout_charge = None;
         // The next pass counts each style again.
-        self.style_counts = Default::default();
         self.style_debt = 0;
         self.highlights = None;
         self.layout_count += 1;
@@ -4103,7 +4129,8 @@ impl Core {
     /// Records that the layout (`layout` true) or the display list of the document needed more memory than
     /// the layout limit of the page. The host gets one `PageEvent::OutOfMemory` when the state starts.
     pub(crate) fn refuse(&mut self, layout: bool) {
-        let first = !self.layout_refused && !self.list_refused;
+        // A refusal without a report is the start of the state too.
+        let first = (!self.layout_refused || std::mem::take(&mut self.layout_quiet)) && !self.list_refused;
         if layout {
             self.layout_refused = true;
         } else {
@@ -4270,10 +4297,10 @@ impl Core {
         if !made.is_empty() {
             let foreign = crate::frames::foreign_core(dom, self);
             looks.charge = None;
-            if looks.bytes() > self.layout_held.room(foreign) {
+            if looks.bytes(dom) > self.layout_held.room(foreign) {
                 looks.clear();
             }
-            looks.charge = Some(crate::budget::Charge::force(&self.layout_held, looks.bytes(), foreign));
+            looks.charge = Some(crate::budget::Charge::force(&self.layout_held, looks.bytes(dom), foreign));
         }
         self.looks = looks;
         for url in urls {
@@ -4884,7 +4911,6 @@ impl Page {
             box_facts: None,
             boxes_version: 0,
             layout_charge: None,
-            style_counts: Default::default(),
             style_debt: 0,
             widths: Default::default(),
             kept_facts: None,
@@ -4892,6 +4918,9 @@ impl Page {
             boxes: std::cell::OnceCell::new(),
             list_charge: None,
             layout_refused: false,
+            layout_quiet: false,
+            collect_wanted: false,
+            collected: false,
             list_refused: false,
             list: DisplayList::default(),
             content: Size::default(),
@@ -6602,6 +6631,10 @@ impl Page {
         });
         self.sync_all_frames();
         let mut needs_paint = self.update();
+        if self.collect_for_layout() {
+            needs_paint |= self.update();
+            self.each_frame(false, |page| page.c.collected = false);
+        }
         // The lazy elements whose boxes came near the viewport start their loads (`crate::lazy`).
         self.each_frame(false, |page| page.lazy_loads());
         self.each_frame(true, |page| page.stage_after_update());
@@ -7147,6 +7180,28 @@ impl Page {
             });
         }
         refused && !gone.is_empty()
+    }
+
+    /// A document did not fit in the layout limit, and animations that only an object of a script keeps hold styles
+    /// (`Core::refuse_layout`): collects the heap one time, so that the animations of the objects without a reference go
+    /// away. Returns true if a document must try its styles and its layout again. `pump` calls the function between
+    /// two stages, where a task can run and thus a collection is permitted.
+    fn collect_for_layout(&mut self) -> bool {
+        let wanted = std::cell::Cell::new(false);
+        self.each_frame(false, |page| wanted.set(wanted.get() | page.c.collect_wanted));
+        if !wanted.get() {
+            return false;
+        }
+        self.gc();
+        self.each_frame(false, |page| {
+            page.c.animator.collected();
+            if std::mem::take(&mut page.c.collect_wanted) {
+                // The pass after a refusal computes all styles.
+                page.c.style_dirty = true;
+                page.c.collected = true;
+            }
+        });
+        true
     }
 
     /// Runs the stages that are not current. Returns true if the display list changed.

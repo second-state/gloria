@@ -31,7 +31,7 @@ use crate::geom::Color;
 use crate::layout::meter;
 use crate::layout::tree::Patch;
 use crate::matrix::{Matrix4, Quaternion};
-use crate::page::{Core, DomEvent, EventField, Page, StyleCounts};
+use crate::page::{Core, DomEvent, EventField, Page};
 use crate::style::*;
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
@@ -156,13 +156,13 @@ impl Value {
     /// list, and in a path count nothing.
     fn bytes(&self, base: Option<&Rc<ComputedStyle>>) -> usize {
         match self {
-            Value::Transform(list) => part(list, std::mem::size_of_val(&**list)),
-            Value::Shadows(list) => part(list, std::mem::size_of_val(&**list)),
-            Value::Filters(list) => part(list, std::mem::size_of_val(&**list)),
-            Value::AutoTracks(list) => part(list, std::mem::size_of_val(&**list)),
-            Value::Positions(Layers(list)) => part(list, std::mem::size_of_val(&**list)),
-            Value::BgSizes(Layers(list)) => part(list, std::mem::size_of_val(&**list)),
-            Value::Svg(text) => part(text, text.len()),
+            Value::Transform(list) => shared_part(list, std::mem::size_of_val(&**list)),
+            Value::Shadows(list) => shared_part(list, std::mem::size_of_val(&**list)),
+            Value::Filters(list) => shared_part(list, std::mem::size_of_val(&**list)),
+            Value::AutoTracks(list) => shared_part(list, std::mem::size_of_val(&**list)),
+            Value::Positions(Layers(list)) => shared_part(list, std::mem::size_of_val(&**list)),
+            Value::BgSizes(Layers(list)) => shared_part(list, std::mem::size_of_val(&**list)),
+            Value::Svg(text) => shared_part(text, text.len()),
             // The style before a change lives only in the values of the transitions that the change started.
             Value::Discrete(Whole { style, .. }) if base.is_none_or(|b| !Rc::ptr_eq(b, style)) => (meter::STYLE + style.list_bytes()) / Rc::strong_count(style),
             _ => 0,
@@ -2480,6 +2480,11 @@ impl Animator {
     pub(crate) fn begin_update(&mut self, budget: &Rc<Budget>, foreign: bool, pixel_ratio: f32) {
         self.pixel_ratio = pixel_ratio;
         self.budget = Some((budget.clone(), foreign));
+        // The page refused the document, and the pass makes each keyframe again. The animations whose objects a
+        // collection freed go away first, or their keyframes make the pass larger than the limit.
+        if self.held.is_none() && !self.anims.is_empty() {
+            self.sweep(self.time());
+        }
         self.update = Update { animations: self.next_id, events: self.events.len(), ..Update::default() };
     }
 
@@ -3365,9 +3370,9 @@ impl Animator {
     ///
     /// The function makes a style for each element in each frame, so it counts for the layout limit as a pass of the
     /// cascade does: each new style goes to `meter::replace`, with the bytes that the page counted for the style before
-    /// it (`counts`). When `meter::over()` is true, the function writes no more slots and puts the old styles back
+    /// it (`ComputedStyle::counted`). When `meter::over()` is true, the function writes no more slots and puts the old styles back
     /// into the slots that it wrote. The caller starts the meter.
-    pub(crate) fn tick(&mut self, now: f64, dom: &mut Dom, restyle_follows: bool, counts: &StyleCounts) -> (Damage, Vec<Patch>) {
+    pub(crate) fn tick(&mut self, now: f64, dom: &mut Dom, restyle_follows: bool) -> (Damage, Vec<Patch>) {
         let mut damage = Damage::None;
         let mut patches = Vec::new();
         if self.anims.is_empty() || (now == self.now && !self.dirty) {
@@ -3451,8 +3456,11 @@ impl Animator {
                 continue;
             }
             let new = Rc::new(new);
-            let before = counts.get(&(Rc::as_ptr(&old) as usize)).map_or_else(|| meter::STYLE + old.own_list_bytes(&new), |count| count.1);
-            meter::replace(before, meter::STYLE + new.own_list_bytes(&old));
+            let bytes = match node.part {
+                Part::Element => new.count_in(dom.flat_parent_element(node.node).and_then(|p| dom.style(p)).map(|s| &**s), false),
+                _ => new.count_in(dom.style(node.node).map(|s| &**s), false),
+            };
+            meter::replace(old.counted(), bytes);
             // An element with small lists does not need the record.
             if self.budget.is_some() && self.elements.get(&node).is_some_and(|el| !el.count.get().1) {
                 self.retired.push((Rc::downgrade(&old), old.borrowed(&new, None)));
@@ -3529,16 +3537,34 @@ impl Animator {
     /// The bytes of the styles that the animator keeps, and of the values of the transitions. No style of an element
     /// counts them: a kept style is no owner of the lists that it has from the cascade (`ComputedStyle::kept_bytes`).
     fn style_bytes(&self) -> usize {
-        let frames = self.anims.values().filter_map(|a| a.effect.as_ref()).flat_map(|e| &e.frames).map(|f| f.bytes);
         let bases = self.elements.values().map(Element::bytes);
-        let ends = self.anims.values().map(|a| match &a.owner {
+        self.anims.values().map(|a| self.anim_bytes(a)).chain(bases).sum()
+    }
+
+    /// The bytes of the keyframes of an animation, and of the values of a transition.
+    fn anim_bytes(&self, a: &Anim) -> usize {
+        let frames: usize = a.effect.iter().flat_map(|e| &e.frames).map(|f| f.bytes).sum();
+        let ends = match &a.owner {
             Owner::Transition { node, from, to, reversing_start, .. } => {
                 let base = self.elements.get(node).map(|el| &el.base);
                 [from, to, reversing_start].into_iter().map(|v| v.bytes(base)).sum()
             }
             _ => 0,
-        });
-        frames.chain(bases).chain(ends).sum()
+        };
+        frames + ends
+    }
+
+    /// The bytes of the animations that have no effect now and that live only while a script has their objects
+    /// (`sweep`). A collection of the engine frees the ones whose objects have no reference.
+    pub(crate) fn garbage_bytes(&self) -> usize {
+        let t = self.time();
+        let kept = |a: &&Anim| a.watched() && !a.relevant(t) && !a.owned() && a.play.pending == Pending::None;
+        self.anims.values().filter(kept).map(|a| self.anim_bytes(a)).sum()
+    }
+
+    /// The engine collected: drops the animations whose objects went away.
+    pub(crate) fn collected(&mut self) {
+        self.sweep(self.time());
     }
 
     /// Puts the styles that the animator keeps into the layout budget (docs/browser-design.md, section 9, "The layout
@@ -3561,8 +3587,16 @@ impl Animator {
     }
 
     /// The page refused the document: the budget has nothing of the animator until the next pass of the cascade.
+    /// The kept styles go away, as the styles of the nodes do: the next pass of the cascade computes all styles and
+    /// makes the kept styles of each element with an effect again. A pass that stops does not reach each element, so a
+    /// kept style that stays would be a style that no pass counts.
     pub(crate) fn unsettle(&mut self) {
         self.held = None;
+        self.elements.clear();
+        self.retired.clear();
+        for e in self.anims.values_mut().filter_map(|a| a.effect.as_mut()) {
+            e.frames = Vec::new();
+        }
     }
 
     /// The work of one frame in steps of the drawings of SVG (`svg::sheet`): the effects read the lists in the keyframes.
@@ -3841,14 +3875,14 @@ pub(crate) fn sample(core: &mut Core, dom: &mut Dom) {
         // nodes with styles that no pass counts. A frame that can change a style is a change of the document: the
         // page tries again, and that pass of the cascade makes the styles of the effects in its limit.
         let due = core.animator.next_change().is_some_and(|at| at <= now);
-        core.animator.tick(now, dom, true, &core.style_counts);
+        core.animator.tick(now, dom, true);
         core.layout_dirty |= due;
         return;
     }
     let restyle_follows = core.full_restyle_follows(dom);
     // The styles of one frame can be larger than the styles before them by the room of the layout limit.
     meter::begin(core.frame_room(dom));
-    let (damage, patches) = core.animator.tick(now, dom, restyle_follows, &core.style_counts);
+    let (damage, patches) = core.animator.tick(now, dom, restyle_follows);
     if meter::end().1 {
         core.refuse_layout(dom);
         return;

@@ -115,6 +115,18 @@ fn rollback_bound(key: &Key, layer: bool) -> (LayerKey, Option<LayerKey>) {
     }
 }
 
+/// Counts the new style of a pseudo-element for the layout limit. `style` is the style of the element. A pass for a part
+/// of the document counts the difference to the style `old` of the slot (`meter::replace`).
+fn count_pseudo(new: Option<&Rc<ComputedStyle>>, old: Option<&Rc<ComputedStyle>>, style: &ComputedStyle, partial: bool) {
+    let Some(new) = new else { return };
+    match old {
+        // The slot keeps the object: its count stays.
+        Some(old) if partial && Rc::ptr_eq(old, new) => {}
+        Some(old) if partial => crate::layout::meter::replace(old.counted(), new.count_in(Some(style), false)),
+        _ => crate::layout::meter::add(new.count_in(Some(style), false)),
+    }
+}
+
 /// A value that a style sheet has, or a value that the cascade made. The lists of the cascade have one of these
 /// for each declaration that applies to an element: a place in a list is small, and most values are references.
 #[derive(Clone)]
@@ -1578,7 +1590,7 @@ impl<'a> Cx<'a> {
             style = animated;
         }
         self.recycle(decls);
-        crate::layout::meter::add(crate::layout::meter::STYLE + style.list_bytes());
+        crate::layout::meter::add(style.count_in(Some(&parent), false));
         known.insert(node, Rc::new(style));
         true
     }
@@ -1705,6 +1717,10 @@ impl<'a> Cx<'a> {
             }
         };
         placed(&mut style);
+        // An equal list stays the same object: the styles of the children have it (`ComputedStyle::keep_lists`).
+        if let Some(old) = dom.style(node) {
+            style.keep_lists(old, parent);
+        }
         // ==== The hook of the transitions and the animations ====
         // `style` is the result of the cascade. The style slot holds the style of the last pass, with its effects.
         if let Some(animator) = self.animator.take() {
@@ -1788,9 +1804,10 @@ impl<'a> Cx<'a> {
             // addition: the page counted the other styles before.
             // A style that takes the place of a style can be larger: the pass stops above its limit, and the page
             // counts the difference after the pass (`meter::replace`).
+            let bytes = style.count_in((!is_root).then_some(parent), false);
             match &old {
-                Some(old) if self.partial.is_some() => crate::layout::meter::replace(old.list_bytes(), style.list_bytes()),
-                _ => crate::layout::meter::add(crate::layout::meter::STYLE + style.list_bytes()),
+                Some(old) if self.partial.is_some() => crate::layout::meter::replace(old.counted(), bytes),
+                _ => crate::layout::meter::add(bytes),
             }
             dom.set_style(node, Some(style.clone()));
             // All lengths in `rem` and `rlh` read the font size and the line height of the root element.
@@ -1983,11 +2000,7 @@ impl<'a> Cx<'a> {
                 self.set_line_style(dom, node, line_slot, on_line, &mut pseudo_changed, &mut pseudo_paint);
             }
             self.recycle(decls);
-            match (slot.as_ref(), dom.pseudo_style(node, pseudo)) {
-                (Some(ps), Some(old)) if self.partial.is_some() => crate::layout::meter::replace(old.list_bytes(), ps.list_bytes()),
-                (Some(ps), _) => crate::layout::meter::add(crate::layout::meter::STYLE + ps.list_bytes()),
-                (None, _) => {}
-            }
+            count_pseudo(slot.as_ref(), dom.pseudo_style(node, pseudo), &style, self.partial.is_some());
             if pseudo == Pseudo::DetailsContent {
                 line_changed |= dom.pseudo_style(node, pseudo).map(|s| &**s) != slot.as_deref();
             }
@@ -2169,10 +2182,9 @@ impl<'a> Cx<'a> {
             (Some(old), Some(new)) if Rc::ptr_eq(old, new) || (self.partial.is_some() && !nested && old == new) => return false,
             _ => {}
         }
-        match (&new, &old) {
-            (Some(new), Some(old)) if self.partial.is_some() => crate::layout::meter::replace(old.list_bytes(), new.list_bytes()),
-            (Some(new), _) => crate::layout::meter::add(crate::layout::meter::STYLE + new.list_bytes()),
-            (None, _) => {}
+        match dom.style(node) {
+            Some(style) => count_pseudo(new.as_ref(), old.as_ref(), style, self.partial.is_some()),
+            None => count_pseudo(new.as_ref(), old.as_ref(), &ComputedStyle::initial(), self.partial.is_some()),
         }
         match (old, &new) {
             (Some(old), Some(new)) if !nested && old.same_layout(new) => paint.push((old, new.clone())),
@@ -2694,6 +2706,8 @@ impl<'a> Cx<'a> {
                         None => {}
                     }
                 }
+                let resets = names.iter().copied().chain(effects.iter().map(|e| &e.0)).any(|name| self.rules.registry.resets(name, map.get(&**name)));
+                map.set_resets(resets);
                 Rc::new(map)
             };
             if !self.rules.registry.is_empty() || functions {

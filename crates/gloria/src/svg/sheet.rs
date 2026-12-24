@@ -289,7 +289,7 @@ impl Styler {
 
     /// Moves the animations to a time of the page. The styles of the descendants follow.
     fn tick(&mut self, now: f64) {
-        self.animator.tick(now, &mut self.dom, false, &Default::default());
+        self.animator.tick(now, &mut self.dom, false);
         let roots: Vec<(NodeId, bool)> = match take_changes(&mut self.dom) {
             None => vec![(self.nodes[0], true)],
             Some(changes) => changes.iter().filter_map(|c| if let Change::Restyle(n) = c { Some((*n, true)) } else { None }).collect(),
@@ -322,7 +322,11 @@ impl Styler {
     /// `kept`: the document keeps the styles too.
     pub fn bytes(&self, kept: bool) -> usize {
         let pseudo = |n: NodeId| Pseudo::ALL.iter().filter_map(move |p| self.dom.pseudo_style(n, *p));
-        let lists = |s: &Rc<ComputedStyle>| s.list_bytes();
+        // The cascade counted each style without the lists that it has from its parent (`ComputedStyle::count_in`).
+        let lists = |s: &Rc<ComputedStyle>| match s.counted() {
+            0 => s.list_bytes(),
+            bytes => bytes.saturating_sub(meter::STYLE),
+        };
         let properties: usize = self.written.iter().flatten().map(lists).sum();
         if !kept {
             return properties;
