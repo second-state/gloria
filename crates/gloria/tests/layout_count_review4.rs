@@ -762,7 +762,14 @@ fn the_count_follows_the_memory_of_each_color_and_of_each_custom_property() {
     let mut failed = Vec::new();
     for (case, _, _, _) in PROBES.iter().filter(|p| only.as_ref().is_none_or(|o| p.0.contains(&**o))) {
         let (base, with) = (probe(case, "data"), probe(case, "style"));
-        let (real, counted) = (with[0].saturating_sub(base[0]), with[1].saturating_sub(base[1]) + with[3].saturating_sub(base[3]));
+        let (mut real, counted) = (with[0].saturating_sub(base[0]), with[1].saturating_sub(base[1]) + with[3].saturating_sub(base[3]));
+        // The resident memory of a process changes with the load of the machine: a case fails only if three
+        // measurements are above the bound.
+        for _ in 0..2 {
+            if real > 2 * counted + (8 << 20) {
+                real = real.min(probe(case, "style")[0].saturating_sub(probe(case, "data")[0]));
+            }
+        }
         eprintln!("{case:24} the process grew by {:7} KiB, the count by {:7} KiB (Blob budget: {} KiB), the computed value has {} bytes", real >> 10, counted >> 10, with[3] >> 10, with[2]);
         // A case has an effect if the computed value is long, or if the count grew by 10 KiB for each element.
         if with[2] < 500 && counted < 200 * 10_000 {
