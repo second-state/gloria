@@ -330,8 +330,7 @@ fn a_long_run_with_new_elements_fits_in_a_limit_a_little_above_its_count() {
     assert_eq!(found.len(), 0, "the largest count without a limit is {peak}, the limit is {limit}, and 300 frames gave {} refusals", found.len());
 }
 
-// DEFECT: the largest value of the count is above the limit after a pass that the page refused because of the
-// keyframes.
+/// The largest value of the count is not above the limit after a frame whose styles the page refused.
 #[test]
 fn the_peak_with_keyframes_is_not_above_the_limit() {
     let mut h = limited("<!doctype html><body style='visibility:hidden'></body>");

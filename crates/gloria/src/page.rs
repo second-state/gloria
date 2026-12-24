@@ -3295,6 +3295,9 @@ impl Core {
         if fits && foreign && grown != 0 {
             dom.note_host_bytes(grown);
         }
+        // The page refuses styles that do not fit, and it drops them: they do not go into the budget, also not for the
+        // largest value of the count.
+        let grown = if fits { grown } else { 0 };
         self.layout_charge = Some(crate::budget::Charge::force(&self.layout_held, (held + grown).saturating_sub(shrunk), foreign));
         fits
     }
