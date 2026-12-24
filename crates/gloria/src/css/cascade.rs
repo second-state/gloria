@@ -1709,6 +1709,10 @@ impl<'a> Cx<'a> {
             }
         };
         placed(&mut style);
+        // An equal list stays the same object (`ComputedStyle::keep_lists`).
+        if let Some(old) = dom.style(node) {
+            style.keep_lists(old);
+        }
         // ==== The hook of the transitions and the animations ====
         // `style` is the result of the cascade. The style slot holds the style of the last pass, with its effects.
         if let Some(animator) = self.animator.take() {
@@ -2048,7 +2052,7 @@ impl<'a> Cx<'a> {
             TryItem::Rule(Some(name), _) => find(name).map(|rule| Rc::new(self.keyframe_style(&rule.declarations, style, parent).0)),
             _ => None,
         });
-        let styles: Rc<[Option<Rc<ComputedStyle>>]> = styles.collect();
+        let styles: List<Option<Rc<ComputedStyle>>> = styles.collect();
         style.anchor.styles = styles;
     }
 
@@ -2065,7 +2069,7 @@ impl<'a> Cx<'a> {
                 let mut s = self.compute(&own, style, false);
                 // The box of the line has only a background.
                 s.opacity = 1.0;
-                s.box_shadow = Rc::from([]);
+                s.box_shadow = List::from([]);
                 Rc::new(s)
             });
             self.recycle(own);
@@ -2203,6 +2207,12 @@ impl<'a> Cx<'a> {
             }
             let old = dom.style(d).cloned();
             dom.set_style(d, None);
+            // A pseudo-element of an element without a style has no box.
+            for pseudo in Pseudo::ALL {
+                if dom.pseudo_style(d, pseudo).is_some() {
+                    dom.set_pseudo_style(d, pseudo, None);
+                }
+            }
             if let Some(p) = &mut self.partial {
                 p.done.insert(d);
                 if old.is_some() {
@@ -2290,7 +2300,7 @@ impl<'a> Cx<'a> {
                 (found, from) = (*answer, i + 1);
                 break;
             }
-            let named = q.name.as_ref().is_none_or(|n| level.style.container_name.contains(n));
+            let named = q.name.as_ref().is_none_or(|n| level.style.container_name.iter().any(|c| c == n));
             if named && q.needs.accepts(&level.style) {
                 let around = i.checked_sub(1).map(|i| &stack[i]);
                 let mut ctx = self.ctx;
@@ -2661,17 +2671,13 @@ impl<'a> Cx<'a> {
                 ctx: self.ctx,
                 held: HashSet::new(),
                 effects,
-                made: Cell::new(0),
                 facts: self.facts(),
                 units: false,
             };
             let functions = customs.has_functions();
-            let values = |customs: &Customs| -> Rc<CustomMap> {
+            let values = |customs: &Customs| -> Kept<CustomMap> {
                 let mut map = (*others).clone();
-                let before = customs.made.get();
                 let mut values = customs.values();
-                // The other texts are texts of the parent, of a sheet, of the registry, or of the animations.
-                map.set_made(customs.made.get() - before);
                 for name in names.iter().copied().chain(effects.iter().map(|e| &e.0)) {
                     match values.remove(&**name) {
                         Some(Some(v)) => _ = map.insert(name.clone(), v),
@@ -2682,7 +2688,7 @@ impl<'a> Cx<'a> {
                 }
                 let resets = names.iter().copied().chain(effects.iter().map(|e| &e.0)).any(|name| self.rules.registry.resets(name, map.get(&**name)));
                 map.set_resets(resets);
-                Rc::new(map)
+                Kept::new(map)
             };
             if !self.rules.registry.is_empty() || functions {
                 customs.ctx.dark = self.early_scheme(&customs, decls, parent, is_root, &values);
@@ -2753,7 +2759,7 @@ impl<'a> Cx<'a> {
         decls: &[(Key, Found<Declaration>)],
         parent: &ComputedStyle,
         is_root: bool,
-        values: &dyn Fn(&Customs) -> Rc<CustomMap>,
+        values: &dyn Fn(&Customs) -> Kept<CustomMap>,
     ) -> bool {
         let schemes: Vec<(Key, Found<Declaration>)> = decls
             .iter()
@@ -2787,7 +2793,7 @@ impl<'a> Cx<'a> {
         parent: &ComputedStyle,
         is_root: bool,
         functions: bool,
-        values: &dyn Fn(&Customs) -> Rc<CustomMap>,
+        values: &dyn Fn(&Customs) -> Kept<CustomMap>,
     ) -> Cycle {
         // The registered properties with a text that has a unit of the font, also through `var()`.
         let all = customs.with_units(registered::FONT | if is_root { registered::ROOT_FONT } else { 0 });
@@ -3242,16 +3248,16 @@ impl KeyframeSource for Cx<'_> {
         if !self.rules.registry.is_empty() {
             (ctx.font, ctx.root_font) = (self.font_parts(base), self.root_parts());
         }
-        let customs = Customs { declared: declared.collect(), others: &base.custom, parent: &parent.custom, registry: &self.rules.registry, ctx, held: HashSet::new(), effects: &[], made: Cell::new(0), facts: self.facts(), units: true };
-        let mut values: Vec<(&str, Option<Rc<str>>)> = customs.values().into_iter().collect();
+        let customs = Customs { declared: declared.collect(), others: &base.custom, parent: &parent.custom, registry: &self.rules.registry, ctx, held: HashSet::new(), effects: &[], facts: self.facts(), units: true };
+        let mut values: Vec<(&str, Option<Text>)> = customs.values().into_iter().collect();
         values.sort_unstable_by_key(|(name, _)| *name);
         values.into_iter().map(|(name, text)| (Rc::from(name), self.custom_value(name, text))).collect()
     }
 
-    fn custom_value(&self, name: &str, text: Option<Rc<str>>) -> CustomValue {
+    fn custom_value(&self, name: &str, text: Option<Text>) -> CustomValue {
         // An animation holds the value, so the size of the text has the limit of the text that a pass makes.
         let value = text.as_ref().filter(|t| t.len() <= crate::layout::meter::text_room()).and_then(|text| self.rules.registry.get(name)?.def.syntax.value(&super::functions::without_marks(text), &self.ctx));
-        CustomValue { text, value }
+        CustomValue { text, value: value.map(Kept::new) }
     }
 
     fn is_registered(&self, name: &str) -> bool {

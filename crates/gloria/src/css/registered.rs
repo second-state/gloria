@@ -5,6 +5,7 @@
 //! value as text, as it keeps the value of each custom property: `var()` puts text into a declaration, and the text of a
 //! computed value parses again. The animator parses the text to find the values between two values.
 
+use crate::count::{Kept, Text};
 use super::serialize::{lp, normal_names, number};
 use super::sheet::MediaList;
 use super::vars::CustomMap;
@@ -424,10 +425,16 @@ impl Value {
         }
     }
 
-    /// The bytes that the value holds, without the texts of its items.
-    pub(crate) fn bytes(&self) -> usize {
-        std::mem::size_of_val(&*self.items)
+}
+
+/// The texts of the items are texts of the value that the items come from.
+impl crate::count::Deep for Value {
+    fn deep(&self) -> usize {
+        std::mem::size_of_val(&*self.items) + crate::layout::meter::BLOCK
     }
+}
+
+impl Value {
 
     pub(crate) fn text(&self) -> String {
         if self.items.is_empty() {
@@ -642,7 +649,7 @@ fn is_independent(text: &str) -> bool {
 pub(crate) struct Registered {
     pub(crate) def: Rc<Registration>,
     /// The computed initial value. `None`: the guaranteed-invalid value.
-    pub(crate) initial: Option<Rc<str>>,
+    pub(crate) initial: Option<Text>,
 }
 
 /// The registered custom properties of a document.
@@ -652,7 +659,7 @@ pub(crate) struct Registry {
     /// The properties that do not inherit.
     own: Vec<Rc<Registered>>,
     /// The custom properties of an element without declarations, whose parent has no custom properties.
-    pub(crate) initial: Rc<CustomMap>,
+    pub(crate) initial: Kept<CustomMap>,
 }
 
 impl Registry {
@@ -660,12 +667,12 @@ impl Registry {
     pub(crate) fn new(list: impl Iterator<Item = Rc<Registration>>, ctx: &Ctx) -> Registry {
         let mut defs = HashMap::new();
         for def in list {
-            let initial = def.initial.as_ref().and_then(|text| def.compute(text, ctx)).map(Rc::from);
+            let initial = def.initial.as_ref().and_then(|text| def.compute(text, ctx)).map(Text::from);
             defs.insert(def.name.clone(), Rc::new(Registered { def, initial }));
         }
         let own = defs.values().filter(|r| !r.def.inherits).cloned().collect();
         let initial = defs.values().filter_map(|r| Some((r.def.name.clone(), r.initial.clone()?))).collect();
-        Registry { defs, own, initial: Rc::new(initial) }
+        Registry { defs, own, initial: Kept::new(initial) }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -682,10 +689,9 @@ impl Registry {
     }
 
     /// Gives the properties that do not inherit their initial values, in a style that has the map of its parent. A map
-    /// keeps the result, so the elements with one parent get the same map, and the style of the parent counts it
-    /// (`CustomMap::gives`).
-    pub(crate) fn reset_own(&self, custom: &mut Rc<CustomMap>) {
-        if self.own.is_empty() || Rc::ptr_eq(custom, &self.initial) {
+    /// keeps the result, so the elements with one parent get the same map.
+    pub(crate) fn reset_own(&self, custom: &mut Kept<CustomMap>) {
+        if self.own.is_empty() || Kept::ptr_eq(custom, &self.initial) {
             return;
         }
         if let Some(known) = custom.child(&self.initial) {
@@ -697,14 +703,15 @@ impl Registry {
         let from = custom.clone();
         for r in &self.own {
             if custom.get(&*r.def.name) != r.initial.as_ref() {
-                let map = Rc::make_mut(custom);
-                match &r.initial {
-                    Some(initial) => map.insert(r.def.name.clone(), initial.clone()),
-                    None => map.remove(&*r.def.name),
-                };
+                custom.edit(|map| {
+                    match &r.initial {
+                        Some(initial) => map.insert(r.def.name.clone(), initial.clone()),
+                        None => map.remove(&*r.def.name),
+                    };
+                });
             }
         }
-        if Rc::ptr_eq(&from, custom) {
+        if Kept::ptr_eq(&from, custom) {
             from.set_child(&self.initial, None);
         } else {
             custom.set_child(&self.initial, None);
@@ -714,7 +721,7 @@ impl Registry {
 
     /// True if `value` of the property `name` is not the value that a child gets: the property does not inherit, and
     /// the value is not its initial value.
-    pub(crate) fn resets(&self, name: &str, value: Option<&Rc<str>>) -> bool {
+    pub(crate) fn resets(&self, name: &str, value: Option<&Text>) -> bool {
         self.defs.get(name).is_some_and(|r| !r.def.inherits && value != r.initial.as_ref())
     }
 }

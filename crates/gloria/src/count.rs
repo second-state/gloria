@@ -124,6 +124,17 @@ impl Tally {
     }
 }
 
+impl Tally {
+    /// Gives the allocation another size.
+    fn resize(&mut self, bytes: usize) {
+        if let Some(c) = &self.counter {
+            c.sub(self.bytes);
+            c.add(bytes);
+        }
+        self.bytes = bytes;
+    }
+}
+
 impl Drop for Tally {
     fn drop(&mut self) {
         if let Some(c) = &self.counter {
@@ -222,9 +233,14 @@ impl<T: Deep> Deep for Box<T> {
 
 impl<T: Deep> Deep for Vec<T> {
     fn deep(&self) -> usize {
-        self.capacity() * std::mem::size_of::<T>() + self.iter().map(Deep::deep).sum::<usize>()
+        if self.capacity() == 0 {
+            return 0;
+        }
+        self.capacity() * std::mem::size_of::<T>() + BLOCK + self.iter().map(Deep::deep).sum::<usize>()
     }
 }
+
+impl<T: Deep> Deep for Rc<T> {}
 
 impl<T: Deep, const N: usize> Deep for [T; N] {
     fn deep(&self) -> usize {
@@ -261,14 +277,22 @@ impl<T: Deep> Kept<T> {
         Kept(Rc::new(Block { _tally: Tally::new(bytes), value }))
     }
 
-    /// Puts a changed copy of the value in the place of the value.
+    /// Changes the value. A value with more than one owner gets a copy first. The count follows the new value.
     pub fn edit(&mut self, change: impl FnOnce(&mut T))
     where
         T: Clone,
     {
-        let mut value = self.0.value.clone();
-        change(&mut value);
-        *self = Kept::new(value);
+        match Rc::get_mut(&mut self.0) {
+            Some(block) => {
+                change(&mut block.value);
+                block._tally.resize(std::mem::size_of::<Block<T>>() + RC + BLOCK + block.value.deep());
+            }
+            None => {
+                let mut value = self.0.value.clone();
+                change(&mut value);
+                *self = Kept::new(value);
+            }
+        }
     }
 }
 
@@ -431,46 +455,52 @@ impl<T: std::fmt::Debug> std::fmt::Debug for List<T> {
     }
 }
 
-/// A shared string, in the place of `Rc<str>`. A text that the code makes from a `str` counts its bytes and its
-/// block. A text from an `Rc<str>` shares that string, which has another owner (a sheet, a table): it counts
-/// nothing.
-pub struct Text {
-    text: Rc<str>,
-    counter: Option<Rc<Counter>>,
-}
+/// A shared string, in the place of `Rc<str>`: one pointer. A text that the code makes from a `str` counts its bytes
+/// and its blocks. A text from an `Rc<str>` shares that string, which has another owner (a sheet, a table): it counts
+/// only its own block.
+pub struct Text(Rc<Block<Rc<str>>>);
 
 impl Text {
-    fn bytes(&self) -> usize {
-        self.text.len() + RC + BLOCK
+    fn with(text: Rc<str>, bytes: usize) -> Text {
+        Text(Rc::new(Block { _tally: Tally::new(std::mem::size_of::<Block<Rc<str>>>() + RC + BLOCK + bytes), value: text }))
     }
 
     /// True if the two are the same allocation.
     pub fn ptr_eq(a: &Text, b: &Text) -> bool {
-        Rc::ptr_eq(&a.text, &b.text)
+        Rc::ptr_eq(&a.0, &b.0) || Rc::ptr_eq(&a.0.value, &b.0.value)
     }
 
-    /// The address of the allocation: a key for a table.
+    /// The address of the bytes, to compare two texts.
     pub fn address(&self) -> usize {
-        Rc::as_ptr(&self.text) as *const u8 as usize
+        self.0.value.as_ptr() as usize
     }
 
     pub fn as_str(&self) -> &str {
-        &self.text
+        &self.0.value
+    }
+}
+
+impl Default for Text {
+    /// The empty text.
+    fn default() -> Text {
+        Text::from("")
     }
 }
 
 impl From<&str> for Text {
     fn from(text: &str) -> Text {
-        let text = Text { text: text.into(), counter: current() };
-        if let Some(c) = &text.counter {
-            c.add(text.bytes());
-        }
-        text
+        Text::with(Rc::from(text), text.len() + RC + BLOCK)
     }
 }
 
 impl From<String> for Text {
     fn from(text: String) -> Text {
+        Text::from(&*text)
+    }
+}
+
+impl From<std::borrow::Cow<'_, str>> for Text {
+    fn from(text: std::borrow::Cow<'_, str>) -> Text {
         Text::from(&*text)
     }
 }
@@ -483,55 +513,44 @@ impl From<&String> for Text {
 
 impl From<Rc<str>> for Text {
     fn from(text: Rc<str>) -> Text {
-        Text { text, counter: None }
+        Text::with(text, 0)
     }
 }
 
 impl From<&Rc<str>> for Text {
     fn from(text: &Rc<str>) -> Text {
-        Text { text: text.clone(), counter: None }
+        Text::with(text.clone(), 0)
     }
 }
 
 impl Clone for Text {
     fn clone(&self) -> Text {
-        Text { text: self.text.clone(), counter: self.counter.clone() }
-    }
-}
-
-impl Drop for Text {
-    fn drop(&mut self) {
-        // Each owner of a string with a counter is a `Text` with that counter: the last one gives the bytes back.
-        if let Some(c) = &self.counter {
-            if Rc::strong_count(&self.text) == 1 {
-                c.sub(self.bytes());
-            }
-        }
+        Text(self.0.clone())
     }
 }
 
 impl std::ops::Deref for Text {
     type Target = str;
     fn deref(&self) -> &str {
-        &self.text
+        &self.0.value
     }
 }
 
 impl std::borrow::Borrow<str> for Text {
     fn borrow(&self) -> &str {
-        &self.text
+        &self.0.value
     }
 }
 
 impl AsRef<str> for Text {
     fn as_ref(&self) -> &str {
-        &self.text
+        &self.0.value
     }
 }
 
 impl PartialEq for Text {
     fn eq(&self, other: &Text) -> bool {
-        Rc::ptr_eq(&self.text, &other.text) || self.text == other.text
+        Text::ptr_eq(self, other) || self.0.value == other.0.value
     }
 }
 
@@ -539,31 +558,43 @@ impl Eq for Text {}
 
 impl PartialEq<str> for Text {
     fn eq(&self, other: &str) -> bool {
-        &*self.text == other
+        &*self.0.value == other
+    }
+}
+
+impl PartialEq<Rc<str>> for Text {
+    fn eq(&self, other: &Rc<str>) -> bool {
+        *self.0.value == **other
+    }
+}
+
+impl PartialEq<Text> for Rc<str> {
+    fn eq(&self, other: &Text) -> bool {
+        **self == *other.0.value
     }
 }
 
 impl PartialEq<&str> for Text {
     fn eq(&self, other: &&str) -> bool {
-        &*self.text == *other
+        &*self.0.value == *other
     }
 }
 
 impl std::hash::Hash for Text {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.text.hash(state);
+        self.0.value.hash(state);
     }
 }
 
 impl std::fmt::Debug for Text {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.text.fmt(f)
+        self.0.value.fmt(f)
     }
 }
 
 impl std::fmt::Display for Text {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.text.fmt(f)
+        self.0.value.fmt(f)
     }
 }
 
@@ -622,12 +653,17 @@ mod tests {
     }
 
     #[test]
-    fn a_text_from_a_shared_string_counts_nothing() {
+    fn a_text_from_a_shared_string_counts_only_its_block() {
         let (budget, c) = counter(1 << 20);
         let _scope = enter(&c);
         let shared: Rc<str> = Rc::from("a text of a sheet");
         let text = Text::from(&shared);
-        assert_eq!((budget.get(), &*text), (0, "a text of a sheet"));
+        let block = budget.get();
+        assert!(block > 0 && block < 100, "{block}");
+        let own = Text::from("a text of an element");
+        assert_eq!(budget.get(), 2 * block + own.len() + RC + BLOCK);
+        drop((text, own));
+        assert_eq!(budget.get(), 0);
     }
 
     #[test]

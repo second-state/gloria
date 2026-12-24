@@ -1,10 +1,10 @@
 //! The rules in the gaps of a grid, a flex container, and a multi-column container (CSS Gap Decorations 1).
 //! `layout::gaps` finds the gaps, and `paint::gaps` makes the rules.
 
+use crate::count::{Deep, List};
 use super::{BorderStyle, FromSv, LP};
 use crate::css::properties::Sv;
 use crate::css::values::{Ctx, CssColor};
-use std::rc::Rc;
 
 /// How many times a part of a list of rules repeats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,7 +32,7 @@ pub const MAX_RULE_REPEAT: u32 = 10_000;
 /// The largest number of values of a list between two lists.
 const MAX_MIX: usize = 1000;
 
-type Part<T> = (Times, Rc<[T]>);
+type Part<T> = (Times, List<T>);
 
 /// Adds the values of `parts` after the first `skip` values, until the list has `n` values.
 fn append<'l, T>(out: &mut Vec<&'l T>, parts: &'l [Part<T>], mut skip: usize, n: usize, size: &impl Fn(&Part<T>) -> usize) {
@@ -51,7 +51,7 @@ fn append<'l, T>(out: &mut Vec<&'l T>, parts: &'l [Part<T>], mut skip: usize, n:
 #[derive(Clone, Debug, PartialEq)]
 pub enum GapList<T> {
     One(T),
-    Parts(Rc<[Part<T>]>),
+    Parts(List<Part<T>>),
 }
 
 impl<T> GapList<T> {
@@ -77,7 +77,7 @@ impl<T> GapList<T> {
             }
             GapList::Parts(p) => p,
         };
-        let size = |(times, values): &(Times, Rc<[T]>)| values.len() * if let Times::Count(n) = times { *n as usize } else { 1 };
+        let size = |(times, values): &(Times, List<T>)| values.len() * if let Times::Count(n) = times { *n as usize } else { 1 };
         match parts.iter().position(|p| p.0 == Times::Auto) {
             None => {
                 while out.len() < n && parts.iter().any(|p| size(p) > 0) {
@@ -101,7 +101,7 @@ impl<T> GapList<T> {
     }
 
     /// The list with each value changed. The parts stay.
-    pub(crate) fn map<U>(&self, mut f: impl FnMut(&T) -> U) -> GapList<U> {
+    pub(crate) fn map<U: Deep>(&self, mut f: impl FnMut(&T) -> U) -> GapList<U> {
         match self {
             GapList::One(v) => GapList::One(f(v)),
             GapList::Parts(p) => GapList::Parts(p.iter().map(|(t, v)| (*t, v.iter().map(&mut f).collect())).collect()),
@@ -113,7 +113,7 @@ impl<T> GapList<T> {
     /// lists repeats.
     pub(crate) fn mix(&self, to: &GapList<T>, f: impl Fn(&T, &T) -> Option<T>) -> Option<GapList<T>>
     where
-        T: Clone,
+        T: Clone + Deep,
     {
         if let (GapList::One(a), GapList::One(b)) = (self, to) {
             return f(a, b).map(GapList::One);
@@ -131,7 +131,7 @@ impl<T> GapList<T> {
         match (shape(self), shape(to)) {
             (None, None) => {
                 let n = common(size(self), size(to))?;
-                let values = self.values(n).into_iter().zip(to.values(n)).map(|(a, b)| Some((Times::Once, Rc::from([f(a, b)?])))).collect::<Option<Rc<_>>>()?;
+                let values = self.values(n).into_iter().zip(to.values(n)).map(|(a, b)| Some((Times::Once, List::from([f(a, b)?])))).collect::<Option<List<_>>>()?;
                 Some(GapList::Parts(values))
             }
             (Some([before, a, after]), Some([x, b, y])) if before == x && after == y && before.max(after) <= MAX_MIX => {
@@ -140,7 +140,7 @@ impl<T> GapList<T> {
                 let mut values = self.values(n).into_iter().zip(to.values(n)).map(|(a, b)| f(a, b)).collect::<Option<Vec<T>>>()?;
                 let last = values.split_off(before + middle);
                 let middle = values.split_off(before);
-                let one = |v: Vec<T>| v.into_iter().map(|v| (Times::Once, Rc::from([v])));
+                let one = |v: Vec<T>| v.into_iter().map(|v| (Times::Once, List::from([v])));
                 Some(GapList::Parts(one(values).chain([(Times::Auto, middle.into())]).chain(one(last)).collect()))
             }
             _ => None,
@@ -152,24 +152,13 @@ impl<T> GapList<T> {
         let part = |(times, values): (Times, &[T])| times.text(&values.iter().map(&f).collect::<Vec<_>>().join(", "));
         self.parts().map(part).collect::<Vec<_>>().join(", ")
     }
-
-    /// The bytes that the list owns. `f` gives the bytes of a value outside of the list.
-    pub(crate) fn bytes(&self) -> usize {
-        match self {
-            GapList::One(_) => 0,
-            GapList::Parts(p) => {
-                let block = crate::layout::meter::BLOCK;
-                block + p.iter().map(|(_, v)| std::mem::size_of::<(Times, Rc<[T]>)>() + block + std::mem::size_of_val(&**v)).sum::<usize>()
-            }
-        }
-    }
 }
 
-impl<T: FromSv> FromSv for GapList<T> {
+impl<T: FromSv + Deep> FromSv for GapList<T> {
     fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<GapList<T>> {
         let Sv::GapList(parts) = sv else { return T::from_sv(sv, ctx).map(GapList::One) };
-        let part = |(times, values): &(Times, Vec<Sv>)| Some((*times, values.iter().map(|v| T::from_sv(v, ctx)).collect::<Option<Rc<[T]>>>()?));
-        parts.iter().map(part).collect::<Option<Rc<_>>>().map(GapList::Parts)
+        let part = |(times, values): &(Times, Vec<Sv>)| Some((*times, values.iter().map(|v| T::from_sv(v, ctx)).collect::<Option<List<T>>>()?));
+        parts.iter().map(part).collect::<Option<List<_>>>().map(GapList::Parts)
     }
 }
 
@@ -273,12 +262,6 @@ impl GapRules {
             }
         }
     }
-
-    /// The bytes that the lists own.
-    pub(crate) fn bytes(&self) -> usize {
-        let axis = |a: &AxisRules| a.width.bytes() + a.style.bytes() + a.color.bytes() + a.insets().iter().filter_map(|i| i.0.as_ref()).map(LP::bytes).sum::<usize>();
-        axis(&self.column) + axis(&self.row)
-    }
 }
 
 #[cfg(test)]
@@ -287,12 +270,12 @@ mod tests {
 
     #[test]
     fn each_gap_has_its_value() {
-        let part = |t, v: &[u32]| (t, Rc::from(v));
+        let part = |t, v: &[u32]| (t, List::from(v));
         let of = |list: &GapList<u32>, n: usize| list.values(n).into_iter().copied().collect::<Vec<_>>();
         assert_eq!(of(&GapList::One(7), 2), [7, 7]);
-        let plain = GapList::Parts(Rc::from([part(Times::Once, &[1]), part(Times::Count(2), &[2, 3])]));
+        let plain = GapList::Parts(List::from([part(Times::Once, &[1]), part(Times::Count(2), &[2, 3])]));
         assert_eq!(of(&plain, 7), [1, 2, 3, 2, 3, 1, 2]);
-        let auto = GapList::Parts(Rc::from([part(Times::Once, &[1]), part(Times::Auto, &[2, 3]), part(Times::Count(2), &[9]), part(Times::Once, &[8])]));
+        let auto = GapList::Parts(List::from([part(Times::Once, &[1]), part(Times::Auto, &[2, 3]), part(Times::Count(2), &[9]), part(Times::Once, &[8])]));
         assert_eq!(of(&auto, 7), [1, 2, 3, 2, 9, 9, 8]);
         assert_eq!(of(&auto, 4), [1, 9, 9, 8]);
         assert_eq!(of(&auto, 3), [1, 9, 8]);
@@ -301,7 +284,7 @@ mod tests {
         let half = |a: &u32, b: &u32| Some((a + b) / 2);
         assert_eq!(of(&GapList::One(4).mix(&plain, half).unwrap(), 5), [2, 3, 3, 3, 3]);
         assert!(auto.mix(&plain, half).is_none());
-        let other = GapList::Parts(Rc::from([part(Times::Once, &[3]), part(Times::Auto, &[4]), part(Times::Count(3), &[1])]));
+        let other = GapList::Parts(List::from([part(Times::Once, &[3]), part(Times::Auto, &[4]), part(Times::Count(3), &[1])]));
         assert_eq!(of(&auto.mix(&other, half).unwrap(), 6), [2, 3, 3, 5, 5, 4]);
     }
 }

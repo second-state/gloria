@@ -1,6 +1,7 @@
 //! The computed values of the custom properties of one element (CSS Custom Properties 1, and CSS Properties and
 //! Values API 1 for the registered ones).
 
+use crate::count::{Text};
 use super::functions::{has_tainted_url, mark, without_marks, Env, Facts};
 use super::registered::{self, Registry};
 use super::values::Ctx;
@@ -11,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// The values that the animations and the transitions give to custom properties. `None`: the property has no value.
-pub(crate) type Effects = [(Rc<str>, Option<Rc<str>>)];
+pub(crate) type Effects = [(Rc<str>, Option<Text>)];
 
 /// The declarations of one element, and the values that they read.
 pub(super) struct Customs<'a> {
@@ -27,18 +28,10 @@ pub(super) struct Customs<'a> {
     pub held: HashSet<&'a str>,
     /// The values that win over the declarations.
     pub effects: &'a Effects,
-    /// The bytes of the new texts. The meter has them until `drop`: the style that gets the texts counts them then.
-    pub made: Cell<usize>,
     /// What the functions in the values read from the element.
     pub facts: Option<&'a Facts<'a>>,
     /// `ctx` has the font size of the element.
     pub units: bool,
-}
-
-impl Drop for Customs<'_> {
-    fn drop(&mut self) {
-        meter::sub(self.made.get());
-    }
 }
 
 /// A property whose value waits for the values that it reads.
@@ -52,11 +45,11 @@ struct Frame<'a> {
     low: usize,
 }
 
-type Values<'a> = HashMap<&'a str, Option<Rc<str>>>;
+type Values<'a> = HashMap<&'a str, Option<Text>>;
 
 impl<'a> Customs<'a> {
     /// The value of a property without a declaration: the inherited value or the initial value.
-    fn unset(&self, name: &str) -> Option<Rc<str>> {
+    fn unset(&self, name: &str) -> Option<Text> {
         match self.registry.get(name).filter(|r| !r.def.inherits) {
             Some(r) => r.initial.clone(),
             None => self.parent.get(name).cloned(),
@@ -81,7 +74,7 @@ impl<'a> Customs<'a> {
     }
 
     /// The value of a declaration that has no `var()`.
-    fn plain(&self, name: &str, text: &VarText) -> Option<Rc<str>> {
+    fn plain(&self, name: &str, text: &VarText) -> Option<Text> {
         // A CSS-wide keyword is the full value (CSS Custom Properties, section 2.3). The initial value of a custom
         // property without a registration is the guaranteed-invalid value, so `var()` uses its fallback. No style sheet
         // of the user agent sets one, so `revert` and `revert-layer` are `unset`.
@@ -99,25 +92,17 @@ impl<'a> Customs<'a> {
     }
 
     /// The computed value of a text in which each `var()` has its value.
-    fn computed(&self, name: &str, text: Option<Rc<str>>) -> Option<Rc<str>> {
+    fn computed(&self, name: &str, text: Option<Text>) -> Option<Text> {
         let Some(r) = self.registry.get(name) else { return text };
         // The parser of the syntax reads each byte. A value that is not valid for the syntax is `unset` (CSS Properties
         // and Values API, section 2.4).
         let text = text.filter(|t| t.len() <= meter::text_room() && !has_tainted_url(t));
         let place = self.facts.map(|f| f.place).unwrap_or_default();
-        let compute = |t: Rc<str>| super::math::with_element(name, Some(place), || r.def.compute(&without_marks(&t), &self.ctx)).0.map(|v| mark(v, &t));
+        let compute = |t: Text| super::math::with_element(name, Some(place), || r.def.compute(&without_marks(&t), &self.ctx)).0.map(|v| mark(v, &t));
         match text.and_then(compute).filter(|t| t.len() <= super::vars::MAX_VALUE_BYTES) {
-            Some(value) => {
-                self.count(value.len());
-                Some(value.into())
-            }
+            Some(value) => Some(value.into()),
             None => self.unset(name),
         }
-    }
-
-    fn count(&self, bytes: usize) {
-        meter::add(bytes);
-        self.made.set(self.made.get() + bytes);
     }
 
     /// Finds the value of a property and of each property that it reads. A property in a cycle has no value. The chain of
@@ -170,9 +155,7 @@ impl<'a> Customs<'a> {
             let value = if low <= at {
                 self.registry.get(name).and_then(|_| self.unset(name))
             } else if text.has_references() {
-                let (value, new) = work.end(text);
-                self.count(new);
-                self.computed(name, value)
+                self.computed(name, work.end(text))
             } else {
                 self.plain(name, text)
             };

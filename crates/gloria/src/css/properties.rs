@@ -16,7 +16,7 @@ pub enum Sv {
     Tags(Vec<([u8; 4], f32)>),
     Kw(String),
     InitialLetter(InitialLetter),
-    Alternates(Rc<AlternateNames>),
+    Alternates(List<(Alternate, Vec<Text>)>),
     Len(Len),
     Num(f32),
     /// `fit-content(<length-percentage>)` of a size property.
@@ -43,7 +43,7 @@ pub enum Sv {
     /// `overflow-clip-margin`.
     ClipMargin(BgBox, Len),
     /// `will-change`: the names, in the case of the source. An empty list is `auto`.
-    WillChange(Rc<[Rc<str>]>),
+    WillChange(List<Text>),
     /// `clip`: `auto`, or the four offsets of `rect()`. An offset without a value is `auto`.
     ClipRect(Option<[Option<Len>; 4]>),
     Transform(Vec<TransformOp<Len>>),
@@ -56,13 +56,13 @@ pub enum Sv {
     TouchAction(u8),
     Tracks(Rc<TrackList<Len>>),
     AutoTracks(Vec<TrackSize<Len>>),
-    Areas(Rc<GridAreas>),
+    Areas(Kept<GridAreas>),
     GridLine(GridLine),
     AutoFlow(GridAutoFlow),
     Content(Vec<ContentItem>),
     Counters(Vec<(String, i32)>),
     /// `container-name`. An empty list is `none`.
-    Names(Vec<Rc<str>>),
+    Names(Vec<Text>),
     Quotes(Vec<(String, String)>),
     /// A property of CSS Anchor Positioning.
     Anchor(AnchorValue),
@@ -77,7 +77,7 @@ pub enum Sv {
     List(Vec<Sv>),
     Easing(Easing),
     /// `offset-path`.
-    Motion(Option<Rc<MotionPath>>),
+    Motion(Option<Kept<MotionPath>>),
     /// `offset-path` with a route that reads the containing block.
     Route(Rc<(Route<Len>, ShapeBox)>),
     /// `offset-rotate`: true for `auto`, and the angle in degrees.
@@ -171,7 +171,7 @@ impl Sv {
                 if let Form::Image(image) = &shape.form {
                     let mut image = image.clone();
                     resolve_image(&mut image, &resolve);
-                    *shape = Rc::new(crate::shape::Shape { form: Form::Image(image), area });
+                    *shape = Kept::new(crate::shape::Shape { form: Form::Image(image), area });
                 }
             }
             _ => {}
@@ -200,10 +200,15 @@ impl Sv {
 }
 
 fn resolve_image(image: &mut BgImage, resolve: &dyn Fn(&mut String)) {
+    let one = |url: &mut Text| {
+        let mut text = url.to_string();
+        resolve(&mut text);
+        *url = text.into();
+    };
     match image {
-        BgImage::Url(url) => resolve(url),
+        BgImage::Url(url) => one(url),
         // The options have no set in them.
-        BgImage::Set(set) => Rc::make_mut(set).options.iter_mut().for_each(|o| if let BgImage::Url(url) = &mut o.image { resolve(url) }),
+        BgImage::Set(set) => set.edit(|set| set.options.iter_mut().for_each(|o| if let BgImage::Url(url) = &mut o.image { one(url) })),
         BgImage::None | BgImage::Gradient(_) => {}
     }
 }
@@ -1947,8 +1952,8 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser) -> PR<Sv> {
             if ident_in(input, |s| s == "none").is_ok() {
                 return Ok(Sv::Names(Vec::new()));
             }
-            let mut list: Vec<Rc<str>> = Vec::new();
-            while let Ok(name) = input.try_parse(|i| i.expect_ident().map_err(|_| ()).and_then(|s| if super::container::is_name(s) { Ok(Rc::from(&**s)) } else { Err(()) })) {
+            let mut list: Vec<Text> = Vec::new();
+            while let Ok(name) = input.try_parse(|i| i.expect_ident().map_err(|_| ()).and_then(|s| if super::container::is_name(s) { Ok(Text::from(&**s)) } else { Err(()) })) {
                 list.push(name);
             }
             if list.is_empty() { Err(()) } else { Ok(Sv::Names(list)) }
@@ -2062,17 +2067,17 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser) -> PR<Sv> {
         }
         Syn::WillChange => {
             if ident_in(input, |s| s == "auto").is_ok() {
-                return Ok(Sv::WillChange(Rc::from(Vec::new())));
+                return Ok(Sv::WillChange(List::from(Vec::new())));
             }
-            let mut names: Vec<Rc<str>> = Vec::new();
+            let mut names: Vec<Text> = Vec::new();
             loop {
                 let name = input.expect_ident().map_err(|_| ())?;
                 if ["auto", "none", "all", "will-change", "default", "initial", "inherit", "unset", "revert", "revert-layer"].iter().any(|w| name.eq_ignore_ascii_case(w)) {
                     return Err(());
                 }
-                names.push(Rc::from(&**name));
+                names.push(Text::from(&**name));
                 if input.try_parse(|i| i.expect_comma()).is_err() {
-                    return Ok(Sv::WillChange(Rc::from(names)));
+                    return Ok(Sv::WillChange(List::from(names)));
                 }
             }
         }
@@ -2315,7 +2320,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser) -> PR<Sv> {
         Syn::ColumnWidth => kw(input, &["auto"]).or_else(|_| parse_len_nonneg(input, false).map(Sv::Len)),
         Syn::Tracks => grid::parse_track_list(input).map(|l| Sv::Tracks(Rc::new(l))),
         Syn::AutoTracks => grid::parse_auto_tracks(input).map(Sv::AutoTracks),
-        Syn::Areas => grid::parse_areas(input).map(|a| Sv::Areas(Rc::new(a))),
+        Syn::Areas => grid::parse_areas(input).map(|a| Sv::Areas(Kept::new(a))),
         Syn::GridLine => grid::parse_grid_line(input).map(Sv::GridLine),
         Syn::AutoFlow => grid::parse_auto_flow(input).map(Sv::AutoFlow),
     }
@@ -2514,7 +2519,7 @@ pub(super) fn parse_image(input: &mut Parser) -> PR<BgImage> {
         return Ok(BgImage::None);
     }
     if let Ok(url) = input.try_parse(|i| i.expect_url()) {
-        return Ok(BgImage::Url(url.to_string()));
+        return Ok(BgImage::Url(Text::from(&*url)));
     }
     let name = input
         .expect_function()
@@ -2529,7 +2534,7 @@ pub(super) fn parse_image(input: &mut Parser) -> PR<BgImage> {
         return input
             .parse_nested_block(|i| parse_point_gradient(i).map_err(|_| i.new_custom_error::<(), ()>(())))
             .map_err(|_| ())
-            .map(|g| BgImage::Gradient(Rc::new(g)));
+            .map(|g| BgImage::Gradient(Kept::new(g)));
     }
     let (webkit, name) = name.strip_prefix("-webkit-").map_or((false, name.as_str()), |rest| (true, rest));
     let (repeating, base) = name.strip_prefix("repeating-").map_or((false, name), |rest| (true, rest));
@@ -2552,7 +2557,7 @@ pub(super) fn parse_image(input: &mut Parser) -> PR<BgImage> {
             r.map_err(|_| i.new_custom_error::<(), ()>(()))
         })
         .map_err(|_| ())
-        .map(|g| BgImage::Gradient(Rc::new(g)))
+        .map(|g| BgImage::Gradient(Kept::new(g)))
 }
 
 /// Parses the arguments of `-webkit-gradient()`: `linear, <point>, <point>` or `radial, <point>, <radius>, <point>, <radius>`,
@@ -2615,7 +2620,7 @@ fn parse_image_set(input: &mut Parser) -> PR<BgImage> {
     let mut options = Vec::new();
     loop {
         let image = match input.try_parse(|i| i.expect_string_cloned()) {
-            Ok(url) => BgImage::Url(url.to_string()),
+            Ok(url) => BgImage::Url(Text::from(&*url)),
             Err(_) => match input.try_parse(parse_image)? {
                 BgImage::None | BgImage::Set(..) => return Err(()),
                 image => image,
@@ -2638,7 +2643,7 @@ fn parse_image_set(input: &mut Parser) -> PR<BgImage> {
         }
         options.push(SetOption { image, density: density.unwrap_or(1.0), kind });
         if input.is_exhausted() {
-            return Ok(BgImage::Set(Rc::new(ImageSet { options, used: 0 })));
+            return Ok(BgImage::Set(Kept::new(ImageSet { options, used: 0 })));
         }
         input.expect_comma().map_err(|_| ())?;
     }
@@ -3062,7 +3067,7 @@ pub fn parse_filters(input: &mut Parser) -> PR<Vec<FilterFn<Len>>> {
     let mut list = Vec::new();
     while !input.is_exhausted() {
         if let Ok(url) = input.try_parse(|i| i.expect_url().map(|u| u.as_ref().to_string()).map_err(|_| ())) {
-            list.push(FilterFn::Url(Rc::from(url)));
+            list.push(FilterFn::Url(Text::from(url)));
             continue;
         }
         let name = input.expect_function().map_err(|_| ())?.to_ascii_lowercase();
@@ -4392,7 +4397,7 @@ fn parse_grid(name: &str, input: &mut Parser, out: &mut Out) -> PR<()> {
     if let Ok((rows, columns, areas)) = input.try_parse(grid::parse_template) {
         values.push((P::GridTemplateRows, Sv::Tracks(Rc::new(rows))));
         values.push((P::GridTemplateColumns, Sv::Tracks(Rc::new(columns))));
-        values.push((P::GridTemplateAreas, Sv::Areas(Rc::new(areas))));
+        values.push((P::GridTemplateAreas, Sv::Areas(Kept::new(areas))));
         if name == "grid" {
             values.push((P::GridAutoRows, auto()));
             values.push((P::GridAutoColumns, auto()));
@@ -4407,7 +4412,7 @@ fn parse_grid(name: &str, input: &mut Parser, out: &mut Out) -> PR<()> {
         let columns = grid::parse_track_list(input)?;
         values.push((P::GridTemplateRows, none()));
         values.push((P::GridTemplateColumns, Sv::Tracks(Rc::new(columns))));
-        values.push((P::GridTemplateAreas, Sv::Areas(Rc::new(GridAreas::default()))));
+        values.push((P::GridTemplateAreas, Sv::Areas(Kept::new(GridAreas::default()))));
         values.push((P::GridAutoRows, rows));
         values.push((P::GridAutoColumns, auto()));
         values.push((P::GridAutoFlow, flow(false, dense)));
@@ -4419,7 +4424,7 @@ fn parse_grid(name: &str, input: &mut Parser, out: &mut Out) -> PR<()> {
         let columns = input.try_parse(grid::parse_auto_tracks).map(Sv::AutoTracks).unwrap_or_else(|_| auto());
         values.push((P::GridTemplateRows, Sv::Tracks(Rc::new(rows))));
         values.push((P::GridTemplateColumns, none()));
-        values.push((P::GridTemplateAreas, Sv::Areas(Rc::new(GridAreas::default()))));
+        values.push((P::GridTemplateAreas, Sv::Areas(Kept::new(GridAreas::default()))));
         values.push((P::GridAutoRows, auto()));
         values.push((P::GridAutoColumns, columns));
         values.push((P::GridAutoFlow, flow(true, dense)));

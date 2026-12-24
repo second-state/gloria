@@ -11,17 +11,17 @@ use cssparser::{ParseError, Parser, ParserInput, Token};
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::{Rc, Weak};
+use crate::count::{Kept, Text};
+use std::rc::Rc;
 
 /// The custom properties of a style: the names with `--`, and the texts of the computed values.
 ///
-/// The styles that inherit the properties share one map, and a map shares each text that it did not make with the map
-/// or with the sheet that the text comes from.
+/// The styles that inherit the properties share one map. A text counts itself (`count::Text`), so a map shares each text
+/// that it did not make with the map or with the sheet that the text comes from. The table counts when the map goes
+/// into a style (`count::Kept`).
 #[derive(Debug, Default)]
 pub struct CustomMap {
-    values: HashMap<Rc<str>, Rc<str>>,
-    /// The bytes of the texts that the cascade made for this map (`set_made`).
-    made: usize,
+    values: HashMap<Rc<str>, Text>,
     /// True if the children of an element with this map get another map (`set_resets`).
     resets: bool,
     /// The map that the children get, for one registry (`child`).
@@ -33,19 +33,14 @@ pub struct CustomMap {
 #[derive(Debug)]
 struct Child {
     /// The map `initial` of the registry that made the map. A map can live longer than a registry.
-    registry: Weak<CustomMap>,
+    registry: Kept<CustomMap>,
     /// `None`: the children get the map of the element.
-    map: Option<Rc<CustomMap>>,
+    map: Option<Kept<CustomMap>>,
 }
 
 impl CustomMap {
     pub fn new() -> CustomMap {
         CustomMap::default()
-    }
-
-    /// Records the bytes of the texts of the map that no other map and no sheet has.
-    pub(crate) fn set_made(&mut self, bytes: usize) {
-        self.made = bytes;
     }
 
     /// Records if a registered property that does not inherit has another value than its initial value. The cascade
@@ -54,34 +49,29 @@ impl CustomMap {
         self.resets = resets;
     }
 
-    /// The bytes that the map owns, as an estimate for the layout limit: its table and the texts that it made. The
-    /// function does not read the entries, because each style with the map calls it (`style::ComputedStyle::list_bytes`).
-    /// The map of the children counts here from the start, because the style with this map is the only style that
-    /// counts it (`gives`), and the cascade makes it after the count of that style.
-    pub(crate) fn bytes(&self) -> usize {
-        let table = self.values.len() * 2 * std::mem::size_of::<Rc<str>>();
-        table * (1 + self.resets as usize) + self.made
-    }
-
     /// The map that the children get, if a registry with the map `initial` made it. `Some(None)`: this map.
-    pub(crate) fn child(&self, initial: &Rc<CustomMap>) -> Option<Option<Rc<CustomMap>>> {
-        self.child.borrow().as_ref().filter(|c| std::ptr::eq(c.registry.as_ptr(), Rc::as_ptr(initial))).map(|c| c.map.clone())
+    pub(crate) fn child(&self, initial: &Kept<CustomMap>) -> Option<Option<Kept<CustomMap>>> {
+        self.child.borrow().as_ref().filter(|c| Kept::ptr_eq(&c.registry, initial)).map(|c| c.map.clone())
     }
 
-    pub(crate) fn set_child(&self, initial: &Rc<CustomMap>, map: Option<Rc<CustomMap>>) {
-        *self.child.borrow_mut() = Some(Child { registry: Rc::downgrade(initial), map });
-    }
-
-    /// True if `map` is the map that the children of an element with this map get, and it is not this map.
-    pub(crate) fn gives(&self, map: &Rc<CustomMap>) -> bool {
-        self.child.borrow().as_ref().and_then(|c| c.map.as_ref()).is_some_and(|m| Rc::ptr_eq(m, map))
+    pub(crate) fn set_child(&self, initial: &Kept<CustomMap>, map: Option<Kept<CustomMap>>) {
+        *self.child.borrow_mut() = Some(Child { registry: initial.clone(), map });
     }
 }
 
-/// A copy has the texts of the map that it is made from. That map counts them.
+/// The table of the map. The names are names of a sheet or of the registry.
+impl crate::count::Deep for CustomMap {
+    fn deep(&self) -> usize {
+        match self.values.capacity() {
+            0 => 0,
+            n => n * (std::mem::size_of::<(Rc<str>, Text)>() + 1) + meter::BLOCK,
+        }
+    }
+}
+
 impl Clone for CustomMap {
     fn clone(&self) -> CustomMap {
-        CustomMap { values: self.values.clone(), made: 0, resets: false, child: RefCell::default() }
+        CustomMap { values: self.values.clone(), resets: false, child: RefCell::default() }
     }
 }
 
@@ -92,7 +82,7 @@ impl PartialEq for CustomMap {
 }
 
 impl std::ops::Deref for CustomMap {
-    type Target = HashMap<Rc<str>, Rc<str>>;
+    type Target = HashMap<Rc<str>, Text>;
 
     fn deref(&self) -> &Self::Target {
         &self.values
@@ -108,8 +98,8 @@ impl std::ops::DerefMut for CustomMap {
     }
 }
 
-impl FromIterator<(Rc<str>, Rc<str>)> for CustomMap {
-    fn from_iter<I: IntoIterator<Item = (Rc<str>, Rc<str>)>>(iter: I) -> CustomMap {
+impl FromIterator<(Rc<str>, Text)> for CustomMap {
+    fn from_iter<I: IntoIterator<Item = (Rc<str>, Text)>>(iter: I) -> CustomMap {
         CustomMap { values: iter.into_iter().collect(), ..CustomMap::default() }
     }
 }
@@ -211,8 +201,8 @@ impl VarText {
         Some(VarText { text: text.into(), ops: ops.into(), units: Cell::new(None) })
     }
 
-    pub(super) fn shared(&self) -> Option<Rc<str>> {
-        Some(self.text.clone())
+    pub(super) fn shared(&self) -> Option<Text> {
+        Some(Text::from(&self.text))
     }
 
     pub fn has_references(&self) -> bool {
@@ -430,7 +420,7 @@ fn reference(input: &mut Parser, text: &str, ops: &mut Vec<Op>, custom: bool) ->
 /// What a custom property gives to a `var()`.
 pub(super) enum Found {
     /// `None`: the property has no value, and the fallback runs.
-    Value(Option<Rc<str>>),
+    Value(Option<Text>),
     /// The reference is in a cycle: the text has no value, and the fallback does not run.
     Cycle,
     /// The caller must find the value first, and then run the substitution again.
@@ -442,7 +432,7 @@ pub(super) enum Found {
 pub(super) struct Substitution {
     out: String,
     /// The full text is one reference to this value.
-    whole: Option<Rc<str>>,
+    whole: Option<Text>,
     at: usize,
     /// The last byte of `out` and the next byte come from two texts.
     seam: bool,
@@ -552,16 +542,13 @@ impl Substitution {
         (self.at + 1) * each + self.out.len()
     }
 
-    /// The result at the end, and the bytes of the new text. `None`: the text has no value.
-    pub(super) fn end(self, text: &VarText) -> (Option<Rc<str>>, usize) {
+    /// The result at the end. `None`: the text has no value.
+    pub(super) fn end(self, text: &VarText) -> Option<Text> {
         meter::text(OP_BYTES * text.ops.len() + self.out.len());
         match self.whole {
-            _ if self.failed => (None, 0),
-            Some(value) => (Some(value), 0),
-            None => {
-                let new = self.out.len();
-                (Some(self.out.into()), new)
-            }
+            _ if self.failed => None,
+            Some(value) => Some(value),
+            None => Some(self.out.into()),
         }
     }
 }
@@ -579,18 +566,18 @@ fn makes_one_token(last: u8, first: u8) -> bool {
 }
 
 /// The text with a value for each reference. `None`: a name has no value and no fallback, or the result is above a limit.
-pub(super) fn substitute(text: &VarText, values: &CustomMap, env: &Env) -> Option<Rc<str>> {
+pub(super) fn substitute(text: &VarText, values: &CustomMap, env: &Env) -> Option<Text> {
     if !text.has_references() {
-        return Some(text.text.clone());
+        return Some(Text::from(&text.text));
     }
     let mut work = Substitution::default();
     work.run(text, &mut |name| Found::Value(values.get(name).cloned()), env, None);
-    work.end(text).0
+    work.end(text)
 }
 
 /// The value of a property after the substitution, for a parser. The parser reads each byte of it. `None` also for a value
 /// with data of an attribute in a URL.
-pub(super) fn substitute_for_parser(text: &VarText, values: &CustomMap, env: &Env) -> Option<Rc<str>> {
+pub(super) fn substitute_for_parser(text: &VarText, values: &CustomMap, env: &Env) -> Option<Text> {
     let text = substitute(text, values, env).filter(|t| !functions::has_tainted_url(t))?;
     Some(if functions::is_tainted(&text) { functions::without_marks(&text).into() } else { text }).filter(|t| {
         let room = t.len() <= meter::text_room();
@@ -606,7 +593,7 @@ mod tests {
     use super::*;
 
     fn run(text: &str, values: &[(&str, &str)]) -> Option<String> {
-        let values = values.iter().map(|(n, v)| (Rc::from(*n), Rc::from(*v))).collect();
+        let values = values.iter().map(|(n, v)| (Rc::from(*n), Text::from(*v))).collect();
         let env = Env { facts: None, registry: &Default::default(), ctx: &super::super::values::Ctx::new(16.0, 16.0, 800.0, 600.0), parent: &CustomMap::new(), units: true, calls: Cell::new(0), locals: Cell::new(0) };
         substitute(&VarText::new(text)?, &values, &env).map(|t| t.to_string())
     }

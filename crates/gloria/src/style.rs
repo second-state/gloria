@@ -8,6 +8,7 @@ use crate::geom::{Color, Edges};
 pub use crate::shape::ShapeValue;
 pub use crate::paint::BorderStyle;
 use crate::count::Fixed;
+pub use crate::count::{Deep, Kept, List, Text};
 use std::rc::Rc;
 
 mod align;
@@ -121,7 +122,7 @@ pub enum TextEmphasisStyle {
     /// The shape is `None` if the value has only `filled` or `open`: the writing mode gives it.
     Shape { open: bool, shape: Option<EmphasisShape> },
     /// The first typographic character unit of the string is the mark.
-    Str(Rc<str>),
+    Str(Text),
 }
 
 impl FromSv for TextEmphasisStyle {
@@ -140,7 +141,7 @@ impl FromSv for TextEmphasisStyle {
                 }
                 Some(TextEmphasisStyle::Shape { open, shape })
             }
-            Sv::Str(s) => Some(TextEmphasisStyle::Str(Rc::from(s.as_str()))),
+            Sv::Str(s) => Some(TextEmphasisStyle::Str(Text::from(s.as_str()))),
             _ => None,
         }
     }
@@ -181,19 +182,19 @@ impl Bullet {
 /// the style of `symbols()`. `crate::css::counter` makes the text of a counter value.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CounterStyle {
-    Name(Rc<str>),
-    Symbols(Rc<crate::css::counter::Descriptors>),
+    Name(Text),
+    Symbols(Kept<crate::css::counter::Descriptors>),
 }
 
 impl CounterStyle {
     /// The style with a name. The names of the initial values are made one time for each thread.
     pub fn named(name: &'static str) -> CounterStyle {
         thread_local! {
-            static NAMES: [Rc<str>; 2] = [Rc::from("disc"), Rc::from("decimal")];
+            static NAMES: [Text; 2] = [Text::from("disc"), Text::from("decimal")];
         }
         NAMES.with(|names| match names.iter().find(|n| &***n == name) {
             Some(n) => CounterStyle::Name(n.clone()),
-            None => CounterStyle::Name(Rc::from(name)),
+            None => CounterStyle::Name(Text::from(name)),
         })
     }
 
@@ -205,7 +206,7 @@ pub enum ListStyleType {
     None,
     Style(CounterStyle),
     /// The text of the marker.
-    Str(Rc<str>),
+    Str(Text),
 }
 
 impl FromSv for ListStyleType {
@@ -213,7 +214,7 @@ impl FromSv for ListStyleType {
         match sv {
             Sv::Kw(s) if s == "none" => Some(ListStyleType::None),
             Sv::CounterStyle(style) => Some(ListStyleType::Style(style.clone())),
-            Sv::Str(s) => Some(ListStyleType::Str(Rc::from(s.as_str()))),
+            Sv::Str(s) => Some(ListStyleType::Str(Text::from(s.as_str()))),
             _ => None,
         }
     }
@@ -310,7 +311,7 @@ keywords!(PointerEvents {
 pub enum TextOverflow {
     Clip,
     Ellipsis,
-    Text(Rc<str>),
+    Text(Text),
 }
 
 impl TextOverflow {
@@ -329,7 +330,7 @@ impl FromSv for TextOverflow {
         match sv {
             Sv::Kw(s) if s == "clip" => Some(TextOverflow::Clip),
             Sv::Kw(_) => Some(TextOverflow::Ellipsis),
-            Sv::Str(s) => Some(TextOverflow::Text(Rc::from(s.as_str()))),
+            Sv::Str(s) => Some(TextOverflow::Text(Text::from(s.as_str()))),
             _ => None,
         }
     }
@@ -407,7 +408,7 @@ pub enum Easing {
     Linear,
     /// `linear()` with stops (CSS Easing 2): the points of the function, each with its output and its input.
     /// The inputs do not decrease. The list has two points or more.
-    LinearStops(Rc<[(f32, f32)]>),
+    LinearStops(List<(f32, f32)>),
     /// The two control points of the curve: x1, y1, x2, y2.
     CubicBezier(f32, f32, f32, f32),
     Steps(u32, StepPosition),
@@ -460,7 +461,7 @@ pub enum TransitionProperty {
     All,
     None,
     /// The name of a longhand or of a shorthand, in lower case. A name that the engine does not know matches nothing.
-    Name(Rc<str>),
+    Name(Text),
 }
 
 impl FromSv for TransitionProperty {
@@ -468,7 +469,7 @@ impl FromSv for TransitionProperty {
         match sv {
             Sv::Kw(s) if s == "all" => Some(TransitionProperty::All),
             Sv::Kw(s) if s == "none" => Some(TransitionProperty::None),
-            Sv::Kw(s) => Some(TransitionProperty::Name(Rc::from(s.as_str()))),
+            Sv::Kw(s) => Some(TransitionProperty::Name(Text::from(s.as_str()))),
             _ => None,
         }
     }
@@ -554,7 +555,7 @@ impl FromSv for ColorSchemes {
 /// The value of a presentation property of SVG (`fill`, `stroke-width`, and the others): the text of the
 /// declaration, or `None` if no declaration gives a value. The SVG renderer parses the text (`crate::svg::style`).
 #[derive(Clone, Debug, PartialEq, Default)]
-pub struct SvgValue(pub Option<Rc<str>>);
+pub struct SvgValue(pub Option<Text>);
 
 /// The text of a length for the parser of SVG. `None`: the length has a function of a percentage.
 fn svg_length(sv: &Sv, ctx: &Ctx) -> Option<String> {
@@ -579,7 +580,7 @@ impl FromSv for SvgValue {
             Sv::List(list) => list.iter().map(|item| svg_length(item, ctx)).collect::<Option<Vec<_>>>().and_then(|l| value(l.join(", "))),
             Sv::Str(s) => Some(SvgValue(Some(match crate::css::color::scheme_text(s, ctx.dark) {
                 Some(color) => color.into(),
-                None => Rc::from(s.as_str()),
+                None => Text::from(s.as_str()),
             }))),
             _ => None,
         }
@@ -587,11 +588,11 @@ impl FromSv for SvgValue {
 }
 
 /// One item of `animation-name`: the name of an `@keyframes` rule, or `None` for `none`.
-impl FromSv for Option<Rc<str>> {
-    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Option<Rc<str>>> {
+impl FromSv for Option<Text> {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Option<Text>> {
         match sv {
             Sv::Kw(s) if s == "none" => Some(None),
-            Sv::Str(s) => Some(Some(Rc::from(s.as_str()))),
+            Sv::Str(s) => Some(Some(Text::from(s.as_str()))),
             _ => None,
         }
     }
@@ -621,24 +622,27 @@ impl FromSv for BgRepeat {
 /// The values of one background property, one for each layer. The list is not empty.
 /// A list that is shorter than the list of the images repeats (`get`).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Layers<T>(pub Rc<[T]>);
+pub struct Layers<T>(pub List<T>);
+
+impl<T: Deep> Layers<T> {
+    pub fn one(value: T) -> Layers<T> {
+        Layers(List::from([value]))
+    }
+}
 
 impl<T> Layers<T> {
-    pub fn one(value: T) -> Layers<T> {
-        Layers(Rc::from(vec![value]))
-    }
     /// The value for the layer `i`.
     pub fn get(&self, i: usize) -> &T {
         &self.0[i % self.0.len()]
     }
 }
 
-impl<T: FromSv> FromSv for Layers<T> {
+impl<T: FromSv + Deep> FromSv for Layers<T> {
     fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Layers<T>> {
         match sv {
             Sv::List(items) if !items.is_empty() => {
                 let values: Option<Vec<T>> = items.iter().map(|i| T::from_sv(i, ctx)).collect();
-                values.map(|v| Layers(Rc::from(v)))
+                values.map(|v| Layers(List::from(v)))
             }
             _ => None,
         }
@@ -948,8 +952,8 @@ impl FromSv for Option<CssColor> {
     }
 }
 
-impl FromSv for Rc<[String]> {
-    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Rc<[String]>> {
+impl FromSv for List<String> {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<List<String>> {
         match sv {
             Sv::Families(f) => Some(f.clone().into()),
             _ => None,
@@ -1107,9 +1111,9 @@ pub enum GradientAngle {
 #[derive(Clone, Debug, PartialEq)]
 pub enum BgImage {
     None,
-    Url(String),
-    Gradient(Rc<Gradient>),
-    Set(Rc<ImageSet>),
+    Url(Text),
+    Gradient(Kept<Gradient>),
+    Set(Kept<ImageSet>),
 }
 
 /// `image-set()`. `BgImage` has only a pointer to it: each style has a `BgImage`.
@@ -1157,7 +1161,7 @@ impl BgImage {
                 *c = c.in_scheme(dark);
             }
         }
-        BgImage::Gradient(Rc::new(g))
+        BgImage::Gradient(Kept::new(g))
     }
 
     /// The URL of the image that the device shows, if it is an image of a URL. A URL that is only a fragment names
@@ -1193,7 +1197,7 @@ impl FromSv for BgImage {
             Sv::Image(BgImage::Set(set)) => {
                 let mut set = ImageSet { used: select_option(&set.options, ctx.dppx), ..(**set).clone() };
                 set.options.iter_mut().for_each(|o| o.image = o.image.in_scheme(ctx.dark));
-                Some(BgImage::Set(Rc::new(set)))
+                Some(BgImage::Set(Kept::new(set)))
             }
             Sv::Image(i) => Some(i.in_scheme(ctx.dark)),
             _ => None,
@@ -1292,8 +1296,8 @@ pub struct ShadowSv {
     pub inset: bool,
 }
 
-impl FromSv for Rc<[Shadow]> {
-    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Rc<[Shadow]>> {
+impl FromSv for List<Shadow> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<List<Shadow>> {
         match sv {
             Sv::Shadows(list) => Some(
                 list.iter()
@@ -1368,8 +1372,8 @@ impl TransformOp<LP> {
     }
 }
 
-impl FromSv for Rc<[TransformOp<LP>]> {
-    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Rc<[TransformOp<LP>]>> {
+impl FromSv for List<TransformOp<LP>> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<List<TransformOp<LP>>> {
         match sv {
             Sv::Transform(list) => Some(
                 list.iter()
@@ -1412,11 +1416,11 @@ pub enum FilterFn<L> {
     /// The offsets, the blur, and the color (`currentColor` if the value has no color).
     DropShadow(L, L, L, CssColor),
     /// A reference to an SVG `filter` element.
-    Url(Rc<str>),
+    Url(Text),
 }
 
-impl FromSv for Rc<[FilterFn<f32>]> {
-    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Rc<[FilterFn<f32>]>> {
+impl FromSv for List<FilterFn<f32>> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<List<FilterFn<f32>>> {
         let Sv::Filters(list) = sv else { return None };
         let px = |l: &Len| l.to_lp(ctx).px;
         Some(
@@ -1615,7 +1619,7 @@ impl FromSv for ClipMargin {
 /// `auto`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WillChange {
-    pub names: Rc<[Rc<str>]>,
+    pub names: List<Text>,
     effects: u8,
 }
 
@@ -1629,7 +1633,7 @@ impl WillChange {
     /// The box draws its descendants as one picture: it has no 3D space.
     const FLAT: u8 = 8;
 
-    fn new(names: Rc<[Rc<str>]>) -> WillChange {
+    fn new(names: List<Text>) -> WillChange {
         let effect = |name: &str| {
             let name = name.to_ascii_lowercase();
             match name.strip_prefix("-webkit-").unwrap_or(&name) {
@@ -1721,13 +1725,13 @@ pub enum ContentItem {
 pub enum Content {
     Normal,
     None,
-    Items(Rc<[ContentItem]>),
+    Items(List<ContentItem>),
 }
 
 impl Content {
     /// The value for one string.
     pub fn text(s: &str) -> Content {
-        Content::Items(Rc::from(vec![ContentItem::Text(s.to_string())]))
+        Content::Items(List::from(vec![ContentItem::Text(s.to_string())]))
     }
 }
 
@@ -1743,7 +1747,7 @@ impl FromSv for Content {
 }
 
 /// The value of `counter-reset`, `counter-increment`, or `counter-set`: the names and the numbers.
-pub type CounterList = Rc<[(String, i32)]>;
+pub type CounterList = List<(String, i32)>;
 
 impl FromSv for CounterList {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<CounterList> {
@@ -1754,10 +1758,10 @@ impl FromSv for CounterList {
     }
 }
 
-impl FromSv for Rc<[Rc<str>]> {
-    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Rc<[Rc<str>]>> {
+impl FromSv for List<Text> {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<List<Text>> {
         match sv {
-            Sv::Names(list) => Some(list.clone().into()),
+            Sv::Names(list) => Some(list.as_slice().into()),
             _ => None,
         }
     }
@@ -1769,7 +1773,7 @@ pub enum Quotes {
     Auto,
     None,
     /// The opening and the closing quotation mark of each level.
-    Pairs(Rc<[(String, String)]>),
+    Pairs(List<(String, String)>),
 }
 
 impl Quotes {
@@ -1827,17 +1831,17 @@ impl FromSv for AspectRatio {
     }
 }
 
-impl FromSv for Rc<TrackList<LP>> {
-    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Rc<TrackList<LP>>> {
+impl FromSv for Kept<TrackList<LP>> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Kept<TrackList<LP>>> {
         match sv {
-            Sv::Tracks(list) => Some(Rc::new(crate::css::grid::compute_list(list, ctx))),
+            Sv::Tracks(list) => Some(Kept::new(crate::css::grid::compute_list(list, ctx))),
             _ => None,
         }
     }
 }
 
-impl FromSv for Rc<[TrackSize<LP>]> {
-    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Rc<[TrackSize<LP>]>> {
+impl FromSv for List<TrackSize<LP>> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<List<TrackSize<LP>>> {
         match sv {
             Sv::AutoTracks(list) => Some(list.iter().map(|t| crate::css::grid::compute_track(t, ctx)).collect()),
             _ => None,
@@ -1845,8 +1849,8 @@ impl FromSv for Rc<[TrackSize<LP>]> {
     }
 }
 
-impl FromSv for Rc<GridAreas> {
-    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Rc<GridAreas>> {
+impl FromSv for Kept<GridAreas> {
+    fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Kept<GridAreas>> {
         match sv {
             Sv::Areas(a) => Some(a.clone()),
             _ => None,
@@ -1986,6 +1990,16 @@ impl<T> Shared<T> {
     pub(crate) fn same(&self, other: &Shared<T>) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
+
+    /// Takes the allocation of `old` if this group has one owner and the same values.
+    fn keep(&mut self, old: &Shared<T>)
+    where
+        T: PartialEq,
+    {
+        if Rc::strong_count(&self.0) == 1 && !self.same(old) && self.0.value == old.0.value {
+            *self = old.clone();
+        }
+    }
 }
 
 impl<T: std::fmt::Debug> std::fmt::Debug for Shared<T> {
@@ -2099,7 +2113,7 @@ pub struct ComputedStyle {
     pub break_inside: BreakInside,
     pub table_layout: TableLayout,
     /// The shadows of the text. The spread is 0 and `inset` is false.
-    pub text_shadow: Rc<[Shadow]>,
+    pub text_shadow: List<Shadow>,
     pub interpolate_size: InterpolateSize,
     pub image_rendering: ImageRendering,
     pub aspect_ratio: AspectRatio,
@@ -2107,7 +2121,7 @@ pub struct ComputedStyle {
 
     // Inherited properties.
     pub color: Color,
-    pub font_family: Rc<[String]>,
+    pub font_family: List<String>,
     pub font_size: f32,
     pub font_weight: u16,
     pub font_style: FontStyle,
@@ -2150,9 +2164,9 @@ pub struct ComputedStyle {
     pub touch_action: TouchAction,
 
     /// The custom properties (`--name`), inherited.
-    pub custom: Rc<CustomMap>,
+    pub custom: Kept<CustomMap>,
     /// The text decorations of the text of this box: the ones of its ancestors, then its own.
-    pub decorations: Rc<[Decoration]>,
+    pub decorations: List<Decoration>,
     /// The space of the physical properties of this style. A style of the cascade has `Htb`: its properties
     /// are physical. The layout of a vertical formatting context reads a copy of the style in which the
     /// physical properties have the values of the logical sides (`crate::writing::logical_style`).
@@ -2299,18 +2313,18 @@ pub struct RareStyle {
     pub outline_style: OutlineStyle,
     pub outline_color: CssColor,
     pub outline_offset: f32,
-    pub box_shadow: Rc<[Shadow]>,
+    pub box_shadow: List<Shadow>,
     /// The lists of `filter` and `backdrop-filter`. An empty list is `none`.
-    pub filter: Rc<[FilterFn<f32>]>,
-    pub backdrop_filter: Rc<[FilterFn<f32>]>,
+    pub filter: List<FilterFn<f32>>,
+    pub backdrop_filter: List<FilterFn<f32>>,
     pub mix_blend_mode: crate::paint::BlendMode,
     pub isolation: Isolation,
-    pub transform: Rc<[TransformOp<LP>]>,
+    pub transform: List<TransformOp<LP>>,
     pub transform_origin: [LP; 3],
     /// The properties `translate`, `rotate`, and `scale`: a list with one function, or an empty list for `none`.
-    pub translate: Rc<[TransformOp<LP>]>,
-    pub rotate: Rc<[TransformOp<LP>]>,
-    pub scale: Rc<[TransformOp<LP>]>,
+    pub translate: List<TransformOp<LP>>,
+    pub rotate: List<TransformOp<LP>>,
+    pub scale: List<TransformOp<LP>>,
     pub content: Content,
     /// The properties that still fewer elements set.
     pub rarer: Shared<RarerStyle>,
@@ -2367,12 +2381,12 @@ pub struct RarerStyle {
     pub margin_trim: MarginTrim,
     /// `-webkit-mask-box-image`.
     pub mask_box: Shared<BoxImage>,
-    pub box_reflect: Option<Rc<Reflect>>,
-    pub grid_template_columns: Rc<TrackList<LP>>,
-    pub grid_template_rows: Rc<TrackList<LP>>,
-    pub grid_template_areas: Rc<GridAreas>,
-    pub grid_auto_columns: Rc<[TrackSize<LP>]>,
-    pub grid_auto_rows: Rc<[TrackSize<LP>]>,
+    pub box_reflect: Option<Kept<Reflect>>,
+    pub grid_template_columns: Kept<TrackList<LP>>,
+    pub grid_template_rows: Kept<TrackList<LP>>,
+    pub grid_template_areas: Kept<GridAreas>,
+    pub grid_auto_columns: List<TrackSize<LP>>,
+    pub grid_auto_rows: List<TrackSize<LP>>,
     pub grid_auto_flow: GridAutoFlow,
     pub grid_row_start: GridLine,
     pub grid_row_end: GridLine,
@@ -2388,7 +2402,7 @@ pub struct RarerStyle {
     pub counter_set: CounterList,
     pub container_type: ContainerType,
     /// `container-name`. An empty list is `none`.
-    pub container_name: Rc<[Rc<str>]>,
+    pub container_name: List<Text>,
     pub anchor: Shared<AnchorStyle>,
     /// The lists of the transition properties. A list that is shorter than `transition_property` repeats (`get`).
     /// The times are in milliseconds.
@@ -2398,7 +2412,7 @@ pub struct RarerStyle {
     pub transition_timing_function: Layers<Easing>,
     pub transition_behavior: Layers<TransitionBehavior>,
     /// The lists of the animation properties. A list that is shorter than `animation_name` repeats (`get`).
-    pub animation_name: Layers<Option<Rc<str>>>,
+    pub animation_name: Layers<Option<Text>>,
     pub animation_duration: Layers<f32>,
     pub animation_delay: Layers<f32>,
     pub animation_timing_function: Layers<Easing>,
@@ -2561,11 +2575,11 @@ impl ComputedStyle {
             margin_trim: MarginTrim::None,
             mask_box: Shared::new(BoxImage::default()),
             box_reflect: None,
-            grid_template_columns: Rc::new(Vec::new()),
-            grid_template_rows: Rc::new(Vec::new()),
-            grid_template_areas: Rc::new(GridAreas::default()),
-            grid_auto_columns: Rc::from(vec![TrackSize::auto()]),
-            grid_auto_rows: Rc::from(vec![TrackSize::auto()]),
+            grid_template_columns: Kept::new(Vec::new()),
+            grid_template_rows: Kept::new(Vec::new()),
+            grid_template_areas: Kept::new(GridAreas::default()),
+            grid_auto_columns: List::from(vec![TrackSize::auto()]),
+            grid_auto_rows: List::from(vec![TrackSize::auto()]),
             grid_auto_flow: GridAutoFlow { column: false, dense: false },
             grid_row_start: GridLine::Auto,
             grid_row_end: GridLine::Auto,
@@ -2576,11 +2590,11 @@ impl ComputedStyle {
             shape_margin: LP::ZERO,
             shape_image_threshold: 0.0,
             clip: None,
-            counter_reset: Rc::from(Vec::new()),
-            counter_increment: Rc::from(Vec::new()),
-            counter_set: Rc::from(Vec::new()),
+            counter_reset: List::from(Vec::new()),
+            counter_increment: List::from(Vec::new()),
+            counter_set: List::from(Vec::new()),
             container_type: ContainerType::Normal,
-            container_name: Rc::from(Vec::new()),
+            container_name: List::from(Vec::new()),
             anchor: Shared::new(AnchorStyle::initial()),
             transition_property: Layers::one(TransitionProperty::All),
             transition_duration: Layers::one(0.0),
@@ -2625,7 +2639,7 @@ impl ComputedStyle {
             content_visibility: ContentVisibility::Visible,
             contain_intrinsic_width: IntrinsicSize { auto: false, length: None },
             contain_intrinsic_height: IntrinsicSize { auto: false, length: None },
-            will_change: WillChange::new(Rc::from(Vec::new())),
+            will_change: WillChange::new(List::from(Vec::new())),
             overflow_clip_margin: ClipMargin { edge: BgBox::PaddingBox, distance: 0.0 },
             text_box_trim: TextBoxTrim::None,
             zoom: crate::zoom::Zoom(1.0),
@@ -2684,16 +2698,16 @@ impl ComputedStyle {
             outline_style: OutlineStyle { auto: false, line: BorderStyle::None },
             outline_color: CssColor::Current,
             outline_offset: 0.0,
-            box_shadow: Rc::from(Vec::new()),
-            filter: Rc::from(Vec::new()),
-            backdrop_filter: Rc::from(Vec::new()),
+            box_shadow: List::from(Vec::new()),
+            filter: List::from(Vec::new()),
+            backdrop_filter: List::from(Vec::new()),
             mix_blend_mode: crate::paint::BlendMode::Normal,
             isolation: Isolation::Auto,
-            transform: Rc::from(Vec::new()),
+            transform: List::from(Vec::new()),
             transform_origin: [LP::percent(0.5), LP::percent(0.5), LP::ZERO],
-            translate: Rc::from(Vec::new()),
-            rotate: Rc::from(Vec::new()),
-            scale: Rc::from(Vec::new()),
+            translate: List::from(Vec::new()),
+            rotate: List::from(Vec::new()),
+            scale: List::from(Vec::new()),
             content: Content::Normal,
             rarer: Shared::new(rarer),
         };
@@ -2780,13 +2794,13 @@ impl ComputedStyle {
             break_after: BreakBetween::Auto,
             break_inside: BreakInside::Auto,
             table_layout: TableLayout::Auto,
-            text_shadow: Rc::from(Vec::new()),
+            text_shadow: List::from(Vec::new()),
             interpolate_size: InterpolateSize::NumericOnly,
             image_rendering: ImageRendering::Auto,
             aspect_ratio: AspectRatio { auto: true, sides: None },
             unicode_bidi: UnicodeBidi::Normal,
             color: Color::BLACK,
-            font_family: Rc::from(vec!["serif".to_string()]),
+            font_family: List::from(vec!["serif".to_string()]),
             font_size: 16.0,
             font_weight: 400,
             font_style: FontStyle::Normal,
@@ -2824,8 +2838,8 @@ impl ComputedStyle {
             pointer_events: PointerEvents::Auto,
             user_select: UserSelect::Auto,
             touch_action: TouchAction::AUTO,
-            custom: Rc::default(),
-            decorations: Rc::from([]),
+            custom: Kept::default(),
+            decorations: List::from([]),
             space: crate::writing::Mode::Htb,
             physical: None,
             inherited: Shared::new(inherited),
@@ -3421,6 +3435,37 @@ impl ComputedStyle {
     }
 }
 
+impl ComputedStyle {
+    /// Gives the style the lists and the groups of `old` that have the same values: `old` is the style before this one
+    /// in the same style slot. The styles of the children and the keyframes of the element have these values from
+    /// `old`, so an equal value that is a new object is in the memory two times. A value with more than one owner is
+    /// the value of the parent: it stays.
+    pub(crate) fn keep_lists(&mut self, old: &ComputedStyle) {
+        fn keep<T: PartialEq>(new: &mut List<T>, old: &List<T>) {
+            if new.owners() == 1 && !List::ptr_eq(new, old) && new == old {
+                *new = old.clone();
+            }
+        }
+        fn kept<T: PartialEq>(new: &mut Kept<T>, old: &Kept<T>) {
+            if new.owners() == 1 && !Kept::ptr_eq(new, old) && new == old {
+                *new = old.clone();
+            }
+        }
+        keep(&mut self.text_shadow, &old.text_shadow);
+        keep(&mut self.font_family, &old.font_family);
+        keep(&mut self.decorations, &old.decorations);
+        kept(&mut self.custom, &old.custom);
+        if let (Quotes::Pairs(new), Quotes::Pairs(old)) = (&mut self.quotes, &old.quotes) {
+            keep(new, old);
+        }
+        if let (BgImage::Set(new), BgImage::Set(old)) = (&mut self.list_style_image, &old.list_style_image) {
+            kept(new, old);
+        }
+        self.inherited.keep(&old.inherited);
+        self.rare.keep(&old.rare);
+    }
+}
+
 #[cfg(test)]
 mod size_tests {
     use super::*;
@@ -3458,5 +3503,89 @@ mod size_tests {
         changed.order = 2;
         assert!(!changed.rare.same(&child.rare) && changed.rarer.same(&child.rarer));
         assert_eq!(child.order, 0);
+    }
+}
+
+// The bytes that the values of a style own in plain containers (`count::Deep`).
+crate::count::plain!(
+    LP, Size, Shadow, Decoration, GradientStop, CssColor, Reflect, Rc<ComputedStyle>, anchor::TryItem, font::Alternate,
+    rules::Times, BgImage, BgSize, BgRepeat, BgBox, BgAttachment, MaskComposite, MaskMode, crate::paint::BlendMode, AnimationComposition,
+    crate::paint::BorderStyle, TransitionProperty, Easing, TransitionBehavior, AnimationDirection, AnimationFillMode, AnimationPlayState, crate::geom::Color,
+);
+
+impl<L> Deep for FilterFn<L> {}
+impl<L> Deep for crate::css::grid::TrackSize<L> {}
+impl<L> Deep for crate::shape::PathCommand<L> {}
+
+impl<L> Deep for TransformOp<L> {
+    fn deep(&self) -> usize {
+        if let TransformOp::Matrix3(m) = self { m.deep() } else { 0 }
+    }
+}
+
+impl Deep for ContentItem {
+    fn deep(&self) -> usize {
+        use ContentItem as C;
+        match self {
+            C::Text(a) | C::Counter(a, _) | C::Image(a) | C::Alt(a) => a.deep(),
+            C::Counters(a, b, _) => a.deep() + b.deep(),
+            C::OpenQuote | C::CloseQuote | C::NoOpenQuote | C::NoCloseQuote => 0,
+        }
+    }
+}
+
+impl<L> Deep for crate::css::grid::TrackEntry<L> {
+    fn deep(&self) -> usize {
+        use crate::css::grid::TrackEntry as E;
+        match self {
+            E::Names(names) => names.deep(),
+            E::Repeat { entries, .. } => entries.deep(),
+            E::NameRepeat(lists) => lists.deep(),
+            E::Track(_) | E::Subgrid => 0,
+        }
+    }
+}
+
+impl Deep for crate::css::grid::GridAreas {
+    fn deep(&self) -> usize {
+        self.areas.capacity() * std::mem::size_of::<crate::css::grid::Area>() + self.areas.iter().map(|a| a.name.deep()).sum::<usize>()
+    }
+}
+
+impl Deep for crate::css::counter::Descriptors {
+    fn deep(&self) -> usize {
+        let text = |t: &Rc<str>| t.len() + 2 * std::mem::size_of::<usize>();
+        let one = |t: &Option<Rc<str>>| t.as_ref().map_or(0, text);
+        self.symbols.capacity() * std::mem::size_of::<Rc<str>>()
+            + self.symbols.iter().map(text).sum::<usize>()
+            + self.additive.capacity() * std::mem::size_of::<(u32, Rc<str>)>()
+            + self.additive.iter().map(|a| text(&a.1)).sum::<usize>()
+            + self.negative.as_ref().map_or(0, |n| text(&n.0) + text(&n.1))
+            + self.range.as_ref().map_or(0, |r| std::mem::size_of_val(r.as_slice()))
+            + self.pad.as_ref().map_or(0, |p| text(&p.1))
+            + [&self.prefix, &self.suffix, &self.fallback, &self.speak_as].into_iter().map(one).sum::<usize>()
+    }
+}
+
+impl Deep for Gradient {
+    fn deep(&self) -> usize {
+        self.stops.deep()
+    }
+}
+
+impl Deep for ImageSet {
+    fn deep(&self) -> usize {
+        self.options.capacity() * std::mem::size_of::<SetOption>() + self.options.iter().map(|o| o.kind.deep()).sum::<usize>()
+    }
+}
+
+impl<L> Deep for crate::shape::Shape<L> {
+    fn deep(&self) -> usize {
+        use crate::shape::Form;
+        match &self.form {
+            Form::Polygon(points, _) => std::mem::size_of_val(points.as_slice()),
+            Form::Path(path) => std::mem::size_of_val(path.commands.as_slice()),
+            _ => 0,
+        }
     }
 }

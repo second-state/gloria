@@ -1,10 +1,10 @@
 //! The images that `-webkit-mask-box-image` and `-webkit-box-reflect` put around a box. CSS Masking 1 has the first one
 //! with the name `mask-border`.
 
+use crate::count::{Kept};
 use super::{BgImage, BorderImageEdge, BorderRepeat, BorderSlice, FromSv};
 use crate::css::properties::Sv;
 use crate::css::values::{Ctx, LP};
-use std::rc::Rc;
 
 /// An image with the parts of a border image.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,8 +40,8 @@ pub struct Reflect {
     pub mask: BoxImage,
 }
 
-impl FromSv for Option<Rc<Reflect>> {
-    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Option<Rc<Reflect>>> {
+impl FromSv for Option<Kept<Reflect>> {
+    fn from_sv(sv: &Sv, ctx: &Ctx) -> Option<Option<Kept<Reflect>>> {
         Some(match sv {
             Sv::Reflect(side, offset, mask) => {
                 let [source, slice, width, outset, repeat] = &**mask;
@@ -52,7 +52,7 @@ impl FromSv for Option<Rc<Reflect>> {
                     outset: FromSv::from_sv(outset, ctx)?,
                     repeat: FromSv::from_sv(repeat, ctx)?,
                 };
-                Some(Rc::new(Reflect { side: ReflectSide::from_kw(side)?, offset: offset.to_lp(ctx), mask }))
+                Some(Kept::new(Reflect { side: ReflectSide::from_kw(side)?, offset: offset.to_lp(ctx), mask }))
             }
             Sv::Kw(_) => None,
             _ => return None,

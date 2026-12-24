@@ -918,7 +918,7 @@ fn border_radii(style: &ComputedStyle, rect: &Rect) -> Radii {
 pub(crate) fn transform_matrix_3d(style: &ComputedStyle, rect: &Rect, around: Option<&Boxes>) -> Matrix4 {
     let [x, y, z] = &style.transform_origin;
     let size = (rect.width, rect.height);
-    let with = |m: Matrix4, list: &Rc<[TransformOp<LP>]>| if list.is_empty() { m } else { m.mul(&Matrix4::of_list(list, size)) };
+    let with = |m: Matrix4, list: &List<TransformOp<LP>>| if list.is_empty() { m } else { m.mul(&Matrix4::of_list(list, size)) };
     let mut m = [&style.translate, &style.rotate, &style.scale].into_iter().fold(Matrix4::IDENTITY, with);
     if let Some(offset) = offset_matrix(style, rect, around) {
         m = m.mul(&Matrix4::from_2d(offset));

@@ -1,5 +1,6 @@
 //! The parser of the basic shapes: `clip-path` and `shape-outside` (CSS Shapes 1 and 2, CSS Masking 1).
 
+use crate::count::{Kept};
 use super::properties::{ident_in, parse_position};
 use super::math::Calc;
 use super::values::{parse_angle, parse_len, parse_len_nonneg, Len, PR};
@@ -7,7 +8,6 @@ use crate::shape::{Form, PathCommand, Shape, ShapeBox, ShapePath, ShapeRadius, S
 use crate::style::{Curve, Ray, RaySize, Route};
 use crate::svg::path::Scan;
 use cssparser::Parser;
-use std::rc::Rc;
 
 /// Parses `none`, a basic shape with or without a box, or a box. The default box is the border box for `clip-path`
 /// and the margin box for `shape-outside` (`outside`).
@@ -16,10 +16,10 @@ pub(super) fn parse(input: &mut Parser, outside: bool) -> PR<ShapeValue<Len>> {
         return Ok(None);
     }
     if let Some(url) = (!outside).then(|| input.try_parse(|i| i.expect_url().map(|u| u.as_ref().to_string())).ok()).flatten() {
-        return Ok(Some(Rc::new(Shape { form: Form::Url(url.into()), area: ShapeBox::Border })));
+        return Ok(Some(Kept::new(Shape { form: Form::Url(url.into()), area: ShapeBox::Border })));
     }
     if let Some(image) = outside.then(|| input.try_parse(super::properties::parse_image).ok()).flatten() {
-        return Ok(Some(Rc::new(Shape { form: Form::Image(image), area: ShapeBox::Margin })));
+        return Ok(Some(Kept::new(Shape { form: Form::Image(image), area: ShapeBox::Margin })));
     }
     let area = |i: &mut Parser| area(i, if outside { &ShapeBox::NAMES[..4] } else { &ShapeBox::NAMES[..7] });
     let before = area(input).ok();
@@ -30,7 +30,7 @@ pub(super) fn parse(input: &mut Parser, outside: bool) -> PR<ShapeValue<Len>> {
     };
     let given = before.or_else(|| area(input).ok());
     let default = if outside { ShapeBox::Margin } else { ShapeBox::Border };
-    Ok(Some(Rc::new(Shape { form, area: given.unwrap_or(default) })))
+    Ok(Some(Kept::new(Shape { form, area: given.unwrap_or(default) })))
 }
 
 /// Parses the value of `object-view-box`: `none`, `inset()`, `rect()`, or `xywh()`.
@@ -39,7 +39,7 @@ pub(super) fn view_box(input: &mut Parser) -> PR<ShapeValue<Len>> {
         return Ok(None);
     }
     match form(input)? {
-        form @ Form::Inset(..) => Ok(Some(Rc::new(Shape { form, area: ShapeBox::Content }))),
+        form @ Form::Inset(..) => Ok(Some(Kept::new(Shape { form, area: ShapeBox::Content }))),
         _ => Err(()),
     }
 }
@@ -72,7 +72,7 @@ pub(super) fn border(input: &mut Parser) -> PR<[ShapeValue<Len>; 2]> {
     let (outer, outer_box) = one(input)?;
     let inner = input.try_parse(one).ok();
     let default = if inner.is_some() { ShapeBox::Border } else { ShapeBox::HalfBorder };
-    let shape = |form, area| Some(Rc::new(Shape { form, area }));
+    let shape = |form, area| Some(Kept::new(Shape { form, area }));
     Ok([shape(outer, outer_box.unwrap_or(default)), inner.and_then(|(form, area)| shape(form, area.unwrap_or(ShapeBox::Padding)))])
 }
 

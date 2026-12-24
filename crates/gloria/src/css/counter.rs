@@ -9,6 +9,7 @@
 //! A style names other styles (`extends`, `fallback`). The caller gives the function that finds a rule for a
 //! name; a name without a rule is `decimal`.
 
+use crate::count::{Kept, Text};
 use super::sheet::MediaList;
 use super::values::parse_ident;
 use crate::style::CounterStyle;
@@ -424,9 +425,9 @@ pub fn parse_counter_style(input: &mut Parser) -> Result<CounterStyle, ()> {
         i.expect_function_matching("symbols").map_err(|_| ())?;
         i.parse_nested_block(|i| parse_symbols_function(i).map_err(|_| i.new_custom_error::<(), ()>(()))).map_err(|_| ())
     }) {
-        return Ok(CounterStyle::Symbols(d));
+        return Ok(CounterStyle::Symbols(Kept::new((*d).clone())));
     }
-    parse_name(input).map(CounterStyle::Name)
+    parse_name(input).map(|name| CounterStyle::Name(Text::from(&*name)))
 }
 
 /// The text of a string in a style sheet.
@@ -611,10 +612,10 @@ fn resolve(find: Find, style: &CounterStyle) -> Resolved {
     let mut names: Vec<Rc<str>> = Vec::new();
     let first = match style {
         CounterStyle::Name(name) => {
-            names.push(name.clone());
+            names.push(Rc::from(&**name));
             lookup(name).unwrap_or_else(decimal)
         }
-        CounterStyle::Symbols(d) => d.clone(),
+        CounterStyle::Symbols(d) => Rc::new((**d).clone()),
     };
     // The chain from the style to the style with the algorithm. A style in a cycle of `extends`, and a style
     // that extends a name without a rule, extends `decimal`.
@@ -854,9 +855,9 @@ fn generate(find: Find, style: &CounterStyle, value: i32) -> (Resolved, String) 
             break;
         }
         seen.push(resolved.fallback.clone());
-        style = CounterStyle::Name(resolved.fallback);
+        style = CounterStyle::Name(Text::from(resolved.fallback));
     }
-    (resolve(find, &CounterStyle::Name(Rc::from("decimal"))), value.to_string())
+    (resolve(find, &CounterStyle::Name(Text::from("decimal"))), value.to_string())
 }
 
 /// The text of a counter value in a counter style, as `counter()` and `counters()` give it: without the prefix
@@ -877,7 +878,7 @@ mod tests {
     use super::*;
 
     fn text(name: &str, n: i32) -> String {
-        counter_text(&no_rules, &CounterStyle::Name(Rc::from(name)), n)
+        counter_text(&no_rules, &CounterStyle::Name(Text::from(name)), n)
     }
 
     #[test]

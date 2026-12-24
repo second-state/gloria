@@ -124,10 +124,10 @@ pub struct GridAreas {
 pub enum GridLine {
     Auto,
     /// A name alone: the edge of the area with this name, or the first line with this name.
-    Ident(String),
+    Ident(crate::style::Text),
     /// A line number (not zero), and a name: then the number counts only the lines with the name.
-    Line(i32, Option<String>),
-    Span(u32, Option<String>),
+    Line(i32, Option<crate::style::Text>),
+    Span(u32, Option<crate::style::Text>),
 }
 
 /// The value of `grid-auto-flow`.
@@ -477,9 +477,9 @@ pub fn parse_grid_line(input: &mut Parser) -> PR<GridLine> {
         (_, Some(0), _) => Err(()),
         (true, Some(n), _) if n < 0 => Err(()),
         (true, None, None) => Err(()),
-        (true, n, name) => Ok(GridLine::Span(n.unwrap_or(1) as u32, name)),
-        (false, Some(n), name) => Ok(GridLine::Line(n, name)),
-        (false, None, Some(name)) => Ok(GridLine::Ident(name)),
+        (true, n, name) => Ok(GridLine::Span(n.unwrap_or(1) as u32, name.map(Into::into))),
+        (false, Some(n), name) => Ok(GridLine::Line(n, name.map(Into::into))),
+        (false, None, Some(name)) => Ok(GridLine::Ident(name.into())),
         (false, None, None) => Err(()),
     }
 }

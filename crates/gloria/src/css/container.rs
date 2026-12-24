@@ -7,6 +7,7 @@
 //! readers below a container with a new size get new styles. A container has size containment, so its size does not
 //! depend on its content, and the turns end. A limit stops a document whose sizes do not settle.
 
+use crate::count::{Text};
 use super::registered::{Registry, Syntax};
 use super::serialize::{len_text, number};
 use super::sheet::{parse_cmp, Cmp};
@@ -626,7 +627,7 @@ impl Feature {
 
 impl Subject<'_> {
     /// The value of a text in a query: the text with the values of its `var()`.
-    fn substitute(&self, text: &VarText) -> Option<Rc<str>> {
+    fn substitute(&self, text: &VarText) -> Option<Text> {
         if let Some(value) = self.texts.and_then(|t| t.get(&std::ptr::from_ref(text))) {
             return value.clone();
         }
@@ -653,7 +654,7 @@ impl Subject<'_> {
             if registered.is_some_and(|r| !r.def.inherits) { initial() } else { inherited() }
         } else {
             let text = self.substitute(value);
-            match text.and_then(|t| if self.registry.has_syntax(name) { registered?.def.compute(&t, &self.ctx).map(Rc::from) } else { Some(t) }) {
+            match text.and_then(|t| if self.registry.has_syntax(name) { registered?.def.compute(&t, &self.ctx).map(Text::from) } else { Some(t) }) {
                 Some(t) => Some(t),
                 None => return false,
             }

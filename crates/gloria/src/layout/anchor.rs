@@ -10,6 +10,7 @@
 //! The box follows the scroll containers between it and its default anchor without a layout: `layout::sticky` moves the
 //! fragment (`AnchorFrag`). The scroll offsets at the time when the option was selected stay in `AnchorState`.
 
+use crate::count::{Text};
 use super::flip;
 use super::fragment::{BoxFrag, Fragment};
 use super::tree::{BoxKind, LayoutBox};
@@ -403,7 +404,7 @@ struct Entry {
 
 /// The anchors with a name: the name, the element that limits it (`ScopeLink`), and one tree of the anchor
 /// (`AnchorProps::trees`) with its place in the pair.
-type NameKey = (Rc<str>, Option<NodeId>, Option<NodeId>, usize);
+type NameKey = (Text, Option<NodeId>, Option<NodeId>, usize);
 
 /// The possible anchors in the fragment of a containing block.
 #[derive(Default)]
@@ -477,7 +478,7 @@ impl<'p> Index<'p> {
     }
 
     /// The last anchor with the name that the box can use.
-    fn named(&self, name: &Rc<str>, style: &ComputedStyle, room: &mut usize) -> Option<Found> {
+    fn named(&self, name: &Text, style: &ComputedStyle, room: &mut usize) -> Option<Found> {
         let scopes = &style.inherited.anchor_scopes;
         *room = room.saturating_sub(scopes.as_ref().map_or(0, |s| s.len()));
         let scope = ScopeLink::of(scopes, name);
@@ -552,7 +553,7 @@ impl Walk<'_, '_, '_> {
     }
 
     fn entry(&mut self, b: &BoxFrag, rect: Rect, steps: &Steps) {
-        let names: &[Rc<str>] = if b.style.has_anchor_properties() { &b.style.anchor.names.0 } else { &[] };
+        let names: &[Text] = if b.style.has_anchor_properties() { &b.style.anchor.names.0 } else { &[] };
         let source = b.node.filter(|n| self.input.sources.all.contains(n));
         if names.is_empty() && source.is_none() {
             return;

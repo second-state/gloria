@@ -538,7 +538,7 @@ pub(super) fn layout_unit(v: f32) -> f32 {
 impl<'a> LayoutCx<'a> {
     pub fn font(&mut self, style: &ComputedStyle) -> FontId {
         let italic = style.font_style.is_slanted();
-        let key = (Rc::as_ptr(&style.font_family) as *const u8 as usize, style.font_weight, italic, style.inherited.font.address());
+        let key = (style.font_family.address(), style.font_weight, italic, style.inherited.font.address());
         if let Some((_, font)) = self.last_font.filter(|(k, _)| *k == key) {
             return font;
         }

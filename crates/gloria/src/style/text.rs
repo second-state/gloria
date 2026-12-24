@@ -1,12 +1,12 @@
 //! The properties of text that few pages set: `TextStyle`, the group of the inherited ones, and the types of the
 //! text decorations.
 
+use crate::count::{Text};
 use super::{keywords, DecorLines, FromSv, ScrollbarColor, Size, TextEmphasisStyle};
 use crate::css::color::CssColor;
 use crate::css::properties::Sv;
 use crate::css::values::{Ctx, LP};
 use crate::geom::Color;
-use std::rc::Rc;
 
 /// The inherited properties of text, of the caret, and of the scroll bars that few pages set. `InheritedStyle` shares the group.
 #[derive(Clone, Debug, PartialEq)]
@@ -234,7 +234,7 @@ impl FromSv for TabSize {
 
 /// The characters that a line shows at the place of a hyphenation.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Hyphen(pub Option<Rc<str>>);
+pub struct Hyphen(pub Option<Text>);
 
 impl Hyphen {
     pub fn text(&self) -> &str {
@@ -246,7 +246,7 @@ impl FromSv for Hyphen {
     fn from_sv(sv: &Sv, _ctx: &Ctx) -> Option<Hyphen> {
         match sv {
             Sv::Kw(_) => Some(Hyphen(None)),
-            Sv::Str(s) => Some(Hyphen(Some(Rc::from(s.as_str())))),
+            Sv::Str(s) => Some(Hyphen(Some(Text::from(s.as_str())))),
             _ => None,
         }
     }

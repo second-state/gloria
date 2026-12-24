@@ -1930,9 +1930,6 @@ struct ShapeImages<'a> {
 }
 
 /// The rows of the images by their URLs and the bits of the threshold, with the number of the last layout pass that read them.
-/// The bytes of keyframes that only objects of scripts keep from which on the page collects before it refuses a document
-/// for the layout limit (`Core::refuse_layout`).
-const COLLECT_BYTES: usize = 4096;
 
 type ShapeRowsCache = HashMap<(String, u32), (Rc<crate::shape::ImageRows>, u64)>;
 
@@ -3531,7 +3528,7 @@ impl Core {
         }
         let foreign = crate::frames::foreign_core(dom, self);
         let _count = self.count_styles(dom);
-        self.animator.begin_update(&self.layout_held, foreign, self.device().device_pixel_ratio);
+        self.animator.begin_update(self.device().device_pixel_ratio);
         if self.style_dirty {
             self.style_dirty = false;
             self.style_version += 1;
@@ -3892,8 +3889,8 @@ impl Core {
     pub(crate) fn refuse_layout(&mut self, dom: &mut Dom) {
         self.drop_layout();
         self.clear_kept();
-        // The bytes of the animations that live only while a script has their objects, before the kept styles go away.
-        let garbage = self.animator.garbage_bytes();
+        // The animations that live only while a script has their objects, before the kept styles go away.
+        let garbage = self.animator.has_garbage();
         // The document shows nothing, so its styles go away: the budget gets their bytes back, and the other
         // documents of the page have room.
         self.animator.forget_styles();
@@ -3910,11 +3907,11 @@ impl Core {
             self.paint_dirty = true;
         }
         // An animation that has no effect lives while a script has its object, and the engine frees an object without
-        // a reference only in a collection. If such animations held keyframes, the page collects one time and tries
+        // a reference only in a collection. If there are such animations, the page collects one time and tries
         // again before it tells the host. The kept styles of the animator went away above, and a pass makes the
         // keyframes only of the animations with an effect. Thus a page that is above the limit without new animations
         // of that kind gets no collection for each pass.
-        if garbage > COLLECT_BYTES && !self.collected {
+        if garbage && !self.collected {
             // The host knows a refusal that started before.
             self.layout_quiet |= !self.layout_refused;
             self.layout_refused = true;
@@ -7673,7 +7670,10 @@ impl Page {
         self.c.clear_kept();
         self.c.style_dirty = true;
         self.c.containers = Default::default();
+        // The copy of the styles of the first update counts until the end of this function. It is not memory of the page.
+        let limit = self.c.layout_held.suspend();
         self.update();
+        self.c.layout_held.restore(limit);
         self.c.dirty = dirty;
         self.c.find = find;
         let full = snapshot(self);

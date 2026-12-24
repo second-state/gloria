@@ -126,7 +126,7 @@ fn cascade_order() {
         b.width,
         Size::Lp(LP::new(-20.0, 1.0))
     );
-    assert_eq!(b.background_image, Layers::one(BgImage::Url("a.png".to_string())));
+    assert_eq!(b.background_image, Layers::one(BgImage::Url("a.png".into())));
     assert_eq!(b.background_repeat, Layers::one(BgRepeat::NO_REPEAT));
     assert_eq!(b.background_size, Layers::one(BgSize::Cover));
     assert_eq!([b.background_position_x.clone(), b.background_position_y.clone()], [Layers::one(LP::percent(0.5)), Layers::one(LP::percent(0.5))]);
@@ -330,11 +330,11 @@ fn grid_properties_parse_to_computed_values() {
     assert_eq!(i.display, Display::Block);
     assert_eq!(i.grid_row_start, GridLine::Line(2, None));
     assert_eq!(i.grid_column_start, GridLine::Span(3, None));
-    assert_eq!(i.grid_row_end, GridLine::Ident("foo".to_string()));
+    assert_eq!(i.grid_row_end, GridLine::Ident("foo".into()));
     assert_eq!(i.grid_column_end, GridLine::Line(-1, None));
     // One name gives the four lines of the area.
     let j = style(&dom, "j");
-    assert_eq!(j.grid_column_end, GridLine::Ident("h".to_string()));
+    assert_eq!(j.grid_column_end, GridLine::Ident("h".into()));
     assert_eq!(style(&dom, "k").display, Display::InlineGrid);
     // An automatic repetition needs a fixed size, and an area is a rectangle: the two declarations are dropped.
     let bad = style(&dom, "bad");
@@ -555,7 +555,7 @@ fn generated_content_properties_parse_to_computed_values() {
     assert_eq!(b.quotes.mark(0, true), "");
     assert_eq!(b.list_style_type, ListStyleType::Style(CounterStyle::named("square")));
     assert_eq!(b.list_style_position, ListStylePosition::Inside);
-    assert_eq!(b.list_style_image, BgImage::Url(name("m.png")));
+    assert_eq!(b.list_style_image, BgImage::Url("m.png".into()));
     assert!(b.counter_reset.is_empty());
     assert_eq!(style(&dom, "c").list_style_type, ListStyleType::None);
     assert_eq!(style(&dom, "d").list_style_type, ListStyleType::Str("*".into()));
@@ -688,7 +688,7 @@ fn background_layers_parse_to_lists() {
     let a = style(&dom, "a");
     assert_eq!(a.background_color, gloria::css::values::CssColor::Rgba(Color::rgb(0x11, 0x22, 0x33)));
     assert_eq!(a.background_image.0.len(), 3);
-    assert_eq!(a.background_image.0[0], BgImage::Url("a.png".to_string()));
+    assert_eq!(a.background_image.0[0], BgImage::Url("a.png".into()));
     assert!(matches!(a.background_image.0[1], BgImage::Gradient(_)));
     assert_eq!(a.background_image.0[2], BgImage::None);
     // `right 10px` is 100% - 10px.
@@ -777,7 +777,7 @@ fn transition_properties_parse_to_lists() {
         </style><p id=a><span id=in></span><p id=b><p id=c><p id=d><p id=e>",
         800.0,
     );
-    let name = |n: &str| TransitionProperty::Name(Rc::from(n));
+    let name = |n: &str| TransitionProperty::Name(n.into());
     let a = style(&dom, "a");
     assert_eq!(a.transition_property.0[..], [name("width"), name("opacity"), name("margin"), TransitionProperty::All]);
     assert_eq!(a.transition_duration.0[..], [1000.0, 250.0, 500.0, 2000.0]);
@@ -820,7 +820,7 @@ fn animation_properties_and_keyframes_parse() {
         </style><p id=a><p id=b><p id=c><p id=d>",
         800.0,
     );
-    let name = |n: &str| Some(Rc::<str>::from(n));
+    let name = |n: &str| Some(gloria::style::Text::from(n));
     let a = style(&dom, "a");
     assert_eq!(a.animation_name.0[..], [name("spin"), name("Fade")]);
     assert_eq!(a.animation_duration.0[..], [1000.0, 2000.0]);

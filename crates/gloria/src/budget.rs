@@ -110,7 +110,11 @@ impl Budget {
             self.foreign.set(self.foreign().saturating_add(bytes));
         }
         self.held.set(self.get().saturating_add(bytes));
-        self.peak.set(self.peak.get().max(self.get()));
+        // The allocation that goes above the limit ends its pass, and the page frees what the pass made: the peak
+        // is the largest count that the page kept.
+        if !self.is_over(foreign) {
+            self.peak.set(self.peak.get().max(self.get()));
+        }
     }
 
     /// Takes `bytes` out of the count.
@@ -119,6 +123,18 @@ impl Budget {
             self.foreign.set(self.foreign().saturating_sub(bytes));
         }
         self.held.set(self.get().saturating_sub(bytes));
+    }
+
+    /// The limit and the peak, for `restore`. The budget has its largest limit until then.
+    pub(crate) fn suspend(&self) -> (usize, usize) {
+        let state = (self.limit(), self.peak());
+        self.limit.set(self.max);
+        state
+    }
+
+    pub(crate) fn restore(&self, state: (usize, usize)) {
+        self.limit.set(state.0);
+        self.peak.set(state.1);
     }
 
     /// Sets the limit. It is at most the largest limit of the budget. Memory that the page holds already stays.

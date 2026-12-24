@@ -2,6 +2,7 @@
 //! `offset-position`. Each route other than `path()` reads the boxes of the containing block. The overflow pass of the layout
 //! gives them to the fragment of the box (`BoxFrag::around`).
 
+use crate::count::{Kept, Text};
 use super::{ComputedStyle, FromSv};
 use crate::css::properties::Sv;
 use crate::css::values::{limit_px, Ctx, LP};
@@ -9,7 +10,6 @@ use crate::geom::{Point, Radii, Rect};
 use crate::shape::{Boxes, Form, Outline, ShapeBox};
 use crate::svg::path::{self, Seg};
 use std::cell::{OnceCell, RefCell};
-use std::rc::Rc;
 
 /// The largest number of points of a path.
 const MAX_POINTS: usize = 1 << 16;
@@ -43,13 +43,13 @@ pub enum OffsetPosition {
 
 /// The value of `offset-path`. `None` is `none`. The elements that one rule gives a path share its lines.
 #[derive(Clone, Debug, PartialEq)]
-pub struct OffsetPath(pub Option<Rc<MotionPath>>);
+pub struct OffsetPath(pub Option<Kept<MotionPath>>);
 
 /// The form of a motion path.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Route<L> {
     /// `path("...")` with absolute commands. Its origin is the top left corner of the box, as in Chrome.
-    Path(Rc<str>),
+    Path(Text),
     Ray(Ray<L>),
     /// A basic shape in the containing block, or a box of the containing block (`Form::Box`).
     Shape(Form<L>),
@@ -222,31 +222,25 @@ impl PartialEq for MotionPath {
 }
 
 impl MotionPath {
-    pub fn new(route: Route<LP>, area: ShapeBox) -> Rc<MotionPath> {
-        Rc::new(MotionPath { route, area, line: OnceCell::new(), placed: RefCell::new(None) })
+    pub fn new(route: Route<LP>, area: ShapeBox) -> Kept<MotionPath> {
+        Kept::new(MotionPath { route, area, line: OnceCell::new(), placed: RefCell::new(None) })
     }
 
-    /// The bytes that the path owns. The lines have many more bytes than the text, and the paint makes them after the
-    /// count of the bytes of the style: this function makes them now.
-    pub(crate) fn bytes(&self) -> usize {
-        let route = match &self.route {
-            Route::Path(text) => text.len(),
-            Route::Ray(_) => 0,
-            Route::Shape(form) => crate::shape::form_bytes(form),
-        };
-        let mut lengths = 0;
-        self.route.map(&mut |l| {
-            lengths += l.bytes();
-            Some(())
-        });
-        // The layout gives the box of a shape later: its lines count with their usual size.
-        let lines = match &self.route {
+}
+
+/// The lines have many more bytes than the text, and the paint makes them after the count of the path: this function
+/// makes the lines of a text now. The layout gives the box of a shape later: its lines count with their usual size.
+impl crate::count::Deep for MotionPath {
+    fn deep(&self) -> usize {
+        match &self.route {
             Route::Path(text) => self.path_line(text).bytes(),
             Route::Ray(_) => 0,
-            Route::Shape(_) => self.placed.borrow().as_ref().map_or(0, |p| p.1.bytes()).max(8 * (route + lengths)),
-        };
-        std::mem::size_of::<MotionPath>() + route + lengths + lines
+            Route::Shape(form) => 9 * crate::shape::form_bytes(form),
+        }
     }
+}
+
+impl MotionPath {
 
     fn path_line(&self, text: &str) -> &Line {
         self.line.get_or_init(|| {
@@ -256,12 +250,12 @@ impl MotionPath {
     }
 
     /// This path with each length multiplied by `f`. The numbers of `path()` have no zoom: `offset_place` applies it.
-    pub(crate) fn scaled(&self, f: f32) -> Option<Rc<MotionPath>> {
+    pub(crate) fn scaled(&self, f: f32) -> Option<Kept<MotionPath>> {
         Some(MotionPath::new(self.route.map(&mut |l| Some(l.scaled(f)))?, self.area))
     }
 
     /// The value between two paths, or `None` if there is none.
-    pub(crate) fn mix(&self, other: &MotionPath, t: f32, lp: &dyn Fn(&LP, &LP) -> Option<LP>) -> Option<Rc<MotionPath>> {
+    pub(crate) fn mix(&self, other: &MotionPath, t: f32, lp: &dyn Fn(&LP, &LP) -> Option<LP>) -> Option<Kept<MotionPath>> {
         if self.area != other.area {
             return None;
         }

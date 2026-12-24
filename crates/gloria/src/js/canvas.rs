@@ -733,7 +733,7 @@ fn set_filter(vm: &mut Vm, this: Value, args: &[Value]) -> R {
     let parsed = parser.parse_entirely(|p| crate::css::properties::parse_filters(p).map_err(|_| p.new_custom_error::<(), ()>(())));
     let Ok(list) = parsed else { return Ok(Value::UNDEFINED) };
     let (ctx, style) = length_context(vm, this);
-    let computed: Option<Rc<[crate::style::FilterFn<f32>]>> = crate::style::FromSv::from_sv(&crate::css::properties::Sv::Filters(list), &ctx);
+    let computed: Option<crate::style::List<crate::style::FilterFn<f32>>> = crate::style::FromSv::from_sv(&crate::css::properties::Sv::Filters(list), &ctx);
     let filters = computed.and_then(|l| crate::style::paint_filters(&l, style.color, &mut |_| None)).unwrap_or_default();
     let state = &mut cx(vm, this)?.state;
     state.filter_text = Rc::from(text.as_str());

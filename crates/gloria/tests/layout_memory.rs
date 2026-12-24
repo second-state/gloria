@@ -126,7 +126,9 @@ fn a_long_word_that_breaks_between_its_characters_does_not_fill_the_table_of_the
 
 #[test]
 fn the_lists_of_a_style_count_for_each_element() {
-    // The cascade makes a copy of each list for each element. 100 elements are small without the lists.
+    // The cascade makes a copy of each list for each element. 100 elements are small without the lists. The URL of an
+    // image in a rule is one text that the elements share with the sheet: it counts nothing. A URL from `var()` is a
+    // text of each element.
     const SHEET: &str = "function sheet(text) { const s = document.createElement('style'); s.textContent = text; document.head.appendChild(s); }";
     const FEW: &str = "let s = ''; for (let i = 0; i < 100; i++) s += '<p>x</p>'; document.body.innerHTML = s;";
     let big = "const big = 'abcdefghij'.repeat(4000);";
@@ -136,7 +138,7 @@ fn the_lists_of_a_style_count_for_each_element() {
     for rule in [
         "'p { box-shadow: ' + Array.from({ length: 2000 }, (_, i) => i + 'px 0 red').join(',') + ' }'",
         "'p { text-shadow: ' + Array.from({ length: 2000 }, (_, i) => i + 'px 0 red').join(',') + ' }'",
-        "'p { background-image: url(data:image/png,' + big + ') }'",
+        "':root { --u: url(data:image/png,' + big + ') } p { background-image: var(--u) }'",
         "'p::before { content: \\'' + big + '\\' }'",
         "':root { --a: ' + big + ' } p { --b: var(--a) 1 }'",
         "'p { font-family: ' + big + ' }'",
@@ -404,9 +406,9 @@ fn many_elements_of_many_tasks_are_too_large() {
             found = ends(&mut h);
             steps += 1;
         }
-        // 50 elements hold more than 44 KiB of styles, so 12 tasks reach the limit of 512 KiB.
+        // 50 elements hold more than 41 KiB of styles (840 bytes for each), so 13 tasks reach the limit of 512 KiB.
         assert_eq!(found, ["http://portal.test/"], "{sheet} {html}: {:?} after {steps} tasks", h.page.layout_memory());
-        assert!(steps <= 12, "{sheet} {html}: {steps}");
+        assert!(steps <= 13, "{sheet} {html}: {steps}");
         assert!(h.page.layout_memory().1 <= LIMIT, "{sheet} {html}");
         assert_eq!(eval(&mut h, WIDTH), "0", "{sheet} {html}");
     }
@@ -424,11 +426,12 @@ fn new_styles_without_a_layout_take_the_place_of_the_old_styles() {
         h.page.display_list();
         let layout = h.page.layout_memory().0;
         // A box tree that the page keeps holds the styles of the last layout pass, so the first new styles are an
-        // addition. Each style after them takes the place of a style.
+        // addition: the style of each paragraph and the style of its text. Each style after them takes the place of
+        // a style.
         eval(&mut h, "for (const p of document.querySelectorAll('p')) p.style.color = 'red'; 0");
         h.page.display_list();
         let first = h.page.layout_memory().0;
-        assert!(layout > 100 * STYLE && first >= layout && first < layout + 100 * (STYLE + 256), "{sheet}: {layout} {first}");
+        assert!(layout > 100 * STYLE && first >= layout && first < layout + 100 * 2 * (STYLE + 256), "{sheet}: {layout} {first}");
         for step in 0..40 {
             eval(&mut h, &format!("for (const p of document.querySelectorAll('p')) p.style.color = 'rgb({step}, 0, 0)'; 0"));
             h.page.display_list();

@@ -1,5 +1,6 @@
 //! Style sheets: rules, at-rules, and media queries.
 
+
 use super::container::ContainerRule;
 use super::counter::{CounterStyleRule, Source};
 use super::registered::{PropertyRule, Registration};
@@ -1153,7 +1154,7 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
             "position-try" => {
                 let name = crate::style::parse_dashed(input).map_err(|_| input.new_custom_error(()))?;
                 input.expect_exhausted()?;
-                AtPrelude::PositionTry(name)
+                AtPrelude::PositionTry(Rc::from(&*name))
             }
             "keyframes" | "-webkit-keyframes" => {
                 let name = match input.next()?.clone() {

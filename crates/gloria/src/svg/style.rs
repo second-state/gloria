@@ -3,6 +3,7 @@
 //! The cascade of CSS gives the values for an `svg` element of an HTML document (`super::inline`) and for an SVG file with
 //! CSS (`super::sheet`). In a file without CSS, the presentation attributes give them (`apply_attributes`).
 
+use crate::count::{List};
 use super::path::numbers;
 use super::stroke::{Cap, Join};
 use super::{Shared, Tf, Tree};
@@ -214,7 +215,7 @@ pub enum Shift {
 /// The text properties that one element specifies. Few elements have them, so they are not in `Spec` itself.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct TextSpec {
-    pub families: Option<Rc<[String]>>,
+    pub families: Option<List<String>>,
     pub weight: Option<Weight>,
     pub italic: Option<bool>,
     /// The other font properties (`font-stretch`, `font-variant`, and the others).
@@ -636,7 +637,7 @@ impl Spec {
                         prop.apply(&mut style, &value, &Ctx::new(16.0, 16.0, 0.0, 0.0));
                         let own = self.transform.get_or_insert_default();
                         if name == "transform" {
-                            own.list = Some(style.transform.clone());
+                            own.list = Some(style.transform.iter().cloned().collect());
                         } else {
                             own.origin = Some([style.transform_origin[0].clone(), style.transform_origin[1].clone()]);
                         }
@@ -687,7 +688,8 @@ fn parse_filter(text: &str) -> Option<Shared<FilterFn<f32>>> {
     let mut parser = cssparser::Parser::new(&mut input);
     let list = parser.parse_entirely(|p| crate::css::properties::parse_filters(p).map_err(|_| p.new_custom_error::<(), ()>(()))).ok()?;
     let ctx = crate::css::values::Ctx::new(16.0, 16.0, 0.0, 0.0);
-    crate::style::FromSv::from_sv(&crate::css::properties::Sv::Filters(list), &ctx)
+    let list: Option<crate::style::List<FilterFn<f32>>> = crate::style::FromSv::from_sv(&crate::css::properties::Sv::Filters(list), &ctx);
+    list.map(|l| l.iter().cloned().collect())
 }
 
 /// True if the text is a valid value of the presentation property with this name.

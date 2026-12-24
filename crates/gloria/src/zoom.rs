@@ -8,7 +8,6 @@ use crate::css::values::{Ctx, LP};
 use crate::geom::Edges;
 use crate::layout::boxes::ElementBox;
 use crate::style::*;
-use std::rc::Rc;
 
 /// The limits of the zoom that an element uses: the product of many factors stays a finite number.
 const LIMITS: (f32, f32) = (1e-4, 1e4);
@@ -66,15 +65,13 @@ impl<T: Scale, const N: usize> Scale for [T; N] {
 }
 
 /// A list that is empty stays shared.
-impl<T: Scale + Clone> Scale for Rc<[T]> {
+impl<T: Scale + Clone + Deep> Scale for List<T> {
     fn scale(&mut self, f: f32) {
-        if !self.is_empty() {
-            Rc::make_mut(self).iter_mut().for_each(|v| v.scale(f));
-        }
+        self.edit(|list| list.iter_mut().for_each(|v| v.scale(f)));
     }
 }
 
-impl<T: Scale + Clone> Scale for Layers<T> {
+impl<T: Scale + Clone + Deep> Scale for Layers<T> {
     fn scale(&mut self, f: f32) {
         self.0.scale(f);
     }
@@ -216,15 +213,15 @@ impl Scale for TrackEntry<LP> {
     }
 }
 
-impl Scale for Rc<Vec<TrackEntry<LP>>> {
+impl Scale for Kept<Vec<TrackEntry<LP>>> {
     fn scale(&mut self, f: f32) {
         if !self.is_empty() {
-            Rc::make_mut(self).iter_mut().for_each(|e| e.scale(f));
+            self.edit(|list| list.iter_mut().for_each(|e| e.scale(f)));
         }
     }
 }
 
-impl Scale for Rc<crate::shape::Shape<LP>> {
+impl Scale for Kept<crate::shape::Shape<LP>> {
     fn scale(&mut self, f: f32) {
         let form = self.form.map(&mut |l: &LP| {
             let mut l = l.clone();
@@ -232,7 +229,7 @@ impl Scale for Rc<crate::shape::Shape<LP>> {
             Some(l)
         });
         if let Some(form) = form {
-            *self = Rc::new(crate::shape::Shape { form, area: self.area });
+            *self = Kept::new(crate::shape::Shape { form, area: self.area });
         }
     }
 }
@@ -372,10 +369,11 @@ impl ComputedStyle {
             rarer.mask_box.outset.scale(f);
         }
         if let Some(reflect) = &mut rarer.box_reflect {
-            let reflect = Rc::make_mut(reflect);
-            reflect.offset.scale(f);
-            reflect.mask.width.scale(f);
-            reflect.mask.outset.scale(f);
+            reflect.edit(|reflect| {
+                reflect.offset.scale(f);
+                reflect.mask.width.scale(f);
+                reflect.mask.outset.scale(f);
+            });
         }
         if rarer.motion.path.0.is_some() {
             let motion = &mut *rarer.motion;

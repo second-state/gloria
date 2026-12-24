@@ -74,7 +74,7 @@ pub(super) fn mark(cx: &mut LayoutCx, style: &Rc<ComputedStyle>) -> Option<Mark>
     s.inherited.text_fill_color = crate::css::values::CssColor::Current;
     s.inherited.text.emphasis_style = TextEmphasisStyle::None;
     if !s.decorations.is_empty() {
-        s.decorations = Rc::from([]);
+        s.decorations = List::from([]);
     }
     s.letter_spacing = 0.0;
     s.word_spacing = 0.0;

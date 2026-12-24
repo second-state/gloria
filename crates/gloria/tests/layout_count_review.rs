@@ -47,7 +47,7 @@ fn texts(h: &Harness, name: &str) -> usize {
     let mut seen = std::collections::HashMap::new();
     for n in dom.descendants(dom.document()) {
         if let Some(text) = dom.style(n).and_then(|s| s.custom.get(name).cloned()) {
-            seen.insert(std::rc::Rc::as_ptr(&text) as *const u8 as usize, text.len());
+            seen.insert(text.address(), text.len());
         }
     }
     seen.values().sum()
@@ -59,7 +59,7 @@ fn shadow_bytes(h: &Harness) -> usize {
     let mut seen = std::collections::HashMap::new();
     for n in dom.descendants(dom.document()) {
         if let Some(s) = dom.style(n) {
-            seen.insert(std::rc::Rc::as_ptr(&s.text_shadow) as *const u8 as usize, s.text_shadow.len() * SHADOW);
+            seen.insert(s.text_shadow.address(), s.text_shadow.len() * SHADOW);
         }
     }
     seen.values().sum()
@@ -238,11 +238,12 @@ fn an_effect_that_waits_for_its_delay_counts_the_lists_one_time() {
     assert!(after < before + list / 2, "one list of {list} bytes: the page counted {before} bytes before the effect and {after} bytes with it");
 }
 
-/// The same, as a refusal that is false: one paragraph with a list of 288 000 bytes fits in 512 KiB.
+/// The same, as a refusal that is false: one paragraph with a list of 192 000 bytes fits in 512 KiB. The cascade makes
+/// the new list of an element while the style slot has the old one, so a pass needs the room for two lists.
 #[test]
 fn an_effect_that_waits_for_its_delay_does_not_end_a_document_that_fits() {
     let mut h = limited("<!doctype html><body style='visibility:hidden'><p id=p>x</p></body>");
-    eval(&mut h, &format!("{LIST} var p = document.getElementById('p'); p.style.textShadow = list(6000); 0"));
+    eval(&mut h, &format!("{LIST} var p = document.getElementById('p'); p.style.textShadow = list(4000); 0"));
     eval(&mut h, "document.body.appendChild(document.createElement('b')); 0");
     assert_eq!(ends(&mut h), [""; 0]);
     let before = h.page.layout_memory().0;
