@@ -1934,8 +1934,6 @@ type ShapeRowsCache = HashMap<(String, u32), (Rc<crate::shape::ImageRows>, u64)>
 
 /// The inputs of a walk of `Core::move_boxes` that the fragment tree does not have (the viewport, the scroll offset of the
 /// viewport, and `fresh`), and its results. A change of the fragment tree or of a scroll offset of an element forgets it.
-/// The styles that took the place of other styles without a layout pass (`Core::count_patches`): the address of each
-/// style, the style, and the bytes that the page counted for it.
 type StickyMemo = ((Size, Point, bool), Rc<HashMap<NodeId, Point>>, bool);
 
 /// The facts besides the fragment tree that `Page::boxes` reads (`Core::boxes_key`), and its result.

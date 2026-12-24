@@ -89,7 +89,7 @@ fn feature_bytes(h: &Harness) -> usize {
 /// copy, and the map that made the texts goes away.
 #[test]
 fn the_texts_of_a_map_count_after_the_parent_changed_a_value_that_the_child_declares() {
-    // DEFECT: 40 children hold 40 texts of 100 001 bytes, the page counts 168 373 bytes, and the limit is 524 288.
+    // With the estimate that the count at the allocation replaced: 40 children hold 40 texts of 100 001 bytes, the page counts 168 373 bytes, and the limit is 524 288.
     // `#p` makes a text of 100 001 bytes for `--y`. Each round gives `#p` another `--k`, which each child declares:
     // `#p` makes the text again. Then one child gets another `--q`: its new map is a copy of the map of `#p` of that
     // round. After 40 rounds, each child has the text of another round.
@@ -119,7 +119,7 @@ fn the_texts_of_a_map_count_after_the_parent_changed_a_value_that_the_child_decl
 /// the same values, they keep their styles, and the map that made the texts goes away.
 #[test]
 fn the_texts_of_the_map_of_the_children_count_after_the_parent_changed_a_property_that_does_not_inherit() {
-    // DEFECT: 40 children hold 40 texts of 100 001 bytes, the page counts 194 847 bytes, and the limit is 524 288.
+    // With the estimate that the count at the allocation replaced: 40 children hold 40 texts of 100 001 bytes, the page counts 194 847 bytes, and the limit is 524 288.
     let sheet = format!("@property --own {{ syntax: '*'; inherits: false; initial-value: 0 }} :root {{ --x: {} }} body {{ visibility: hidden }} #p {{ --y: var(--x) var(--x) }} .c.b {{ outline-color: blue }}", "x".repeat(50000));
     let mut h = limited(&format!("<!doctype html><style>{sheet}</style><body><div id=p>{}</div></body>", "<i class=c></i>".repeat(40)));
     assert_eq!((ends(&mut h), texts(&h, "--y")), (vec![], 100_001));
@@ -147,7 +147,7 @@ fn the_texts_of_the_map_of_the_children_count_after_the_parent_changed_a_propert
 /// its values are the same: the old inner group is in the count of no style.
 #[test]
 fn a_group_of_the_parent_counts_after_the_parent_got_a_new_one_and_the_child_kept_its_style() {
-    // DEFECT: 40 children hold 40 lists of 24 000 bytes (960 000 bytes), the page counts 171 410 bytes, and the limit is 524 288.
+    // With the estimate that the count at the allocation replaced: 40 children hold 40 lists of 24 000 bytes (960 000 bytes), the page counts 171 410 bytes, and the limit is 524 288.
     // `#p` declares a list of 3000 font features (24 000 bytes). Each round gives `#p` another `fill`, which each child
     // declares, so `#p` gets a new group of the font properties. Then one child gets another `fill`: its new style has
     // the group of that round. No change needs a layout pass.
@@ -174,7 +174,7 @@ fn a_group_of_the_parent_counts_after_the_parent_got_a_new_one_and_the_child_kep
 /// styles of the elements that the tree builder reads.
 #[test]
 fn the_styles_of_the_elements_without_a_box_count() {
-    // DEFECT: 80 elements in a `canvas` hold 3 840 000 bytes of shadows, the page counts 5376 bytes, and the limit is 524 288.
+    // With the estimate that the count at the allocation replaced: 80 elements in a `canvas` hold 3 840 000 bytes of shadows, the page counts 5376 bytes, and the limit is 524 288.
     let cases = [
         ("canvas", "<canvas id=w></canvas>", "p"),
         ("svg", "<svg id=w></svg>", "g"),
@@ -213,7 +213,7 @@ fn the_styles_of_the_elements_without_a_box_count() {
 /// time, not one time for each child.
 #[test]
 fn the_children_of_details_do_not_each_count_a_list_of_details_content() {
-    // DEFECT: one list of 48 000 bytes and 40 children: the page counts 2 101 320 bytes and refuses a document that holds less than 1/4 of the limit.
+    // With the estimate that the count at the allocation replaced: one list of 48 000 bytes and 40 children: the page counts 2 101 320 bytes and refuses a document that holds less than 1/4 of the limit.
     let mut h = limited("<!doctype html><body style='visibility: hidden'><details open id=d><summary>s</summary></details></body>");
     eval(&mut h, &format!("{LIST} var d = document.getElementById('d'); var s = document.createElement('style'); s.textContent = 'details::details-content {{ text-shadow: ' + list(1000) + ' }}'; document.head.appendChild(s); d.insertAdjacentHTML('beforeend', '<p>x</p>'.repeat(40)); 0"));
     run_frames(&mut h, 2, 100.0);
@@ -344,7 +344,7 @@ fn busy_run(name: &str, script: &str, limit: Option<usize>, frames: usize) -> (V
 /// styles: that run fits in 135 % of its count and not in 125 %. The other runs fit in 125 %.
 #[test]
 fn a_long_run_of_a_page_with_custom_properties_fits_in_a_limit_a_little_above_its_count() {
-    // DEFECT: with class toggles, a limit of 5/4 of the largest count (996 075 for 796 860) gives 33 refusals in 300 frames; 3/2 gives none.
+    // With the estimate that the count at the allocation replaced: with class toggles, a limit of 5/4 of the largest count (996 075 for 796 860) gives 33 refusals in 300 frames; 3/2 gives none.
     let mut failed = Vec::new();
     for (name, script) in BUSY_RUNS {
         let (counts, found, peak) = busy_run(name, script, None, 300);
@@ -368,7 +368,7 @@ fn a_long_run_of_a_page_with_custom_properties_fits_in_a_limit_a_little_above_it
 /// with the values of the list of the old slot counts one time, not one time for each slotted element.
 #[test]
 fn the_elements_that_go_to_a_slot_with_an_equal_list_do_not_each_count_the_list() {
-    // DEFECT: two lists of 48 000 bytes and 40 slotted elements: the page counts 2 139 160 bytes and refuses a document that holds less than 1/4 of the limit.
+    // With the estimate that the count at the allocation replaced: two lists of 48 000 bytes and 40 slotted elements: the page counts 2 139 160 bytes and refuses a document that holds less than 1/4 of the limit.
     let mut h = limited("<!doctype html><body style='visibility: hidden'><div id=host></div></body>");
     eval(&mut h, &format!("{LIST} var host = document.getElementById('host'); host.attachShadow({{ mode: 'open' }}).innerHTML = '<style>slot {{ text-shadow: ' + list(1000) + ' }}</style><slot></slot><slot name=b></slot>'; host.innerHTML = '<i>x</i>'.repeat(40); 0"));
     run_frames(&mut h, 2, 100.0);
@@ -391,7 +391,7 @@ fn resident() -> usize {
 /// and it keeps 1000 of these styles (`Core::style_of`). They are styles of the page: the limit must hold for them.
 #[test]
 fn the_styles_that_a_script_reads_in_an_element_without_a_box_count() {
-    // DEFECT: 1000 reads make the process larger by 480 231 424 bytes, the page counts 4840 bytes, and the limit is 524 288.
+    // With the estimate that the count at the allocation replaced: 1000 reads make the process larger by 480 231 424 bytes, the page counts 4840 bytes, and the limit is 524 288.
     // A rule gives each of 1000 paragraphs a list of 10 000 shadows (480 000 bytes).
     let mut h = limited("<!doctype html><body><div id=w style='display: none'></div></body>");
     eval(&mut h, &format!("{LIST} var w = document.getElementById('w'); var s = document.createElement('style'); s.textContent = '#w > p {{ text-shadow: ' + list(10000) + ' }}'; document.head.appendChild(s); w.innerHTML = '<p></p>'.repeat(1000); 0"));

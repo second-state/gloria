@@ -137,24 +137,21 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   nothing, and the host gets `PageEvent::OutOfMemory`. The foreign documents get one half. A new structure
   that a pass makes for each element, box, word, or display item must add its bytes to the meter (`meter::add`;
   `meter::sub` when it goes away in the pass), and a new loop over such items must stop when `meter::over()`
-  is true. A new list or string of `ComputedStyle` or of one of its groups must be in `list_bytes` there.
-  A style of a style slot counts each list in full, but not a list that it has from the style of its parent
-  (`ComputedStyle::count_in`; the design, "The estimate of a list"). The count never reads the number of the owners of a
-  list. New code that puts a style into a style slot calls `count_in` with the style that the new style inherits from,
-  and it takes away `counted()` of the style before it. A new list of `ComputedStyle` outside of the groups that the
-  children inherit must be in `ComputedStyle::keep_lists` and in `ComputedStyle::borrowed`: a new style of an element
-  keeps the object of an equal list, because the styles of the children do not count it. A new value that the children
-  get from a value of their parent, and that is another object, is kept in the value of the parent, which counts it
-  (`CustomMap::child`, `CustomMap::gives`): the cascade must not share it in another way. A new group in a group must
-  use `Shared::inner_bytes`. No other code makes a weak pointer to a list or to a group of a style. The styles that
-  the animator keeps (the base style, the keyframes) count a list only while no style of a slot has it, in a `Charge`
-  of the animator (`Animator::settle`): a new style or value that the animator keeps must be in
-  `Animator::style_bytes`, and a style there needs a `Borrowed` of itself. A node outside of the document has no
-  style, and a refusal takes the styles away from each node and from the animator (`dom::forget_styles`,
-  `Animator::unsettle`): new code that keeps a computed style for an element outside of these places must count it or
-  drop it at a refusal. Before the page tells the host a refusal, `pump` collects the heap one time if animations
-  without an effect held keyframes (`Core::refuse_layout`, `Page::collect_for_layout`): a new thing of the layout
-  budget that lives only while an object of a script lives must be in `Animator::garbage_bytes` or in a count like it.
+  is true.
+  The computed styles count themselves at the allocation (`crates/gloria/src/count.rs`; the design, "The styles count
+  themselves"): a byte counts when the code makes it and goes back when it goes away, whoever owns it. A new field of
+  `ComputedStyle` or of one of its groups must not be a `String`, a `Vec`, a `Box`, or an `Rc`: use `Text`, `List<T>`,
+  or `Kept<T>`. A new type in a `List` or a `Kept` implements `count::Deep` with the bytes that it owns in plain
+  `String`, `Vec`, and `Box` values. New code that makes a style for a document runs with the counter of that document
+  as the current counter (`count::enter_document`); a value that the code makes with no current counter counts nothing,
+  and only a table of the thread (`count::outside`) or a value of a style sheet can be such a value. A new list or
+  shared value of `ComputedStyle` goes into `ComputedStyle::keep_lists`, so that a new style of an element does not
+  hold a second copy of an equal value. A node outside of the document has no style, and a refusal takes the styles
+  away from each node and from the animator (`dom::forget_styles`, `Animator::forget_styles`): new code that keeps a
+  computed style for an element outside of these places must drop it at a refusal. Before the page tells the host a
+  refusal, `pump` collects the heap one time if an animation without an effect lives (`Core::refuse_layout`,
+  `Page::collect_for_layout`): a new thing of the layout budget that lives only while an object of a script lives must
+  be in `Animator::has_garbage` or in a check like it.
   `gloria-ref` has `--layout-limit MIB`; the record of `--events` has the line `layout`.
 - The images of a page have a memory limit (`Page::set_image_limit`, 256 MiB; `Page::image_memory`;
   `crates/gloria/src/pictures.rs`; `docs/browser-design.md`, section 6, "The memory of images"; tests:
@@ -690,11 +687,10 @@ The number of tests that change from pass to fail must be zero. If it is not zer
 - A media feature that the engine does not know has the answer "unknown" (`sheet::Feature::Unknown`), not false.
 - `var()` has limits (`crates/gloria/src/css/vars.rs`, `css/custom.rs`; `docs/browser-design.md`, section 5, "The limits
   of `var()`"; tests: `crates/gloria/tests/css_var_limits.rs`). A sheet parses the references of a text one time
-  (`VarText`), and an element finds the value of each custom property one time. A value has at most 2 MiB. A map counts
-  the texts that the cascade made for it (`CustomMap::bytes`): new code that puts a new text into a map adds its bytes with
-  `Customs::count` before `CustomMap::set_made` reads them. New code that
+  (`VarText`), and an element finds the value of each custom property one time. A value has at most 2 MiB. The values of a map
+  are `Text` values, which count themselves in the layout budget. New code that
   puts the values of `var()` into a text calls `vars::substitute_for_parser`, and new code that keeps such a text out
-  of a style owns a `Charge` (`Animator::charge_texts`) or adds its bytes to the meter.
+  of a style keeps the `Text`, or it adds the bytes of its copy to the meter.
 - Colors: `crates/gloria/src/css/color.rs` has the colors of CSS Color 4 and 5 (`docs/browser-design.md`, section 5,
   "Colors", has the table of the forms): the color spaces, `color-mix()`, and the relative color syntax. A color keeps
   its color space in the computed value (`CssColor::Abs`); an expression with `currentColor` stays as a tree
@@ -1048,15 +1044,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   element, its style, or its subtree must give `tree::targets` the element that reads it (as for `::first-letter`), make
   `Boxes::can_update` false, or call `Core::clear_kept`. A box that the builder makes for an element and that has no node
   of that element must make `same_place` false (as for the parts of an inline box). An element whose box reads or
-  changes the boxes of its children goes into `reuses_children`. Only the layout pass counts the computed styles of the
-  elements for the layout limit, and a box holds their bytes (`LayoutBox::held`): new code that drops a box of an element
-  outside of `Builder::element` drops it in `tree::styles_stay` and gives the bytes to another box
-  (tests: `crates/gloria/tests/layout_memory.rs`). New styles without a layout pass go into the fragment tree only
-  through `Core::patch_styles`, which counts the bytes of each new style less the bytes of the old one (the number
-  that each style keeps, `ComputedStyle::counted`); a new place
-  of the cascade that puts a style in the place of a style calls `meter::replace`. `Animator::tick` does the same for
-  the styles of a frame and stops when `meter::over()` is true: a new place of the animator that writes a style slot
-  outside of a pass of the cascade must be in that count.
+  changes the boxes of its children goes into `reuses_children`. New styles without a layout pass go into the fragment tree only
+  through `Core::patch_styles`. `Animator::tick` runs in a meter and stops when `meter::over()` is true: a new place
+  of the animator that writes a style slot outside of a pass of the cascade must run in a meter too.
   A new property of `ComputedStyle` counts as a layout property until it is in the list of `same_layout`.
   A new value of a text control without `field-sizing: content` lays out only the content of the control
   (`Core::relayout_controls`), so the size and the baselines of such a control must not come from its value.
