@@ -207,10 +207,16 @@ img[align=right i] { margin-left: 3px; }
 form { margin-block-start: 0__qem; margin-block-end: 1em; }
 ";
 
+/// Parses a sheet of the engine. It is a value of the thread: no document counts its values (`crate::count`).
+fn of_thread(css: &str, quirk: bool) -> Rc<Stylesheet> {
+    let _outside = crate::count::outside();
+    Rc::new(parse_stylesheet(css, quirk))
+}
+
 thread_local! {
-    static SHEET: Rc<Stylesheet> = Rc::new(super::select::for_engine(|| parse_stylesheet(&[UA_CSS, SVG_CSS].concat(), false)));
-    static QUIRKS_SHEET: Rc<Stylesheet> = Rc::new(super::select::for_engine(|| parse_stylesheet(QUIRKS_CSS, true)));
-    static SVG_SHEET: Rc<Stylesheet> = Rc::new(parse_stylesheet(SVG_CSS, false));
+    static SHEET: Rc<Stylesheet> = super::select::for_engine(|| of_thread(&[UA_CSS, SVG_CSS].concat(), false));
+    static QUIRKS_SHEET: Rc<Stylesheet> = super::select::for_engine(|| of_thread(QUIRKS_CSS, true));
+    static SVG_SHEET: Rc<Stylesheet> = of_thread(SVG_CSS, false);
 }
 
 /// The style sheet of the user agent. Nothing changes it, so the documents of a thread share one: a frame and a

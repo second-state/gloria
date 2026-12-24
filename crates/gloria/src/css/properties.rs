@@ -142,7 +142,7 @@ pub enum PValue {
 pub enum Decl {
     Longhand(Prop, PValue),
     /// A custom property: the name with `--` and the text of the value.
-    Custom(Rc<str>, VarText),
+    Custom(Text, VarText),
     /// The shorthand `all`: one CSS-wide keyword for each longhand but `direction` and `unicode-bidi`. It is one
     /// declaration and not a list of longhands: the cascade reads what it means for the full list (`Cx::apply_all`).
     All(PValue),

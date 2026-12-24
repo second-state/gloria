@@ -16,12 +16,12 @@ use std::rc::Rc;
 
 /// The custom properties of a style: the names with `--`, and the texts of the computed values.
 ///
-/// The styles that inherit the properties share one map. A text counts itself (`count::Text`), so a map shares each text
-/// that it did not make with the map or with the sheet that the text comes from. The table counts when the map goes
-/// into a style (`count::Kept`).
+/// The styles that inherit the properties share one map. A name and a text count themselves (`count::Text`), so a map
+/// shares each of them with the other maps and with the declaration that it comes from. The table counts when the map
+/// goes into a style (`count::Kept`).
 #[derive(Debug, Default)]
 pub struct CustomMap {
-    values: HashMap<Rc<str>, Text>,
+    values: HashMap<Text, Text>,
     /// True if the children of an element with this map get another map (`set_resets`).
     resets: bool,
     /// The map that the children get, for one registry (`child`).
@@ -59,12 +59,12 @@ impl CustomMap {
     }
 }
 
-/// The table of the map. The names are names of a sheet or of the registry.
+/// The table of the map. The names and the texts count themselves.
 impl crate::count::Deep for CustomMap {
     fn deep(&self) -> usize {
         match self.values.capacity() {
             0 => 0,
-            n => n * (std::mem::size_of::<(Rc<str>, Text)>() + 1) + meter::BLOCK,
+            n => n * (std::mem::size_of::<(Text, Text)>() + 1) + meter::BLOCK,
         }
     }
 }
@@ -82,7 +82,7 @@ impl PartialEq for CustomMap {
 }
 
 impl std::ops::Deref for CustomMap {
-    type Target = HashMap<Rc<str>, Text>;
+    type Target = HashMap<Text, Text>;
 
     fn deref(&self) -> &Self::Target {
         &self.values
@@ -98,8 +98,8 @@ impl std::ops::DerefMut for CustomMap {
     }
 }
 
-impl FromIterator<(Rc<str>, Text)> for CustomMap {
-    fn from_iter<I: IntoIterator<Item = (Rc<str>, Text)>>(iter: I) -> CustomMap {
+impl FromIterator<(Text, Text)> for CustomMap {
+    fn from_iter<I: IntoIterator<Item = (Text, Text)>>(iter: I) -> CustomMap {
         CustomMap { values: iter.into_iter().collect(), ..CustomMap::default() }
     }
 }
@@ -153,7 +153,7 @@ fn is_zero_env(name: &str) -> bool {
 /// The text of a value, and the references in it.
 #[derive(Clone, Debug)]
 pub struct VarText {
-    text: Rc<str>,
+    text: Text,
     /// Empty: the text has no reference.
     ops: Rc<[Op]>,
     /// The kinds of units in the text (`registered::unit_kinds`), when the cascade asked for them.
@@ -202,7 +202,7 @@ impl VarText {
     }
 
     pub(super) fn shared(&self) -> Option<Text> {
-        Some(Text::from(&self.text))
+        Some(self.text.clone())
     }
 
     pub fn has_references(&self) -> bool {
@@ -568,7 +568,7 @@ fn makes_one_token(last: u8, first: u8) -> bool {
 /// The text with a value for each reference. `None`: a name has no value and no fallback, or the result is above a limit.
 pub(super) fn substitute(text: &VarText, values: &CustomMap, env: &Env) -> Option<Text> {
     if !text.has_references() {
-        return Some(Text::from(&text.text));
+        return Some(text.text.clone());
     }
     let mut work = Substitution::default();
     work.run(text, &mut |name| Found::Value(values.get(name).cloned()), env, None);
@@ -593,7 +593,7 @@ mod tests {
     use super::*;
 
     fn run(text: &str, values: &[(&str, &str)]) -> Option<String> {
-        let values = values.iter().map(|(n, v)| (Rc::from(*n), Text::from(*v))).collect();
+        let values = values.iter().map(|(n, v)| (Text::from(*n), Text::from(*v))).collect();
         let env = Env { facts: None, registry: &Default::default(), ctx: &super::super::values::Ctx::new(16.0, 16.0, 800.0, 600.0), parent: &CustomMap::new(), units: true, calls: Cell::new(0), locals: Cell::new(0) };
         substitute(&VarText::new(text)?, &values, &env).map(|t| t.to_string())
     }

@@ -204,7 +204,7 @@ fn the_tree_of_a_color_of_each_element_counts() {
 /// the element: no sheet has it. The map of a child that keeps its style keeps the string of an old parse.
 #[test]
 fn the_texts_of_a_style_attribute_count_after_the_attribute_changed() {
-    // DEFECT: 40 children hold 40 texts of 100 000 bytes of 40 parses of one attribute; the count has none of them.
+    // 40 children hold 40 texts of 100 000 bytes of 40 parses of one attribute: each text counts while a map has it.
     let mut h = limited(&format!("<!doctype html><style>body {{ visibility: hidden }} .c {{ --k: 0 }}</style><body><div id=p>{}</div></body>", "<i class=c></i>".repeat(40)));
     eval(&mut h, "var big = 'x'.repeat(100000), p = document.getElementById('p'); 0");
     let mut found = Vec::new();
@@ -230,7 +230,7 @@ fn the_texts_of_a_style_attribute_count_after_the_attribute_changed() {
 /// has a new sheet, and the old sheet goes away. The maps of the children keep the strings of the old sheets.
 #[test]
 fn the_texts_of_a_sheet_count_after_the_sheet_went_away() {
-    // DEFECT: 40 children hold 40 texts of 100 000 bytes of 40 sheets that are gone; the count has none of them.
+    // 40 children hold 40 texts of 100 000 bytes of 40 sheets that are gone: each text counts while a map has it.
     let mut h = limited(&format!("<!doctype html><style>body {{ visibility: hidden }} .c {{ --k: 0 }}</style><style id=s></style><body><div id=p>{}</div></body>", "<i class=c></i>".repeat(40)));
     eval(&mut h, "var big = 'x'.repeat(100000), s = document.getElementById('s'); 0");
     let mut found = Vec::new();
@@ -252,10 +252,57 @@ fn the_texts_of_a_sheet_count_after_the_sheet_went_away() {
     assert!(!found.is_empty() || count + 200_000 >= real, "the maps hold {real} bytes of texts, the page counts {count} bytes, the limit is {LIMIT}, and the page did not refuse the document");
 }
 
+/// The same with the name of a custom property: the name is a string of the declaration too, and the map of a child
+/// keeps the name of an old parse.
+#[test]
+fn the_names_of_a_style_attribute_count_after_the_attribute_changed() {
+    let mut h = limited(&format!("<!doctype html><style>body {{ visibility: hidden }} .c {{ --k: 0 }}</style><body><div id=p>{}</div></body>", "<i class=c></i>".repeat(40)));
+    eval(&mut h, "var big = 'x'.repeat(100000), p = document.getElementById('p'); 0");
+    let mut found = Vec::new();
+    for round in 0..40 {
+        eval(&mut h, &format!("p.setAttribute('style', '--y' + big + ': 1; --k: ' + ({round} + 1)); 0"));
+        h.page.display_list();
+        eval(&mut h, &format!("document.querySelectorAll('.c')[{round}].style.setProperty('--q', {round}); 0"));
+        h.page.display_list();
+        found.extend(ends(&mut h));
+        if !found.is_empty() {
+            break;
+        }
+    }
+    eval(&mut h, "document.body.appendChild(document.createElement('b')); 0");
+    found.extend(ends(&mut h));
+    let mut seen = std::collections::HashMap::new();
+    for s in slot_styles(&h) {
+        for name in s.custom.keys().filter(|n| n.len() > 1000) {
+            seen.insert(name.as_ptr() as usize, name.len());
+        }
+    }
+    let (real, count) = (seen.values().sum::<usize>(), h.page.layout_memory().0);
+    eprintln!("attribute names: real {real}, count {count}, refusals {found:?}");
+    // The attribute has one name of 100 000 bytes.
+    assert!(!found.is_empty() || count + 200_000 >= real, "the maps hold {real} bytes of names, the page counts {count} bytes, the limit is {LIMIT}, and the page did not refuse the document");
+}
+
+/// Runs the test `name` alone in a new process, and returns false in the first process: the resident memory of a
+/// process that runs the other tests at the same time tells nothing about one test.
+fn alone(name: &str) -> bool {
+    if std::env::var("REVIEW3_ALONE").as_deref() == Ok(name) {
+        return true;
+    }
+    let exe = std::env::current_exe().expect("the path of the test");
+    let out = std::process::Command::new(exe).args(["--exact", name, "--nocapture", "--test-threads=1"]).env("REVIEW3_ALONE", name).output().expect("a run");
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{}", &errors[errors.len().saturating_sub(2000)..]);
+    false
+}
+
 /// The font of a 2D context keeps the list of its families. The text of `font` has no limit, and one string of a
 /// script gives each context a list of its own.
 #[test]
 fn the_families_of_the_font_of_a_context_have_a_limit() {
+    if !alone("the_families_of_the_font_of_a_context_have_a_limit") {
+        return;
+    }
     // A font text of 10 000 families is above the limit of the text of `font`: the contexts keep their font.
     let mut h = limited("<!doctype html><body></body>");
     eval(&mut h, "var held = [], font = '10px ' + Array.from({ length: 10000 }, (_, i) => 'f' + i).join(','); 0");
@@ -271,6 +318,9 @@ fn the_families_of_the_font_of_a_context_have_a_limit() {
 /// `save()` keeps a copy of the state, and the state has the text of the font.
 #[test]
 fn the_states_of_a_context_do_not_each_hold_the_text_of_the_font() {
+    if !alone("the_states_of_a_context_do_not_each_hold_the_text_of_the_font") {
+        return;
+    }
     // The states of a context share the font, and a font text of 200 000 bytes is above the limit.
     let mut h = limited("<!doctype html><body></body>");
     eval(&mut h, "var held = [], font = '10px ' + 'f'.repeat(200000); 0");

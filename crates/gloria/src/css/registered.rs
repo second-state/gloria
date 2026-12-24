@@ -501,7 +501,7 @@ impl Value {
 /// The registration of a custom property.
 #[derive(Clone, Debug)]
 pub struct Registration {
-    pub name: Rc<str>,
+    pub name: Text,
     /// The syntax as the author wrote it.
     pub syntax_text: String,
     pub syntax: Syntax,
@@ -655,7 +655,7 @@ pub(crate) struct Registered {
 /// The registered custom properties of a document.
 #[derive(Default)]
 pub(crate) struct Registry {
-    defs: HashMap<Rc<str>, Rc<Registered>>,
+    defs: HashMap<Text, Rc<Registered>>,
     /// The properties that do not inherit.
     own: Vec<Rc<Registered>>,
     /// The custom properties of an element without declarations, whose parent has no custom properties.

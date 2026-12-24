@@ -171,7 +171,7 @@ impl CustomValue {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Name {
     Prop(Prop),
-    Custom(Rc<str>),
+    Custom(Text),
 }
 
 impl Name {
@@ -1612,7 +1612,7 @@ struct CustomFrame {
     offset: f64,
     easing: Option<Easing>,
     composite: Option<Composite>,
-    values: Vec<(Rc<str>, CustomValue)>,
+    values: Vec<(Text, CustomValue)>,
 }
 
 /// The source of the values of an effect.
@@ -1643,7 +1643,7 @@ pub(crate) struct Effect {
     declared: Vec<Prop>,
     /// The keyframes with custom properties, and the names of these properties.
     custom_frames: Vec<CustomFrame>,
-    customs: Vec<Rc<str>>,
+    customs: Vec<Text>,
     /// The memory of the keyframes of a script in the Blob budget of the page.
     _charge: Option<Charge>,
 }
@@ -1885,14 +1885,14 @@ impl Anim {
 }
 
 /// The values that effects gave to custom properties. `None`: the property has no value.
-type CustomChanges = Vec<(Rc<str>, Option<Text>)>;
+type CustomChanges = Vec<(Text, Option<Text>)>;
 
 /// The properties that have an `!important` declaration in the cascade of an element: no animation changes them, and a
 /// transition does (CSS Cascade 5, section 6.1).
 #[derive(Default)]
 pub(crate) struct Important {
     pub(crate) props: Vec<Prop>,
-    pub(crate) customs: Vec<Rc<str>>,
+    pub(crate) customs: Vec<Text>,
     /// `all` is important: each property but `direction` and `unicode-bidi`.
     pub(crate) all: bool,
 }
@@ -1912,7 +1912,7 @@ struct Element {
     /// The elements get their events in the order in which they got their first effect.
     order: u64,
     /// The custom properties that the effects of the element name, with the values of the base style.
-    customs: Vec<(Rc<str>, CustomValue)>,
+    customs: Vec<(Text, CustomValue)>,
     /// The values that the effects gave to custom properties at the last cascade pass, and the style of the cascade
     /// with these values: `var()` reads them.
     shown: Option<(CustomChanges, Rc<ComputedStyle>)>,
@@ -1945,7 +1945,7 @@ pub(crate) trait KeyframeSource {
     /// The base style with the declarations of a keyframe, and the properties that the declarations set.
     fn keyframe_style(&self, decls: &[Declaration], base: &ComputedStyle, parent: &ComputedStyle) -> (ComputedStyle, Vec<Prop>);
     /// The custom properties that the declarations of a keyframe set, with their computed values.
-    fn keyframe_custom(&self, decls: &[Declaration], base: &ComputedStyle, parent: &ComputedStyle) -> Vec<(Rc<str>, CustomValue)>;
+    fn keyframe_custom(&self, decls: &[Declaration], base: &ComputedStyle, parent: &ComputedStyle) -> Vec<(Text, CustomValue)>;
     /// The value of a custom property from its computed text.
     fn custom_value(&self, name: &str, text: Option<Text>) -> CustomValue;
     fn is_registered(&self, name: &str) -> bool;
@@ -1969,11 +1969,11 @@ pub(crate) struct PlaybackEvent {
 }
 
 /// The target, its style, the properties, and the custom properties with their values (`Animator::committed`).
-pub(crate) type Committed = (NodeId, ComputedStyle, Vec<Prop>, Vec<(Rc<str>, Text)>);
+pub(crate) type Committed = (NodeId, ComputedStyle, Vec<Prop>, Vec<(Text, Text)>);
 
 /// A keyframe of an effect of CSS for `getKeyframes`: the offset, the timing function, the style, and the
 /// properties that the keyframe sets, and the custom properties that it sets.
-pub(crate) type CssFrame = (f64, Easing, ComputedStyle, Vec<Prop>, Vec<(Rc<str>, Text)>);
+pub(crate) type CssFrame = (f64, Easing, ComputedStyle, Vec<Prop>, Vec<(Text, Text)>);
 
 /// What the bindings must know after a `tick` or a cascade pass.
 #[derive(Default)]
@@ -2136,8 +2136,8 @@ pub(crate) fn longhands_of(d: &Declaration, style: &ComputedStyle) -> Vec<Prop> 
 }
 
 /// The custom properties that the declarations of the keyframes of a script name.
-fn declared_customs(frames: &[ScriptFrame]) -> Vec<Rc<str>> {
-    let mut out: Vec<Rc<str>> = Vec::new();
+fn declared_customs(frames: &[ScriptFrame]) -> Vec<Text> {
+    let mut out: Vec<Text> = Vec::new();
     for d in frames.iter().flat_map(|f| &f.decls) {
         if let Decl::Custom(name, _) = &d.decl {
             if !out.contains(name) {
@@ -2166,7 +2166,7 @@ fn around(offsets: impl ExactSizeIterator<Item = f64> + DoubleEndedIterator + Cl
 
 /// Puts the values of the custom properties of the keyframes of `e` at the progress `p` into `values`, as
 /// `apply_frames`. A list of values has no sum with `iterationComposite: accumulate`.
-fn apply_custom(e: &Effect, values: &mut [(Rc<str>, CustomValue)], p: f64) {
+fn apply_custom(e: &Effect, values: &mut [(Text, CustomValue)], p: f64) {
     for name in &e.customs {
         let Some((_, under)) = values.iter_mut().find(|(n, _)| n == name) else { continue };
         let mut points: Vec<(f64, Option<(&CustomFrame, &CustomValue)>)> = Vec::new();
@@ -3112,11 +3112,11 @@ impl Animator {
                 el.waits = waits;
             }
             // The custom properties: the ones that `transition-property` names, and the ones with a transition.
-            let mut names: Vec<Rc<str>> = Vec::new();
+            let mut names: Vec<Text> = Vec::new();
             for item in base.transition_property.0.iter() {
                 if let TransitionProperty::Name(name) = item {
                     if name.starts_with("--") && !names.iter().any(|n| n == name) {
-                        names.push(Rc::from(&**name));
+                        names.push(name.clone());
                     }
                 }
             }
@@ -3140,7 +3140,7 @@ impl Animator {
         }
 
         let ids = self.targets.get(&node).cloned().unwrap_or_default();
-        let mut customs: Vec<(Rc<str>, CustomValue)> = Vec::new();
+        let mut customs: Vec<(Text, CustomValue)> = Vec::new();
         for &id in &ids {
             self.compile_custom(id, &base, parent, source);
             for name in self.anims.get(&id).and_then(|a| a.effect.as_ref()).into_iter().flat_map(|e| &e.customs) {
@@ -3184,7 +3184,7 @@ impl Animator {
         let nodes: Vec<Who> = self.targets.keys().copied().collect();
         for node in nodes {
             let mut covered: Vec<Prop> = Vec::new();
-            let mut covered_customs: Vec<Rc<str>> = Vec::new();
+            let mut covered_customs: Vec<Text> = Vec::new();
             let mut removed = Vec::new();
             for id in self.stack(node).into_iter().rev() {
                 let Some(a) = self.anims.get_mut(&id) else { continue };
@@ -3657,7 +3657,7 @@ impl Animator {
         let node = e.who()?;
         let style = self.compose(node, self.time(), Some(id))?;
         let values = self.compose_custom(node, self.time(), Some(id));
-        let own = |name: &Rc<str>| {
+        let own = |name: &Text| {
             let text = match values.iter().find(|(n, _)| n == name) {
                 Some((_, text)) => text.clone(),
                 None => self.elements.get(&node)?.base.custom.get(&**name).cloned(),

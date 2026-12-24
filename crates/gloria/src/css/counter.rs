@@ -855,7 +855,7 @@ fn generate(find: Find, style: &CounterStyle, value: i32) -> (Resolved, String) 
             break;
         }
         seen.push(resolved.fallback.clone());
-        style = CounterStyle::Name(Text::from(resolved.fallback));
+        style = CounterStyle::Name(Text::from(&*resolved.fallback));
     }
     (resolve(find, &CounterStyle::Name(Text::from("decimal"))), value.to_string())
 }

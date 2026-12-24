@@ -2614,7 +2614,7 @@ impl<'a> Cx<'a> {
     fn compute_plain(&self, style: &mut ComputedStyle, decls: &[(Key, Found<Declaration>)], parent: &ComputedStyle, is_root: bool, effects: &Effects) -> bool {
         // Step 1: the custom properties.
         let mut declared: HashMap<&str, &VarText> = HashMap::new();
-        let mut names: Vec<&Rc<str>> = Vec::new();
+        let mut names: Vec<&Text> = Vec::new();
         let custom = |i: usize| match &decls[i].1.decl {
             Decl::Custom(name, value) => Some((name, value)),
             _ => None,
@@ -3236,7 +3236,7 @@ impl KeyframeSource for Cx<'_> {
         (style, props)
     }
 
-    fn keyframe_custom(&self, decls: &[Declaration], base: &ComputedStyle, parent: &ComputedStyle) -> Vec<(Rc<str>, CustomValue)> {
+    fn keyframe_custom(&self, decls: &[Declaration], base: &ComputedStyle, parent: &ComputedStyle) -> Vec<(Text, CustomValue)> {
         let declared = decls.iter().filter_map(|d| match &d.decl {
             Decl::Custom(name, value) => Some((&**name, value)),
             _ => None,
@@ -3251,7 +3251,7 @@ impl KeyframeSource for Cx<'_> {
         let customs = Customs { declared: declared.collect(), others: &base.custom, parent: &parent.custom, registry: &self.rules.registry, ctx, held: HashSet::new(), effects: &[], facts: self.facts(), units: true };
         let mut values: Vec<(&str, Option<Text>)> = customs.values().into_iter().collect();
         values.sort_unstable_by_key(|(name, _)| *name);
-        values.into_iter().map(|(name, text)| (Rc::from(name), self.custom_value(name, text))).collect()
+        values.into_iter().map(|(name, text)| (Text::from(name), self.custom_value(name, text))).collect()
     }
 
     fn custom_value(&self, name: &str, text: Option<Text>) -> CustomValue {

@@ -2416,6 +2416,8 @@ impl Core {
     /// Parses a style sheet into a slot and starts the loads of its imports. `layers` are the cascade layers that
     /// the `@import` rule of the sheet gives to it.
     fn install_sheet(&mut self, slot: usize, css: &str, base: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: &ImportLayers) {
+        // The values of the sheet count for the document (`crate::count`), as the values that the cascade makes do.
+        let _count = crate::count::enter(self.styles_counter());
         let mut sheet = parse_page_stylesheet(css, self.has_quirks(), crate::font::page_formats(self.hosts.text.get_mut().font_formats()));
         sheet.resolve_urls(base);
         let closed = self.slots[slot].closed;
@@ -3486,6 +3488,9 @@ impl Core {
         // The paint finds the elements that a `mask`, a `clip-path`, a `filter`, or a drawing names by their ids.
         let named = |c: &crate::dom::Change| matches!(c, crate::dom::Change::Attr { ns, name, .. } if ns.is_empty() && &**name == "id");
         self.paint_dirty |= self.paint_ids && changes.as_ref().is_some_and(|c| c.iter().any(named));
+        // The rule sets have values too: the initial values of the registered properties, for example.
+        let foreign = crate::frames::foreign_core(dom, self);
+        let _count = self.count_styles(dom);
         let rules = self.rule_set();
         let hosts = self.scope_rule_sets(dom, &rules);
         self.sync_fonts(&rules);
@@ -3530,8 +3535,6 @@ impl Core {
                 return;
             }
         }
-        let foreign = crate::frames::foreign_core(dom, self);
-        let _count = self.count_styles(dom);
         self.animator.begin_update(self.device().device_pixel_ratio);
         if self.style_dirty {
             self.style_dirty = false;
@@ -3860,12 +3863,18 @@ impl Core {
         self.style_room(dom, crate::frames::foreign_core(dom, self))
     }
 
+    /// The counter of the styles of the document (`crate::count`). The document of a frame is a foreign document
+    /// until `count_styles` knows its origin: a new document of a frame cannot take the part of the page.
+    fn styles_counter(&mut self) -> &Rc<crate::count::Counter> {
+        let (held, foreign) = (&self.layout_held, self.frame_id != 0);
+        self.styles.get_or_insert_with(|| crate::count::Counter::new(held, foreign))
+    }
+
     /// Makes the counter of the styles of the document the current counter (`crate::count`), and gives it to the
     /// document: the cascade, the tree builder, and the animator count their styles there.
     pub(crate) fn count_styles(&mut self, dom: &mut Dom) -> crate::count::Scope {
         let foreign = crate::frames::foreign_core(dom, self);
-        let held = &self.layout_held;
-        let counter = self.styles.get_or_insert_with(|| crate::count::Counter::new(held, foreign));
+        let counter = self.styles_counter();
         counter.set_foreign(foreign);
         if !dom.document_data().styles.as_ref().is_some_and(|c| Rc::ptr_eq(c, counter)) {
             dom.document_data_mut().styles = Some(counter.clone());

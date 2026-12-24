@@ -6582,12 +6582,30 @@ are `crates/gloria/tests/layout_memory.rs`.
   (`svg::sheet::Styler`). A counter changes the layout budget directly, so `Page::layout_memory()` is the bytes
   that exist now. The page makes the counter of a document the current counter of the thread while it works for
   the document (`count::enter`, `enter_document`). A new allocation takes the current counter. A copy takes the
-  counter of its source. An allocation that the code makes with no current counter counts nothing. Only these
-  values are made that way: the tables of the thread (the initial style, for example; `count::outside`), and
-  the values that the parser of a style sheet makes. A value of a sheet is a part of the sheet, as its selectors
-  are, and each style with the declaration shares it. The text of a sheet is in the heap limit or in the size of
-  a response; the parsed rules of a sheet have no limit of their own. A value that the cascade parses for one
-  element (a declaration with `var()`, for example) is made with the counter of the document.
+  counter of its source. An allocation that the code makes with no current counter counts nothing. Only the
+  values of the thread are made that way: the initial style, the style sheet of the engine, and the other tables
+  (`count::outside`).
+- **The values of a sheet count as the other values do.** The page parses each style sheet of a document with the
+  counter of that document as the current counter (`Core::install_sheet`: the sheets of `style` and `link`
+  elements, the sheets that a script makes, `insertRule`, `@keyframes`, `@property`), and it makes its rule sets
+  that way too. The cascade parses a `style` attribute with the counter of the document. So a `Kept`, a `List`,
+  or a `Text` of a declaration counts when the parser makes it, and a style that has the declaration shares it. The
+  value lives as long as the sheet or one style has it, and it is in the count for that time. Before this rule, a
+  value of a sheet had no count ("the sheet owns it"), and a style kept such a value after its sheet went away:
+  40 elements held 4 000 000 bytes of texts of old parses, and the count had 77 811 bytes. The name of a custom
+  property and the text of its value are `Text` values in a declaration, in a map, in the registry, and in the
+  animator, for the same reason. The tree of a color with `currentColor` is a `Kept` (`CssColor::Expr`).
+  A sheet whose values do not fit puts the budget above its limit: the next pass refuses the document, and the
+  host gets the event. The parse does not stop.
+- **What a sheet does not count.** The rules, the selectors, and the values in plain lists (`Sv`: the shadows, the
+  functions of a transform) of a parsed sheet, and the rule set that the page makes from them, are not in the
+  count. Their size follows the text of the sheet, which is in the heap limit or in the size of a response.
+  Measured (the growth of the process for one sheet; the count grew by 0): 200 000 rules `.a1{color:red}` (3.7 MB
+  of text) made 196 MB; one rule with 2 000 000 selectors `*` (4 MB) made 595 MB; `:is()` with 2 000 000
+  selectors (4 MB) made 213 MB; 2000 rules with 1000 shadows each (8 MB) made 237 MB. This is an open defect of
+  the limit. A count for it needs the bytes of each rule when the parser makes the rule, and a parser that stops.
+- **The values that a script registers.** `CSS.registerProperty` and the keyframes of `animate()` are in the Blob
+  budget (section 5), and a native function makes them with no current counter: they do not count two times.
 - **A pass counts what it makes.** The meter is a value of the thread, as the stack limit is: the page starts it
   before a pass of the cascade or of the layout, and stops it after the pass. A box and a fragment add their
   bytes when the pass makes them (`LayoutBox::new`, `Fragment::new`) and subtract them when the pass drops them
@@ -6679,8 +6697,9 @@ What the count does not have, and why the resident memory is above the sum of th
 - The display items of the text controls and of the list of a `select`.
 - The images and the drawings of SVG (`Page::set_image_limit`), and the
   bitmaps of the canvases (`Page::set_canvas_limit`).
-- The values that a computed style shares with the style sheet or makes for one element: a list of shadows,
-  the tracks of a grid, the layers of a background.
+- The rules, the selectors, and the plain lists of the parsed style sheets ("What a sheet does not count" above).
+- The lines of a path of `offset-path` come later than the count of the value: the value counts an estimate of 9
+  times the bytes of its points, which is about 3 times its memory for `polygon()`.
 
 **Measured.** `gloria-ref --heap-limit 256 --layout-limit 256`, 480 x 800, macOS, the largest resident memory
 of the process (`/usr/bin/time -l`). Each script runs a loop without an end, so the first limit ends it.

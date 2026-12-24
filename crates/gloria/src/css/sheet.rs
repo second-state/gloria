@@ -1581,6 +1581,8 @@ impl<'i> QualifiedRuleParser<'i> for RuleParser<'_> {
 
 /// Parses the text of the predefined counter styles (`super::counter`).
 pub(crate) fn parse_predefined_counter_styles(css: &str) -> Vec<Rc<CounterStyleRule>> {
+    // The table is a value of the thread (`crate::count`).
+    let _outside = crate::count::outside();
     parse_sheet(css, false, Source::Predefined, FontFormats::NONE).counter_styles
 }
 
