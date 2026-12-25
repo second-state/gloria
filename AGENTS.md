@@ -27,12 +27,11 @@ The terms are in [CONTEXT.md](CONTEXT.md).
   Text, paint, network, and clock are interfaces. The host implements them.
 - **The engine does not depend on the browser.** The `Cargo.toml` of `gloria-js` does not contain `gloria`.
 - **There is only one GC.** The nodes of the DOM tree will be in the same heap as the JavaScript objects.
-- **The repository will be open source.** Do not commit keys, internal addresses, or content from private repositories.
+- **The repository is open source.** Do not commit keys, internal addresses, or content from private repositories.
   Read `git diff` before each commit.
-  The repository is private now. Only the owner decides the date on which it becomes public. Do not change the visibility.
-  A force push does not remove old commits from GitHub. Thus, to make it public, push one clean commit to a new repository.
-  The new repository gets the address of this one. Thus the owner first gives this repository a different name,
-  then archives it; it stays private (owner decision, 2026-12-11).
+  The owner moved the repository to second-state/gloria and made it public on 2026-12-25, with its history.
+  This replaces the plan of 2026-12-11 (one clean commit in a new repository).
+  A force push does not remove old commits from GitHub. Thus a commit that is pushed is public and stays public.
 - **Measure the numbers.** Copy Test262 numbers from the report. Do not estimate them.
 - **"Not implemented" is not a JavaScript error.** Syntax that is not implemented returns `Unsupported`, not `SyntaxError`.
   If it returns `SyntaxError`, negative tests pass falsely.
