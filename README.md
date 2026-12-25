@@ -66,6 +66,11 @@ Its example is `crates/gloria-ref/examples/minimal_host.rs`.
 - [CONTEXT.md](CONTEXT.md): the terms.
 - [AGENTS.md](AGENTS.md): the rules and the full status.
 
+## Contributing
+
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
+To report a security problem, see [SECURITY.md](SECURITY.md).
+
 ## License
 
 Gloria has two licenses. You can use one of them:
