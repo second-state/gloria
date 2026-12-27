@@ -8,6 +8,8 @@
 //! A computed length is `LP`. It can hold a linear function of the percentage base, one lower and one upper limit, or
 //! one step. Each other function of the base is a formula: a tree that the length owns (`Formula`).
 
+use crate::count::Deep;
+use crate::layout::meter::BLOCK;
 use super::values::{Cq, Ctx, FontUnit, Len, LP, PR};
 use cssparser::{Parser, Token};
 use std::cell::{Cell, RefCell};
@@ -1538,6 +1540,25 @@ pub struct Calc {
     node: Node,
     /// The property accepts no negative length: a negative result is zero.
     pub non_negative: bool,
+}
+
+impl Deep for Calc {
+    fn deep(&self) -> usize {
+        self.node.deep()
+    }
+}
+
+/// The depth of a calculation has the limit of the depth of a value.
+impl Deep for Node {
+    fn deep(&self) -> usize {
+        match self {
+            Node::Leaf(..) | Node::Size => 0,
+            Node::Sum(list) | Node::Product(list) | Node::Call(_, list) => list.deep(),
+            Node::Negate(node) | Node::Invert(node) => node.deep(),
+            Node::Random(key, node) => key.deep() + node.deep(),
+            Node::Anchor(f) => std::mem::size_of::<AnchorFn>() + BLOCK + f.fallback.deep(),
+        }
+    }
 }
 
 impl Calc {

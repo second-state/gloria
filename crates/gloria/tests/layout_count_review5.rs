@@ -65,6 +65,15 @@ fn refuse(h: &mut Harness) {
     assert_eq!(ends(h), [format!("{A}/")]);
 }
 
+/// Makes the page refuse its document, and leaves room for its small sheets: the elements of the document have more
+/// bytes than the limit. So the page can still parse the sheets and load their imports.
+fn refuse_the_elements(h: &mut Harness) {
+    h.page.set_layout_limit(256 << 10);
+    eval(h, "const u = document.createElement('u'); u.id = 'refusal'; u.innerHTML = '<u>x</u>'.repeat(1000); document.body.appendChild(u); 0");
+    run_frames(h, 2);
+    assert_eq!(ends(h), [format!("{A}/")]);
+}
+
 /// Gives the page room again, with a change of the document and of the documents of its frames.
 fn restore(h: &mut Harness) {
     run_frames(h, 1);
@@ -205,7 +214,7 @@ fn a_script_does_not_read_the_kept_text_of_a_file_of_another_origin() {
     }
     // The document is refused for all steps.
     let mut h = page_with_opaque_sheets();
-    refuse(&mut h);
+    refuse_the_elements(&mut h);
     let mut failed = Vec::new();
     for (code, want) in OPAQUE_STEPS.iter().zip(&want) {
         let got = step(&mut h, code);

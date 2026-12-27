@@ -3,6 +3,7 @@
 // A value parser returns no data in its error: CSS drops a declaration that does not parse.
 #![allow(clippy::result_unit_err)]
 
+pub(crate) mod bytes;
 pub mod cascade;
 pub mod color;
 pub mod container;

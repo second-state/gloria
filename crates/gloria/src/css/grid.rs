@@ -4,7 +4,7 @@
 use super::properties::{sourced, Sv};
 use super::values::{parse_ident, parse_len_nonneg, Ctx, Len, LP, PR};
 use cssparser::{Parser, Token};
-use std::rc::Rc;
+use crate::count::{self, Deep, Kept};
 
 /// Parses a length of a track size. The serialization finds the text of the length (`properties::sourced`).
 fn parse_track_len(input: &mut Parser) -> PR<Len> {
@@ -299,6 +299,10 @@ fn parse_entries(input: &mut Parser, in_repeat: bool) -> PR<TrackList<Len>> {
             None => {
                 let count = count.min(MAX_TRACKS / inner).max(1);
                 tracks += inner * count;
+                // The names are strings of each entry, and the text has them one time.
+                if !count::fits(entries.deep().saturating_mul(count)) {
+                    return Err(());
+                }
                 for _ in 0..count {
                     out.extend(entries.iter().cloned());
                 }
@@ -356,6 +360,9 @@ fn parse_subgrid_names(input: &mut Parser) -> PR<TrackList<Len>> {
                 Some(count) => {
                     let count = count.min(MAX_TRACKS / names.len()).max(1);
                     lists += count * names.len();
+                    if !count::fits(names.deep().saturating_mul(count)) {
+                        return Err(());
+                    }
                     for _ in 0..count {
                         out.extend(names.iter().cloned().map(TrackEntry::Names));
                     }
@@ -373,8 +380,8 @@ fn parse_subgrid_names(input: &mut Parser) -> PR<TrackList<Len>> {
 
 /// Parses the value of `grid-template-columns` or `grid-template-rows`.
 pub fn parse_track_list(input: &mut Parser) -> PR<TrackList<Len>> {
-    match sourced(input, |i| parse_track_list_value(i).map(|l| Sv::Tracks(Rc::new(l))))? {
-        Sv::Tracks(list) => Ok(Rc::unwrap_or_clone(list)),
+    match sourced(input, |i| parse_track_list_value(i).map(|l| Sv::Tracks(Kept::new(l))))? {
+        Sv::Tracks(list) => Ok(list.take()),
         _ => Err(()),
     }
 }

@@ -1,11 +1,14 @@
 //! Style sheets: rules, at-rules, and media queries.
 
 
+use crate::count::{self, shared_text, Deep, Kept, Tally};
+use crate::layout::meter::BLOCK;
+use super::bytes::Owner;
 use super::container::ContainerRule;
 use super::counter::{CounterStyleRule, Source};
 use super::registered::{PropertyRule, Registration};
 use super::font_face::FontFaceRule;
-use super::properties::{has_var, parse_property, Decl, Declaration};
+use super::properties::{has_var, parse_property, Decl, Declaration, PValue};
 use super::nest::{Nest, RuleSelectors, MAX_STYLE_NESTING};
 use super::select::{parse_nested_selectors, parse_scope_bounds, parse_scoped_selectors, parse_selectors, supports_selector, Impl};
 use super::values::{dimension, parse_ident, parse_len, parse_number, Ctx, Len};
@@ -472,18 +475,18 @@ pub struct StyleRule {
     pub selectors: SelectorList<Impl>,
     /// The specificity of each selector of a nested rule. The one of a selector in no style rule is in the selector.
     pub(crate) weights: Option<Rc<[u32]>>,
-    pub declarations: Rc<Vec<Declaration>>,
+    pub declarations: Kept<Vec<Declaration>>,
     /// The media lists of the `@media` rules around this rule. All of them must match.
-    pub media: Vec<Rc<MediaList>>,
+    pub media: Vec<Kept<MediaList>>,
     /// The cascade layer of the rule: an index in `Stylesheet::layer_names`. `None`: the rule has no layer.
     pub layer: Option<u32>,
     /// The rule is in an `@starting-style` rule: its declarations apply only to the starting style of an
     /// element (CSS Transitions 2, section 3.3).
     pub starting: bool,
     /// The innermost `@scope` rule around this rule.
-    pub scope: Option<Rc<Scope>>,
+    pub scope: Option<Kept<Scope>>,
     /// The innermost `@container` rule around this rule.
-    pub container: Option<Rc<ContainerRule>>,
+    pub container: Option<Kept<ContainerRule>>,
 }
 
 /// An `@scope` rule (CSS Cascade 6, section 2.5). Its rules apply to the elements from a scoping root down to its
@@ -495,12 +498,12 @@ pub struct Scope {
     /// The selectors of the limits. A limit and its descendants are not in the scope.
     pub end: Option<SelectorList<Impl>>,
     /// The `@scope` rule around this rule: a scoping root must be in its scope.
-    pub outer: Option<Rc<Scope>>,
+    pub outer: Option<Kept<Scope>>,
 }
 
 pub struct Import {
     pub url: String,
-    pub media: Rc<MediaList>,
+    pub media: Kept<MediaList>,
     /// The name of the cascade layer of the rules of the imported sheet, below the layer prefix of this sheet.
     /// Empty: the rules of the imported sheet are in the layer prefix of this sheet.
     pub layer: Vec<Rc<str>>,
@@ -528,7 +531,7 @@ pub struct LayerDecl {
     /// An index in `Stylesheet::layer_names`.
     pub name: u32,
     /// The media lists of the `@media` rules around the declaration. All of them must match.
-    pub media: Vec<Rc<MediaList>>,
+    pub media: Vec<Kept<MediaList>>,
 }
 
 /// The cascade layers that an `@import` rule gives to the sheet that it loads (`Stylesheet::import_layers`).
@@ -541,33 +544,36 @@ pub struct ImportLayers {
 }
 
 /// One keyframe of an `@keyframes` rule.
+#[derive(Clone)]
 pub struct Keyframe {
     /// The place of the keyframe in one iteration: 0 for `from` and 1 for `to`.
     pub offset: f32,
     /// The value of `animation-timing-function` in the keyframe. It applies from this keyframe to the next one.
     pub easing: Option<Easing>,
     pub composition: Option<crate::style::AnimationComposition>,
-    /// The declarations without `!important` and without the animation properties.
-    pub declarations: Vec<Declaration>,
+    /// The declarations without `!important` and without the animation properties. The keyframes with one block share them.
+    pub declarations: Kept<Vec<Declaration>>,
 }
 
 /// An `@keyframes` rule. The keyframes are in the order of their offsets.
+#[derive(Clone)]
 pub struct Keyframes {
     pub name: String,
     pub frames: Vec<Keyframe>,
     /// The media lists of the `@media` rules around this rule. All of them must match.
-    pub media: Vec<Rc<MediaList>>,
+    pub media: Vec<Kept<MediaList>>,
     /// The cascade layer of the rule, as `StyleRule::layer`.
     pub layer: Option<u32>,
 }
 
 /// An `@position-try` rule (CSS Anchor Positioning, section 6.4).
+#[derive(Clone)]
 pub struct PositionTryRule {
     pub name: Rc<str>,
     /// The declarations that the rule accepts (`properties::position_try_takes`), without `!important`.
     pub declarations: Vec<Declaration>,
     /// The media lists of the `@media` rules around this rule. All of them must match.
-    pub media: Vec<Rc<MediaList>>,
+    pub media: Vec<Kept<MediaList>>,
     /// The cascade layer of the rule, as `StyleRule::layer`.
     pub layer: Option<u32>,
 }
@@ -575,19 +581,19 @@ pub struct PositionTryRule {
 #[derive(Default)]
 pub struct Stylesheet {
     pub rules: Vec<StyleRule>,
-    pub keyframes: Vec<Rc<Keyframes>>,
-    pub position_tries: Vec<Rc<PositionTryRule>>,
+    pub keyframes: Vec<Kept<Keyframes>>,
+    pub position_tries: Vec<Kept<PositionTryRule>>,
     pub imports: Vec<Import>,
     /// The `@font-face` rules that are valid (`super::font_face`).
-    pub font_faces: Vec<Rc<FontFaceRule>>,
+    pub font_faces: Vec<Kept<FontFaceRule>>,
     /// The `@counter-style` rules that define a counter style (`super::counter`).
-    pub counter_styles: Vec<Rc<CounterStyleRule>>,
+    pub counter_styles: Vec<Kept<CounterStyleRule>>,
     /// The `@font-feature-values` rules.
-    pub(crate) feature_values: Vec<Rc<super::feature_values::FeatureValuesRule>>,
+    pub(crate) feature_values: Vec<Kept<super::feature_values::FeatureValuesRule>>,
     /// The `@function` rules (`super::functions`).
-    pub functions: Vec<Rc<FunctionRule>>,
+    pub functions: Vec<Kept<FunctionRule>>,
     /// The `@property` rules that register a custom property (`super::registered`).
-    pub properties: Vec<Rc<PropertyRule>>,
+    pub properties: Vec<Kept<PropertyRule>>,
     /// The names of the cascade layers of the sheet, below `layer_prefix`. Each name is in the list one time.
     pub layer_names: Vec<LayerName>,
     /// The layer declarations of the sheet, in the order of the text.
@@ -602,7 +608,49 @@ pub struct Stylesheet {
     pub import_path: Vec<u32>,
     /// The sheet has an `@scope` rule without a start: its rules depend on the place of the element of the sheet.
     pub implicit_scope: bool,
+    /// The bytes of the lists of the sheet, and of the parts of the rules that do not count themselves (`crate::count`).
+    count: Tally,
 }
+
+impl Deep for MediaList {
+    fn deep(&self) -> usize {
+        self.queries.deep()
+    }
+}
+
+impl Deep for MediaQuery {
+    fn deep(&self) -> usize {
+        self.features.deep()
+    }
+}
+
+impl Deep for Feature {
+    fn deep(&self) -> usize {
+        match self {
+            Feature::All(list) | Feature::Any(list) => list.deep(),
+            Feature::Not(feature) => feature.deep(),
+            _ => 0,
+        }
+    }
+}
+
+/// The declarations count themselves.
+impl Deep for Keyframe {}
+
+impl Deep for Keyframes {
+    fn deep(&self) -> usize {
+        self.name.deep() + self.frames.deep() + self.media.deep()
+    }
+}
+
+impl Deep for PositionTryRule {
+    fn deep(&self) -> usize {
+        shared_text(&self.name) + self.declarations.deep() + self.media.deep()
+    }
+}
+
+/// The selectors count in the sheet: they name long names that the sheet counts one time.
+impl Deep for Scope {}
 
 impl Stylesheet {
     /// The cascade layers that the import with the index `i` gives to the sheet that it loads.
@@ -627,38 +675,103 @@ impl Stylesheet {
     /// Makes the URLs of the sheet absolute: the `@import` rules, the `background-image` values, and the files
     /// of the `@font-face` rules.
     /// A URL in a declaration with `var()` stays as written.
+    ///
+    /// The function stops at the layout limit (`crate::count::full`): a long base makes each URL long.
     pub fn resolve_urls(&mut self, base: &str) {
-        use crate::css::properties::{Decl, PValue};
         for import in &mut self.imports {
+            let before = import.url.deep();
             import.url = crate::navigate::resolve(base, &import.url);
+            self.count.sub(before);
+            self.count.add(import.url.deep());
+            if count::full() {
+                return;
+            }
         }
         for face in &mut self.font_faces {
-            let Some(face) = Rc::get_mut(face) else { continue };
-            for source in &mut face.sources {
-                source.url = crate::navigate::resolve(base, &source.url);
+            if !count::fits(face.sources.len().saturating_mul(base.len())) {
+                return;
             }
+            face.edit(|face| face.sources.iter_mut().for_each(|source| source.url = crate::navigate::resolve(base, &source.url)));
         }
         let shared: Rc<str> = base.into();
-        let rules = self.rules.iter_mut().filter_map(|r| Rc::get_mut(&mut r.declarations));
-        let frames = self.keyframes.iter_mut().filter_map(Rc::get_mut).flat_map(|k| &mut k.frames).map(|f| &mut f.declarations);
-        let tries = self.position_tries.iter_mut().filter_map(Rc::get_mut).map(|r| &mut r.declarations);
-        for d in rules.chain(frames).chain(tries).flatten() {
-            match &mut d.decl {
-                Decl::Longhand(_, PValue::Value(v)) => v.resolve_urls(base),
-                Decl::WithVar(_, _, sheet) => *sheet = Some(shared.clone()),
-                _ => {}
+        self.count.add(shared_text(base));
+        for rule in &mut self.rules {
+            if urls(&rule.declarations) > 0 {
+                rule.declarations.edit(|list| resolve_declarations(list, &shared));
+                if count::full() {
+                    return;
+                }
             }
         }
+        for rule in &mut self.position_tries {
+            if urls(&rule.declarations) > 0 {
+                rule.edit(|rule| resolve_declarations(&mut rule.declarations, &shared));
+            }
+        }
+        for rule in &mut self.keyframes {
+            if rule.frames.iter().all(|f| urls(&f.declarations) == 0) {
+                continue;
+            }
+            rule.edit(|rule| {
+                // The keyframes of one block share the new declarations too.
+                let mut made: HashMap<usize, Kept<Vec<Declaration>>> = HashMap::new();
+                let mut old = Vec::new();
+                for frame in &mut rule.frames {
+                    let new = made.entry(frame.declarations.address()).or_insert_with(|| {
+                        let mut list = (*frame.declarations).clone();
+                        resolve_declarations(&mut list, &shared);
+                        Kept::new(list)
+                    });
+                    // An old list stays until the end, so no new list gets its address.
+                    let new = new.clone();
+                    old.push(std::mem::replace(&mut frame.declarations, new));
+                    if count::full() {
+                        break;
+                    }
+                }
+            });
+        }
+    }
+
+    /// Puts the media lists `media` around each rule, each layer declaration, and each `@font-face` rule: the lists of the
+    /// element or of the `@import` rule of the sheet. The function stops at the layout limit.
+    pub(crate) fn add_media(&mut self, media: &[Kept<MediaList>]) {
+        if media.is_empty() {
+            return;
+        }
+        let rules = self.rules.iter_mut().map(|r| &mut r.media);
+        for list in rules.chain(self.layer_decls.iter_mut().map(|d| &mut d.media)) {
+            let before = list.deep();
+            list.reserve_exact(media.len());
+            list.extend(media.iter().cloned());
+            self.count.add(list.deep() - before);
+            if count::full() {
+                return;
+            }
+        }
+        for face in &mut self.font_faces {
+            face.edit(|face| face.media.extend(media.iter().cloned()));
+        }
+    }
+
+    /// Gives the memory that the lists of the sheet do not use back, and counts the lists of the rules that count
+    /// themselves.
+    fn settle(&mut self) {
+        self.rules.shrink_to_fit();
+        self.layer_decls.shrink_to_fit();
+        self.layer_names.shrink_to_fit();
+        self.imports.shrink_to_fit();
+        let small = self.keyframes.deep() + self.position_tries.deep() + self.font_faces.deep() + self.counter_styles.deep();
+        self.count.add(small + self.feature_values.deep() + self.functions.deep() + self.properties.deep());
     }
 
     /// Gives the URL of each image and of each font of the sheet. `None`: the text of a custom property or of a
     /// declaration with `var()` can have a URL.
     pub(crate) fn each_url(&self, f: &mut dyn FnMut(Option<&str>)) {
-        use crate::css::properties::{Decl, PValue};
         self.font_faces.iter().flat_map(|face| &face.sources).for_each(|s| f(Some(&s.url)));
         // The initial value is absolute: it names its file also in `var()` of another sheet.
         self.properties.iter().filter_map(|p| p.registration.initial.as_deref()).filter(|t| can_have_url(t)).for_each(|_| f(None));
-        let frames = self.keyframes.iter().flat_map(|k| &k.frames).map(|f| &f.declarations);
+        let frames = self.keyframes.iter().flat_map(|k| &k.frames).map(|f| &*f.declarations);
         let rules = self.rules.iter().map(|r| &*r.declarations).chain(self.position_tries.iter().map(|r| &r.declarations));
         for d in rules.chain(frames).flatten() {
             match &d.decl {
@@ -666,6 +779,33 @@ impl Stylesheet {
                 Decl::Custom(_, text) | Decl::WithVar(_, text, _) if can_have_url(text) => f(None),
                 _ => {}
             }
+        }
+    }
+}
+
+/// The number of the values of the declarations that `resolve_declarations` changes.
+fn urls(list: &[Declaration]) -> usize {
+    let mut n = 0;
+    for d in list {
+        match &d.decl {
+            Decl::Longhand(_, PValue::Value(v)) => v.image_urls(&mut |_| n += 1),
+            Decl::WithVar(..) => n += 1,
+            _ => {}
+        }
+    }
+    n
+}
+
+/// Makes the URLs of the declarations absolute (`Stylesheet::resolve_urls`), if the document has room for them.
+fn resolve_declarations(list: &mut [Declaration], base: &Rc<str>) {
+    if !count::fits(urls(list).saturating_mul(base.len())) {
+        return;
+    }
+    for d in list {
+        match &mut d.decl {
+            Decl::Longhand(_, PValue::Value(v)) => v.resolve_urls(base),
+            Decl::WithVar(_, _, sheet) => *sheet = Some(base.clone()),
+            _ => {}
         }
     }
 }
@@ -679,6 +819,7 @@ fn can_have_url(text: &str) -> bool {
 /// The parser of a block that has only declarations: the `style` attribute and a keyframe.
 struct DeclParser {
     quirk: bool,
+    owner: Owner,
 }
 
 impl<'i> DeclarationParser<'i> for DeclParser {
@@ -694,7 +835,7 @@ impl<'i> DeclarationParser<'i> for DeclParser {
         let start = input.position();
         while input.next().is_ok() {}
         let raw = input.slice_from(start);
-        parse_declaration(&name, raw, self.quirk).ok_or_else(|| input.new_custom_error(()))
+        parse_owned_declaration(&name, raw, self.quirk, self.owner).ok_or_else(|| input.new_custom_error(()))
     }
 }
 
@@ -773,10 +914,14 @@ pub(crate) fn has_bang(text: &str) -> bool {
     false
 }
 
-/// Parses one declaration from the name and the text of the value. Returns `None` if the declaration is not valid.
-/// `quirk` is true in a document in quirks mode (`super::quirks`).
+/// Parses one declaration from the name and the text of the value, for a value that no sheet keeps. Returns `None` if the
+/// declaration is not valid. `quirk` is true in a document in quirks mode (`super::quirks`).
 pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Declaration>> {
-    if super::nests_too_deep(raw) {
+    parse_owned_declaration(name, raw, quirk, Owner::Element)
+}
+
+fn parse_owned_declaration(name: &str, raw: &str, quirk: bool, owner: Owner) -> Option<Vec<Declaration>> {
+    if super::nests_too_deep(raw) || !super::bytes::value_fits(&name.to_ascii_lowercase(), raw, owner) {
         return None;
     }
     let (value, important) = split_priority(raw);
@@ -837,13 +982,26 @@ pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Decla
     )
 }
 
-fn parse_declaration_block(input: &mut Parser, quirk: bool) -> Vec<Declaration> {
-    let mut parser = DeclParser { quirk };
+/// The bytes of declarations that the parser holds until it makes their rule.
+fn declarations_bytes(list: &[Declaration]) -> usize {
+    std::mem::size_of_val(list) + list.iter().map(Deep::deep).sum::<usize>()
+}
+
+fn parse_declaration_block(input: &mut Parser, quirk: bool, owner: Owner) -> Vec<Declaration> {
+    let mut parser = DeclParser { quirk, owner };
     let mut out = Vec::new();
+    // The declarations of a sheet count. The ones of a `style` attribute go away after the cascade of its element: they do
+    // not count, and they need no more than the limit of the document.
+    let (mut held, mut sum) = (Tally::default(), 0);
     for decls in RuleBodyParser::new(input, &mut parser).flatten() {
+        let bytes = declarations_bytes(&decls);
+        sum += bytes;
+        if owner == Owner::Sheet {
+            held.add(bytes);
+        }
         out.extend(decls);
         // The document has no room for one more value (`crate::count::full`): the rest of the block is dropped.
-        if crate::count::full() {
+        if crate::count::full() || !count::fits_alone(sum) {
             break;
         }
     }
@@ -854,7 +1012,7 @@ fn parse_declaration_block(input: &mut Parser, quirk: bool) -> Vec<Declaration> 
 pub fn parse_style_attribute(text: &str, quirk: bool) -> Vec<Declaration> {
     let mut input = ParserInput::new(text);
     let mut parser = Parser::new(&mut input);
-    parse_declaration_block(&mut parser, quirk)
+    parse_declaration_block(&mut parser, quirk, Owner::Element)
 }
 
 enum AtPrelude {
@@ -865,8 +1023,8 @@ enum AtPrelude {
     /// `@keyframes` with the name of the animation.
     Keyframes(String),
     Supports(bool),
-    /// `@scope` with the selectors of the scoping roots and of the limits.
-    Scope(Option<SelectorList<Impl>>, Option<SelectorList<Impl>>),
+    /// `@scope` with the selectors of the scoping roots and of the limits, and their bytes.
+    Scope(Option<SelectorList<Impl>>, Option<SelectorList<Impl>>, usize),
     /// `@container` with its conditions.
     Container(Vec<super::container::Query>),
     /// `@starting-style`.
@@ -889,14 +1047,14 @@ enum AtPrelude {
 
 struct RuleParser<'a> {
     sheet: &'a mut Stylesheet,
-    media: Vec<Rc<MediaList>>,
+    media: Vec<Kept<MediaList>>,
     quirk: bool,
     /// The full name of the cascade layer of the rules that the parser reads now. Empty: no layer.
     layer: Vec<Rc<str>>,
     /// The index of `layer` in `Stylesheet::layer_names`.
     layer_index: Option<u32>,
     /// The index of each name in `Stylesheet::layer_names`.
-    names: HashMap<Vec<Rc<str>>, u32>,
+    names: HashMap<LayerName, u32>,
     /// The names with a declaration outside of `@media` rules: a second such declaration changes nothing.
     declared: HashSet<u32>,
     /// The parser reads the rules of an `@starting-style` rule.
@@ -904,13 +1062,19 @@ struct RuleParser<'a> {
     /// Who wrote the `@counter-style` rules of the sheet.
     source: super::counter::Source,
     /// The `@scope` rule of the rules that the parser reads now.
-    scope: Option<Rc<Scope>>,
+    scope: Option<Kept<Scope>>,
     /// The `@container` rule of the rules that the parser reads now.
-    container: Option<Rc<ContainerRule>>,
+    container: Option<Kept<ContainerRule>>,
     /// The innermost style rule around the rules that the parser reads now. `None` in an `@scope` rule in it.
     nest: Option<Rc<Nest>>,
     /// The declarations of the style rule or of the `@scope` rule that the parser reads now, until the next rule.
     bare: Vec<Declaration>,
+    /// The bytes of `bare`.
+    bare_bytes: Tally,
+    /// The long names of the selectors that the sheet counts.
+    long: super::bytes::Names,
+    /// The number of the bytes of the text of the sheet.
+    len: usize,
     /// The formats of the font files that the page reads, for `font-format()`.
     fonts: FontFormats,
 }
@@ -949,13 +1113,17 @@ fn anonymous_segment() -> Rc<str> {
 }
 
 impl RuleParser<'_> {
-    /// Records a declaration of the layer with the full name `name`. Returns its index in `Stylesheet::layer_names`.
-    fn declare_layer(&mut self, name: Vec<Rc<str>>) -> u32 {
-        let index = match self.names.get(&name) {
+    /// Records a declaration of the layer with the full name `name`. Its last `own` segments are new values of the parser.
+    /// Returns its index in `Stylesheet::layer_names`.
+    fn declare_layer(&mut self, name: &[Rc<str>], own: usize) -> u32 {
+        let index = match self.names.get(name) {
             Some(i) => *i,
             None => {
                 let i = self.sheet.layer_names.len() as u32;
-                self.sheet.layer_names.push(name.iter().cloned().collect());
+                let segments: usize = name.iter().rev().take(own).map(|s| shared_text(s)).sum();
+                self.sheet.count.add(std::mem::size_of::<LayerName>() + 2 * std::mem::size_of::<usize>() + BLOCK + std::mem::size_of_val(name) + segments);
+                let name: LayerName = name.into();
+                self.sheet.layer_names.push(name.clone());
                 self.names.insert(name, i);
                 i
             }
@@ -964,9 +1132,36 @@ impl RuleParser<'_> {
             if self.media.is_empty() {
                 self.declared.insert(index);
             }
-            self.sheet.layer_decls.push(LayerDecl { name: index, media: self.media.clone() });
+            let media = self.media.clone();
+            self.sheet.count.add(std::mem::size_of::<LayerDecl>() + media.deep());
+            self.sheet.layer_decls.push(LayerDecl { name: index, media });
         }
         index
+    }
+
+    /// True if the document has room for the result of the parse of the text up to the end of the block or of the prelude.
+    fn fits(&self, input: &mut Parser) -> bool {
+        // Most sheets are so small that no part of them can be too large.
+        let rest = self.len.saturating_sub(input.position().byte_index());
+        rest.saturating_mul(super::bytes::PRELUDE_TOKEN) <= count::room() || {
+            let state = input.state();
+            let start = input.position();
+            while input.next().is_ok() {}
+            let fits = super::bytes::prelude_fits(input.slice_from(start));
+            input.reset(&state);
+            fits
+        }
+    }
+
+    /// Reads the rules in the block of a rule that has selectors with `bytes` bytes. The sheet counts them if a rule is in
+    /// the block: without one, no value keeps the selectors.
+    fn nested_in(&mut self, bytes: usize, input: &mut Parser) {
+        let rules = self.sheet.rules.len();
+        self.sheet.count.add(bytes);
+        self.nested(input);
+        if self.sheet.rules.len() == rules {
+            self.sheet.count.sub(bytes);
+        }
     }
 
     /// The full name of a layer whose rule is in the current layer.
@@ -994,11 +1189,13 @@ impl RuleParser<'_> {
         self.flush_bare();
     }
 
-    fn push_rule(&mut self, selectors: RuleSelectors, declarations: Vec<Declaration>) {
+    fn push_rule(&mut self, selectors: RuleSelectors, mut declarations: Vec<Declaration>) {
+        declarations.shrink_to_fit();
+        self.sheet.count.add(std::mem::size_of::<StyleRule>() + self.media.len() * std::mem::size_of::<Kept<MediaList>>() + if self.media.is_empty() { 0 } else { BLOCK });
         self.sheet.rules.push(StyleRule {
             selectors: selectors.list,
             weights: selectors.weights,
-            declarations: Rc::new(declarations),
+            declarations: Kept::new(declarations),
             media: self.media.clone(),
             layer: self.layer_index,
             starting: self.starting,
@@ -1012,6 +1209,8 @@ impl RuleParser<'_> {
     fn flush_bare(&mut self) {
         if !self.bare.is_empty() {
             let declarations = std::mem::take(&mut self.bare);
+            // The rule counts them now.
+            self.bare_bytes.resize(0);
             let selectors = self.nest.as_ref().map_or_else(|| SelectorList::implicit_scope().into(), |n| n.selectors.clone());
             self.push_rule(selectors, declarations);
         }
@@ -1025,7 +1224,8 @@ impl<'i> DeclarationParser<'i> for RuleParser<'_> {
     fn parse_value<'t>(&mut self, name: CowRcStr<'i>, input: &mut Parser<'i, 't>, _start: &ParserState) -> Result<(), ParseError<'i, ()>> {
         let start = input.position();
         while input.next().is_ok() {}
-        let declarations = parse_declaration(&name, input.slice_from(start), self.quirk).ok_or_else(|| input.new_custom_error(()))?;
+        let declarations = parse_owned_declaration(&name, input.slice_from(start), self.quirk, Owner::Sheet).ok_or_else(|| input.new_custom_error(()))?;
+        self.bare_bytes.add(declarations_bytes(&declarations));
         self.bare.extend(declarations);
         Ok(())
     }
@@ -1129,6 +1329,9 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
         name: CowRcStr<'i>,
         input: &mut Parser<'i, 't>,
     ) -> Result<AtPrelude, ParseError<'i, ()>> {
+        if !self.fits(input) {
+            return Err(input.new_custom_error(()));
+        }
         // Only the conditional group rules, `@layer`, `@scope`, and `@starting-style` are valid in a style rule.
         let nests = |name: &str| matches!(name, "media" | "supports" | "container" | "layer" | "scope" | "starting-style");
         if self.nest.is_some() && !nests(&name.to_ascii_lowercase()) {
@@ -1182,6 +1385,7 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                     (None, None) => ParseRelative::No,
                 };
                 let start = if input.try_parse(|i| i.expect_parenthesis_block()).is_ok() { Some(scope_bound(input, relative)?) } else { None };
+                let mut bytes = start.as_ref().map_or(0, |list| super::bytes::list_bytes(list, &mut self.long));
                 let start = start.map(|list| self.nest.as_ref().map_or(list.clone(), |n| n.resolve(&list).list));
                 let end = if input.try_parse(|i| i.expect_ident_matching("to")).is_ok() {
                     input.expect_parenthesis_block()?;
@@ -1190,7 +1394,8 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                     None
                 };
                 input.expect_exhausted()?;
-                AtPrelude::Scope(start, end)
+                bytes += end.as_ref().map_or(0, |list| super::bytes::list_bytes(list, &mut self.long));
+                AtPrelude::Scope(start, end, bytes)
             }
             "container" => AtPrelude::Container(super::container::parse_prelude(input).ok_or_else(|| input.new_custom_error(()))?),
             "starting-style" => {
@@ -1227,24 +1432,31 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
             AtPrelude::Import(url, layer, media) => {
                 let layer = match layer {
                     Some(name) => {
-                        let name = self.full_name(&name.unwrap_or_else(|| vec![anonymous_segment()]));
-                        self.declare_layer(name.clone());
+                        let own = name.unwrap_or_else(|| vec![anonymous_segment()]);
+                        let name = self.full_name(&own);
+                        // The import keeps the segments, also if the sheet has the name already.
+                        self.sheet.count.add(own.iter().map(|s| shared_text(s)).sum());
+                        self.declare_layer(&name, 0);
                         name
                     }
                     None => self.layer.clone(),
                 };
+                self.sheet.count.add(std::mem::size_of::<Import>() + url.deep() + layer.capacity() * std::mem::size_of::<Rc<str>>() + BLOCK);
                 self.sheet.imports.push(Import {
                     url,
-                    media: Rc::new(media),
+                    media: Kept::new(media),
                     layer,
                     decls_before: self.sheet.layer_decls.len(),
                 });
             }
             // The statement form: `@layer a, b.c;`.
             AtPrelude::Layer(names) if !names.is_empty() && self.nest.is_none() => {
-                for name in names {
-                    let name = self.full_name(&name);
-                    self.declare_layer(name);
+                for own in names {
+                    let name = self.full_name(&own);
+                    self.declare_layer(&name, own.len());
+                    if count::full() {
+                        break;
+                    }
                 }
             }
             _ => {}
@@ -1261,23 +1473,23 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
         self.flush_bare();
         match prelude {
             AtPrelude::Media(list) => {
-                self.media.push(Rc::new(list));
+                self.media.push(Kept::new(list));
                 self.nested(input);
                 self.media.pop();
             }
             AtPrelude::Supports(true) => self.nested(input),
-            AtPrelude::Scope(start, end) => {
+            AtPrelude::Scope(start, end, bytes) => {
                 self.sheet.implicit_scope |= start.is_none();
                 let outer = self.scope.take();
-                self.scope = Some(Rc::new(Scope { start, end, outer: outer.clone() }));
+                self.scope = Some(Kept::new(Scope { start, end, outer: outer.clone() }));
                 // `&` in the rules of the scope is the scoping root.
                 let nest = self.nest.take();
-                self.nested(input);
+                self.nested_in(bytes, input);
                 (self.scope, self.nest) = (outer, nest);
             }
             AtPrelude::Container(queries) => {
                 let outer = self.container.take();
-                self.container = Some(Rc::new(ContainerRule { queries, outer: outer.clone() }));
+                self.container = Some(Kept::new(ContainerRule { queries, outer: outer.clone() }));
                 self.nested(input);
                 self.container = outer;
             }
@@ -1288,58 +1500,60 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
             }
             // The block form has one name or none.
             AtPrelude::Layer(mut names) if names.len() <= 1 => {
-                let name = names.pop().unwrap_or_else(|| vec![anonymous_segment()]);
-                let name = self.full_name(&name);
-                let index = self.declare_layer(name.clone());
+                let own = names.pop().unwrap_or_else(|| vec![anonymous_segment()]);
+                let name = self.full_name(&own);
+                let index = self.declare_layer(&name, own.len());
                 let outer = (std::mem::replace(&mut self.layer, name), self.layer_index.replace(index));
                 self.nested(input);
                 (self.layer, self.layer_index) = outer;
             }
             AtPrelude::FontFace => {
-                let mut parser = FontFaceParser;
-                let descriptors: Vec<(String, String)> = RuleBodyParser::new(input, &mut parser).flatten().collect();
+                let descriptors = parse_descriptors(input);
                 // A sheet with more rules than the limit keeps the first ones (`crate::font::MAX_FONT_FACE_RULES`).
                 if self.sheet.font_faces.len() < crate::font::MAX_FONT_FACE_RULES {
-                    self.sheet.font_faces.extend(FontFaceRule::from_descriptors(&descriptors, self.media.clone()).map(Rc::new));
+                    self.sheet.font_faces.extend(FontFaceRule::from_descriptors(&descriptors, self.media.clone()).map(Kept::new));
                 }
             }
             AtPrelude::CounterStyle(name) => {
                 // The descriptors have the syntax of the descriptors of `@font-face`: a name and a value.
-                let mut parser = FontFaceParser;
-                let descriptors: Vec<(String, String)> = RuleBodyParser::new(input, &mut parser).flatten().collect();
+                let descriptors = parse_descriptors(input);
                 // A sheet with more rules than the limit keeps the first ones.
                 if self.sheet.counter_styles.len() < super::counter::MAX_COUNTER_STYLE_RULES {
                     let rule = CounterStyleRule::from_descriptors(name, &descriptors, self.media.clone(), self.layer_index, self.source);
-                    self.sheet.counter_styles.extend(rule.map(Rc::new));
+                    self.sheet.counter_styles.extend(rule.map(Kept::new));
                 }
             }
             AtPrelude::Property(name) => {
-                let mut parser = FontFaceParser;
-                let descriptors: Vec<(String, String)> = RuleBodyParser::new(input, &mut parser).flatten().collect();
+                let descriptors = parse_descriptors(input);
                 // A sheet with more rules than the limit keeps the first ones.
                 if self.sheet.properties.len() < super::registered::MAX_PROPERTY_RULES {
                     let registration = Registration::from_descriptors(&name, &descriptors);
-                    self.sheet.properties.extend(registration.map(|r| Rc::new(PropertyRule { registration: Rc::new(r), media: self.media.clone(), layer: self.layer_index })));
+                    self.sheet.properties.extend(registration.map(|r| Kept::new(PropertyRule { registration: Kept::new(r), media: self.media.clone(), layer: self.layer_index })));
                 }
             }
             AtPrelude::FeatureValues(families) => {
+                if !self.fits(input) {
+                    return Err(input.new_custom_error(()));
+                }
                 let rule = super::feature_values::FeatureValuesRule::parse(families, self.media.clone(), self.layer_index, input);
-                self.sheet.feature_values.push(Rc::new(rule));
+                self.sheet.feature_values.push(Kept::new(rule));
             }
             AtPrelude::Function(signature) => {
-                let mut parser = FunctionParser { media: Vec::new(), body: Vec::new() };
+                let mut parser = FunctionParser { media: Vec::new(), body: Vec::new(), held: Tally::default() };
                 parser.read(input);
-                self.sheet.functions.push(Rc::new(FunctionRule { signature, body: parser.body, media: self.media.clone(), layer: self.layer_index }));
+                self.sheet.functions.push(Kept::new(FunctionRule { signature, body: parser.body, media: self.media.clone(), layer: self.layer_index }));
             }
             AtPrelude::PositionTry(name) => {
-                let mut declarations = parse_declaration_block(input, false);
+                let mut declarations = parse_declaration_block(input, false, Owner::Sheet);
                 declarations.retain(|d| !d.important && super::properties::position_try_takes(&d.decl));
-                self.sheet.position_tries.push(Rc::new(PositionTryRule { name, declarations, media: self.media.clone(), layer: self.layer_index }));
+                self.sheet.position_tries.push(Kept::new(PositionTryRule { name, declarations, media: self.media.clone(), layer: self.layer_index }));
             }
             AtPrelude::Keyframes(name) => {
                 let mut frames = Vec::new();
+                let mut held = Tally::default();
                 let mut parser = KeyframeParser { quirk: self.quirk };
                 for list in RuleBodyParser::new(input, &mut parser).flatten() {
+                    held.add(std::mem::size_of_val(&*list));
                     frames.extend(list);
                     if crate::count::full() {
                         break;
@@ -1347,7 +1561,7 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 }
                 // A stable sort: keyframes with the same offset keep the order of the rule.
                 frames.sort_by(|a, b| a.offset.total_cmp(&b.offset));
-                self.sheet.keyframes.push(Rc::new(Keyframes { name, frames, media: self.media.clone(), layer: self.layer_index }));
+                self.sheet.keyframes.push(Kept::new(Keyframes { name, frames, media: self.media.clone(), layer: self.layer_index }));
             }
             AtPrelude::Supports(false) | AtPrelude::Skip | AtPrelude::Import(..) | AtPrelude::Layer(_) => {
                 while input.next().is_ok() {}
@@ -1384,6 +1598,13 @@ impl<'i> QualifiedRuleParser<'i> for KeyframeParser {
     type Error = ();
 
     fn parse_prelude<'t>(&mut self, input: &mut Parser<'i, 't>) -> Result<Vec<f32>, ParseError<'i, ()>> {
+        let state = input.state();
+        let start = input.position();
+        while input.next().is_ok() {}
+        if !super::bytes::prelude_fits(input.slice_from(start)) {
+            return Err(input.new_custom_error(()));
+        }
+        input.reset(&state);
         keyframe_offsets(input)
     }
 
@@ -1393,10 +1614,10 @@ impl<'i> QualifiedRuleParser<'i> for KeyframeParser {
         _start: &ParserState,
         input: &mut Parser<'i, 't>,
     ) -> Result<Vec<Keyframe>, ParseError<'i, ()>> {
-        use super::properties::{PValue, Prop, Sv};
+        use super::properties::{Prop, Sv};
         let (mut easing, mut composition) = (None, None);
         let mut declarations = Vec::new();
-        for d in parse_declaration_block(input, self.quirk) {
+        for d in parse_declaration_block(input, self.quirk, Owner::Sheet) {
             match &d.decl {
                 _ if d.important => {}
                 // `all` sets no property of a keyframe, as in Chrome.
@@ -1416,6 +1637,7 @@ impl<'i> QualifiedRuleParser<'i> for KeyframeParser {
                 _ => declarations.push(d),
             }
         }
+        let declarations = Kept::new(declarations);
         Ok(offsets.into_iter().map(|offset| Keyframe { offset, easing: easing.clone(), composition, declarations: declarations.clone() }).collect())
     }
 }
@@ -1442,8 +1664,10 @@ impl<'i> RuleBodyItemParser<'i, Vec<Keyframe>, ()> for KeyframeParser {
 
 /// The parser of the body of an `@function` rule: declarations, `@media`, and `@supports`. The other rules do not apply.
 struct FunctionParser {
-    media: Vec<Rc<MediaList>>,
+    media: Vec<Kept<MediaList>>,
     body: Vec<Local>,
+    /// The bytes of `body` until the rule exists.
+    held: Tally,
 }
 
 impl FunctionParser {
@@ -1452,7 +1676,7 @@ impl FunctionParser {
             return;
         }
         let mut iter = RuleBodyParser::new(input, self);
-        while iter.next().is_some() {}
+        while iter.next().is_some() && !count::full() {}
     }
 }
 
@@ -1463,6 +1687,7 @@ impl<'i> DeclarationParser<'i> for FunctionParser {
         let start = input.position();
         while input.next().is_ok() {}
         super::functions::add_local(&mut self.body, &name, input.slice_from(start), &self.media);
+        self.held.add(std::mem::size_of::<Local>() + self.media.deep());
         Ok(())
     }
 }
@@ -1487,7 +1712,7 @@ impl<'i> AtRuleParser<'i> for FunctionParser {
     fn parse_block<'t>(&mut self, prelude: Self::Prelude, _start: &ParserState, input: &mut Parser<'i, 't>) -> Result<(), ParseError<'i, ()>> {
         match prelude {
             Ok(list) => {
-                self.media.push(Rc::new(list));
+                self.media.push(Kept::new(list));
                 self.read(input);
                 self.media.pop();
             }
@@ -1513,6 +1738,21 @@ impl<'i> RuleBodyItemParser<'i, (), ()> for FunctionParser {
     }
 }
 
+/// Reads the descriptors of a block: the name in lower case, and the text of the value. It stops at the layout limit.
+fn parse_descriptors(input: &mut Parser) -> Vec<(String, String)> {
+    let mut parser = FontFaceParser;
+    let mut held = Tally::default();
+    let mut out = Vec::new();
+    for one in RuleBodyParser::new(input, &mut parser).flatten() {
+        held.add(std::mem::size_of_val(&one) + one.deep());
+        out.push(one);
+        if count::full() {
+            break;
+        }
+    }
+    out
+}
+
 struct FontFaceParser;
 
 impl<'i> DeclarationParser<'i> for FontFaceParser {
@@ -1526,10 +1766,11 @@ impl<'i> DeclarationParser<'i> for FontFaceParser {
     ) -> Result<(String, String), ParseError<'i, ()>> {
         let start = input.position();
         while input.next().is_ok() {}
-        Ok((
-            name.to_ascii_lowercase(),
-            input.slice_from(start).trim_ascii().to_string(),
-        ))
+        let (name, value) = (name.to_ascii_lowercase(), input.slice_from(start).trim_ascii());
+        if !super::bytes::value_fits(&name, value, Owner::Sheet) {
+            return Err(input.new_custom_error(()));
+        }
+        Ok((name, value.to_string()))
     }
 }
 
@@ -1563,11 +1804,20 @@ impl<'i> QualifiedRuleParser<'i> for RuleParser<'_> {
         &mut self,
         input: &mut Parser<'i, 't>,
     ) -> Result<RuleSelectors, ParseError<'i, ()>> {
-        if let Some(nest) = &self.nest {
-            return parse_nested_selectors(input).map(|list| nest.resolve(&list)).map_err(|_| input.new_custom_error(()));
+        if !self.fits(input) {
+            return Err(input.new_custom_error(()));
         }
-        let parse = if self.scope.is_some() { parse_scoped_selectors } else { parse_selectors };
-        parse(input).map(RuleSelectors::from).map_err(|_| input.new_custom_error(()))
+        let parse = match (&self.nest, &self.scope) {
+            (Some(_), _) => parse_nested_selectors,
+            (None, Some(_)) => parse_scoped_selectors,
+            (None, None) => parse_selectors,
+        };
+        let list = parse(input).map_err(|_| input.new_custom_error(()))?;
+        // The selectors with the list of the parent in them have the same bytes: they share that list.
+        let bytes = super::bytes::list_bytes(&list, &mut self.long);
+        let mut selectors = self.nest.as_ref().map_or_else(|| RuleSelectors::from(list.clone()), |nest| nest.resolve(&list));
+        selectors.bytes = bytes + selectors.weights.as_ref().map_or(0, |w| 2 * std::mem::size_of::<usize>() + BLOCK + std::mem::size_of_val(&**w));
+        Ok(selectors)
     }
 
     fn parse_block<'t>(
@@ -1577,20 +1827,26 @@ impl<'i> QualifiedRuleParser<'i> for RuleParser<'_> {
         input: &mut Parser<'i, 't>,
     ) -> Result<(), ParseError<'i, ()>> {
         self.flush_bare();
+        let bytes = selectors.bytes;
         let nest = Nest::new(selectors, self.nest.as_deref());
         if nest.depth > MAX_STYLE_NESTING {
             while input.next().is_ok() {}
             return Ok(());
         }
-        let outer = self.nest.replace(Rc::new(nest));
-        self.nested(input);
+        let nest = Rc::new(nest);
+        let outer = self.nest.replace(nest.clone());
+        let rules = self.sheet.rules.len();
+        self.nested_in(bytes, input);
+        if self.sheet.rules.len() > rules {
+            self.sheet.count.add(nest.parent_bytes());
+        }
         self.nest = outer;
         Ok(())
     }
 }
 
 /// Parses the text of the predefined counter styles (`super::counter`).
-pub(crate) fn parse_predefined_counter_styles(css: &str) -> Vec<Rc<CounterStyleRule>> {
+pub(crate) fn parse_predefined_counter_styles(css: &str) -> Vec<Kept<CounterStyleRule>> {
     // The table is a value of the thread (`crate::count`).
     let _outside = crate::count::outside();
     parse_sheet(css, false, Source::Predefined, FontFormats::NONE).counter_styles
@@ -1598,13 +1854,13 @@ pub(crate) fn parse_predefined_counter_styles(css: &str) -> Vec<Rc<CounterStyleR
 
 /// Parses the text of one `@counter-style` rule for `CSSCounterStyleRule`. `None`: the text is not such a rule.
 /// A rule that defines no counter style is a rule here.
-pub(crate) fn parse_counter_style_rule(css: &str) -> Option<Rc<CounterStyleRule>> {
+pub(crate) fn parse_counter_style_rule(css: &str) -> Option<Kept<CounterStyleRule>> {
     let mut rules = parse_sheet(css, false, Source::Cssom, FontFormats::NONE).counter_styles;
     (rules.len() == 1).then(|| rules.pop()).flatten()
 }
 
 /// Parses the text of one `@property` rule for `CSSPropertyRule`. `None`: the text is not such a rule.
-pub(crate) fn parse_property_rule(css: &str) -> Option<Rc<Registration>> {
+pub(crate) fn parse_property_rule(css: &str) -> Option<Kept<Registration>> {
     let mut rules = parse_sheet(css, false, Source::Cssom, FontFormats::NONE).properties;
     (rules.len() == 1).then(|| rules.remove(0).registration.clone())
 }
@@ -1638,8 +1894,12 @@ fn parse_sheet(css: &str, quirk: bool, source: Source, fonts: FontFormats) -> St
         container: None,
         nest: None,
         bare: Vec::new(),
+        bare_bytes: Tally::default(),
+        long: Default::default(),
+        len: css.len(),
         fonts,
     };
     rules.nested(&mut parser);
+    sheet.settle();
     sheet
 }

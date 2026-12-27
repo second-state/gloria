@@ -84,6 +84,8 @@ mod pictures;
 mod policy;
 mod preflight;
 mod script_time;
+#[cfg(test)]
+mod sheet_memory;
 mod sockets;
 pub mod storage;
 pub mod style;

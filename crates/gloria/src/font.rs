@@ -12,6 +12,7 @@
 //!
 //! The engine does not read a font file. The host gets the bytes (`TextHost::add_font`).
 
+use crate::count::Kept;
 use crate::css::font_face::{FontDisplay, FontFaceRule, FontSource};
 use crate::host::{FontAbilities, FontError, FontFormats, FontId, FontMetrics, FontQuery, FontSettings, Glyph, TextHost, WebFontFace, WebFontId};
 use crate::dom::{Dom, DomTree};
@@ -23,6 +24,9 @@ use std::rc::{Rc, Weak};
 
 /// The largest number of `@font-face` rules of one style sheet, and of one document. A later rule is not read.
 pub const MAX_FONT_FACE_RULES: usize = 256;
+
+/// The bytes of the `@font-face` rules that a document keeps after the page refused it (`Fonts::drop_large_rules`).
+const MAX_REFUSED_RULES: usize = 256 << 10;
 /// The largest size of one font file, in bytes. A larger file is a font that failed.
 pub const MAX_FONT_FILE_BYTES: usize = 2 * 1024 * 1024;
 /// The largest number of font files that one document asks for. Text that needs one more face has the fallback font.
@@ -131,7 +135,7 @@ enum FaceState {
 
 struct Face {
     id: FaceId,
-    rule: Rc<FontFaceRule>,
+    rule: Kept<FontFaceRule>,
     state: FaceState,
     /// The number of entries of `src` that the page used or passed. After a file that failed, the page asks
     /// for the next entry.
@@ -157,7 +161,7 @@ impl Face {
 #[derive(Default)]
 pub(crate) struct FontSet {
     /// The rules of the last `set_rules`.
-    rules: Vec<Rc<FontFaceRule>>,
+    rules: Vec<Kept<FontFaceRule>>,
     /// One face for each rule. Two rules with the same descriptors are one face.
     faces: Vec<Face>,
     /// The faces of the `FontFace` objects of the scripts. The faces in the set of the document are in the
@@ -179,11 +183,31 @@ pub(crate) struct FontSet {
 }
 
 impl FontSet {
+    /// Drops the rules after the first `MAX_REFUSED_RULES` bytes, when the page refuses the document. The rules of a normal
+    /// page are small: they stay with their fonts, and the document needs no new load when it fits again. Without this, the
+    /// rules of a sheet that went away could take the room of the next sheet.
+    pub(crate) fn drop_large_rules(&mut self, text: &mut PageText) -> bool {
+        use crate::count::Deep;
+        let mut room = MAX_REFUSED_RULES;
+        let mut fits = |rule: &Kept<FontFaceRule>| {
+            let bytes = rule.deep();
+            let fits = bytes <= room;
+            room = room.saturating_sub(bytes);
+            fits
+        };
+        let keep = self.rules.iter().take_while(|r| fits(r)).count();
+        if keep == self.rules.len() {
+            return false;
+        }
+        let rules = self.rules[..keep].to_vec();
+        self.set_rules(&rules, text)
+    }
+
     /// Makes the rules of the document the rules of the cascade. A rule that stays keeps its state and its font.
     /// Returns true if the host lost a font: then the text needs a new layout.
-    pub(crate) fn set_rules(&mut self, rules: &[Rc<FontFaceRule>], text: &mut PageText) -> bool {
+    pub(crate) fn set_rules(&mut self, rules: &[Kept<FontFaceRule>], text: &mut PageText) -> bool {
         let rules = &rules[..rules.len().min(MAX_FONT_FACE_RULES)];
-        if self.rules.len() == rules.len() && self.rules.iter().zip(rules).all(|(a, b)| Rc::ptr_eq(a, b)) {
+        if self.rules.len() == rules.len() && self.rules.iter().zip(rules).all(|(a, b)| Kept::ptr_eq(a, b)) {
             return false;
         }
         self.rules = rules.to_vec();
@@ -193,7 +217,7 @@ impl FontSet {
                 continue;
             }
             // The same rule, or a rule with the same text in a sheet that the page parsed again.
-            let found = old.iter().position(|f| Rc::ptr_eq(&f.rule, rule)).or_else(|| old.iter().position(|f| f.rule == *rule));
+            let found = old.iter().position(|f| Kept::ptr_eq(&f.rule, rule)).or_else(|| old.iter().position(|f| f.rule == *rule));
             let (id, state, tried) = match found {
                 Some(at) => {
                     let face = old.swap_remove(at);
@@ -372,7 +396,7 @@ impl FontSet {
         }
         self.next_id += 1;
         let id = self.next_id;
-        self.script.push(Face { id, rule: Rc::new(rule), state: FaceState::Unloaded, tried: 0, script: Some(Rc::downgrade(token)), in_set: false });
+        self.script.push(Face { id, rule: Kept::new(rule), state: FaceState::Unloaded, tried: 0, script: Some(Rc::downgrade(token)), in_set: false });
         Some(id)
     }
 
@@ -443,7 +467,7 @@ impl FontSet {
     /// font. Returns true if the font matching changed.
     pub(crate) fn set_script_rule(&mut self, id: FaceId, rule: FontFaceRule, text: &mut PageText) -> bool {
         let Some(face) = self.script.iter_mut().find(|f| f.id == id) else { return false };
-        face.rule = Rc::new(rule);
+        face.rule = Kept::new(rule);
         let changed = face.in_set;
         self.refresh(text);
         changed
@@ -453,7 +477,7 @@ impl FontSet {
     /// known counts as one that the host reads, if the host reads a format. `None` for the file: the face does
     /// not wait, or it failed now. A face fails also when the document asked for `MAX_FONT_FILES` files or
     /// got `MAX_FONT_BYTES` bytes (`scan` gives no more faces than the document can load).
-    pub(crate) fn begin(&mut self, id: FaceId, formats: FontFormats, now: f64) -> Option<(Rc<FontFaceRule>, FontSource)> {
+    pub(crate) fn begin(&mut self, id: FaceId, formats: FontFormats, now: f64) -> Option<(Kept<FontFaceRule>, FontSource)> {
         let index = self.index_of(id)?;
         if self.at(index).state != FaceState::Unloaded {
             return None;

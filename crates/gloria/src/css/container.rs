@@ -7,7 +7,7 @@
 //! readers below a container with a new size get new styles. A container has size containment, so its size does not
 //! depend on its content, and the turns end. A limit stops a document whose sizes do not settle.
 
-use crate::count::{Text};
+use crate::count::{shared_text, Deep, Kept, Text};
 use super::registered::{Registry, Syntax};
 use super::serialize::{len_text, number};
 use super::sheet::{parse_cmp, Cmp};
@@ -50,7 +50,7 @@ pub struct ContainerRule {
     /// The rule matches if one of the conditions matches.
     pub(crate) queries: Vec<Query>,
     /// The `@container` rule around this rule: it must match too, with its own container.
-    pub(crate) outer: Option<Rc<ContainerRule>>,
+    pub(crate) outer: Option<Kept<ContainerRule>>,
 }
 
 /// One condition of `@container`: a name, a query, or the two.
@@ -99,6 +99,36 @@ pub(super) struct StyleQuery(Node);
 impl std::fmt::Debug for StyleQuery {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str("StyleQuery")
+    }
+}
+
+impl Deep for StyleQuery {
+    fn deep(&self) -> usize {
+        self.0.deep()
+    }
+}
+
+impl Deep for ContainerRule {
+    fn deep(&self) -> usize {
+        self.queries.deep()
+    }
+}
+
+impl Deep for Query {
+    fn deep(&self) -> usize {
+        self.name.as_ref().map_or(0, |n| shared_text(n)) + self.node.deep() + self.text.deep()
+    }
+}
+
+impl Deep for Node {
+    fn deep(&self) -> usize {
+        match self {
+            Node::Size(Feature::Length(_, limit)) => limit.as_ref().map_or(0, |l| l.1.deep()),
+            Node::Size(_) | Node::Range(..) => 0,
+            Node::Custom(name, _) => name.deep(),
+            Node::Not(node) => node.deep(),
+            Node::All(list) | Node::Any(list) => list.deep(),
+        }
     }
 }
 

@@ -54,7 +54,7 @@ pub enum Sv {
     CounterStyle(CounterStyle),
     DecorLines(u8),
     TouchAction(u8),
-    Tracks(Rc<TrackList<Len>>),
+    Tracks(Kept<TrackList<Len>>),
     AutoTracks(Vec<TrackSize<Len>>),
     Areas(Kept<GridAreas>),
     GridLine(GridLine),
@@ -79,7 +79,7 @@ pub enum Sv {
     /// `offset-path`.
     Motion(Option<Kept<MotionPath>>),
     /// `offset-path` with a route that reads the containing block.
-    Route(Rc<(Route<Len>, ShapeBox)>),
+    Route(Kept<(Route<Len>, ShapeBox)>),
     /// `offset-rotate`: true for `auto`, and the angle in degrees.
     OffsetRotate(bool, f32),
 }
@@ -1788,7 +1788,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser) -> PR<Sv> {
             while input.try_parse(|i| i.expect_comma()).is_ok() {
                 list.push(parse_shadow(input, false)?);
             }
-            Ok(Sv::Shadows(list))
+            Ok(shadows(list))
         }
         Syn::TextShadows => {
             if ident_in(input, |s| s == "none").is_ok() {
@@ -1798,7 +1798,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser) -> PR<Sv> {
             while input.try_parse(|i| i.expect_comma()).is_ok() {
                 list.push(parse_shadow(input, true)?);
             }
-            Ok(Sv::Shadows(list))
+            Ok(shadows(list))
         }
         Syn::Shape(outside) => super::shape::parse(input, outside).map(Sv::Shape),
         Syn::ViewBox => super::shape::view_box(input).map(Sv::Shape),
@@ -1828,7 +1828,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser) -> PR<Sv> {
                     let text = super::serialize::path_data(&form).filter(|t| t.len() <= 16 * 1024).ok_or(())?;
                     Ok(Sv::Motion(Some(MotionPath::new(Route::Path(text.into()), area))))
                 }
-                route => Ok(Sv::Route(Rc::new((route, area)))),
+                route => Ok(Sv::Route(Kept::new((route, area)))),
             }
         }
         Syn::OffsetRotate => {
@@ -2318,7 +2318,7 @@ fn parse_longhand_value(syn: Syn, input: &mut Parser) -> PR<Sv> {
             Ok(Sv::Reflect(side, offset, Box::new(mask)))
         }
         Syn::ColumnWidth => kw(input, &["auto"]).or_else(|_| parse_len_nonneg(input, false).map(Sv::Len)),
-        Syn::Tracks => grid::parse_track_list(input).map(|l| Sv::Tracks(Rc::new(l))),
+        Syn::Tracks => grid::parse_track_list(input).map(|l| Sv::Tracks(Kept::new(l))),
         Syn::AutoTracks => grid::parse_auto_tracks(input).map(Sv::AutoTracks),
         Syn::Areas => grid::parse_areas(input).map(|a| Sv::Areas(Kept::new(a))),
         Syn::GridLine => grid::parse_grid_line(input).map(Sv::GridLine),
@@ -2990,6 +2990,12 @@ fn parse_clip_rect(input: &mut Parser) -> PR<Option<[Option<Len>; 4]>> {
             r.map_err(|()| i.new_custom_error::<_, ()>(()))
         })
         .map_err(|_| ())
+}
+
+/// The value of a list of shadows. The list keeps no room for more items.
+fn shadows(mut list: Vec<ShadowSv>) -> Sv {
+    list.shrink_to_fit();
+    Sv::Shadows(list)
 }
 
 fn parse_shadow(input: &mut Parser, text: bool) -> PR<ShadowSv> {
@@ -4383,7 +4389,7 @@ fn parse_shorthand(name: &str, input: &mut Parser, out: &mut Out) -> PR<()> {
 
 /// Parses the `grid-template` shorthand and the `grid` shorthand.
 fn parse_grid(name: &str, input: &mut Parser, out: &mut Out) -> PR<()> {
-    let none = || Sv::Tracks(Rc::new(Vec::new()));
+    let none = || Sv::Tracks(Kept::new(Vec::new()));
     let auto = || Sv::AutoTracks(vec![TrackSize::auto()]);
     let flow = |column: bool, dense: bool| Sv::AutoFlow(GridAutoFlow { column, dense });
     // `auto-flow` and `dense` in one of the two orders.
@@ -4395,8 +4401,8 @@ fn parse_grid(name: &str, input: &mut Parser, out: &mut Out) -> PR<()> {
     };
     let mut values: Out = Vec::new();
     if let Ok((rows, columns, areas)) = input.try_parse(grid::parse_template) {
-        values.push((P::GridTemplateRows, Sv::Tracks(Rc::new(rows))));
-        values.push((P::GridTemplateColumns, Sv::Tracks(Rc::new(columns))));
+        values.push((P::GridTemplateRows, Sv::Tracks(Kept::new(rows))));
+        values.push((P::GridTemplateColumns, Sv::Tracks(Kept::new(columns))));
         values.push((P::GridTemplateAreas, Sv::Areas(Kept::new(areas))));
         if name == "grid" {
             values.push((P::GridAutoRows, auto()));
@@ -4411,7 +4417,7 @@ fn parse_grid(name: &str, input: &mut Parser, out: &mut Out) -> PR<()> {
         input.expect_delim('/').map_err(|_| ())?;
         let columns = grid::parse_track_list(input)?;
         values.push((P::GridTemplateRows, none()));
-        values.push((P::GridTemplateColumns, Sv::Tracks(Rc::new(columns))));
+        values.push((P::GridTemplateColumns, Sv::Tracks(Kept::new(columns))));
         values.push((P::GridTemplateAreas, Sv::Areas(Kept::new(GridAreas::default()))));
         values.push((P::GridAutoRows, rows));
         values.push((P::GridAutoColumns, auto()));
@@ -4422,7 +4428,7 @@ fn parse_grid(name: &str, input: &mut Parser, out: &mut Out) -> PR<()> {
         input.expect_delim('/').map_err(|_| ())?;
         let dense = auto_flow(input)?;
         let columns = input.try_parse(grid::parse_auto_tracks).map(Sv::AutoTracks).unwrap_or_else(|_| auto());
-        values.push((P::GridTemplateRows, Sv::Tracks(Rc::new(rows))));
+        values.push((P::GridTemplateRows, Sv::Tracks(Kept::new(rows))));
         values.push((P::GridTemplateColumns, none()));
         values.push((P::GridTemplateAreas, Sv::Areas(Kept::new(GridAreas::default()))));
         values.push((P::GridAutoRows, auto()));

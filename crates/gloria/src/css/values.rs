@@ -357,6 +357,12 @@ pub struct CalcSizeSv {
     calc: Calc,
 }
 
+impl crate::count::Deep for CalcSizeSv {
+    fn deep(&self) -> usize {
+        self.calc.deep() + if let CalcBasis::Len(l) = &self.basis { l.deep() } else { 0 }
+    }
+}
+
 impl CalcSizeSv {
     /// The calculation as `size * scale + add`. The parser accepts only a calculation of this form.
     pub fn linear(&self, ctx: &Ctx) -> (f32, LP) {

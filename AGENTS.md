@@ -147,7 +147,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   parses CSS for a document and keeps the result (a sheet, a rule set) runs with the counter of the document too
   (`Core::styles_counter`, as `Core::install_sheet` does). A name or a text that a declaration and a style can share is
   a `Text`, never an `Rc<str>`: the style can live longer than the sheet. The rules and the selectors of a parsed sheet
-  are not in the count (the design, "What a sheet does not count"). A new list or
+  are in the count (`css/bytes.rs`; the design, "What a sheet counts"; test: `sheet_memory.rs`). A new field of a rule, of
+  a sheet, or of a rule set that owns memory adds its bytes there, and a new kind of rule gets a line in `sheets` of that
+  test. A new list or
   shared value of `ComputedStyle` goes into `ComputedStyle::keep_lists`, so that a new style of an element does not
   hold a second copy of an equal value. `Core::install_sheet` is the one way to a new parsed form of a sheet, and it
   frees the old form of the sheet and the results of the layout before the parser reads the text (`Core::make_room`; the
@@ -161,8 +163,8 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   away from each node and from the animator (`dom::forget_styles`, `Animator::forget_styles`): new code that keeps a
   computed style for an element outside of these places must drop it at a refusal.
   A refusal frees all that the document counts (`Core::free_document`; the design, "A refused document has no parsed
-  sheet"; tests: `crates/gloria/tests/layout_sheets_refused.rs`): a refused document counts 0 bytes. The parsed sheets
-  go away too (`Core::drop_sheets`), and the next pass after a change parses them again (`Core::restore_sheets`). A new
+  sheet"; tests: `crates/gloria/tests/layout_sheets_refused.rs`): a refused document counts only the media lists of its
+  slots. The parsed sheets go away too (`Core::drop_sheets`), and the next pass after a change parses them again (`Core::restore_sheets`). A new
   kind of parsed data of a sheet, and a new place that keeps an `Rc<Stylesheet>` or an `Rc<RuleSet>`, must go away in
   `drop_sheets`. A new way for the text of a sheet into the page goes through `Core::install_sheet`, and its text must
   be in a place where `Core::waiting_sheets` finds it: the page keeps no second copy of the text. A new loop of a

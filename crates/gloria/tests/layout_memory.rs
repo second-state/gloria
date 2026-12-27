@@ -645,8 +645,13 @@ fn one_frame_of_an_animation_stops_at_the_limit() {
         (String::new(), format!("for (const p of document.querySelectorAll('p')) p.animate({{ textShadow: ['0 0 red', '{list}'] }}, {{ duration: 100000, delay: 1000 }}); 0")),
     ] {
         let name = if sheet.is_empty() { "animate()" } else { "@keyframes" };
-        let mut h = limited();
-        eval(&mut h, &format!("{ADD} const s = document.createElement('style'); s.textContent = '{sheet}'; document.head.appendChild(s); add({COUNT}, '{HIDDEN}')"));
+        let mut h = harness("<!doctype html><title>t</title><body></body>");
+        eval(&mut h, &format!("{ADD} const s = document.createElement('style'); s.textContent = '{sheet}'; document.head.appendChild(s); 0"));
+        h.page.display_list();
+        // The parsed sheet has the list too, and it counts. The limit is for the other bytes.
+        let limit = LIMIT + h.page.layout_memory().0;
+        h.page.set_layout_limit(limit);
+        eval(&mut h, &format!("add({COUNT}, '{HIDDEN}')"));
         eval(&mut h, &start);
         h.page.display_list();
         assert_eq!((ends(&mut h), long_lists(&h)), (vec![], 0), "{name}");
@@ -667,7 +672,7 @@ fn one_frame_of_an_animation_stops_at_the_limit() {
             assert!(now < COUNT, "{name}: frame {frame}: {now} paragraphs have a list of {LIST} bytes");
         }
         assert_eq!(ends(&mut h), [""; 0], "{name}");
-        assert!(h.page.layout_memory().1 <= LIMIT, "{name}");
+        assert!(h.page.layout_memory().1 <= limit, "{name}");
         // The page shows the document again after the effects go away.
         eval(&mut h, "for (const p of document.querySelectorAll('p')) { p.className = ''; for (const a of p.getAnimations()) a.cancel(); } 0");
         assert_eq!(eval(&mut h, "document.body.getBoundingClientRect().width > 0"), "true", "{name}");
@@ -913,16 +918,23 @@ fn the_keyframes_of_an_element_count() {
         run_frames(&mut h, 2);
         assert!(h.page.layout_memory().0 < 2 * small, "{name}: {small} {:?}", h.page.layout_memory());
         assert_eq!(ends(&mut h), [""; 0], "{name}");
-        // With a small limit, the page refuses the keyframes, and the pass stops before it makes all of them.
+        // With a small limit, the page refuses the keyframes, and it stops before it makes all of them. The keyframes of a
+        // sheet count when the parser makes them.
         let mut h = limited();
-        eval(&mut h, &format!("const s = document.createElement('style'); s.textContent = '{rules}'; document.head.appendChild(s); document.body.innerHTML = '{HIDDEN}'; 0"));
+        eval(&mut h, &format!("document.body.innerHTML = '{HIDDEN}'; 0"));
         assert_eq!(ends(&mut h), [""; 0], "{name}");
-        eval(&mut h, start);
+        let sheet = *name == "@keyframes";
+        if sheet {
+            eval(&mut h, &format!("const s = document.createElement('style'); s.textContent = '{rules}'; document.head.appendChild(s); 0"));
+        } else {
+            eval(&mut h, start);
+        }
         assert_eq!(ends(&mut h), ["http://portal.test/"], "{name}: {:?}", h.page.layout_memory());
         run_frames(&mut h, 3);
         assert_eq!(ends(&mut h), [""; 0], "{name}");
         assert!(h.page.layout_memory().1 <= LIMIT, "{name}");
-        eval(&mut h, "const p = document.querySelector('p'); p.style.animation = ''; for (const a of p.getAnimations()) a.effect = null; 0");
+        let end = if sheet { "document.querySelector('style').remove(); 0" } else { "for (const a of document.querySelector('p').getAnimations()) a.effect = null; 0" };
+        eval(&mut h, end);
         assert_eq!(eval(&mut h, "document.querySelector('p').getBoundingClientRect().width > 0"), "true", "{name}");
         assert_eq!(ends(&mut h), [""; 0], "{name}");
     }

@@ -1,7 +1,8 @@
 //! `@font-feature-values` (CSS Fonts 4, section 6.9): the names that a page gives to the numbers of OpenType features. The
 //! functions of `font-variant-alternates` read them.
 
-use crate::count::{Text};
+use crate::count::{shared_text, Deep, Kept, Text};
+use crate::layout::meter::BLOCK;
 use super::properties::{families_of_rule, is_wide_keyword};
 use super::sheet::MediaList;
 use super::values::parse_integer;
@@ -34,8 +35,17 @@ pub(crate) struct FeatureValuesRule {
     families: Vec<String>,
     /// The names of each block of `BLOCKS` in their order.
     blocks: [Vec<(Rc<str>, Values)>; 6],
-    pub media: Vec<Rc<MediaList>>,
+    pub media: Vec<Kept<MediaList>>,
     pub layer: Option<u32>,
+}
+
+impl Deep for FeatureValuesRule {
+    fn deep(&self) -> usize {
+        let one = |(name, values): &(Rc<str>, Values)| shared_text(name) + 2 * size_of::<usize>() + BLOCK + std::mem::size_of_val(&**values);
+        let block = |list: &Vec<(Rc<str>, Values)>| if list.is_empty() { 0 } else { list.capacity() * size_of::<(Rc<str>, Values)>() + BLOCK };
+        let blocks: usize = self.blocks.iter().map(|list| block(list) + list.iter().map(one).sum::<usize>()).sum();
+        self.families.deep() + self.media.deep() + blocks
+    }
 }
 
 /// The families in the prelude of the rule. A generic family is not valid.
@@ -45,7 +55,7 @@ pub(crate) fn parse_families(input: &mut Parser) -> Option<Vec<String>> {
 
 impl FeatureValuesRule {
     /// Reads the block of a rule.
-    pub(crate) fn parse(families: Vec<String>, media: Vec<Rc<MediaList>>, layer: Option<u32>, input: &mut Parser) -> FeatureValuesRule {
+    pub(crate) fn parse(families: Vec<String>, media: Vec<Kept<MediaList>>, layer: Option<u32>, input: &mut Parser) -> FeatureValuesRule {
         let mut parser = Blocks { rule: FeatureValuesRule { families, blocks: Default::default(), media, layer } };
         for _ in RuleBodyParser::new(input, &mut parser) {}
         parser.rule
@@ -203,6 +213,12 @@ impl<'i> RuleBodyItemParser<'i, (), ()> for Blocks {
 pub(crate) struct FeatureValues {
     families: HashMap<String, HashMap<(Alternate, Rc<str>), Values>>,
     count: usize,
+}
+
+impl Deep for FeatureValues {
+    fn deep(&self) -> usize {
+        self.families.deep()
+    }
 }
 
 impl FeatureValues {

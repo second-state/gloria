@@ -178,7 +178,10 @@ fn page_with_each_kind(limit: Option<usize>) -> Harness {
     h
 }
 
-/// The page refuses its own document, which has each kind of sheet. The document then counts nothing, its sheet objects
+/// The bytes of the media lists of `page_with_each_kind`, at most.
+const MEDIA: usize = 1024;
+
+/// The page refuses its own document, which has each kind of sheet. The document then counts almost nothing, its sheet objects
 /// have their rules, and after the next change with room it shows what a new page shows.
 #[test]
 fn a_refused_document_frees_its_sheets_and_shows_again_after_a_change() {
@@ -209,8 +212,9 @@ fn a_refused_document_frees_its_sheets_and_shows_again_after_a_change() {
         run_frames(&mut h, 3);
         let (found, refused) = (ends(&mut h), count(&h));
         assert_eq!(found, [format!("{A}/")], "{name}");
-        // The document counts nothing: no style, no result of the layout, no value of a sheet.
-        assert_eq!(refused, 0, "{name}");
+        // The document counts no style, no result of the layout, and no value of a sheet. The slots of the sheets keep the
+        // media lists of the elements and of the `@import` rules.
+        assert!(refused <= MEDIA, "{name}: {refused}");
         // The scripts run, and the objects of the CSSOM answer without a parsed sheet.
         let look = eval(&mut h, LOOK);
         if refuse.is_empty() {
@@ -221,7 +225,7 @@ fn a_refused_document_frees_its_sheets_and_shows_again_after_a_change() {
             [t.cssRules.length, t.cssRules[0].cssText, document.getElementById('l').sheet.cssRules[1].cssText, document.getElementById('d').sheet.cssRules[1].styleSheet.cssRules.length, getComputedStyle(document.querySelector('p')).color, document.querySelector('p').offsetWidth, document.querySelector('.c1').getAnimations().length >= 0].join('|')"),
             "6|p { margin: 0px; color: rgb(1, 2, 3); }|.c11 { color: rgb(11, 11, 11); }|2||0|true", "{name}");
         run_frames(&mut h, 3);
-        assert_eq!((ends(&mut h), count(&h)), (vec![], 0), "{name}");
+        assert_eq!((ends(&mut h), count(&h)), (vec![], refused), "{name}");
         // The page tries again after the change that makes room.
         if back.is_empty() {
             h.page.set_layout_limit(4 << 20);

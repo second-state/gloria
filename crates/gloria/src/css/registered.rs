@@ -5,7 +5,8 @@
 //! value as text, as it keeps the value of each custom property: `var()` puts text into a declaration, and the text of a
 //! computed value parses again. The animator parses the text to find the values between two values.
 
-use crate::count::{Kept, Text};
+use crate::count::{Deep, Kept, Text};
+use crate::layout::meter::BLOCK;
 use super::serialize::{lp, normal_names, number};
 use super::sheet::MediaList;
 use super::vars::CustomMap;
@@ -82,6 +83,15 @@ enum Count {
 /// The syntax of a registered custom property: the alternatives, or `None` for `*`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Syntax(Option<Vec<(Part, Count)>>);
+
+impl Deep for Syntax {
+    fn deep(&self) -> usize {
+        self.0.as_ref().map_or(0, |list| {
+            let names: usize = list.iter().map(|(part, _)| if let Part::Ident(name) = part { name.deep() } else { 0 }).sum();
+            list.capacity() * std::mem::size_of::<(Part, Count)>() + BLOCK + names
+        })
+    }
+}
 
 impl Syntax {
     /// The syntax `*`.
@@ -510,6 +520,12 @@ pub struct Registration {
     pub initial: Option<String>,
 }
 
+impl Deep for Registration {
+    fn deep(&self) -> usize {
+        self.syntax_text.deep() + self.syntax.deep() + self.initial.deep()
+    }
+}
+
 impl Registration {
     /// `None`: the registration is not valid (section 2.4). The initial value must not depend on an element.
     pub fn new(name: &str, syntax_text: &str, inherits: bool, initial: Option<&str>) -> Option<Registration> {
@@ -575,11 +591,17 @@ impl Registration {
 
 /// An `@property` rule.
 pub struct PropertyRule {
-    pub registration: Rc<Registration>,
+    pub registration: Kept<Registration>,
     /// The media lists of the `@media` rules around this rule. All of them must match.
-    pub media: Vec<Rc<MediaList>>,
+    pub media: Vec<Kept<MediaList>>,
     /// The cascade layer of the rule, as `StyleRule::layer`.
     pub layer: Option<u32>,
+}
+
+impl Deep for PropertyRule {
+    fn deep(&self) -> usize {
+        self.media.deep()
+    }
 }
 
 /// The units that depend on the font of the element or of the root element, or on a container.
@@ -647,7 +669,7 @@ fn is_independent(text: &str) -> bool {
 
 /// A registration in a document.
 pub(crate) struct Registered {
-    pub(crate) def: Rc<Registration>,
+    pub(crate) def: Kept<Registration>,
     /// The computed initial value. `None`: the guaranteed-invalid value.
     pub(crate) initial: Option<Text>,
 }
@@ -662,9 +684,15 @@ pub(crate) struct Registry {
     pub(crate) initial: Kept<CustomMap>,
 }
 
+impl Deep for Registry {
+    fn deep(&self) -> usize {
+        self.defs.deep() + self.defs.len() * (2 * std::mem::size_of::<usize>() + std::mem::size_of::<Registered>() + BLOCK) + self.own.deep()
+    }
+}
+
 impl Registry {
     /// A registration later in the list wins.
-    pub(crate) fn new(list: impl Iterator<Item = Rc<Registration>>, ctx: &Ctx) -> Registry {
+    pub(crate) fn new(list: impl Iterator<Item = Kept<Registration>>, ctx: &Ctx) -> Registry {
         let mut defs = HashMap::new();
         for def in list {
             let initial = def.initial.as_ref().and_then(|text| def.compute(text, ctx)).map(Text::from);

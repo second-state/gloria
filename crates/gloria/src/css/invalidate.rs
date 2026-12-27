@@ -34,11 +34,15 @@
 //! `form` attribute has its form owner among its ancestors. A subtree with more names than a change keeps gives new
 //! styles to all elements.
 
+use crate::count::Deep;
+use crate::layout::meter::BLOCK;
 use super::select::{Impl, PseudoClass};
 use crate::dom::{Change, Dom, DomTree, ElementState, FormName, NodeId};
 use selectors::parser::{Combinator, Component, RelativeSelector, Selector};
 use html5ever::LocalName;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 
 /// The elements whose selector matching a change of one element can change.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -111,6 +115,8 @@ pub(crate) struct Features {
     nth: Option<Key>,
     /// While `scan` runs: the largest result of `scan` for a selector of a list of the current compound selector.
     lists: u32,
+    /// The bytes of the entries that the scans added to the tables above (`Features::grown`).
+    added: usize,
 }
 
 /// True if a selector can have a state or a `:has()` at the left of a combinator. The test looks one level into
@@ -362,7 +368,60 @@ fn raise(slot: &mut Reach, reach: Reach) {
     *slot = (*slot).max(reach);
 }
 
+/// The bytes of an entry of a hash table that grows: the table has room for up to two times its entries.
+fn entry_bytes<T: Deep>(entry: &T) -> usize {
+    3 * std::mem::size_of::<T>() / 2 + entry.deep()
+}
+
+/// Adds a value to a table. `added` gets the bytes of a new entry.
+fn put<T: Deep + Eq + Hash>(table: &mut HashSet<T>, value: T, added: &mut usize) {
+    let bytes = entry_bytes(&value);
+    if table.insert(value) {
+        *added += bytes;
+    }
+}
+
+/// Raises the reach of a key in a table. `added` gets the bytes of a new entry.
+fn raise_in<K: Deep + Eq + Hash>(table: &mut HashMap<K, Reach>, key: K, reach: Reach, added: &mut usize) {
+    match table.entry(key) {
+        Entry::Occupied(mut slot) => raise(slot.get_mut(), reach),
+        Entry::Vacant(slot) => {
+            *added += entry_bytes(slot.key());
+            slot.insert(reach);
+        }
+    }
+}
+
+crate::count::plain!(Reach, Side);
+
+/// The names of the selectors count in the selectors: a copy of a name is a number.
+impl Deep for Key {
+    fn deep(&self) -> usize {
+        if let Key::AnyOf(keys) = self { keys.capacity() * std::mem::size_of::<Key>() + BLOCK } else { 0 }
+    }
+}
+
+impl Deep for Run {
+    fn deep(&self) -> usize {
+        self.key.deep()
+    }
+}
+
+impl Deep for Features {
+    fn deep(&self) -> usize {
+        let has = self.has.as_ref().map_or(0, |has| std::mem::size_of::<HasFeatures>() + BLOCK + has.inner.deep() + has.other.deep());
+        let names = self.classes.deep() + self.ids.deep() + self.attrs.deep();
+        let nested = self.nested.capacity() * std::mem::size_of::<(usize, (Reach, u32))>();
+        self.runs.deep() + self.spread.deep() + self.structural.deep() + names + nested + has
+    }
+}
+
 impl Features {
+    /// The bytes that the selectors added, for a caller that adds many of them: `Deep` reads all entries.
+    pub(crate) fn grown(&self) -> usize {
+        self.added + self.has.as_ref().map_or(0, |has| has.inner.added)
+    }
+
     /// Adds the things that a selector of a rule reads.
     pub(crate) fn add(&mut self, selector: &Selector<Impl>) {
         // Most selectors have no state at the left of a combinator: they need no keys. Without keys, the spread of a
@@ -488,7 +547,7 @@ impl Features {
                 _ => {
                     if let Some(run) = run.take() {
                         self.run_reach = self.run_reach.max(run.reach);
-                        self.runs.insert(run);
+                        put(&mut self.runs, run, &mut self.added);
                     }
                     at = 0;
                     leading = false;
@@ -526,21 +585,21 @@ impl Features {
     }
 
     fn attr(&mut self, name: &str, reach: Reach) {
-        raise(self.attrs.entry(key(name)).or_default(), reach);
+        raise_in(&mut self.attrs, key(name), reach, &mut self.added);
     }
 
     fn state(&mut self, state: ElementState, reach: Reach) {
         let bit = state.0.trailing_zeros() as usize;
         raise(&mut self.states[bit], reach);
         if reach == Reach::Subtree {
-            self.spread.insert((bit as u8, self.here.clone(), self.subject.clone()));
+            put(&mut self.spread, (bit as u8, self.here.clone(), self.subject.clone()), &mut self.added);
         }
     }
 
     fn component(&mut self, component: &Component<Impl>, reach: Reach) {
         match component {
-            Component::ID(id) => raise(self.ids.entry(key(&id.0)).or_default(), reach),
-            Component::Class(class) => raise(self.classes.entry(key(&class.0)).or_default(), reach),
+            Component::ID(id) => raise_in(&mut self.ids, key(&id.0), reach, &mut self.added),
+            Component::Class(class) => raise_in(&mut self.classes, key(&class.0), reach, &mut self.added),
             Component::AttributeInNoNamespaceExists { local_name, .. } => self.attr(&local_name.0, reach),
             Component::AttributeInNoNamespace { local_name, .. } => self.attr(&local_name.0, reach),
             Component::AttributeOther(a) => self.attr(&a.local_name.0, reach),
@@ -564,7 +623,7 @@ impl Features {
                 // A host gives the names of the parts of its shadow tree to the tree outside.
                 self.attr("exportparts", Reach::Subtree);
             }
-            Component::Nth(nth) => raise(self.structural.entry((self.nth.clone(), Side::of(nth))).or_default(), reach),
+            Component::Nth(nth) => raise_in(&mut self.structural, (self.nth.clone(), Side::of(nth)), reach, &mut self.added),
             Component::Empty => raise(&mut self.empty, reach),
             // An ancestor of the host changes: the host and its shadow tree are below that ancestor.
             Component::NonTSPseudoClass(PseudoClass::HostContext(list)) => {
@@ -618,7 +677,7 @@ impl Features {
         let has = self.has.get_or_insert_with(|| Box::new(HasFeatures::new()));
         has.own_list |= own_list;
         if reach == Reach::Subtree {
-            has.other.insert((self.here.clone(), self.subject.clone()));
+            put(&mut has.other, (self.here.clone(), self.subject.clone()), &mut self.added);
         }
         for relative in list {
             let hint = relative.match_hint;

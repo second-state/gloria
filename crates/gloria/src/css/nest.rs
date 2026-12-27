@@ -31,11 +31,13 @@ pub(crate) struct RuleSelectors {
     pub list: SelectorList<Impl>,
     /// The specificity of each selector of a nested rule.
     pub weights: Option<Rc<[u32]>>,
+    /// The bytes of the selectors and of their specificity (`super::bytes`), without the list of the parent.
+    pub bytes: usize,
 }
 
 impl From<SelectorList<Impl>> for RuleSelectors {
     fn from(list: SelectorList<Impl>) -> RuleSelectors {
-        RuleSelectors { list, weights: None }
+        RuleSelectors { list, weights: None, bytes: 0 }
     }
 }
 
@@ -54,7 +56,12 @@ struct Parent {
     list: SelectorList<Impl>,
     weight: Weight,
     levels: usize,
+    /// The bytes of the allocations of `list` that the rule does not have.
+    bytes: usize,
 }
+
+/// The bytes of a list with only `PseudoClass::Nested`: a selector with one component, and the shared list.
+const NESTED_LIST: usize = 4 * std::mem::size_of::<usize>() + std::mem::size_of::<Component<Impl>>() + 3 * std::mem::size_of::<usize>() + 2 * crate::layout::meter::BLOCK;
 
 impl Nest {
     pub fn new(selectors: RuleSelectors, outer: Option<&Nest>) -> Nest {
@@ -76,18 +83,24 @@ impl Nest {
                 _ => SelectorList::from_iter(elements().map(|(_, s)| s.clone()).collect::<Vec<_>>().into_iter()),
             };
             let weight = weight.unwrap_or_default();
+            let bytes = if list.slice().len() == all.len() { 0 } else { std::mem::size_of_val(list.slice()) };
             if self.levels <= MAX_DIRECT_LEVELS && !list.slice().iter().any(walks) && total(list.slice()) <= MAX_EXPANSION {
-                return Parent { list, weight, levels: self.levels };
+                return Parent { list, weight, levels: self.levels, bytes };
             }
-            Parent { list: super::select::nested_list(Nested(Rc::new(list))), weight, levels: 0 }
+            Parent { list: super::select::nested_list(Nested(Rc::new(list))), weight, levels: 0, bytes: bytes + NESTED_LIST }
         })
+    }
+
+    /// The bytes that the list for `&` has besides the selectors of the rule. 0 if no nested rule asked for it.
+    pub fn parent_bytes(&self) -> usize {
+        self.parent.get().map_or(0, |p| p.bytes)
     }
 
     /// Puts the list of this rule into the place of each `&`.
     pub fn resolve(&self, nested: &SelectorList<Impl>) -> RuleSelectors {
         let parent = self.parent();
         let weights = nested.slice().iter().map(|s| pack(weight(s, parent.weight))).collect();
-        RuleSelectors { list: nested.replace_parent_selector(&parent.list), weights: Some(weights) }
+        RuleSelectors { list: nested.replace_parent_selector(&parent.list), weights: Some(weights), bytes: 0 }
     }
 }
 

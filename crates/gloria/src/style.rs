@@ -3509,18 +3509,50 @@ mod size_tests {
 
 // The bytes that the values of a style own in plain containers (`count::Deep`).
 crate::count::plain!(
-    LP, Size, Shadow, Decoration, GradientStop, CssColor, Reflect, Rc<ComputedStyle>, anchor::TryItem, font::Alternate,
+    LP, Size, Shadow, Decoration, CssColor, Reflect, anchor::TryItem, font::Alternate,
     rules::Times, BgImage, BgSize, BgRepeat, BgBox, BgAttachment, MaskComposite, MaskMode, crate::paint::BlendMode, AnimationComposition,
     crate::paint::BorderStyle, TransitionProperty, Easing, TransitionBehavior, AnimationDirection, AnimationFillMode, AnimationPlayState, crate::geom::Color,
 );
 
-impl<L> Deep for FilterFn<L> {}
-impl<L> Deep for crate::css::grid::TrackSize<L> {}
-impl<L> Deep for crate::shape::PathCommand<L> {}
-
-impl<L> Deep for TransformOp<L> {
+impl<L: Deep> Deep for FilterFn<L> {
     fn deep(&self) -> usize {
-        if let TransformOp::Matrix3(m) = self { m.deep() } else { 0 }
+        match self {
+            FilterFn::Blur(l) => l.deep(),
+            FilterFn::DropShadow(x, y, blur, _) => x.deep() + y.deep() + blur.deep(),
+            _ => 0,
+        }
+    }
+}
+
+impl<L: Deep> Deep for crate::css::grid::TrackSize<L> {
+    fn deep(&self) -> usize {
+        use crate::css::grid::Breadth as B;
+        [&self.min, &self.max].into_iter().map(|b| if let B::Len(l) | B::FitContent(l) = b { l.deep() } else { 0 }).sum()
+    }
+}
+
+impl<L: Deep> Deep for crate::shape::PathCommand<L> {
+    fn deep(&self) -> usize {
+        use crate::shape::PathCommand as C;
+        match self {
+            C::Move(_, p) | C::Line(_, p) | C::SmoothQuadratic(_, p) => p.deep(),
+            C::Horizontal(_, l) | C::Vertical(_, l) => l.deep(),
+            C::Cubic(_, p, a, b) => p.deep() + a.deep() + b.deep(),
+            C::SmoothCubic(_, p, a) | C::Quadratic(_, p, a) => p.deep() + a.deep(),
+            C::Arc { to, radii, .. } => to.deep() + radii.deep(),
+            C::Close => 0,
+        }
+    }
+}
+
+impl<L: Deep> Deep for TransformOp<L> {
+    fn deep(&self) -> usize {
+        match self {
+            TransformOp::Matrix3(m) => m.deep(),
+            TransformOp::Translate(x, y) => x.deep() + y.deep(),
+            TransformOp::Translate3(x, y, z) => x.deep() + y.deep() + z.deep(),
+            _ => 0,
+        }
     }
 }
 
@@ -3535,27 +3567,34 @@ impl Deep for ContentItem {
     }
 }
 
-impl<L> Deep for crate::css::grid::TrackEntry<L> {
+impl<L: Deep> Deep for crate::css::grid::TrackEntry<L> {
     fn deep(&self) -> usize {
         use crate::css::grid::TrackEntry as E;
         match self {
             E::Names(names) => names.deep(),
             E::Repeat { entries, .. } => entries.deep(),
             E::NameRepeat(lists) => lists.deep(),
-            E::Track(_) | E::Subgrid => 0,
+            E::Track(size) => size.deep(),
+            E::Subgrid => 0,
         }
     }
 }
 
 impl Deep for crate::css::grid::GridAreas {
     fn deep(&self) -> usize {
-        self.areas.capacity() * std::mem::size_of::<crate::css::grid::Area>() + self.areas.iter().map(|a| a.name.deep()).sum::<usize>()
+        self.areas.deep()
+    }
+}
+
+impl Deep for crate::css::grid::Area {
+    fn deep(&self) -> usize {
+        self.name.deep()
     }
 }
 
 impl Deep for crate::css::counter::Descriptors {
     fn deep(&self) -> usize {
-        let text = |t: &Rc<str>| t.len() + 2 * std::mem::size_of::<usize>();
+        let text = |t: &Rc<str>| crate::count::shared_text(t);
         let one = |t: &Option<Rc<str>>| t.as_ref().map_or(0, text);
         self.symbols.capacity() * std::mem::size_of::<Rc<str>>()
             + self.symbols.iter().map(text).sum::<usize>()
@@ -3570,7 +3609,27 @@ impl Deep for crate::css::counter::Descriptors {
 
 impl Deep for Gradient {
     fn deep(&self) -> usize {
-        self.stops.deep()
+        let size = |size: &RadialSize| match size {
+            RadialSize::Circle(l) => l.deep(),
+            RadialSize::Ellipse(x, y) => x.deep() + y.deep(),
+            _ => 0,
+        };
+        let line = match &self.kind {
+            GradientKind::Linear(_) => 0,
+            GradientKind::Radial { size: s, at, .. } => size(s) + at.deep(),
+            GradientKind::Conic { at, .. } => at.deep(),
+            GradientKind::Points { from, to, .. } => from.deep() + to.deep(),
+        };
+        self.stops.deep() + line
+    }
+}
+
+impl Deep for GradientStop {
+    fn deep(&self) -> usize {
+        match self {
+            GradientStop::Color(_, at) => at.deep(),
+            GradientStop::Hint(at) => at.deep(),
+        }
     }
 }
 
@@ -3580,13 +3639,23 @@ impl Deep for ImageSet {
     }
 }
 
-impl<L> Deep for crate::shape::Shape<L> {
+impl<L: Deep> Deep for crate::shape::Shape<L> {
     fn deep(&self) -> usize {
-        use crate::shape::Form;
-        match &self.form {
-            Form::Polygon(points, _) => std::mem::size_of_val(points.as_slice()),
-            Form::Path(path) => std::mem::size_of_val(path.commands.as_slice()),
-            _ => 0,
+        self.form.deep()
+    }
+}
+
+impl<L: Deep> Deep for crate::shape::Form<L> {
+    fn deep(&self) -> usize {
+        use crate::shape::{Form, ShapeRadius};
+        let radius = |r: &ShapeRadius<L>| if let ShapeRadius::Length(l) = r { l.deep() } else { 0 };
+        match self {
+            Form::Polygon(points, _) => points.deep(),
+            Form::Path(path) => path.commands.deep(),
+            Form::Inset(edges, corners) => edges.deep() + corners.deep(),
+            Form::Circle(r, at) => radius(r) + at.deep(),
+            Form::Ellipse(a, b, at) => radius(a) + radius(b) + at.deep(),
+            Form::Box | Form::Url(_) | Form::Image(_) => 0,
         }
     }
 }

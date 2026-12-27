@@ -2936,7 +2936,7 @@ impl Animator {
             match (&e.body, &a.owner, source) {
                 (Body::Rule, Owner::Css { name, .. }, Some(source)) => {
                     let frames = source.keyframes(name).into_iter().flat_map(|rule| &rule.frames);
-                    out.extend(frames.flat_map(|k| &k.declarations).flat_map(|d| longhands_of(d, base)));
+                    out.extend(frames.flat_map(|k| &*k.declarations).flat_map(|d| longhands_of(d, base)));
                 }
                 (Body::Script(_), ..) => out.extend(&e.declared),
                 _ => out.extend(&e.props),
