@@ -117,6 +117,9 @@ impl Syntax {
         if text == "*" {
             return Some(Syntax(None));
         }
+        if !super::bytes::syntax_fits(text) {
+            return None;
+        }
         text.split('|').map(|part| Self::component(part.trim_ascii())).collect::<Option<Vec<_>>>().map(|list| Syntax(Some(list)))
     }
 

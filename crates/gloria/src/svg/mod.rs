@@ -534,3 +534,6 @@ pub(crate) type Shared<T> = Rc<[T]>;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod sheet_memory;

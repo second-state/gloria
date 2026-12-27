@@ -1413,6 +1413,12 @@ pub(crate) fn member_names() -> &'static [String] {
     })
 }
 
+/// True for the name of a property that the engine has. The name has small letters.
+pub(super) fn is_property(name: &str) -> bool {
+    let canonical = canonical_name(name);
+    name == "all" || Prop::from_name(canonical).is_some() || shorthand(canonical).is_some()
+}
+
 /// Changes an alias or a name with a vendor prefix to the standard name.
 pub fn canonical_name(name: &str) -> &str {
     let name = match flow_alias(name).unwrap_or(name) {

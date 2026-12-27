@@ -224,6 +224,14 @@ pub(super) fn value_fits(property: &str, text: &str, owner: Owner) -> bool {
     text.len() < 256 || text.len().saturating_mul(MOST) <= count::room() || fits(value_bytes(property, text))
 }
 
+/// True if the document has room for the parts of a syntax of a custom property (`<length> | auto`).
+pub(super) fn syntax_fits(text: &str) -> bool {
+    text.len() < 256 || count::fits(text.bytes().filter(|b| *b == b'|').count().saturating_mul(SYNTAX_PART))
+}
+
+/// The bytes of one part of a syntax.
+const SYNTAX_PART: usize = 48;
+
 /// An estimate of the bytes of the result of the parse of a value: at most the bytes that it has. The test
 /// `the_estimate_of_a_value_is_below_its_memory` of `sheet_memory.rs` compares the two.
 pub(crate) fn value_bytes(property: &str, text: &str) -> usize {
@@ -231,15 +239,22 @@ pub(crate) fn value_bytes(property: &str, text: &str) -> usize {
     let input = &mut Parser::new(&mut input);
     if property.starts_with("--") {
         // The value is a text. Only its functions (`var()`) have a structure.
-        return tokens(input, &Costs { token: 0, item: 0, words: false }, false, 0);
+        return tokens(input, &Costs { token: 0, item: 0, words: None }, In::Value, 0);
     }
-    // A shorthand gives a list to each of its longhands.
-    let item = match super::properties::shorthand(super::properties::canonical_name(property)) {
-        Some(longhands) => 64 * longhands.len().min(12),
-        None if property == "will-change" => 80,
-        None => 0,
+    let property = super::properties::canonical_name(property);
+    let grid = property.starts_with("grid");
+    let item = match property {
+        // A shorthand gives a list to each of its longhands.
+        "animation" => 560,
+        "transition" => 330,
+        "background" | "mask" => 700,
+        "will-change" | "anchor-name" | "position-try-fallbacks" => 80,
+        "background-image" | "mask-image" | "font-family" | "text-shadow" | "box-shadow" => 32,
+        _ => 0,
     };
-    tokens(input, &Costs { token: 16, item, words: property.starts_with("grid") }, false, 0)
+    // A row of areas in a shorthand has lists of its own for the sizes and the names of its lines.
+    let words = grid.then_some(if property == "grid-template-areas" { 0 } else { 128 });
+    tokens(input, &Costs { token: if grid { 40 } else { 16 }, item, words }, In::Value, 0)
 }
 
 /// The bytes that a value has at least for its parts.
@@ -248,37 +263,103 @@ struct Costs {
     token: usize,
     /// One item of the list of the value.
     item: usize,
-    /// The words of a string count as tokens (`grid-template-areas`).
-    words: bool,
+    /// The words of a string count, and the string has these bytes too (`grid-template-areas`).
+    words: Option<usize>,
 }
 
-/// The sum of the bytes of the tokens of a text. `path`: the parser is in `path()`, whose string has a command for each
-/// letter.
-fn tokens(input: &mut Parser, costs: &Costs, path: bool, depth: usize) -> usize {
+/// The function whose arguments the parser reads.
+#[derive(Clone, Copy, PartialEq)]
+enum In {
+    /// No function, or a function without a structure of its own.
+    Value,
+    /// `path()`: its string has the commands.
+    Path,
+    /// `shape()`: an item is a command.
+    Shape,
+    /// `var()` and the functions like it: an item is an argument.
+    Reference,
+}
+
+/// The sum of the bytes of the tokens of a text.
+fn tokens(input: &mut Parser, costs: &Costs, place: In, depth: usize) -> usize {
     let mut n = 0usize;
     if crate::guard::stack_low() {
         return n;
     }
     while let Ok(token) = input.next() {
-        let (one, block, inner) = match token {
-            Token::Comma => (if depth == 0 { costs.item } else { 0 }, false, false),
-            Token::Function(name) => {
-                let reference = ["var", "env", "attr", "if"].iter().any(|f| name.eq_ignore_ascii_case(f));
-                (if reference { 128 } else { costs.token }, true, name.eq_ignore_ascii_case("path"))
-            }
-            Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock => (costs.token, true, false),
-            Token::QuotedString(text) if path => (text.len() / 2 * 80, false, false),
-            Token::QuotedString(text) if costs.words => (text.len() / 2 * costs.token, false, false),
-            Token::QuotedString(_) => (costs.token * 4, false, false),
-            Token::UnquotedUrl(_) => (costs.token * 8, false, false),
-            _ => (costs.token, false, false),
+        let (one, block) = match token {
+            Token::Comma => (
+                match place {
+                    In::Shape => 64,
+                    In::Reference => 96,
+                    _ if depth == 0 => costs.item,
+                    _ => 0,
+                },
+                None,
+            ),
+            Token::Function(name) if super::vars::is_reference(name) => (128, Some(In::Reference)),
+            Token::Function(name) if name.eq_ignore_ascii_case("path") => (costs.token, Some(In::Path)),
+            Token::Function(name) if name.eq_ignore_ascii_case("shape") => (costs.token, Some(In::Shape)),
+            Token::Function(_) | Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock => (costs.token, Some(In::Value)),
+            Token::QuotedString(text) if place == In::Path => (path_commands(text) * 80, None),
+            Token::QuotedString(text) if costs.words.is_some() => (text.len().div_ceil(2) * 32 + costs.words.unwrap_or(0), None),
+            Token::QuotedString(text) if place == In::Reference => (text.bytes().filter(|b| *b == b'|').count() * SYNTAX_PART, None),
+            Token::QuotedString(_) => (costs.token * 4, None),
+            Token::UnquotedUrl(_) => (costs.token * 8, None),
+            _ => (costs.token, None),
         };
         n += one;
         // A deeper block is not valid (`MAX_NESTING`).
-        if block && depth < super::MAX_NESTING {
-            let more: Result<usize, cssparser::ParseError<()>> = input.parse_nested_block(|i| Ok(tokens(i, costs, inner, depth + 1)));
+        if let Some(place) = block.filter(|_| depth < super::MAX_NESTING) {
+            let more: Result<usize, cssparser::ParseError<()>> = input.parse_nested_block(|i| Ok(tokens(i, costs, place, depth + 1)));
             n += more.unwrap_or(0);
         }
     }
     n
+}
+
+/// The number of the commands of a path, at most: a command without a letter has the numbers of the command before it.
+fn path_commands(text: &str) -> usize {
+    // The numbers of a command, the numbers of the last command until now, and the parts of the last number.
+    let (mut arity, mut numbers, mut commands) = (2, 0, 0);
+    let (mut number, mut dot, mut last) = (false, false, 0);
+    for b in text.bytes() {
+        let starts = match b {
+            b'0'..=b'9' => !number,
+            b'.' => !number || dot,
+            b'+' | b'-' => !matches!(last, b'e' | b'E'),
+            _ => false,
+        };
+        match b {
+            _ if starts => {
+                if numbers % arity == 0 {
+                    commands += 1;
+                }
+                numbers += 1;
+                (number, dot) = (true, b == b'.');
+            }
+            b'0'..=b'9' | b'+' | b'-' => {}
+            b'e' | b'E' if number => {}
+            b'.' => dot = true,
+            _ => {
+                number = false;
+                if b.is_ascii_alphabetic() {
+                    numbers = 0;
+                    arity = match b.to_ascii_lowercase() {
+                        b'h' | b'v' => 1,
+                        b's' | b'q' => 4,
+                        b'c' => 6,
+                        b'a' => 7,
+                        b'z' => {
+                            commands += 1;
+                            2
+                        }
+                        _ => 2,
+                    };
+                }
+            }
+        }
+        last = b;
+    }
+    commands
 }

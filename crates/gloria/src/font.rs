@@ -14,6 +14,7 @@
 
 use crate::count::Kept;
 use crate::css::font_face::{FontDisplay, FontFaceRule, FontSource};
+use crate::css::sheet::MediaList;
 use crate::host::{FontAbilities, FontError, FontFormats, FontId, FontMetrics, FontQuery, FontSettings, Glyph, TextHost, WebFontFace, WebFontId};
 use crate::dom::{Dom, DomTree};
 use crate::layout::fragment::{BoxContent, FragKind, Fragment};
@@ -25,8 +26,9 @@ use std::rc::{Rc, Weak};
 /// The largest number of `@font-face` rules of one style sheet, and of one document. A later rule is not read.
 pub const MAX_FONT_FACE_RULES: usize = 256;
 
-/// The bytes of the `@font-face` rules that a document keeps after the page refused it (`Fonts::drop_large_rules`).
-const MAX_REFUSED_RULES: usize = 256 << 10;
+/// The bytes of the `@font-face` rules that a document keeps without a count after their sheet went away
+/// (`FontSet::release_rules`).
+const MAX_RELEASED_RULES: usize = 64 << 10;
 /// The largest size of one font file, in bytes. A larger file is a font that failed.
 pub const MAX_FONT_FILE_BYTES: usize = 2 * 1024 * 1024;
 /// The largest number of font files that one document asks for. Text that needs one more face has the fallback font.
@@ -183,24 +185,40 @@ pub(crate) struct FontSet {
 }
 
 impl FontSet {
-    /// Drops the rules after the first `MAX_REFUSED_RULES` bytes, when the page refuses the document. The rules of a normal
-    /// page are small: they stay with their fonts, and the document needs no new load when it fits again. Without this, the
-    /// rules of a sheet that went away could take the room of the next sheet.
-    pub(crate) fn drop_large_rules(&mut self, text: &mut PageText) -> bool {
+    /// Takes the rules out of the count, because the sheet of a rule can go away: the font set must not take the room of the
+    /// next parse of the sheet. The rules of a normal page are small, and they stay with their fonts, so the document needs
+    /// no new load. A rule after the first `MAX_RELEASED_RULES` bytes keeps its count, or it goes away if `all` is true.
+    pub(crate) fn release_rules(&mut self, all: bool, text: &mut PageText) {
         use crate::count::Deep;
-        let mut room = MAX_REFUSED_RULES;
-        let mut fits = |rule: &Kept<FontFaceRule>| {
-            let bytes = rule.deep();
-            let fits = bytes <= room;
-            room = room.saturating_sub(bytes);
-            fits
-        };
-        let keep = self.rules.iter().take_while(|r| fits(r)).count();
-        if keep == self.rules.len() {
-            return false;
+        if self.rules.is_empty() {
+            return;
         }
-        let rules = self.rules[..keep].to_vec();
-        self.set_rules(&rules, text)
+        let _outside = crate::count::outside();
+        let mut room = MAX_RELEASED_RULES;
+        let mut kept = Vec::new();
+        for rule in &self.rules {
+            let bytes = rule.deep() + rule.media.iter().map(|m| m.deep()).sum::<usize>();
+            if bytes > room {
+                if all {
+                    break;
+                }
+                kept.push(rule.clone());
+                continue;
+            }
+            room -= bytes;
+            let mut copy = FontFaceRule::clone(rule);
+            copy.media = copy.media.iter().map(|m| Kept::new(MediaList::clone(m))).collect();
+            kept.push(Kept::new(copy));
+        }
+        if kept.len() < self.rules.len() {
+            self.set_rules(&kept, text);
+        }
+        for face in &mut self.faces {
+            if let Some(rule) = kept.iter().find(|r| **r == face.rule) {
+                face.rule = rule.clone();
+            }
+        }
+        self.rules = kept;
     }
 
     /// Makes the rules of the document the rules of the cascade. A rule that stays keeps its state and its font.

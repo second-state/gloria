@@ -139,10 +139,26 @@ impl MediaList {
         MediaList::parse(&mut parser)
     }
 
+    /// Parses the texts of the media queries of a sheet: its `media` attribute and the `@import` rules above it. The parse
+    /// stops if the document has no room for the lists.
+    pub(crate) fn parse_all(texts: &[Rc<str>]) -> Vec<Kept<MediaList>> {
+        let texts = texts.iter().filter(|text| !text.is_empty());
+        texts.take_while(|text| super::bytes::prelude_fits(text)).map(|text| Kept::new(MediaList::parse_str(text))).collect()
+    }
+
     pub fn parse(input: &mut Parser) -> MediaList {
         let mut queries = Vec::new();
+        MediaList::each_query(input, &mut |q| {
+            queries.push(q);
+            true
+        });
+        MediaList { queries }
+    }
+
+    /// Gives each query of a list to `f`, until `f` returns false.
+    fn each_query(input: &mut Parser, f: &mut dyn FnMut(MediaQuery) -> bool) {
         if input.is_exhausted() {
-            return MediaList { queries };
+            return;
         }
         loop {
             let query = input
@@ -155,12 +171,22 @@ impl MediaList {
                     type_matches: false,
                     features: Vec::new(),
                 });
-            queries.push(query);
-            if input.next().is_err() {
-                break;
+            if !f(query) || input.next().is_err() {
+                return;
             }
         }
-        MediaList { queries }
+    }
+
+    /// `matches` for the text of a list. It makes no list.
+    pub(crate) fn text_matches(text: &str, device: &Device) -> bool {
+        let mut input = ParserInput::new(text);
+        let (mut empty, mut found) = (true, false);
+        MediaList::each_query(&mut Parser::new(&mut input), &mut |q| {
+            empty = false;
+            found = q.matches(device);
+            !found
+        });
+        empty || found
     }
 
     /// True if the text is one media query that is valid.
@@ -171,10 +197,14 @@ impl MediaList {
 
     pub fn matches(&self, device: &Device) -> bool {
         self.queries.is_empty()
-            || self.queries.iter().any(|q| {
-                let features = if q.type_matches { q.features.first().map_or(Some(true), |f| f.eval(device)) } else { Some(false) };
-                features.is_some_and(|m| m != q.negated)
-            })
+            || self.queries.iter().any(|q| q.matches(device))
+    }
+}
+
+impl MediaQuery {
+    fn matches(&self, device: &Device) -> bool {
+        let features = if self.type_matches { self.features.first().map_or(Some(true), |f| f.eval(device)) } else { Some(false) };
+        features.is_some_and(|m| m != self.negated)
     }
 }
 
@@ -503,7 +533,8 @@ pub struct Scope {
 
 pub struct Import {
     pub url: String,
-    pub media: Kept<MediaList>,
+    /// The text of the media queries.
+    pub media: Rc<str>,
     /// The name of the cascade layer of the rules of the imported sheet, below the layer prefix of this sheet.
     /// Empty: the rules of the imported sheet are in the layer prefix of this sheet.
     pub layer: Vec<Rc<str>>,
@@ -921,6 +952,10 @@ pub fn parse_declaration(name: &str, raw: &str, quirk: bool) -> Option<Vec<Decla
 }
 
 fn parse_owned_declaration(name: &str, raw: &str, quirk: bool, owner: Owner) -> Option<Vec<Declaration>> {
+    let custom = name.starts_with("--");
+    if !custom && !super::properties::is_property(&name.to_ascii_lowercase()) {
+        return None;
+    }
     if super::nests_too_deep(raw) || !super::bytes::value_fits(&name.to_ascii_lowercase(), raw, owner) {
         return None;
     }
@@ -928,7 +963,7 @@ fn parse_owned_declaration(name: &str, raw: &str, quirk: bool, owner: Owner) -> 
     if has_bang(value) {
         return None;
     }
-    if name.starts_with("--") {
+    if custom {
         return Some(vec![Declaration {
             decl: Decl::Custom(name.into(), VarText::new(value)?),
             important,
@@ -1018,7 +1053,7 @@ pub fn parse_style_attribute(text: &str, quirk: bool) -> Vec<Declaration> {
 enum AtPrelude {
     Media(MediaList),
     /// `@import` with the URL, the layer (`Some(None)`: an anonymous layer), and the media list.
-    Import(String, Option<Option<Vec<Rc<str>>>>, MediaList),
+    Import(String, Option<Option<Vec<Rc<str>>>>, Rc<str>),
     FontFace,
     /// `@keyframes` with the name of the animation.
     Keyframes(String),
@@ -1222,8 +1257,18 @@ impl<'i> DeclarationParser<'i> for RuleParser<'_> {
     type Error = ();
 
     fn parse_value<'t>(&mut self, name: CowRcStr<'i>, input: &mut Parser<'i, 't>, _start: &ParserState) -> Result<(), ParseError<'i, ()>> {
+        // A rule can look like a declaration (`a:hover .b {}`). It ends here at its name or at its block, so the parser does
+        // not read the rest of the block around it for each rule (CSS Syntax 3, "consume a declaration").
+        let custom = name.starts_with("--");
+        if !custom && !super::properties::is_property(&name.to_ascii_lowercase()) {
+            return Err(input.new_custom_error(()));
+        }
         let start = input.position();
-        while input.next().is_ok() {}
+        while let Ok(token) = input.next() {
+            if !custom && matches!(token, Token::CurlyBracketBlock) {
+                return Err(input.new_custom_error(()));
+            }
+        }
         let declarations = parse_owned_declaration(&name, input.slice_from(start), self.quirk, Owner::Sheet).ok_or_else(|| input.new_custom_error(()))?;
         self.bare_bytes.add(declarations_bytes(&declarations));
         self.bare.extend(declarations);
@@ -1358,7 +1403,9 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                 };
                 // `supports()` after the URL is not implemented: the media list then fails to parse and the import
                 // does not apply.
-                AtPrelude::Import(url, layer, MediaList::parse(input))
+                let start = input.position();
+                while input.next().is_ok() {}
+                AtPrelude::Import(url, layer, input.slice_from(start).trim_ascii().into())
             }
             "font-face" => AtPrelude::FontFace,
             "position-try" => {
@@ -1441,10 +1488,10 @@ impl<'i> AtRuleParser<'i> for RuleParser<'_> {
                     }
                     None => self.layer.clone(),
                 };
-                self.sheet.count.add(std::mem::size_of::<Import>() + url.deep() + layer.capacity() * std::mem::size_of::<Rc<str>>() + BLOCK);
+                self.sheet.count.add(std::mem::size_of::<Import>() + url.deep() + shared_text(&media) + layer.capacity() * std::mem::size_of::<Rc<str>>() + BLOCK);
                 self.sheet.imports.push(Import {
                     url,
-                    media: Kept::new(media),
+                    media,
                     layer,
                     decls_before: self.sheet.layer_decls.len(),
                 });

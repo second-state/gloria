@@ -45,19 +45,19 @@ unsafe impl GlobalAlloc for Measured {
 #[global_allocator]
 static ALLOCATOR: Measured = Measured;
 
-fn live() -> isize {
+pub(crate) fn live() -> isize {
     LIVE.get()
 }
 
 /// Runs `f`. The second value is the largest number of bytes that the thread held in the run above the bytes before it.
-fn peak<T>(f: impl FnOnce() -> T) -> (T, isize) {
+pub(crate) fn peak<T>(f: impl FnOnce() -> T) -> (T, isize) {
     let before = live();
     PEAK.set(before);
     let out = f();
     (out, PEAK.get() - before)
 }
 
-fn repeat(n: usize, one: impl Fn(usize) -> String) -> String {
+pub(crate) fn repeat(n: usize, one: impl Fn(usize) -> String) -> String {
     (0..n).map(one).collect()
 }
 
@@ -285,4 +285,52 @@ fn the_estimate_of_a_value_is_below_its_memory() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+fn one_list(one: &str, n: usize) -> String {
+    vec![one; n].join(",")
+}
+
+/// The largest memory of the parse of one long value stays near the limit.
+#[test]
+fn one_long_value_needs_little_more_memory_than_the_limit() {
+    const LIMIT: usize = 32 << 20;
+    warm();
+    let m = 1_000_000;
+    let mut wrong = Vec::new();
+    for (name, css) in [
+        ("--x: --f(a,a,...)", format!("a{{--x:--f({})}}", one_list("a", m))),
+        ("@property syntax a|a|...", format!("@property --p{{syntax:\"{}\";inherits:true;initial-value:a}}", vec!["a"; 2 * m].join("|"))),
+        ("anchor-name", format!("a{{anchor-name:{}}}", one_list("--a", m))),
+        ("position-try-fallbacks", format!("a{{position-try-fallbacks:{}}}", one_list("--a", m))),
+        ("mask-image", format!("a{{mask-image:{}}}", one_list("none", 2 * m))),
+        ("grid-template", format!("a{{grid-template:{}/1px}}", "\"a\" 1px ".repeat(m * 2 / 5))),
+        ("clip-path: shape()", format!("a{{clip-path:shape(from 0 0,{})}}", one_list("close", m))),
+    ] {
+        let budget = Rc::new(Budget::new(LIMIT, LIMIT));
+        let counter = Counter::new(&budget, false);
+        let _scope = count::enter(&counter);
+        let ((), most) = peak(|| drop(parse_stylesheet(&css, false)));
+        eprintln!("{name}: {} bytes of text need {most} bytes, cut {}", css.len(), count::take_cut());
+        if most > 3 * LIMIT as isize {
+            wrong.push(format!("{name}: {} bytes of text need {most} bytes", css.len()));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A nested rule that starts with the name of an element and a colon is first read as a declaration, up to the end of the
+/// block around it. (Older than the count of the rules, which adds one more scan near the limit.)
+#[test]
+fn nested_rules_with_an_element_and_a_pseudo_class_need_linear_time() {
+    warm();
+    let time = |start: &str| {
+        let css = format!(".p{{{}}}", repeat(800, |i| format!("{start}:hover .c{i}{{top:0;color:red}}")));
+        let begin = std::time::Instant::now();
+        assert_eq!(parse_stylesheet(&css, false).rules.len(), 800);
+        begin.elapsed().as_secs_f64()
+    };
+    let (slow, fast) = (time("a"), time("& a"));
+    eprintln!("a:hover {slow} s, & a:hover {fast} s");
+    assert!(slow < 10.0 * fast, "a:hover {slow} s, & a:hover {fast} s");
 }

@@ -3984,7 +3984,7 @@ last hit test until the tree or a style changes. The tests of the two parts are 
 | The stops of a gradient, the length of a chain of `href` of gradients | 256 and 8 | |
 | The numbers of a dash list, the functions of a transform, and the bytes of a value of a property of SVG | 64, 256, and 1024 | |
 | The bytes of the style sheets of a file. A run of more than 1000 letters does not count: it is the data of a font. | 1 MiB | The sheet has no effect. |
-| The bytes of the parsed style sheets of a file, and of their rule set | 32 MiB | A sheet that does not fit has no effect. The rule set has the rules before the limit. |
+| The bytes of the parsed style sheets of a file, and of their rule set | 32 MiB | A sheet that does not fit has no effect. If the rule set does not fit, no sheet has an effect. |
 | The steps of the cascade of a file, with the files in it (`select::with_steps`). The parts of a calculation count too. | 200 000 000 | The other rules do not apply. |
 | The steps of the cascade of all files that a page loads (`FILE_STYLE_LIMIT`), and 100 000 more for each millisecond | 1 600 000 000, and one half for the foreign documents | A file gets the steps that are left, and at least 4 000 000. |
 | The bytes of the styles of a file | 96 MiB | The other elements have only their attributes. |
@@ -6659,10 +6659,16 @@ are `crates/gloria/tests/layout_memory.rs`.
   - *The sheets of an SVG file are in the memory of the file.* A file can stay longer than the document whose pass
     reads it. Thus its sheets do not count for a document: the file has a counter of its own with a limit of
     32 MiB (`svg::sheet::MAX_PARSED_BYTES`), a sheet above it has no effect, and the bytes are a part of the
-    image budget. Before this rule a file with 0.8 MB of selectors `*` held 39 MB that no
+    image budget. If the rule set does not fit, no sheet of the file has an effect: a part of the rules would give a
+    wrong picture. A drawing with an animation keeps its rule set, and it counts with the styles of the drawing. Before this rule a file with 0.8 MB of selectors `*` held 39 MB that no
     budget had, and its parse and its rule set needed 106 MB.
-  - *The slots keep their media lists.* A refused document counts the parsed `media` attribute of its sheets, because
-    a slot keeps the arguments of its parse. They are some bytes for each sheet.
+  - *The media queries of a slot are text.* A slot keeps the text of the `media` attribute and of the `@import` rules
+    above the sheet, and each parse of the sheet parses them too (`MediaList::parse_all`). So a list counts with
+    its sheet, and a refused document counts nothing for it. Before this rule the list of a `media` attribute had no
+    count: 100 `style` elements with a list of 240 KB made the process grow by 537 MB.
+  - *The font set has its rules without a count.* The faces keep their `@font-face` rules after the sheet went away,
+    so that a font does not load again. `FontSet::release_rules` puts copies without a count in their place, with at
+    most 64 KB for a document. A refusal drops the rules after that size.
   - *The slots stay.* A slot keeps its file, its imports, and the arguments of its parse (`page::SheetSource`).
     The sheet objects, the rule objects, and the rule texts of the scripts do not change: `document.styleSheets`,
     `cssRules`, `insertRule`, `deleteRule`, `adoptedStyleSheets`, and `CSS.registerProperty` work in a refused
@@ -6741,6 +6747,8 @@ are `crates/gloria/tests/layout_memory.rs`.
     `crates/gloria/tests/layout_sheet_rules.rs` does it for a page: `style`, `link`, `@import`, and a shadow tree.
   - *The time of a parse.* The largest memory of a parse with a limit of 4 MiB is below 12 MiB for each kind. The
     vectors of the parser grow by a factor of 2, and the old block and the new one live at the same time.
+  - *A value that the parser drops can refuse a document.* The estimate comes before the parse, so a very long value
+    that is not valid, or a long condition of `@supports`, records a stop if its estimate does not fit.
   - *What does not count.* A native function parses with no current counter (`insertRule`, `CSS.supports`,
     `querySelector`), and it drops the result; the rules that stay are parsed again in `install_sheet`.
   - *The size of usual sheets.* `bootstrap.min.css` 5.3.3 (233 KB, 2540 rules, 7243 declarations) counts 2.9 MB with
@@ -6798,8 +6806,8 @@ are `crates/gloria/tests/layout_memory.rs`.
   Each node loses its style and the styles of its pseudo-elements, and the animator loses its kept styles
   (`dom::forget_styles`, `Animator::forget_styles`). The parsed sheets go away too ("A refused document has no
   parsed sheet" above). `Core::free_document` is the one function that frees what a document counts: in the
-  tests, a refused document counts only the media lists of its slots. The count does not need the rule for the
-  styles. It is there because the document shows nothing, so its styles have no reader, and their bytes are room that the other documents of
+  tests, a refused document counts 0 bytes. The count does not need the rule for the styles. It is there because the
+  document shows nothing, so its styles have no reader, and their bytes are room that the other documents of
   the page can use. A node that leaves the document loses its style for the same reason (`dom::set_tree_flags`):
   no code reads it, and a script can keep the node for a long time. A document that leaves its frame (the
   `iframe` element left its document, or the frame got another document) loses the styles of its nodes at once

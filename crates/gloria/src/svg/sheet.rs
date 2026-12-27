@@ -233,6 +233,8 @@ pub(super) struct Styler {
     /// The style of each node at the last call of `write`.
     written: Vec<Option<Rc<ComputedStyle>>>,
     first: bool,
+    /// The bytes of the rule set.
+    rule_bytes: usize,
     /// The counter of the bytes of the styles of the file.
     count: Rc<Counter>,
 }
@@ -281,15 +283,22 @@ impl Styler {
             }
         }
         let written = vec![None; nodes.len()];
-        // A rule set that does not fit has the rules before the limit.
-        let rules = {
+        let before = parsed.bytes();
+        let mut rules = {
             let _count = crate::count::enter(parsed);
             RuleSet::new(sheets, device, &[])
         };
+        if parsed.take_cut() {
+            // A part of the rules would give a wrong picture: the sheets of the file have no effect.
+            let engine: Sheets = sheets.iter().filter(|s| matches!(s.0, Origin::UserAgent)).cloned().collect();
+            let _outside = crate::count::outside();
+            rules = RuleSet::new(&engine, device, &[]);
+        }
+        let rule_bytes = parsed.bytes().saturating_sub(before);
         // The styles of the file count in a budget of the file: the limit ends the pass (`crate::count`).
         let count = Counter::new(&Rc::new(Budget::new(MAX_STYLE_BYTES, usize::MAX)), false);
         dom.document_data_mut().styles = Some(count.clone());
-        let mut styler = Styler { dom, nodes, parents, hidden: Hidden::default(), rules, scopes: Scopes::default(), containers: Containers::default(), animator: Animator::default(), written, first: true, count };
+        let mut styler = Styler { dom, nodes, parents, hidden: Hidden::default(), rules, scopes: Scopes::default(), containers: Containers::default(), animator: Animator::default(), written, first: true, rule_bytes, count };
         meter::within(MAX_STYLE_BYTES, || {
             if let Some(start) = start {
                 styler.animator.sync(start, start);
@@ -349,14 +358,14 @@ impl Styler {
     }
 
     /// The memory of the lists and of the texts in the styles in bytes. The properties of a document have copies of them.
-    /// `kept`: the document keeps the styles too. The counter of the file has the bytes of all its styles.
+    /// `kept`: the document keeps the styles and the rule set too. The counter of the file has the bytes of all its styles.
     pub fn bytes(&self, kept: bool) -> usize {
         let structures = self.written.iter().flatten().count() * meter::STYLE;
         let properties = self.count.bytes().saturating_sub(structures);
         if !kept {
             return properties;
         }
-        properties + self.count.bytes()
+        properties + self.count.bytes() + self.rule_bytes
     }
 
     /// Gives the nodes of a document the properties of their styles. Returns the steps of the nodes that changed.
