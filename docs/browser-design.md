@@ -6743,9 +6743,9 @@ are `crates/gloria/tests/layout_memory.rs`.
   - *The rule set.* `RuleSet::new` adds the bytes of its index while it makes the index, and it stops at the limit.
     At the end the number becomes the exact one. The pass refuses the document if a new rule set did not fit.
   - *The test.* `crates/gloria/src/sheet_memory.rs` compares the count of approximately 65 kinds of sheets with the
-    bytes that the allocator gave, and it measures the largest memory of a parse with a limit.
-    `crates/gloria/tests/layout_sheet_rules.rs` does it for a page: `style`, `link`, `@import`, and a shadow tree.
-  - *The time of a parse.* The largest memory of a parse with a limit of 4 MiB is below 12 MiB for each kind. The
+    growth of a process, and it measures the largest memory of a parse with a limit. Each kind has a process of its
+    own. `crates/gloria/tests/layout_sheet_rules.rs` does it for a page: `style`, `link`, `@import`, and a shadow tree.
+  - *The memory of a parse.* The largest memory of a parse with a limit of 4 MiB is below 12 MiB for each kind. The
     vectors of the parser grow by a factor of 2, and the old block and the new one live at the same time.
   - *A value that the parser drops can refuse a document.* The estimate comes before the parse, so a very long value
     that is not valid, or a long condition of `@supports`, records a stop if its estimate does not fit.

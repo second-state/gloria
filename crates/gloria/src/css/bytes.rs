@@ -249,7 +249,7 @@ pub(crate) fn value_bytes(property: &str, text: &str) -> usize {
         "transition" => 330,
         "background" | "mask" => 700,
         "will-change" | "anchor-name" | "position-try-fallbacks" => 80,
-        "background-image" | "mask-image" | "font-family" | "text-shadow" | "box-shadow" => 32,
+        "background-image" | "mask-image" | "font-family" | "font" | "text-shadow" | "box-shadow" => 32,
         _ => 0,
     };
     // A row of areas in a shorthand has lists of its own for the sizes and the names of its lines.

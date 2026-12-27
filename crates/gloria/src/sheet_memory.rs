@@ -1,60 +1,88 @@
-//! Tests: the count of a parsed style sheet and of a rule set against the bytes that the allocator gave
+//! Tests: the count of a parsed style sheet and of a rule set against the memory of the process
 //! (docs/browser-design.md, section 9, "The layout limit").
 
 use crate::budget::Budget;
 use crate::count::{self, Counter};
 use crate::css::cascade::{Origin, RuleSet, Sheets};
 use crate::css::sheet::{parse_stylesheet, Device, Stylesheet};
-use crate::layout::meter::BLOCK;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+use std::process::Stdio;
 use std::rc::Rc;
 
-/// The system allocator with a count of the bytes of the thread. Each block counts `BLOCK` bytes more, as in `count`.
-struct Measured;
+/// The environment variable that names the case for a child process.
+const CASE: &str = "MEMORY_CASE";
 
-thread_local! {
-    static LIVE: Cell<isize> = const { Cell::new(0) };
-    static PEAK: Cell<isize> = const { Cell::new(0) };
-}
-
-fn note(change: isize) {
-    // A thread that ends has no counters.
-    let _ = LIVE.try_with(|live| {
-        live.set(live.get() + change);
-        let _ = PEAK.try_with(|peak| peak.set(peak.get().max(live.get())));
-    });
-}
-
-// SAFETY: each function gives its arguments to the system allocator.
-unsafe impl GlobalAlloc for Measured {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        note((layout.size() + BLOCK) as isize);
-        unsafe { System.alloc(layout) }
+/// The memory of the process in bytes, and its largest memory: the status of the process (Linux), or `vmmap` (macOS).
+fn memory() -> (i64, i64) {
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        let field = |name: &str| status.lines().find_map(|l| l.strip_prefix(name)).and_then(|l| l.split_ascii_whitespace().next()?.parse::<i64>().ok()).expect("a field") * 1024;
+        return (field("VmRSS:"), field("VmHWM:"));
     }
-    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
-        note(-((layout.size() + BLOCK) as isize));
-        unsafe { System.dealloc(at, layout) }
-    }
-    unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        note(size as isize - layout.size() as isize);
-        unsafe { System.realloc(at, layout, size) }
-    }
+    let out = std::process::Command::new("vmmap").args(["-summary", &std::process::id().to_string()]).output().expect("vmmap");
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let field = |name: &str| {
+        let value = text.lines().find_map(|l| l.strip_prefix(name)).expect("a field").trim_ascii();
+        let (number, unit) = value.split_at(value.len() - 1);
+        let scale = match unit { "K" => 1024.0, "M" => 1048576.0, "G" => 1073741824.0, _ => 1.0 };
+        (number.parse::<f64>().expect("a number") * scale) as i64
+    };
+    (field("Physical footprint:"), field("Physical footprint (peak):"))
 }
 
-#[global_allocator]
-static ALLOCATOR: Measured = Measured;
-
-pub(crate) fn live() -> isize {
-    LIVE.get()
-}
-
-/// Runs `f`. The second value is the largest number of bytes that the thread held in the run above the bytes before it.
-pub(crate) fn peak<T>(f: impl FnOnce() -> T) -> (T, isize) {
-    let before = live();
-    PEAK.set(before);
+/// Runs `f`. The second value is the growth of the memory, and the third value is the largest growth in the run.
+pub(crate) fn measure<T>(f: impl FnOnce() -> T) -> (T, i64, i64) {
+    // The largest memory starts again from the memory of now (Linux).
+    let _ = std::fs::write("/proc/self/clear_refs", "5");
+    let before = memory().0;
     let out = f();
-    (out, PEAK.get() - before)
+    let (now, most) = memory();
+    (out, now - before, most - before)
+}
+
+/// The case of this process, if it is a child of `measure_cases`.
+pub(crate) fn child_case() -> Option<String> {
+    std::env::var(CASE).ok()
+}
+
+/// The text of the case of this process. The parent makes it: the free blocks of that work would hide a part of the growth.
+fn child_text() -> String {
+    std::io::read_to_string(std::io::stdin()).expect("the text of the case")
+}
+
+/// The numbers that a child gives to `measure_cases`.
+pub(crate) fn answer(numbers: &[i64]) {
+    println!("MEMORY {}", numbers.iter().map(i64::to_string).collect::<Vec<_>>().join(" "));
+}
+
+/// Runs the test `test` in a new process for each case, because the memory of a process is not exact after other work. The
+/// test finds its case with `child_case`, and it gives its numbers with `answer`.
+pub(crate) fn measure_cases(test: &str, cases: &[&str]) -> Vec<Vec<i64>> {
+    measure_texts(test, cases, &|_| "")
+}
+
+/// `measure_cases` with a text for each case (`child_text`).
+fn measure_texts<'a>(test: &str, cases: &[&str], text: &(dyn Fn(usize) -> &'a str + Sync)) -> Vec<Vec<i64>> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found = std::sync::Mutex::new(vec![Vec::new(); cases.len()]);
+    let run = || loop {
+        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some(case) = cases.get(i) else { return };
+        let mut child = std::process::Command::new(std::env::current_exe().expect("the path of the test"));
+        // The allocator of glibc gives a large block back to the system at once.
+        child.args(["--exact", test, "--nocapture", "--test-threads=1"]).env(CASE, case).env("MALLOC_MMAP_THRESHOLD_", "65536").env("MALLOC_TRIM_THRESHOLD_", "65536");
+        let mut child = child.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("a run");
+        // A child that needs no text can end before the write.
+        let _ = std::io::Write::write_all(&mut child.stdin.take().expect("a pipe"), text(i).as_bytes());
+        let out = child.wait_with_output().expect("a run");
+        let printed = String::from_utf8_lossy(&out.stdout).to_string();
+        let line = printed.lines().find_map(|l| l.split("MEMORY ").nth(1)).unwrap_or_else(|| panic!("{case}: {printed} {}", String::from_utf8_lossy(&out.stderr)));
+        found.lock().expect("a lock")[i] = line.split(' ').map(|n| n.parse().expect("a number")).collect();
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..std::thread::available_parallelism().map_or(2, |n| n.get()) {
+            scope.spawn(run);
+        }
+    });
+    found.into_inner().expect("a lock")
 }
 
 pub(crate) fn repeat(n: usize, one: impl Fn(usize) -> String) -> String {
@@ -157,33 +185,36 @@ fn warm() {
     }
 }
 
-fn selected(name: &str) -> bool {
-    std::env::var("SHEET").map_or(true, |s| name.contains(&s))
-}
-
-/// The count of each sheet and of its rule set is the memory that they hold.
+/// The count of each sheet with its rule set is the memory that they hold.
 #[test]
 fn the_count_of_a_sheet_is_its_memory() {
-    warm();
-    let mut failed = Vec::new();
-    for (name, css) in sheets(4000).into_iter().filter(|s| selected(s.0)) {
+    if let Some(case) = child_case() {
+        warm();
+        let css = child_text();
         let budget = Rc::new(Budget::new(usize::MAX, usize::MAX));
         let counter = Counter::new(&budget, false);
         let _scope = count::enter(&counter);
-        let before = live();
-        let sheet = Rc::new(parse_stylesheet(&css, false));
-        let (real, counted) = (live() - before, budget.get());
-        let rules = rule_set(&sheet);
-        let (real_set, counted_set) = (live() - before - real, budget.get() - counted);
-        eprintln!("{name}: {} bytes of text; the sheet has {real}, count {counted}; the rule set has {real_set}, count {counted_set}", css.len());
-        for (what, real, counted) in [("sheet", real as f64, counted as f64), ("rule set", real_set as f64, counted_set as f64)] {
-            // A small value has no weight in the count.
-            if (real - counted).abs() > 16384.0 && !(0.8..=1.25).contains(&(counted / real)) {
-                failed.push(format!("{name}: the {what} has {real} bytes, and it counts {counted}"));
-            }
+        let (held, real, _) = measure(|| {
+            let sheet = Rc::new(parse_stylesheet(&css, false));
+            let rules = rule_set(&sheet);
+            (sheet, rules)
+        });
+        let counted = budget.get();
+        drop(held);
+        assert_eq!(budget.get(), 0, "{case}");
+        return answer(&[css.len() as i64, real, counted as i64]);
+    }
+    let all = sheets(100_000);
+    let names: Vec<&str> = all.iter().map(|s| s.0).collect();
+    let mut failed = Vec::new();
+    for (name, found) in names.iter().zip(measure_texts("sheet_memory::the_count_of_a_sheet_is_its_memory", &names, &|i| &all[i].1)) {
+        let (real, counted) = (found[1] as f64, found[2] as f64);
+        eprintln!("{name}: {} bytes of text; the process grew by {real}, and the count is {counted}", found[0]);
+        // The process keeps pages with free blocks, so its growth can be larger than the memory in use. The end of a list with
+        // room for more items has no pages, so it can be smaller too. A small value has no weight in the count.
+        if (real - counted).abs() > 1e6 && !(0.7..=1.5).contains(&(counted / real)) {
+            failed.push(format!("{name}: the process grew by {real} bytes, and the count is {counted}"));
         }
-        drop((rules, sheet));
-        assert_eq!(budget.get(), 0, "{name}");
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
@@ -192,96 +223,128 @@ fn the_count_of_a_sheet_is_its_memory() {
 #[test]
 fn a_sheet_above_the_limit_needs_little_more_memory_than_the_limit() {
     const LIMIT: usize = 4 << 20;
-    warm();
-    let mut failed = Vec::new();
-    for (name, css) in sheets(400_000).into_iter().filter(|s| selected(s.0)) {
+    if let Some(case) = child_case() {
+        warm();
+        let css = child_text();
         let budget = Rc::new(Budget::new(LIMIT, LIMIT));
         let counter = Counter::new(&budget, false);
         let _scope = count::enter(&counter);
-        let ((), most) = peak(|| {
+        let ((), _, most) = measure(|| {
             let sheet = Rc::new(parse_stylesheet(&css, false));
             if !count::full() && !count::take_cut() {
                 rule_set(&sheet);
             }
         });
-        count::take_cut();
-        eprintln!("{name}: {} bytes of text, at most {most} bytes", css.len());
-        if most > 4 * LIMIT as isize {
-            failed.push(format!("{name}: {} bytes of text need {most} bytes", css.len()));
+        assert_eq!(budget.get(), 0, "{case}");
+        return answer(&[css.len() as i64, most]);
+    }
+    let all = sheets(400_000);
+    let names: Vec<&str> = all.iter().map(|s| s.0).collect();
+    let mut failed = Vec::new();
+    for (name, found) in names.iter().zip(measure_texts("sheet_memory::a_sheet_above_the_limit_needs_little_more_memory_than_the_limit", &names, &|i| &all[i].1)) {
+        eprintln!("{name}: {} bytes of text, at most {} bytes", found[0], found[1]);
+        if found[1] > 4 * LIMIT as i64 {
+            failed.push(format!("{name}: {} bytes of text need {} bytes", found[0], found[1]));
         }
-        assert_eq!(budget.get(), 0, "{name}");
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Values with many parts: a name, the property, and the value with `n` parts.
+fn values(n: usize) -> Vec<(&'static str, &'static str, String)> {
+    let list = |one: &str| vec![one; n].join(",");
+    vec![
+        ("text shadows", "text-shadow", list("3px 0 red")),
+        ("box shadows", "box-shadow", list("0 0")),
+        ("transforms", "transform", "scale(1) ".repeat(n)),
+        ("filters", "filter", "blur(1px) ".repeat(n)),
+        ("a calculation", "width", format!("calc(1em{})", " + 1em".repeat(n))),
+        ("min()", "width", format!("min({})", list("1em"))),
+        ("a gradient", "background-image", format!("linear-gradient({})", list("red"))),
+        ("images", "background-image", list("url(a)")),
+        ("backgrounds", "background", list("url(a)")),
+        ("masks", "mask", list("url(a)")),
+        ("animations", "animation", list("a 1s")),
+        ("transitions", "transition", list("top 1s")),
+        ("families", "font-family", list("x")),
+        ("families in a shorthand", "font", format!("12px {}", list("x"))),
+        ("tracks", "grid-template-columns", "1px ".repeat(n)),
+        ("areas", "grid-template-areas", format!("\"{}\"", "a ".repeat(n))),
+        ("rows of areas", "grid-template", format!("{}/1px", "\"a\" 1px ".repeat(n))),
+        ("a polygon", "clip-path", format!("polygon({})", list("1px 2em"))),
+        ("a polygon with calculations", "clip-path", format!("polygon({})", list("calc(1px + 1%) 2em"))),
+        ("a path with small commands", "clip-path", format!("path(\"M0 0{}\")", "h1".repeat(n))),
+        ("a path with curves", "clip-path", format!("path(\"M0 0{}\")", "C1.5-2.25.5 3 4 5".repeat(n))),
+        ("a path without letters", "clip-path", format!("path(\"M0 0h{}\")", "1 ".repeat(n))),
+        ("a motion path", "offset-path", format!("polygon({})", list("1px 2em"))),
+        ("a shape", "clip-path", format!("shape(from 0 0,{})", list("close"))),
+        ("counters", "counter-reset", "a 1 ".repeat(n)),
+        ("content", "content", "\"a\" ".repeat(n)),
+        ("references", "color", "var(--a) ".repeat(n)),
+        ("references in a custom property", "--x", "var(--a) ".repeat(n)),
+        ("arguments of a function", "--x", format!("--f({})", list("a"))),
+        ("a plain custom property", "--x", "a b ".repeat(n)),
+        ("will-change", "will-change", list("top")),
+        ("anchor names", "anchor-name", list("--a")),
+    ]
+}
+
+/// The estimate that the parser makes before it parses a value is not above the memory of the value, so it refuses no
+/// document that has room. It is not far below that memory.
+#[test]
+fn the_estimate_of_a_value_is_below_its_memory() {
+    const PARTS: usize = 60_000;
+    if let Some(case) = child_case() {
+        let (_, property, _) = values(1).into_iter().find(|v| v.0 == case).expect("a value");
+        let value = child_text();
+        parse_stylesheet("a{color:red}", false);
+        let (declarations, _, most) = measure(|| crate::css::sheet::parse_declaration(property, &value, false));
+        assert!(declarations.is_some_and(|d| !d.is_empty()), "{case}");
+        return answer(&[value.len() as i64, most, crate::css::bytes::value_bytes(property, &value) as i64]);
+    }
+    let all = values(PARTS);
+    let names: Vec<&str> = all.iter().map(|v| v.0).collect();
+    let mut wrong = Vec::new();
+    for ((name, property, _), found) in all.iter().zip(measure_texts("sheet_memory::the_estimate_of_a_value_is_below_its_memory", &names, &|i| &all[i].2)) {
+        let [text, most, estimate] = found[..] else { panic!("three numbers") };
+        eprintln!("{name}: {text} bytes of text need {most} bytes, and the estimate is {estimate}");
+        // The memory of a process comes in pages.
+        let small = most < 2 << 20;
+        if estimate > most + 200_000 || (estimate * 4 < most && !small) || most > 256 * text {
+            wrong.push(format!("{name} ({property}): {text} bytes of text need {most} bytes, and the estimate is {estimate}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The memory of an SVG file has its parsed sheets, and a sheet above the limit of a file has no effect. Before this rule
 /// a file with 0.8 MB of text held 39 MB that no budget had.
 #[test]
 fn the_sheets_of_an_svg_file_are_in_the_memory_of_the_file() {
-    const LIMIT: isize = 32 << 20;
-    let file = |css: &str| format!("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><style>{css}</style><rect width='9' height='9'/></svg>");
-    let mut wrong = Vec::new();
-    for (name, css) in [
-        ("many small selectors", format!("{}{{fill:red}}", vec!["*"; 400_000].join(","))),
-        ("many selectors in :is()", format!(":is({}){{fill:red}}", vec!["*"; 400_000].join(","))),
-        ("rules", repeat(20_000, |i| format!(".a{i}{{fill:red}}"))),
-        ("few rules", repeat(500, |i| format!(".a{i}{{fill:red}}"))),
-    ] {
-        let text = file(&css);
+    const LIMIT: i64 = 32 << 20;
+    const CASES: [&str; 4] = ["many small selectors", "many selectors in :is()", "rules", "few rules"];
+    if let Some(case) = child_case() {
+        let file = |css: &str| format!("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'><style>{css}</style><rect width='9' height='9'/></svg>");
+        let text = file(&match &*case {
+            "many small selectors" => format!("{}{{fill:red}}", one_list("*", 400_000)),
+            "many selectors in :is()" => format!(":is({}){{fill:red}}", one_list("*", 400_000)),
+            "rules" => repeat(20_000, |i| format!(".a{i}{{fill:red}}")),
+            _ => repeat(500, |i| format!(".a{i}{{fill:red}}")),
+        });
         crate::svg::Document::parse(file("a{fill:red}").as_bytes());
-        let before = live();
         let mut bytes = usize::MAX;
-        let (document, most) = peak(|| crate::svg::Document::parse_with(text.as_bytes(), &mut 1_000_000_000, &mut bytes));
-        let held = live() - before;
-        // The text of the file is in the nodes. The rest of a file is small.
-        if most > LIMIT * 3 / 2 || held > bytes as isize * 5 / 4 + 100_000 {
-            wrong.push(format!("{name}: {} bytes of text: at most {most}, held {held}, stated {bytes}", text.len()));
-        }
-        drop(document);
+        let (document, held, most) = measure(|| crate::svg::Document::parse_with(text.as_bytes(), &mut 1_000_000_000, &mut bytes));
+        assert!(document.is_some());
+        return answer(&[text.len() as i64, held, most, bytes as i64]);
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-/// The estimate that the parser makes before it parses a value is not above the memory of the value, so it refuses no
-/// document that has room. It is not far below that memory.
-#[test]
-fn the_estimate_of_a_value_is_below_its_memory() {
-    let list = |one: &str| vec![one; 4000].join(",");
     let mut wrong = Vec::new();
-    for (property, value) in [
-        ("text-shadow", list("3px 0 red")),
-        ("box-shadow", list("0 0")),
-        ("transform", "scale(1) ".repeat(4000)),
-        ("filter", "blur(1px) ".repeat(4000)),
-        ("width", format!("calc(1em{})", " + 1em".repeat(4000))),
-        ("width", format!("min({})", list("1em"))),
-        ("background-image", format!("linear-gradient({})", list("red"))),
-        ("background-image", list("url(a)")),
-        ("background", list("url(a)")),
-        ("mask", list("url(a)")),
-        ("animation", list("a 1s")),
-        ("transition", list("top 1s")),
-        ("font-family", list("x")),
-        ("grid-template-columns", "1px ".repeat(4000)),
-        ("grid-template-areas", format!("\"{}\"", "a ".repeat(4000))),
-        ("clip-path", format!("polygon({})", list("1px 2em"))),
-        ("clip-path", format!("polygon({})", list("calc(1px + 1%) 2em"))),
-        ("clip-path", format!("path(\"M0 0{}\")", "h1".repeat(4000))),
-        ("offset-path", format!("polygon({})", list("1px 2em"))),
-        ("counter-reset", "a 1 ".repeat(4000)),
-        ("content", "\"a\" ".repeat(4000)),
-        ("color", "var(--a) ".repeat(4000)),
-        ("--x", "var(--a) ".repeat(4000)),
-        ("--x", "a b ".repeat(4000)),
-        ("will-change", list("top")),
-    ] {
-        parse_stylesheet("a{color:red}", false);
-        let (declarations, most) = peak(|| crate::css::sheet::parse_declaration(property, &value, false));
-        assert!(declarations.is_some_and(|d| !d.is_empty()), "{property}");
-        let estimate = crate::css::bytes::value_bytes(property, &value) as isize;
-        let text = &value[..30.min(value.len())];
-        eprintln!("{property}: {text}: the value needs {most} bytes, and the estimate is {estimate}");
-        if estimate > most || (estimate * 4 < most && !property.starts_with("--")) || most > 256 * value.len() as isize {
-            wrong.push(format!("{property}: {text}: the value needs {most} bytes, and the estimate is {estimate}"));
+    for (name, found) in CASES.iter().zip(measure_cases("sheet_memory::the_sheets_of_an_svg_file_are_in_the_memory_of_the_file", &CASES)) {
+        let [text, held, most, stated] = found[..] else { panic!("four numbers") };
+        // The text of the file is in the nodes. The rest of a file is small.
+        let line = format!("{name}: {text} bytes of text: at most {most}, held {held}, stated {stated}");
+        eprintln!("{line}");
+        if most > LIMIT * 3 / 2 || held > stated * 5 / 4 + 1_500_000 {
+            wrong.push(line);
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -295,25 +358,29 @@ fn one_list(one: &str, n: usize) -> String {
 #[test]
 fn one_long_value_needs_little_more_memory_than_the_limit() {
     const LIMIT: usize = 32 << 20;
-    warm();
-    let m = 1_000_000;
-    let mut wrong = Vec::new();
-    for (name, css) in [
-        ("--x: --f(a,a,...)", format!("a{{--x:--f({})}}", one_list("a", m))),
-        ("@property syntax a|a|...", format!("@property --p{{syntax:\"{}\";inherits:true;initial-value:a}}", vec!["a"; 2 * m].join("|"))),
-        ("anchor-name", format!("a{{anchor-name:{}}}", one_list("--a", m))),
-        ("position-try-fallbacks", format!("a{{position-try-fallbacks:{}}}", one_list("--a", m))),
-        ("mask-image", format!("a{{mask-image:{}}}", one_list("none", 2 * m))),
-        ("grid-template", format!("a{{grid-template:{}/1px}}", "\"a\" 1px ".repeat(m * 2 / 5))),
-        ("clip-path: shape()", format!("a{{clip-path:shape(from 0 0,{})}}", one_list("close", m))),
-    ] {
-        let budget = Rc::new(Budget::new(LIMIT, LIMIT));
-        let counter = Counter::new(&budget, false);
+    const CASES: [&str; 7] = ["--f()", "@property", "anchor-name", "position-try-fallbacks", "mask-image", "grid-template", "shape()"];
+    if let Some(case) = child_case() {
+        let m = 1_000_000;
+        let css = match &*case {
+            "--f()" => format!("a{{--x:--f({})}}", one_list("a", m)),
+            "@property" => format!("@property --p{{syntax:\"{}\";inherits:true;initial-value:a}}", vec!["a"; 2 * m].join("|")),
+            "anchor-name" => format!("a{{anchor-name:{}}}", one_list("--a", m)),
+            "position-try-fallbacks" => format!("a{{position-try-fallbacks:{}}}", one_list("--a", m)),
+            "mask-image" => format!("a{{mask-image:{}}}", one_list("none", 2 * m)),
+            "grid-template" => format!("a{{grid-template:{}/1px}}", "\"a\" 1px ".repeat(m * 2 / 5)),
+            _ => format!("a{{clip-path:shape(from 0 0,{})}}", one_list("close", m)),
+        };
+        warm();
+        let counter = Counter::new(&Rc::new(Budget::new(LIMIT, LIMIT)), false);
         let _scope = count::enter(&counter);
-        let ((), most) = peak(|| drop(parse_stylesheet(&css, false)));
-        eprintln!("{name}: {} bytes of text need {most} bytes, cut {}", css.len(), count::take_cut());
-        if most > 3 * LIMIT as isize {
-            wrong.push(format!("{name}: {} bytes of text need {most} bytes", css.len()));
+        let ((), _, most) = measure(|| drop(parse_stylesheet(&css, false)));
+        return answer(&[css.len() as i64, most]);
+    }
+    let mut wrong = Vec::new();
+    for (name, found) in CASES.iter().zip(measure_cases("sheet_memory::one_long_value_needs_little_more_memory_than_the_limit", &CASES)) {
+        eprintln!("{name}: {} bytes of text need {} bytes", found[0], found[1]);
+        if found[1] > 3 * LIMIT as i64 {
+            wrong.push(format!("{name}: {} bytes of text need {} bytes", found[0], found[1]));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
