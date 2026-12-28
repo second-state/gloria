@@ -284,3 +284,58 @@ fn random_changes_of_a_link_give_the_styles_of_a_model() {
         assert!(ends(&mut h).len() <= 1, "{name}, {seed}");
     }
 }
+
+/// `disabled` of the sheet object of an `@import` rule takes its rules away and gives them back, also with a change of its
+/// rules, and also for an import of an import.
+#[test]
+fn an_import_gets_the_rules_of_its_file_again() {
+    for owner in ["<link id=l rel=stylesheet href='/outer.css'>", "<style id=l>@import url(/middle.css);</style>"] {
+        let mut h = open("/outer.css");
+        h.net.respond("GET", &format!("{A}/two"), ScriptedResponse::html(&format!("<!doctype html>{owner}<body><p id=p>text</p></body>")));
+        h.page.navigate(&format!("{A}/two"));
+        run_frames(&mut h, 8);
+        let path = if owner.starts_with("<link") { ".cssRules[0].styleSheet" } else { "" };
+        eval(&mut h, &format!("var l = document.getElementById('l'), middle = l.sheet{path}.cssRules[0].styleSheet, inner = l.sheet.cssRules[0].styleSheet; if (middle.cssRules[0].styleSheet) middle = middle.cssRules[0].styleSheet; 0"));
+        // `inner` is the sheet that the element imports, and `middle` is the sheet with the large rules.
+        let before = count(&mut h);
+        h.page.set_layout_limit(before + 100_000);
+        assert_eq!(width(&mut h), "70px", "{owner}");
+        for sheet in ["middle", "inner"] {
+            for _ in 0..2 {
+                eval(&mut h, &format!("{sheet}.disabled = true; 0"));
+                assert_eq!(width(&mut h), "384px", "{owner}: {sheet}");
+                assert!(count(&mut h) < before / 4, "{owner}: {sheet}");
+                eval(&mut h, &format!("{sheet}.disabled = false; 0"));
+                run_frames(&mut h, 8);
+                assert_eq!((ends(&mut h), width(&mut h)), (vec![], "70px".to_string()), "{owner}: {sheet}");
+                assert!(count(&mut h).abs_diff(before) < 20_000, "{owner}: {sheet}");
+            }
+        }
+        // Both are disabled, and they come back in each order.
+        for order in [["middle", "inner"], ["inner", "middle"]] {
+            eval(&mut h, "middle.disabled = inner.disabled = true; 0");
+            assert_eq!(width(&mut h), "384px", "{owner}");
+            eval(&mut h, &format!("{}.disabled = false; 0", order[0]));
+            run_frames(&mut h, 8);
+            assert_eq!(width(&mut h), "384px", "{owner}: {order:?}");
+            eval(&mut h, &format!("{}.disabled = false; 0", order[1]));
+            run_frames(&mut h, 8);
+            assert_eq!(width(&mut h), "70px", "{owner}: {order:?}");
+        }
+        // The rules of the script come back, not the rules of the file.
+        eval(&mut h, "middle.insertRule('#p { width: 80px }', middle.cssRules.length); middle.disabled = true; 0");
+        assert_eq!(width(&mut h), "384px", "{owner}");
+        eval(&mut h, "middle.disabled = false; 0");
+        assert_eq!(width(&mut h), "80px", "{owner}");
+        // A refused document gets the rules of the file.
+        eval(&mut h, "inner.disabled = true; 0");
+        h.page.set_layout_limit(1);
+        eval(&mut h, "document.body.append('x'); 0");
+        assert_eq!(ends(&mut h).len(), 1, "{owner}");
+        eval(&mut h, "inner.disabled = false; 0");
+        h.page.set_layout_limit(before + 100_000);
+        eval(&mut h, "document.body.append('x'); 0");
+        run_frames(&mut h, 8);
+        assert_eq!((ends(&mut h), width(&mut h)), (vec![], "80px".to_string()), "{owner}");
+    }
+}

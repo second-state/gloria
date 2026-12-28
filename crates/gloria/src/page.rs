@@ -2828,8 +2828,10 @@ impl Core {
                     self.install_sheet(slot, &file.text, &file.base, media, depth, &layers);
                     self.slots[slot].file = Some(file);
                     if depth > 0 && self.edited_imports {
-                        // `collect` gives the sheet the rules of the script again.
+                        // `collect` gives the sheet the rules of the script again: at the next read of a sheet object, or in
+                        // the next pass.
                         self.seen_tree = None;
+                        self.reselect = true;
                     }
                 }
             }
@@ -3178,9 +3180,44 @@ impl Core {
         Some(LinkSheet { id: file.id, href, readable: file.readable })
     }
 
-    /// Gives the imported sheets below a slot the rules that a script gave them. Returns true if a sheet changed.
+    /// The imported sheets below a slot with the rules of a script that are not in `edits` any more: a script took the
+    /// change back (`sheet.disabled = false`).
+    fn undone_imports(&self, root: usize, edits: &[(Vec<u32>, crate::js::sheets::SharedRules)]) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut todo = vec![(root, Vec::new())];
+        while let Some((parent, path)) = todo.pop() {
+            for (&slot, i) in self.slots[parent].imports.iter().zip(0u32..) {
+                let mut path: Vec<u32> = path.clone();
+                path.push(i);
+                if self.slots[slot].edited.is_some() && !edits.iter().any(|e| e.0 == path) {
+                    // The parse of its file makes the slots of its imports again.
+                    out.push(slot);
+                } else if !self.slots[slot].imports.is_empty() {
+                    todo.push((slot, path));
+                }
+            }
+        }
+        out
+    }
+
+    /// Gives the imported sheets below a slot the rules that a script gave them, or the rules of their files again.
+    /// Returns true if a sheet changed.
     fn edit_imports(&mut self, root: usize, edits: &[(Vec<u32>, crate::js::sheets::SharedRules)]) -> bool {
         let mut changed = false;
+        for slot in self.undone_imports(root, edits) {
+            let entry = &mut self.slots[slot];
+            entry.edited = None;
+            let (Some(file), Some((media, depth, layers))) = (&mut entry.file, entry.import.clone()) else { continue };
+            // The parser reads the text in its place. No code reads the file of the slot in the parse.
+            let (text, base) = (std::mem::take(&mut file.text), file.base.clone());
+            let imports = std::mem::take(&mut entry.imports);
+            self.stale.extend(imports);
+            self.install_sheet(slot, &text, &base, media, depth, &layers);
+            if let Some(file) = &mut self.slots[slot].file {
+                file.text = text;
+            }
+            changed = true;
+        }
         for (path, rules) in edits {
             let found = path.iter().try_fold(root, |slot, i| self.slots[slot].imports.get(*i as usize).copied());
             let Some(slot) = found.filter(|s| *s != root) else { continue };
@@ -3381,10 +3418,9 @@ impl Core {
                     Some(file) => crate::dom::sheet_edit(dom, n, &file.id.to_string()),
                     None => crate::dom::style_edit(dom, n).filter(|_| !is_link),
                 };
-                if let Some(edit) = edit.filter(|e| !e.imports.is_empty()) {
-                    self.edited_imports = true;
-                    reparsed |= self.edit_imports(slot, &edit.imports);
-                }
+                let imports = edit.map_or(&[][..], |e| &e.imports);
+                self.edited_imports |= !imports.is_empty();
+                reparsed |= self.edit_imports(slot, imports);
                 let owner = dom.parent_element(n).or_else(|| scope.and_then(|root| dom.shadow_host(root)));
                 let (title, alternate) = match old.iter().find(|s| s.node == n && s.key == key) {
                     Some(s) => (s.title.clone(), s.alternate),
@@ -3821,7 +3857,7 @@ impl Core {
         }
         dom.document_data_mut().style_log.on = !self.widths.is_empty();
         dom.document_data_mut().style_log.boxes_on = self.kept_boxes.is_some();
-        // A new viewport can select other image sources.
+        // A new viewport can select other image sources, and a file can need the rules of a script.
         let reselect = std::mem::take(&mut self.reselect);
         if reselect || changes.as_ref().is_none_or(|c| c.iter().any(invalidate::changes_resources)) {
             self.collect(dom);

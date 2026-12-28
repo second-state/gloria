@@ -6722,6 +6722,10 @@ are `crates/gloria/tests/layout_memory.rs`.
       (`sheet.disabled = true`, and then `false`): the page parses the file and its imports again, without a request
       (`Core::wake_file`). Before this rule such a sheet was in the memory and in the count two times, and the first
       change of a `link` near the limit refused the document. The tests are in `crates/gloria/tests/layout_link_edits.rs`.
+    - *An import gets the rules of its file again.* `disabled = false` of the sheet object of an `@import` rule takes the
+      change of the script back: the page parses the file of the import again (`Core::undone_imports`), and it loads the
+      sheets that this file imports. The rules that a script gave to such a sheet come back when its file arrives: the
+      next pass reads the changes of the document again. Before this rule the import stayed without rules.
   - *A sheet that does not fit is a refusal.* If the parser stops, the page refuses the document, and the host
     gets the event. An older form of the page started such a document from nothing without a report. That start
     dropped the styles before the change: a change of a style in the same task started no transition, a
