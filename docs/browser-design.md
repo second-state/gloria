@@ -6899,8 +6899,12 @@ What the count does not have, and why the resident memory is above the sum of th
   bitmaps of the canvases (`Page::set_canvas_limit`).
 - The names and the URLs that the slot of an imported sheet keeps, and the parsed sheets of a native function ("What
   a sheet counts" above).
-- The lines of a path of `offset-path` come later than the count of the value: the value counts an estimate of 9
-  times the bytes of its points, which is about 3 times its memory for `polygon()`.
+- The exact size of the curves of `offset-path`. The layout gives the box of a shape after the count of the value, so the
+  value counts the largest number of bytes that its lines can have (`Line::most_bytes` of `style/motion.rs`). For
+  `polygon()` and for lines this is the memory. A curve has 8 to 32 parts and counts 32, so a value with small curves counts
+  up to 2.5 times its memory. Before this rule the count was 9 times the bytes of the list of the shape: 3.4 times the
+  memory of a polygon, one third of the memory of a list of arcs, and 0 for `circle()`, `ellipse()`, `inset()`, and a box,
+  which have up to 2.9 KB of lines.
 
 **Measured.** `gloria-ref --heap-limit 256 --layout-limit 256`, 480 x 800, macOS, the largest resident memory
 of the process (`/usr/bin/time -l`). Each script runs a loop without an end, so the first limit ends it.
