@@ -219,7 +219,7 @@ fn register_property(vm: &mut Vm, _: Value, args: &[Value]) -> R {
     let (Some(charge), true) = (charge, c.registered.len() < MAX_PROPERTY_RULES) else {
         return vm.range_err("The document has too many registered properties");
     };
-    c.registered.push(std::rc::Rc::new(registration));
+    c.registered.push(crate::count::Kept::new(registration));
     c.registered_charges.push(charge);
     c.style_dirty = true;
     Ok(Value::NULL)

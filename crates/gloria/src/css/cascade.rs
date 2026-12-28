@@ -1,5 +1,7 @@
 //! The cascade: from the style sheets and the DOM tree to one `ComputedStyle` for each element.
 
+use crate::layout::meter::BLOCK;
+use crate::count::{self, Deep, Kept, Tally};
 use super::container::{ContainerRule, Containers, Query};
 use super::custom::{Customs, Effects};
 use super::properties::{all_sets, parse_property_text, Decl, Declaration, PValue, Prop, Sv};
@@ -46,13 +48,13 @@ struct Rule {
     /// The place of the cascade layer of the rule in the layer order of its origin (`LayerTree::ranks`).
     layer: u32,
     origin: Origin,
-    declarations: Rc<Vec<Declaration>>,
+    declarations: Kept<Vec<Declaration>>,
     /// The rule is in an `@starting-style` rule.
     starting: bool,
     /// The `@scope` rule around the rule, and the owner of the sheet (`Sheets`).
-    scope: Option<(Rc<Scope>, Option<NodeId>)>,
+    scope: Option<(Kept<Scope>, Option<NodeId>)>,
     /// The `@container` rule around the rule.
-    container: Option<Rc<ContainerRule>>,
+    container: Option<Kept<ContainerRule>>,
 }
 
 /// Style sheets in cascade order. The node is the scoping root of the `@scope` rules without a start in the sheet
@@ -298,7 +300,7 @@ pub(crate) struct Scopes {
     /// The rule set of the style sheets of each shadow tree that has one, by its shadow root.
     pub(crate) sets: HashMap<NodeId, Rc<RuleSet>>,
     /// What the selectors of the document and of all shadow trees read. `None` while no shadow tree has a sheet.
-    pub(crate) features: Option<Rc<Features>>,
+    pub(crate) features: Option<Kept<Features>>,
 }
 
 impl Scopes {
@@ -306,7 +308,7 @@ impl Scopes {
     /// (CSS Scoping, section 3.5), with the order of the `@keyframes` rules: the rules of the tree of the element
     /// come first, then the rules of its shadow tree (for a name in a rule with `:host`), then the rules of the
     /// document (`doc`).
-    pub(crate) fn counter_style(&self, doc: &RuleSet, dom: &Dom, node: NodeId, name: &str) -> Option<Rc<super::counter::CounterStyleRule>> {
+    pub(crate) fn counter_style(&self, doc: &RuleSet, dom: &Dom, node: NodeId, name: &str) -> Option<Kept<super::counter::CounterStyleRule>> {
         if !self.sets.is_empty() {
             for root in [dom.containing_shadow_root(node), dom.shadow_root(node)].into_iter().flatten() {
                 if let Some(rule) = self.sets.get(&root).and_then(|set| set.counter_style(name)) {
@@ -523,23 +525,23 @@ pub(crate) struct RuleSet {
     has_style_query: bool,
     /// The `@keyframes` rules whose media queries match, with the place of their layer. The rule of the last
     /// layer wins, and in one layer the last rule wins.
-    keyframes: HashMap<String, (u32, Rc<Keyframes>)>,
+    keyframes: HashMap<String, (u32, Kept<Keyframes>)>,
     /// The `@position-try` rules whose media queries match, with the place of their layer.
-    position_tries: HashMap<Rc<str>, (u32, Rc<super::sheet::PositionTryRule>)>,
+    position_tries: HashMap<Rc<str>, (u32, Kept<super::sheet::PositionTryRule>)>,
     /// The names of the `@font-feature-values` rules whose media queries match.
     feature_values: super::feature_values::FeatureValues,
     /// The `@counter-style` rules whose media queries match, by their names, with the place of their layer.
     /// The rule of the last layer wins, and in one layer the last rule wins.
-    counter_styles: HashMap<Rc<str>, (u32, Rc<super::counter::CounterStyleRule>)>,
+    counter_styles: HashMap<Rc<str>, (u32, Kept<super::counter::CounterStyleRule>)>,
     /// The `@function` rules, with their layers.
     functions: super::functions::Functions,
     /// The number of the document for `random()`.
     pub(crate) seed: u64,
     /// The `@font-face` rules whose media queries match, in the order of the sheets.
-    pub(crate) font_faces: Vec<Rc<super::font_face::FontFaceRule>>,
+    pub(crate) font_faces: Vec<Kept<super::font_face::FontFaceRule>>,
     /// The registrations of custom properties: the `@property` rules whose media queries match, and then the ones of
     /// the scripts. The last one for a name wins.
-    registrations: Vec<Rc<Registration>>,
+    registrations: Vec<Kept<Registration>>,
     /// The number of registrations of the scripts. A script cannot remove one.
     scripts: usize,
     registry: Registry,
@@ -547,6 +549,8 @@ pub(crate) struct RuleSet {
     device: Device,
     /// What the selectors read, for `invalidate`.
     pub(crate) features: Features,
+    /// The bytes of the set without its sheets and without the values that count themselves (`crate::count`).
+    count: Tally,
 }
 
 /// An element whose style changed in `RuleSet::restyle`.
@@ -570,9 +574,23 @@ struct Partial {
     changed: Vec<Restyled>,
 }
 
+/// The bytes of a layer in a `LayerTree`.
+const LAYER_NODE: usize = 128;
+
+/// The sheets of the set have their own count.
+impl Deep for RuleSet {
+    fn deep(&self) -> usize {
+        let index: usize = [&self.ids, &self.classes, &self.names, &self.attrs].into_iter().map(Deep::deep).sum();
+        let lists: usize = [&self.other, &self.host_rules, &self.slotted_rules, &self.part_rules].into_iter().map(Deep::deep).sum();
+        let named = self.keyframes.deep() + self.position_tries.deep() + self.counter_styles.deep() + self.functions.deep() + self.feature_values.deep();
+        let properties = self.registrations.deep() + self.registry.deep();
+        self.rules.capacity() * std::mem::size_of::<Rule>() + BLOCK + index + lists + named + properties + self.font_faces.deep() + self.features.deep()
+    }
+}
+
 impl RuleSet {
     /// `scripts` has the custom properties that the scripts of the document registered: they win over the rules.
-    pub(crate) fn new(sheets: &Sheets, device: Device, scripts: &[Rc<Registration>]) -> RuleSet {
+    pub(crate) fn new(sheets: &Sheets, device: Device, scripts: &[Kept<Registration>]) -> RuleSet {
         let mut set = RuleSet {
             rules: Vec::new(),
             ids: HashMap::new(),
@@ -600,13 +618,14 @@ impl RuleSet {
             sheets: sheets.clone(),
             device,
             features: Features::default(),
+            count: Tally::default(),
         };
         // The layer order of each origin, from the layer declarations in the order of the text. A sheet that an
         // `@import` rule loaded comes before the importing sheet in `sheets`: it belongs to the next sheet that no
         // `@import` rule loaded, and its `import_path` gives its place in the text of that sheet. A declaration
         // in an `@media` rule that does not match declares nothing.
-        let mut properties: Vec<(u32, Rc<Registration>)> = Vec::new();
-        let mut feature_values: Vec<(u32, Rc<super::feature_values::FeatureValuesRule>)> = Vec::new();
+        let mut properties: Vec<(u32, Kept<Registration>)> = Vec::new();
+        let mut feature_values: Vec<(u32, Kept<super::feature_values::FeatureValuesRule>)> = Vec::new();
         let mut trees = [LayerTree::new(), LayerTree::new()];
         let mut decls: Vec<(usize, u32)> = Vec::new();
         for (i, (_, sheet, _)) in sheets.iter().enumerate() {
@@ -632,8 +651,13 @@ impl RuleSet {
                 let (origin, sheet, _) = &sheets[i];
                 let (tree, cache) = (&mut trees[*origin as usize], &mut cache[*origin as usize]);
                 let name = &sheet.layer_names[sheet.layer_decls[j as usize].name as usize];
+                let before = tree.children.len();
                 if let Some(base) = tree.prefix_node(sheet.layer_prefix.as_ref(), true, cache) {
                     tree.node(base, name, true);
+                }
+                set.count.add((tree.children.len() - before) * LAYER_NODE);
+                if count::full() {
+                    break;
                 }
             }
         }
@@ -641,7 +665,12 @@ impl RuleSet {
         let mut cache = [HashMap::new(), HashMap::new()];
         let mut seen = HashSet::new();
         let mut order = 0;
+        // The set stops at the layout limit, and the page refuses the document (`Core::update_pass`).
+        let mut grown = 0;
         for (origin, sheet, owner) in sheets {
+            if count::full() {
+                break;
+            }
             let (tree, ranks, cache) = (&mut trees[*origin as usize], &ranks[*origin as usize], &mut cache[*origin as usize]);
             // A layer that has no declaration that matches has no rule that matches.
             let base = tree.prefix_node(sheet.layer_prefix.as_ref(), false, cache).unwrap_or(0);
@@ -649,12 +678,15 @@ impl RuleSet {
             let unlayered = ranks[base as usize];
             let layer_of = |l: Option<u32>| l.map_or(unlayered, |l| layers[l as usize]);
             for rule in &sheet.rules {
+                if count::full() {
+                    break;
+                }
                 order += 1;
                 if !rule.media.iter().all(|m| m.matches(&device)) {
                     continue;
                 }
                 let mut scope = rule.scope.as_ref();
-                while let Some(s) = scope.filter(|s| seen.insert(Rc::as_ptr(s))) {
+                while let Some(s) = scope.filter(|s| seen.insert(s.address())) {
                     s.start.iter().chain(&s.end).flat_map(|list| list.slice()).for_each(|selector| set.features.add_scope(selector));
                     scope = s.outer.as_ref();
                 }
@@ -705,6 +737,11 @@ impl RuleSet {
                         scope: rule.scope.clone().map(|s| (s, *owner)),
                         container: rule.container.clone(),
                     });
+                    let features = set.features.grown();
+                    set.count.add(std::mem::size_of::<Rule>() + features - std::mem::replace(&mut grown, features));
+                    if count::full() {
+                        break;
+                    }
                     set.has_starting |= rule.starting;
                     set.has_container |= rule.container.is_some();
                     let mut around = rule.container.as_deref();
@@ -756,6 +793,11 @@ impl RuleSet {
         }
         set.registrations = properties.into_iter().map(|(_, r)| r).chain(scripts.iter().cloned()).collect();
         set.register();
+        set.rules.shrink_to_fit();
+        let bytes = set.deep();
+        set.count.resize(bytes);
+        // The counter records that the last part of the set went above the limit.
+        count::full();
         set
     }
 
@@ -768,7 +810,7 @@ impl RuleSet {
     }
 
     /// The `@counter-style` rule of the set for a name.
-    pub(crate) fn counter_style(&self, name: &str) -> Option<Rc<super::counter::CounterStyleRule>> {
+    pub(crate) fn counter_style(&self, name: &str) -> Option<Kept<super::counter::CounterStyleRule>> {
         self.counter_styles.get(name).map(|(_, rule)| rule.clone())
     }
 
@@ -777,6 +819,7 @@ impl RuleSet {
         let mut keys = Vec::new();
         let mut room = MAX_KEYS;
         let complete = index_keys(selector, &mut keys, &mut room);
+        let mut added = std::mem::size_of::<u32>() * keys.len().max(1);
         let put = |key: IndexKey| {
             let (map, name) = match key {
                 IndexKey::Id(i) => (&mut self.ids, i),
@@ -789,6 +832,7 @@ impl RuleSet {
                 Some(list) if list.last() == Some(&index) => {}
                 Some(list) => list.push(index),
                 None => {
+                    added += std::mem::size_of::<(String, Vec<u32>)>() + name.len() + 2 * BLOCK;
                     map.insert(name.into_owned(), vec![index]);
                 }
             }
@@ -798,6 +842,7 @@ impl RuleSet {
         } else {
             self.other.push(index);
         }
+        self.count.add(added);
     }
 
     /// Puts the numbers of the selectors that can match an element into `out`. The list has no order, and a number
@@ -835,7 +880,7 @@ impl RuleSet {
     }
 
     /// True if the rule set comes from these style sheets (the same objects) and this device.
-    pub(crate) fn is_for(&self, sheets: &Sheets, device: Device, scripts: &[Rc<Registration>]) -> bool {
+    pub(crate) fn is_for(&self, sheets: &Sheets, device: Device, scripts: &[Kept<Registration>]) -> bool {
         self.device == device && self.scripts == scripts.len() && self.has_sheets(sheets)
     }
 
@@ -851,9 +896,9 @@ impl RuleSet {
     /// Gives the rule set a new device, if the set comes from these style sheets and each media query has the same
     /// answer for the two devices: the rules and the index are the same then. Returns false if the caller must make
     /// a new rule set.
-    pub(crate) fn set_device(&mut self, sheets: &Sheets, device: Device, scripts: &[Rc<Registration>]) -> bool {
+    pub(crate) fn set_device(&mut self, sheets: &Sheets, device: Device, scripts: &[Kept<Registration>]) -> bool {
         let old = self.device;
-        let same = |media: &[Rc<MediaList>]| media.iter().all(|m| m.matches(&old) == m.matches(&device));
+        let same = |media: &[Kept<MediaList>]| media.iter().all(|m| m.matches(&old) == m.matches(&device));
         let same_rules = |s: &Stylesheet| {
             s.rules.iter().all(|r| same(&r.media))
                 && s.keyframes.iter().all(|k| same(&k.media))
@@ -1373,7 +1418,7 @@ const MAX_SCOPE_ITEMS: usize = 1 << 18;
 
 /// The `@scope` rule, the owner of its sheet, the host of the tree of the sheet, and the element. Two shadow trees
 /// with the same rule set can have one element: the host of the one is an element of the other.
-type RootsKey = (*const Scope, Option<NodeId>, Option<NodeId>, NodeId);
+type RootsKey = (usize, Option<NodeId>, Option<NodeId>, NodeId);
 
 /// The scoping roots of the elements that the pass examined, for each `@scope` rule. The roots of an element come from
 /// the roots of its parent, so nested roots and nested `@scope` rules do not multiply the work.
@@ -1438,7 +1483,7 @@ fn list_of(roots: &[(NodeId, u32)]) -> Roots {
 impl ScopeRoots {
     /// The scoping roots of the element `node` of the tree of the sheet. `host` is the host of that tree, if it is a
     /// shadow tree: the host can be a root, but it has no name and no class there (`Matcher::matches_host`).
-    fn find(&mut self, matcher: &mut Matcher, dom: &Dom, scope: &Rc<Scope>, owner: Option<NodeId>, node: NodeId, host: Option<NodeId>) -> (Roots, u32) {
+    fn find(&mut self, matcher: &mut Matcher, dom: &Dom, scope: &Kept<Scope>, owner: Option<NodeId>, node: NodeId, host: Option<NodeId>) -> (Roots, u32) {
         // The function calls itself for the `@scope` rule around the rule.
         if crate::guard::stack_low() {
             return (None, 0);
@@ -1448,7 +1493,7 @@ impl ScopeRoots {
         let mut depth = 0;
         let mut cur = Some(node);
         while let Some(n) = cur {
-            if let Some(known) = self.known.get(&(Rc::as_ptr(scope), owner, host, n)) {
+            if let Some(known) = self.known.get(&(scope.address(), owner, host, n)) {
                 (roots, depth) = known.clone();
                 break;
             }
@@ -1500,7 +1545,7 @@ impl ScopeRoots {
                 self.known.clear();
                 self.items = 1;
             }
-            self.known.insert((Rc::as_ptr(scope), owner, host, n), (roots.clone(), depth));
+            self.known.insert((scope.address(), owner, host, n), (roots.clone(), depth));
         }
         (roots, depth)
     }
@@ -2399,7 +2444,7 @@ impl<'a> Cx<'a> {
     /// from the element up to the nearest scoping root with which the selector matches.
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn scoped_match(&mut self, rule: &Rule, scope: &Rc<Scope>, owner: Option<NodeId>, dom: &Dom, node: NodeId, pseudo: Option<Pseudo>, how: How) -> Option<u32> {
+    fn scoped_match(&mut self, rule: &Rule, scope: &Kept<Scope>, owner: Option<NodeId>, dom: &Dom, node: NodeId, pseudo: Option<Pseudo>, how: How) -> Option<u32> {
         // The element of the tree of the sheet that the rule is about.
         let (at, host) = match how {
             How::Document => (node, None),

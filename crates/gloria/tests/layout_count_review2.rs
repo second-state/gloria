@@ -393,15 +393,18 @@ fn resident() -> usize {
 fn the_styles_that_a_script_reads_in_an_element_without_a_box_count() {
     // With the estimate that the count at the allocation replaced: 1000 reads make the process larger by 480 231 424 bytes, the page counts 4840 bytes, and the limit is 524 288.
     // A rule gives each of 1000 paragraphs a list of 10 000 shadows (480 000 bytes).
-    let mut h = limited("<!doctype html><body><div id=w style='display: none'></div></body>");
+    let mut h = harness("<!doctype html><body><div id=w style='display: none'></div></body>");
     eval(&mut h, &format!("{LIST} var w = document.getElementById('w'); var s = document.createElement('style'); s.textContent = '#w > p {{ text-shadow: ' + list(10000) + ' }}'; document.head.appendChild(s); w.innerHTML = '<p></p>'.repeat(1000); 0"));
     run_frames(&mut h, 2, 20.0);
+    // The parsed sheet has the list too, and it counts. The limit is for the other bytes.
+    let limit = LIMIT + h.page.layout_memory().0;
+    h.page.set_layout_limit(limit);
     assert_eq!(ends(&mut h), [""; 0]);
     let before = resident();
     // The page keeps no style that does not fit, and the reads after it get no value.
     eval(&mut h, "let n = 0; for (const c of w.children) n += getComputedStyle(c).display.length; n");
     let (grown, count, found) = (resident().saturating_sub(before), h.page.layout_memory().0, ends(&mut h));
-    assert!(!found.is_empty() || grown < 64 << 20, "1000 reads of a style made the process larger by {grown} bytes, the page counts {count} bytes, the limit is {LIMIT}, and the page did not refuse the document");
+    assert!(!found.is_empty() || grown < 64 << 20, "1000 reads of a style made the process larger by {grown} bytes, the page counts {count} bytes, the limit is {limit}, and the page did not refuse the document");
 }
 
 /// A document that the page refused has no style and no box. The functions of the host and the reads of a script

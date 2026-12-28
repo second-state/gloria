@@ -8,6 +8,8 @@
 use super::inline::{bytes_of, spec_of, Hidden, MAX_HIDDEN};
 use super::style::{apply_attributes, PRESENTATION};
 use super::{Document, Natural, Node, Tree};
+use crate::budget::Budget;
+use crate::count::Counter;
 use crate::css::cascade::{Origin, RuleSet, Scopes, Sheets};
 use crate::css::container::Containers;
 use crate::css::math::without_anchors;
@@ -29,6 +31,9 @@ use std::rc::Rc;
 const MAX_SHEET_BYTES: usize = 1024 * 1024;
 /// The largest number of bytes of the styles of a file. The elements after the limit have only their attributes.
 const MAX_STYLE_BYTES: usize = 96 * 1024 * 1024;
+/// The largest number of bytes of the parsed style sheets of a file and of a rule set of them. A sheet that goes above
+/// it has no effect.
+const MAX_PARSED_BYTES: usize = 32 * 1024 * 1024;
 /// The steps for the style of one element and for the copy of its properties.
 const STEPS_PER_STYLE: u64 = 1024;
 /// The steps for the empty document of a file: the heap of an engine and its first objects. They keep the number of the
@@ -38,6 +43,8 @@ const STEPS_PER_DOCUMENT: u64 = 400_000;
 /// The style sheets of a file, and what they read from the device.
 pub(super) struct Css {
     sheets: Vec<(MediaList, Rc<Stylesheet>)>,
+    /// The counter of the parsed sheets, and of the rule set while a `Styler` has it.
+    parsed: Rc<Counter>,
     /// The text of each text node before `text-transform`, if the file uses this property.
     texts: Vec<(u32, String)>,
     /// The styles read the size of the image: a media query, or a unit of the viewport.
@@ -93,7 +100,8 @@ impl Css {
             contrast: Contrast::NoPreference,
             schemes: Default::default(),
         };
-        let mut css = Css { sheets: Vec::new(), texts: Vec::new(), sized: false, schemed: false, media: false, size: 0, per_match: 1, device };
+        let parsed = Counter::new(&Rc::new(Budget::new(MAX_PARSED_BYTES, usize::MAX)), false);
+        let mut css = Css { sheets: Vec::new(), parsed, texts: Vec::new(), sized: false, schemed: false, media: false, size: 0, per_match: 1, device };
         let (mut room, mut transforms, mut compares) = (MAX_SHEET_BYTES, false, false);
         let mut look = |css: &mut Css, text: &str| {
             let has = |word: &str| text.as_bytes().windows(word.len()).any(|w| w.eq_ignore_ascii_case(word.as_bytes()));
@@ -122,10 +130,15 @@ impl Css {
             if !media.is_empty() {
                 look(&mut css, &format!("@media {media}"));
             }
-            // The file can stay longer than the document whose pass reads it, and the parser stops for a counter that is
-            // full. Thus the sheet of a file counts in no document: `MAX_SHEET_BYTES` is its limit.
-            let _outside = crate::count::outside();
+            // The file can stay longer than the document whose pass reads it. Thus the sheets of a file have a counter of
+            // their own, and their bytes are a part of the memory of the file (`Css::bytes`).
+            let count = crate::count::enter(&css.parsed);
             let sheet = without_anchors(|| parse_stylesheet(&node.text, false));
+            let full = crate::count::full();
+            drop(count);
+            if css.parsed.take_cut() || full {
+                continue;
+            }
             css.per_match = sheet.rules.iter().flat_map(|r| r.selectors.slice()).map(|s| 1 + s.to_css_string().len() as u64 / 8).fold(css.per_match, u64::max);
             css.sheets.push((MediaList::parse_str(media), Rc::new(sheet)));
         }
@@ -135,6 +148,11 @@ impl Css {
             css.texts = tree.nodes.iter().enumerate().filter(|(_, n)| n.is_text()).map(|(i, n)| (i as u32, n.text.clone())).collect();
         }
         Some(css)
+    }
+
+    /// The memory of the parsed sheets in bytes.
+    pub fn bytes(&self) -> usize {
+        self.parsed.bytes()
     }
 
     /// The device that the styles of the file read when a page shows it with the size `width` by `height` in CSS pixels.
@@ -172,7 +190,7 @@ impl Css {
             return (None, 0);
         }
         let (mut styler, left) = with_steps((*work - fixed) / self.per_match, || without_anchors(|| {
-            let mut styler = Styler::new(&document.tree, &sheets, device, times.map(|t| t.0));
+            let mut styler = Styler::new(&document.tree, &sheets, &self.parsed, device, times.map(|t| t.0));
             if let Some((_, now)) = times {
                 styler.tick(now);
             }
@@ -215,8 +233,10 @@ pub(super) struct Styler {
     /// The style of each node at the last call of `write`.
     written: Vec<Option<Rc<ComputedStyle>>>,
     first: bool,
+    /// The bytes of the rule set.
+    rule_bytes: usize,
     /// The counter of the bytes of the styles of the file.
-    count: Rc<crate::count::Counter>,
+    count: Rc<Counter>,
 }
 
 /// The name of an element or of an attribute. A prefix that is not a prefix of SVG gives a namespace of its own.
@@ -238,7 +258,7 @@ fn qual_name(name: &str, element: bool) -> QualName {
 
 impl Styler {
     /// Makes the DOM tree and runs the cascade. `start` is the time at which the animations start.
-    fn new(tree: &Tree, sheets: &Sheets, device: Device, start: Option<f64>) -> Styler {
+    fn new(tree: &Tree, sheets: &Sheets, parsed: &Rc<Counter>, device: Device, start: Option<f64>) -> Styler {
         let mut dom = new_dom();
         let mut nodes: Vec<NodeId> = Vec::with_capacity(tree.nodes.len());
         let mut parents = vec![u32::MAX; tree.nodes.len()];
@@ -263,11 +283,22 @@ impl Styler {
             }
         }
         let written = vec![None; nodes.len()];
-        let rules = RuleSet::new(sheets, device, &[]);
+        let before = parsed.bytes();
+        let mut rules = {
+            let _count = crate::count::enter(parsed);
+            RuleSet::new(sheets, device, &[])
+        };
+        if parsed.take_cut() {
+            // A part of the rules would give a wrong picture: the sheets of the file have no effect.
+            let engine: Sheets = sheets.iter().filter(|s| matches!(s.0, Origin::UserAgent)).cloned().collect();
+            let _outside = crate::count::outside();
+            rules = RuleSet::new(&engine, device, &[]);
+        }
+        let rule_bytes = parsed.bytes().saturating_sub(before);
         // The styles of the file count in a budget of the file: the limit ends the pass (`crate::count`).
-        let count = crate::count::Counter::new(&Rc::new(crate::budget::Budget::new(MAX_STYLE_BYTES, usize::MAX)), false);
+        let count = Counter::new(&Rc::new(Budget::new(MAX_STYLE_BYTES, usize::MAX)), false);
         dom.document_data_mut().styles = Some(count.clone());
-        let mut styler = Styler { dom, nodes, parents, hidden: Hidden::default(), rules, scopes: Scopes::default(), containers: Containers::default(), animator: Animator::default(), written, first: true, count };
+        let mut styler = Styler { dom, nodes, parents, hidden: Hidden::default(), rules, scopes: Scopes::default(), containers: Containers::default(), animator: Animator::default(), written, first: true, rule_bytes, count };
         meter::within(MAX_STYLE_BYTES, || {
             if let Some(start) = start {
                 styler.animator.sync(start, start);
@@ -327,14 +358,14 @@ impl Styler {
     }
 
     /// The memory of the lists and of the texts in the styles in bytes. The properties of a document have copies of them.
-    /// `kept`: the document keeps the styles too. The counter of the file has the bytes of all its styles.
+    /// `kept`: the document keeps the styles and the rule set too. The counter of the file has the bytes of all its styles.
     pub fn bytes(&self, kept: bool) -> usize {
         let structures = self.written.iter().flatten().count() * meter::STYLE;
         let properties = self.count.bytes().saturating_sub(structures);
         if !kept {
             return properties;
         }
-        properties + self.count.bytes()
+        properties + self.count.bytes() + self.rule_bytes
     }
 
     /// Gives the nodes of a document the properties of their styles. Returns the steps of the nodes that changed.
@@ -371,6 +402,11 @@ pub(super) fn apply(document: &mut Document, work: &mut u64) {
             document.css = Sheet(Some(Rc::new(css)));
         }
     }
+}
+
+/// The memory of the parsed style sheets of a file in bytes.
+pub(super) fn sheet_bytes(document: &Document) -> usize {
+    document.css.0.as_ref().map_or(0, |css| css.bytes())
 }
 
 /// The memory of the nodes of a document in bytes.

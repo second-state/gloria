@@ -5,6 +5,7 @@
 //! layout, the timers, and the console log. The page holds it (`Page::c`). While a script runs, it is in the host
 //! state of the VM, so that a native function can reach it. Each document gets a new engine.
 
+use crate::count::Kept;
 use crate::css::cascade::{Origin, RuleSet, Scopes, Sheets};
 use crate::css::invalidate;
 pub use crate::css::sheet::{ColorScheme, Contrast};
@@ -327,7 +328,7 @@ pub(crate) struct SheetSlot {
     /// The file of the sheet of a `link` element or of an `@import` rule.
     file: Option<SheetFile>,
     /// How to parse the sheet of an `@import` rule again (`Core::edit_imports`).
-    import: Option<(Vec<Rc<MediaList>>, u32, ImportLayers)>,
+    import: Option<(Vec<Rc<str>>, u32, ImportLayers)>,
     /// The URL of the `@import` rule of the sheet.
     import_url: String,
     /// The rules that a script gave to the sheet of an `@import` rule, and their version.
@@ -344,7 +345,9 @@ pub(crate) struct SheetSlot {
 #[derive(Clone)]
 struct SheetSource {
     base: String,
-    media: Vec<Rc<MediaList>>,
+    /// The texts of the media queries of the sheet. Each parse of the sheet parses them too, so a sheet without a parsed
+    /// form has no media list in the count.
+    media: Vec<Rc<str>>,
     depth: u32,
     layers: ImportLayers,
     /// True after the page made the slots and the loads of the `@import` rules of the sheet.
@@ -463,7 +466,7 @@ pub(crate) enum Pending {
     Document,
     /// A style sheet for a slot. `media` applies to all its rules. `depth` is the number of `@import` steps.
     /// `layers` are the cascade layers that the `@import` rule gives to the sheet.
-    Sheet { slot: usize, media: Vec<Rc<MediaList>>, depth: u32, layers: ImportLayers },
+    Sheet { slot: usize, media: Vec<Rc<str>>, depth: u32, layers: ImportLayers },
     Image,
     /// The index of the script in `Page::scripts`.
     Script(usize),
@@ -1196,7 +1199,7 @@ frame_core! {
     dirty: bool = false,
     seen_tree: Option<u64> = None,
     rules: Option<Rc<RuleSet>> = None,
-    registered: Vec<Rc<crate::css::registered::Registration>> = Vec::new(),
+    registered: Vec<Kept<crate::css::registered::Registration>> = Vec::new(),
     registered_charges: Vec<crate::budget::Charge> = Vec::new(),
     scope_rules: Scopes = Scopes::default(),
     containers: crate::css::container::Containers = Default::default(),
@@ -1745,7 +1748,7 @@ pub(crate) struct Core {
     rules: Option<Rc<RuleSet>>,
     /// The custom properties that the scripts of the document registered (`CSS.registerProperty`), and their memory in
     /// the Blob budget.
-    pub(crate) registered: Vec<Rc<crate::css::registered::Registration>>,
+    pub(crate) registered: Vec<Kept<crate::css::registered::Registration>>,
     pub(crate) registered_charges: Vec<crate::budget::Charge>,
     /// The rule sets of the shadow trees (`Core::scope_rule_sets`).
     scope_rules: Scopes,
@@ -1968,7 +1971,7 @@ impl Resources for PageResources<'_> {
         if self.bars.is_empty() { None } else { self.bars.get(&node).copied() }
     }
 
-    fn counter_style(&self, dom: &Dom, node: NodeId, name: &str) -> Option<Rc<crate::css::counter::CounterStyleRule>> {
+    fn counter_style(&self, dom: &Dom, node: NodeId, name: &str) -> Option<Kept<crate::css::counter::CounterStyleRule>> {
         self.scopes.counter_style(self.rules, dom, node, name)
     }
 
@@ -2062,9 +2065,9 @@ impl ShapeImages<'_> {
     }
 }
 
-/// The media query of a `media` attribute, for `Core::install_sheet`.
-fn media_list(media: &str) -> Vec<Rc<MediaList>> {
-    if media.is_empty() { Vec::new() } else { vec![Rc::new(MediaList::parse_str(media))] }
+/// The text of a `media` attribute, for `Core::install_sheet`.
+fn media_texts(media: &str) -> Vec<Rc<str>> {
+    if media.is_empty() { Vec::new() } else { vec![media.into()] }
 }
 
 /// True if a request of a document is open. The requests of the media elements do not count.
@@ -2361,7 +2364,7 @@ impl Core {
             self.collect(dom);
         }
         let device = self.device();
-        self.loads.values().any(|load| matches!(&load.what, Pending::Sheet { slot, media, .. } if self.slots[*slot].blocking && media.iter().all(|m| m.matches(&device))))
+        self.loads.values().any(|load| matches!(&load.what, Pending::Sheet { slot, media, .. } if self.slots[*slot].blocking && media.iter().all(|m| MediaList::text_matches(m, &device))))
     }
 
     /// True if no script waits for the end of the parse.
@@ -2455,13 +2458,13 @@ impl Core {
         Some(SheetFile { id: self.file_count, base, text, readable, _charge: charge })
     }
 
-    fn load_sheet(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: ImportLayers) {
+    fn load_sheet(&mut self, slot: usize, target: &str, media: Vec<Rc<str>>, depth: u32, layers: ImportLayers) {
         let hidden = self.slots[slot].closed;
         self.load_sheet_with(slot, target, media, depth, layers, LoadOptions { hidden, ..Default::default() });
     }
 
     /// Loads the style sheet of a `link` element. `link`: what the element says about the request.
-    fn load_sheet_with(&mut self, slot: usize, target: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: ImportLayers, link: LoadOptions) {
+    fn load_sheet_with(&mut self, slot: usize, target: &str, media: Vec<Rc<str>>, depth: u32, layers: ImportLayers, link: LoadOptions) {
         if let Some(bytes) = data_url(target) {
             if !self.admit_data(crate::csp::Kind::Style, target, &link) {
                 if depth == 0 {
@@ -2497,7 +2500,7 @@ impl Core {
     /// Gives a slot the text of a style sheet, parses it, and starts the loads of its imports. `layers` are the cascade
     /// layers that the `@import` rule of the sheet gives to it. A sheet of a document that the page refused waits: the
     /// next pass of that document parses it (`restore_sheets`).
-    fn install_sheet(&mut self, slot: usize, css: &str, base: &str, media: Vec<Rc<MediaList>>, depth: u32, layers: &ImportLayers) {
+    fn install_sheet(&mut self, slot: usize, css: &str, base: &str, media: Vec<Rc<str>>, depth: u32, layers: &ImportLayers) {
         self.make_room(slot);
         self.slots[slot].source = Some(SheetSource { base: base.to_string(), media, depth, layers: layers.clone(), imported: false });
         self.style_dirty = true;
@@ -2515,8 +2518,10 @@ impl Core {
         let _count = crate::count::enter(self.styles_counter());
         crate::work::sheet();
         crate::count::take_cut();
+        let lists = MediaList::parse_all(&media);
         let mut sheet = parse_page_stylesheet(css, self.has_quirks(), crate::font::page_formats(self.hosts.text.get_mut().font_formats()));
         sheet.resolve_urls(&base);
+        sheet.add_media(&lists);
         // The last rule went above the limit, or the parser stopped at the limit. The counter can have room after a stop:
         // the parser drops a keyframe or an `@position-try` rule whose block it did not read to the end.
         let full = crate::count::full();
@@ -2531,19 +2536,8 @@ impl Core {
             sheet.each_url(&mut |url| self.hidden_files.add(url));
         }
         sheet.enter_layers(&layers);
-        for rule in &mut sheet.rules {
-            rule.media.extend(media.iter().cloned());
-        }
-        for decl in &mut sheet.layer_decls {
-            decl.media.extend(media.iter().cloned());
-        }
-        for face in &mut sheet.font_faces {
-            if let Some(face) = Rc::get_mut(face) {
-                face.media.extend(media.iter().cloned());
-            }
-        }
         if depth < MAX_IMPORT_DEPTH && !imported {
-            let imports: Vec<(String, Rc<MediaList>, ImportLayers)> =
+            let imports: Vec<(String, Rc<str>, ImportLayers)> =
                 sheet.imports.iter().enumerate().map(|(n, i)| (i.url.clone(), i.media.clone(), sheet.import_layers(n))).collect();
             for (target, import_media, layers) in imports {
                 let mut all = media.clone();
@@ -2609,6 +2603,9 @@ impl Core {
                 self.rules = None;
             }
             self.scope_rules.sets.retain(|_, set| !has(set));
+            if gone.iter().any(|sheet| !sheet.font_faces.is_empty()) {
+                self.fonts.release_rules(false, self.hosts.text.get_mut());
+            }
             self.svgs.get_mut().forget_styles();
         }
         self.hidden_styles = Default::default();
@@ -3178,7 +3175,7 @@ impl Core {
                 // The sheet with the rules of an older change goes away.
                 self.stale.extend(old.iter().filter(|s| s.node == n && s.file == Some(file) && s.slot != file).map(|s| s.slot));
                 let slot = self.new_slot(None);
-                self.install_sheet(slot, &edited.0, &base, media_list(&edited.1), 0, &ImportLayers::default());
+                self.install_sheet(slot, &edited.0, &base, media_texts(&edited.1), 0, &ImportLayers::default());
                 slot
             }
         };
@@ -3302,7 +3299,7 @@ impl Core {
                 let slot = match found {
                     Some(slot) => slot,
                     None => {
-                        let media = media_list(&media);
+                        let media = media_texts(&media);
                         let slot = self.new_slot(None);
                         // An alternative sheet does not block the scripts and the rendering, as in Chrome.
                         self.slots[slot].blocking = self.phase <= Phase::Deferred && dom.source_line(n) > 0 && !alternate;
@@ -3362,7 +3359,7 @@ impl Core {
                 let same = |s: &&DocSheet| same(s, root, &key, scope.is_some());
                 let found = old.iter().find(same).or_else(|| self.doc_sheets.iter().find(same)).map(|s| s.slot);
                 let slot = found.unwrap_or_else(|| {
-                    let media = media_list(&sheet.media);
+                    let media = media_texts(&sheet.media);
                     let slot = self.new_slot(None);
                     let base = self.base_url.clone();
                     self.install_sheet(slot, &key.text, &base, media, 0, &ImportLayers::default());
@@ -3483,8 +3480,9 @@ impl Core {
                         features.merge(&set.features);
                     }
                 }
-                Rc::new(features)
+                Kept::new(features)
             });
+            crate::count::full();
         }
         // The GC can have collected a shadow root that has no sheet now.
         changed.into_iter().filter(|r| crate::dom::is_live(dom, *r) && dom.is_shadow_root_node(*r)).filter_map(|r| dom.shadow_host(r)).collect()
@@ -3529,7 +3527,13 @@ impl Core {
         // A new size of the viewport changes the lengths, and most sizes give no media query a new answer.
         let mut rules = self.rules.take();
         let kept = rules.as_mut().and_then(Rc::get_mut).is_some_and(|set| set.set_device(&sheets, device, &self.registered));
-        let rules = rules.filter(|_| kept).unwrap_or_else(|| {
+        if !kept {
+            // The old rule set goes away before the page makes the new one. The kept box tree names it, and the pass that
+            // computes all styles does not use that tree.
+            rules = None;
+            self.drop_boxes();
+        }
+        let rules = rules.unwrap_or_else(|| {
             let mut set = RuleSet::new(&sheets, device, &self.registered);
             // The numbers of `random()` stay the same while the document is the same document.
             set.seed = *self.random_seed.get_or_insert_with(|| {
@@ -3789,8 +3793,15 @@ impl Core {
                 return self.refuse_layout(dom);
             }
         }
+        crate::count::take_cut();
         let rules = self.rule_set();
         let hosts = self.scope_rule_sets(dom, &rules);
+        // A new rule set stops at the limit: its rules, its index, and what the selectors read are in the count. A pass with
+        // the rule sets of the last pass makes nothing here, so it goes on.
+        if crate::count::take_cut() {
+            drop(rules);
+            return self.refuse_layout(dom);
+        }
         self.sync_fonts(&rules);
         // The text controls with a new value (`relayout_controls`).
         let values: Vec<NodeId> = changes.iter().flatten().filter_map(|c| if let crate::dom::Change::Value(n) = c { Some(*n) } else { None }).collect();
@@ -4261,6 +4272,8 @@ impl Core {
         self.looks.clear();
         let document = dom.document();
         crate::dom::forget_styles(dom, document);
+        // The faces of the fonts have the rules of the sheets that made them.
+        self.fonts.release_rules(true, self.hosts.text.get_mut());
         // The parsed sheets have no reader either, and their values are in the count. The next pass parses them again.
         self.drop_sheets();
         self.style_dirty = false;

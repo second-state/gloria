@@ -3984,6 +3984,7 @@ last hit test until the tree or a style changes. The tests of the two parts are 
 | The stops of a gradient, the length of a chain of `href` of gradients | 256 and 8 | |
 | The numbers of a dash list, the functions of a transform, and the bytes of a value of a property of SVG | 64, 256, and 1024 | |
 | The bytes of the style sheets of a file. A run of more than 1000 letters does not count: it is the data of a font. | 1 MiB | The sheet has no effect. |
+| The bytes of the parsed style sheets of a file, and of their rule set | 32 MiB | A sheet that does not fit has no effect. If the rule set does not fit, no sheet has an effect. |
 | The steps of the cascade of a file, with the files in it (`select::with_steps`). The parts of a calculation count too. | 200 000 000 | The other rules do not apply. |
 | The steps of the cascade of all files that a page loads (`FILE_STYLE_LIMIT`), and 100 000 more for each millisecond | 1 600 000 000, and one half for the foreign documents | A file gets the steps that are left, and at least 4 000 000. |
 | The bytes of the styles of a file | 96 MiB | The other elements have only their attributes. |
@@ -6566,7 +6567,8 @@ are `crates/gloria/tests/layout_memory.rs`.
 - **What counts.** The computed styles with their groups, lists, texts, and maps of custom properties, whoever
   keeps them; the boxes; the fragments with their text; the units of the inline layout (one for each word and
   each space); the table of the widths of words; the copies of fragments that `layout_box` keeps; the display
-  items with their text and their gradient stops.
+  items with their text and their gradient stops; the parsed style sheets with their rules and selectors; the rule
+  sets that the page makes from them.
 - **The styles count themselves.** The code is `crates/gloria/src/count.rs`. Each allocation of a style counts
   its bytes when the code makes it, and it gives them back when it goes away (`Drop`). These are the allocations:
   a `ComputedStyle` and the block of a group (`count::Fixed`), a shared value (`Kept<T>`, in the place of
@@ -6603,9 +6605,13 @@ are `crates/gloria/tests/layout_memory.rs`.
   value with `var()` have at most 2 MiB (`vars::MAX_VALUE_BYTES`); each other value is at most as large as its
   text in the sheet. The unit test `the_parser_of_a_sheet_stops_when_its_counter_is_full` of `count.rs` has
   sheets whose values count 5 MB: with a limit of 1 MiB they count the limit and less than two values more.
-  One value is not in this bound: the initial value of an `@property` rule counts when the page makes the rule
-  set, not in the parser. Its bound is the text of the sheets, and the pass that makes the rule set refuses the
-  document.
+  A selector list and a value become much larger than their text: `*,` is 2 bytes, and its selector is 98. Thus the
+  parser makes an estimate from the tokens of a prelude or of a value before it parses them (`css::bytes`:
+  `prelude_fits`, `value_fits`), and it stops if the estimate does not fit. The estimate of a value is not above
+  the memory of the value, so it refuses no document that has room
+  (`the_estimate_of_a_value_is_below_its_memory`). The rule set stops at the limit too.
+  The declarations of a `style` attribute go away after the cascade of their element, so they do not count. One
+  attribute needs no more than the limit of the document (`count::fits_alone`).
   - *A stop is a fact that stays.* The counter records each answer "true" of `count::full()`
     (`Counter::take_cut`), and a pass that counts its bytes ends (`meter::over`). The page reads the record after
     the parse of a sheet (`Core::parse_sheet`) and after the read of a style without a box (`Core::style_of`). It
@@ -6650,9 +6656,19 @@ are `crates/gloria/tests/layout_memory.rs`.
     The key by which the page finds the slot of a sheet again (`page::SheetKey`) shares the rule texts of a
     script. Before this rule it held one more copy of them, in no budget. The key of a `style` element that no
     script changed has one copy of the text of the element.
-  - *The sheets of an SVG file are not in the count.* A file can stay longer than the document whose pass reads
-    it. Thus its parse has no counter and does not stop; the limit is 1 MiB of CSS text for a file
-    (`svg::sheet`).
+  - *The sheets of an SVG file are in the memory of the file.* A file can stay longer than the document whose pass
+    reads it. Thus its sheets do not count for a document: the file has a counter of its own with a limit of
+    32 MiB (`svg::sheet::MAX_PARSED_BYTES`), a sheet above it has no effect, and the bytes are a part of the
+    image budget. If the rule set does not fit, no sheet of the file has an effect: a part of the rules would give a
+    wrong picture. A drawing with an animation keeps its rule set, and it counts with the styles of the drawing. Before this rule a file with 0.8 MB of selectors `*` held 39 MB that no
+    budget had, and its parse and its rule set needed 106 MB.
+  - *The media queries of a slot are text.* A slot keeps the text of the `media` attribute and of the `@import` rules
+    above the sheet, and each parse of the sheet parses them too (`MediaList::parse_all`). So a list counts with
+    its sheet, and a refused document counts nothing for it. Before this rule the list of a `media` attribute had no
+    count: 100 `style` elements with a list of 240 KB made the process grow by 537 MB.
+  - *The font set has its rules without a count.* The faces keep their `@font-face` rules after the sheet went away,
+    so that a font does not load again. `FontSet::release_rules` puts copies without a count in their place, with at
+    most 64 KB for a document. A refusal drops the rules after that size.
   - *The slots stay.* A slot keeps its file, its imports, and the arguments of its parse (`page::SheetSource`).
     The sheet objects, the rule objects, and the rule texts of the scripts do not change: `document.styleSheets`,
     `cssRules`, `insertRule`, `deleteRule`, `adoptedStyleSheets`, and `CSS.registerProperty` work in a refused
@@ -6715,18 +6731,33 @@ are `crates/gloria/tests/layout_memory.rs`.
     the document, before its first pass, and a counter that does not know the origin has the half of the foreign
     documents. Without this, the parser stopped for a frame of the origin of the page whose sheet counts more
     than one half of the limit.
-- **What a sheet does not count.** The rules, the selectors, and the values in plain lists (`Sv`: the shadows, the
-  functions of a transform) of a parsed sheet, and the rule set that the page makes from them, are not in the
-  count. Their size follows the text of the sheet, which is in the heap limit or in the size of a response.
-  The initial value of an `@property` rule is a plain string in the parsed sheet, and it counts only in the rule
-  set.
-  Measured (the growth of the process for one sheet; the count grew by 0): 200 000 rules `.a1{color:red}` (3.7 MB
-  of text) made 196 MB; one rule with 2 000 000 selectors `*` (4 MB) made 595 MB; `:is()` with 2 000 000
-  selectors (4 MB) made 213 MB; 2000 rules with 1000 shadows each (8 MB) made 237 MB. This is an open defect of
-  the limit. The parser stops now, and a refusal frees these rules and rule sets with the other parsed data. But
-  the parser stops only for bytes that count, and a sheet of that kind counts almost nothing, so nothing refuses
-  its document. What stays open is the count: the bytes of each rule and of its selectors when the parser makes
-  the rule, and the bytes of the rule set. With them in the counter, the stop and the refusal need no more code.
+- **What a sheet counts.** The code is `crates/gloria/src/css/bytes.rs` and the `Tally` of `count.rs`.
+  - *The rules.* A `Stylesheet` and a `RuleSet` each have a `count::Tally`: a number of bytes in the counter of
+    the document. The parser adds the bytes of each rule when it makes the rule: the place in the list, the
+    selectors, the declarations, the names, and the lists of the at-rules around it. The numbers go back when the
+    sheet or the rule set goes away. A shared part (`Kept`: a media list, a scope, a container condition, the
+    declarations of a keyframe) counts itself.
+  - *The selectors.* The crate `selectors` makes them, so the code walks through each selector and adds the sizes of
+    its components and of the lists in it (`bytes::list_bytes`). The names are atoms of `string_cache`, which many
+    selectors share: a long name counts one time for each sheet.
+  - *The rule set.* `RuleSet::new` adds the bytes of its index while it makes the index, and it stops at the limit.
+    At the end the number becomes the exact one. The pass refuses the document if a new rule set did not fit.
+  - *The test.* `crates/gloria/src/sheet_memory.rs` compares the count of approximately 65 kinds of sheets with the
+    growth of a process, and it measures the largest memory of a parse with a limit. Each kind has a process of its
+    own. `crates/gloria/tests/layout_sheet_rules.rs` does it for a page: `style`, `link`, `@import`, and a shadow tree.
+  - *The memory of a parse.* The largest memory of a parse with a limit of 4 MiB is below 12 MiB for each kind. The
+    vectors of the parser grow by a factor of 2, and the old block and the new one live at the same time.
+  - *A value that the parser drops can refuse a document.* The estimate comes before the parse, so a very long value
+    that is not valid, or a long condition of `@supports`, records a stop if its estimate does not fit.
+  - *What does not count.* A native function parses with no current counter (`insertRule`, `CSS.supports`,
+    `querySelector`), and it drops the result; the rules that stay are parsed again in `install_sheet`.
+  - *The size of usual sheets.* `bootstrap.min.css` 5.3.3 (233 KB, 2540 rules, 7243 declarations) counts 2.9 MB with
+    its rule set. A sheet of 337 KB with many shorthands (23 600 declarations) counts 8.7 MB. A host with a small
+    limit must leave room for the sheets of its pages.
+  - *Before this rule* the count had only the values that a style can share. The growth of the process for one sheet,
+    with a growth of the count of 0: 200 000 rules `.a1{color:red}` (3.7 MB of text) made 196 MB; one rule with
+    2 000 000 selectors `*` (4 MB) made 595 MB; `:is()` with 2 000 000 selectors (4 MB) made 213 MB; 2000 rules
+    with 1000 shadows each (8 MB) made 237 MB. Nothing refused such a document.
 - **The values that a script registers.** `CSS.registerProperty` and the keyframes of `animate()` are in the Blob
   budget (section 5), and a native function makes them with no current counter: they do not count two times.
 - **A pass counts what it makes.** The meter is a value of the thread, as the stack limit is: the page starts it
@@ -6857,7 +6888,8 @@ What the count does not have, and why the resident memory is above the sum of th
 - The display items of the text controls and of the list of a `select`.
 - The images and the drawings of SVG (`Page::set_image_limit`), and the
   bitmaps of the canvases (`Page::set_canvas_limit`).
-- The rules, the selectors, and the plain lists of the parsed style sheets ("What a sheet does not count" above).
+- The names and the URLs that the slot of an imported sheet keeps, and the parsed sheets of a native function ("What
+  a sheet counts" above).
 - The lines of a path of `offset-path` come later than the count of the value: the value counts an estimate of 9
   times the bytes of its points, which is about 3 times its memory for `polygon()`.
 

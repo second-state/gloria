@@ -22,6 +22,7 @@
 use crate::budget::Budget;
 use crate::layout::meter::{self, BLOCK};
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
 use std::rc::Rc;
 
@@ -149,14 +150,46 @@ pub(crate) fn take_cut() -> bool {
     CURRENT.with_borrow(|c| c.as_ref().is_some_and(|c| c.take_cut()))
 }
 
+/// The number of bytes that the document of the current counter can take now. Without a counter there is no limit.
+pub(crate) fn room() -> usize {
+    CURRENT.with_borrow(|c| c.as_ref().map_or(usize::MAX, |c| c.budget.room(c.foreign())))
+}
+
+/// True if the document of the current counter has room for `bytes` more bytes. A parser asks before it reads a text
+/// that it cannot stop in, for example a list of selectors. The counter records the answer "false", as in `full`.
+pub(crate) fn fits(bytes: usize) -> bool {
+    bytes <= room() || cut()
+}
+
+/// `fits` for a value that no owner counts, because it goes away soon: it is at most as large as the limit of the document,
+/// so the document is not refused because it has other values.
+pub(crate) fn fits_alone(bytes: usize) -> bool {
+    bytes <= CURRENT.with_borrow(|c| c.as_ref().map_or(usize::MAX, |c| if c.foreign() { c.budget.foreign_limit() } else { c.budget.limit() })) || cut()
+}
+
+/// Records that a value did not fit.
+fn cut() -> bool {
+    CURRENT.with_borrow(|c| if let Some(c) = c { c.cut.set(true) });
+    meter::style_made(0, true);
+    false
+}
+
 fn current() -> Option<Rc<Counter>> {
     CURRENT.with_borrow(Clone::clone)
 }
 
-/// The bytes of one allocation in a counter. They go back when the value drops.
+/// The bytes of one allocation in a counter, or of the allocations of one owner (a parsed style sheet, a rule set). They
+/// go back when the value drops.
 pub(crate) struct Tally {
     counter: Option<Rc<Counter>>,
     bytes: usize,
+}
+
+/// A tally of 0 bytes for the current counter.
+impl Default for Tally {
+    fn default() -> Tally {
+        Tally::new(0)
+    }
 }
 
 impl Tally {
@@ -170,8 +203,21 @@ impl Tally {
 }
 
 impl Tally {
+    /// The owner has `bytes` more bytes.
+    pub(crate) fn add(&mut self, bytes: usize) {
+        if let Some(c) = &self.counter {
+            c.add(bytes);
+        }
+        self.bytes += bytes;
+    }
+
+    /// The owner has `bytes` fewer bytes.
+    pub(crate) fn sub(&mut self, bytes: usize) {
+        self.resize(self.bytes.saturating_sub(bytes));
+    }
+
     /// Gives the allocation another size.
-    fn resize(&mut self, bytes: usize) {
+    pub(crate) fn resize(&mut self, bytes: usize) {
         if let Some(c) = &self.counter {
             c.sub(self.bytes);
             c.add(bytes);
@@ -257,7 +303,35 @@ plain!(bool, u8, u16, u32, u64, usize, i32, f32, f64, char, &'static str, Text);
 
 impl Deep for String {
     fn deep(&self) -> usize {
-        self.capacity()
+        if self.capacity() == 0 { 0 } else { self.capacity() + BLOCK }
+    }
+}
+
+/// The bytes of an `Rc<str>` with the text. The owner that made the text counts them: `Deep` of an `Rc` is 0.
+pub(crate) fn shared_text(text: &str) -> usize {
+    text.len() + RC + BLOCK
+}
+
+/// The bytes of the block of a hash table with entries of `entry` bytes. The table has one byte more for each entry, and
+/// at most 7 of 8 entries are in use.
+fn table(capacity: usize, entry: usize) -> usize {
+    let entries = match capacity {
+        0 => return 0,
+        1..8 => capacity + 1,
+        _ => capacity.saturating_mul(8) / 7,
+    };
+    entries.saturating_mul(entry + 1) + BLOCK + BLOCK
+}
+
+impl<K: Deep, V: Deep, S> Deep for HashMap<K, V, S> {
+    fn deep(&self) -> usize {
+        table(self.capacity(), std::mem::size_of::<(K, V)>()) + self.iter().map(|(k, v)| k.deep() + v.deep()).sum::<usize>()
+    }
+}
+
+impl<T: Deep, S> Deep for HashSet<T, S> {
+    fn deep(&self) -> usize {
+        table(self.capacity(), std::mem::size_of::<T>()) + self.iter().map(Deep::deep).sum::<usize>()
     }
 }
 
@@ -282,7 +356,7 @@ impl<T: Deep> Deep for Vec<T> {
     }
 }
 
-impl<T: Deep> Deep for Rc<T> {}
+impl<T: ?Sized> Deep for Rc<T> {}
 
 impl<T: Deep, const N: usize> Deep for [T; N] {
     fn deep(&self) -> usize {
@@ -317,6 +391,14 @@ impl<T: Deep> Kept<T> {
     pub fn new(value: T) -> Kept<T> {
         let bytes = std::mem::size_of::<Block<T>>() + RC + BLOCK + value.deep();
         Kept(Rc::new(Block { _tally: Tally::new(bytes), value }))
+    }
+
+    /// The value. A value with more than one owner gives a copy.
+    pub fn take(self) -> T
+    where
+        T: Clone,
+    {
+        Rc::try_unwrap(self.0).map_or_else(|shared| shared.value.clone(), |block| block.value)
     }
 
     /// Changes the value. A value with more than one owner gets a copy first. The count follows the new value.

@@ -147,7 +147,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   parses CSS for a document and keeps the result (a sheet, a rule set) runs with the counter of the document too
   (`Core::styles_counter`, as `Core::install_sheet` does). A name or a text that a declaration and a style can share is
   a `Text`, never an `Rc<str>`: the style can live longer than the sheet. The rules and the selectors of a parsed sheet
-  are not in the count (the design, "What a sheet does not count"). A new list or
+  are in the count (`css/bytes.rs`; the design, "What a sheet counts"; test: `sheet_memory.rs`). A new field of a rule, of
+  a sheet, or of a rule set that owns memory adds its bytes there, and a new kind of rule gets a line in `sheets` of that
+  test. A new list or
   shared value of `ComputedStyle` goes into `ComputedStyle::keep_lists`, so that a new style of an element does not
   hold a second copy of an equal value. `Core::install_sheet` is the one way to a new parsed form of a sheet, and it
   frees the old form of the sheet and the results of the layout before the parser reads the text (`Core::make_room`; the

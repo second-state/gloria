@@ -355,7 +355,7 @@ impl Document {
         }
         let mut document = Document::new(tree, true, Color::BLACK, 16.0);
         sheet::apply(&mut document, &mut room.style);
-        room.own += sheet::document_bytes(&document);
+        room.own += sheet::document_bytes(&document) + sheet::sheet_bytes(&document);
         document.read_pictures(room);
         Some(document)
     }
@@ -534,3 +534,6 @@ pub(crate) type Shared<T> = Rc<[T]>;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod sheet_memory;

@@ -9,7 +9,8 @@
 //! A style names other styles (`extends`, `fallback`). The caller gives the function that finds a rule for a
 //! name; a name without a rule is `decimal`.
 
-use crate::count::{Kept, Text};
+use crate::count::{shared_text, Deep, Kept, Text};
+use crate::layout::meter::BLOCK;
 use super::sheet::MediaList;
 use super::values::parse_ident;
 use crate::style::CounterStyle;
@@ -106,9 +107,16 @@ pub struct CounterStyleRule {
     /// The text of each descriptor that is valid, by its name. The last valid declaration of a name is there.
     pub text: Vec<(&'static str, String)>,
     /// The media lists of the `@media` rules around this rule. All of them must match.
-    pub media: Vec<Rc<MediaList>>,
+    pub media: Vec<Kept<MediaList>>,
     /// The cascade layer of the rule, as `StyleRule::layer`.
     pub layer: Option<u32>,
+}
+
+impl Deep for CounterStyleRule {
+    fn deep(&self) -> usize {
+        let descriptors = 2 * std::mem::size_of::<usize>() + BLOCK + std::mem::size_of::<Descriptors>() + Descriptors::deep(&self.descriptors);
+        shared_text(&self.name) + descriptors + self.text.deep() + self.media.deep()
+    }
 }
 
 /// The names of the descriptors, in the order of the attributes of `CSSCounterStyleRule`.
@@ -335,7 +343,7 @@ fn complete(d: &Descriptors) -> bool {
 impl CounterStyleRule {
     /// Makes a rule from the descriptors of its block: the names in lower case and the texts of the values.
     /// `None`: the rule defines no counter style.
-    pub(crate) fn from_descriptors(name: Rc<str>, list: &[(String, String)], media: Vec<Rc<MediaList>>, layer: Option<u32>, source: Source) -> Option<CounterStyleRule> {
+    pub(crate) fn from_descriptors(name: Rc<str>, list: &[(String, String)], media: Vec<Kept<MediaList>>, layer: Option<u32>, source: Source) -> Option<CounterStyleRule> {
         let mut d = Descriptors::default();
         let mut text: Vec<(&'static str, String)> = Vec::new();
         for (key, value) in list {
@@ -562,14 +570,14 @@ fn predefined_text() -> String {
 }
 
 thread_local! {
-    static RULES: HashMap<Rc<str>, Rc<CounterStyleRule>> = super::sheet::parse_predefined_counter_styles(&predefined_text())
+    static RULES: HashMap<Rc<str>, Kept<CounterStyleRule>> = super::sheet::parse_predefined_counter_styles(&predefined_text())
         .into_iter()
         .map(|rule| (rule.name.clone(), rule))
         .collect();
 }
 
 /// The predefined counter style with a name.
-pub fn predefined(name: &str) -> Option<Rc<CounterStyleRule>> {
+pub fn predefined(name: &str) -> Option<Kept<CounterStyleRule>> {
     RULES.with(|rules| rules.get(name).cloned())
 }
 
@@ -583,10 +591,10 @@ pub fn predefined_names() -> Vec<Rc<str>> {
 // ---- The text of a counter value ----
 
 /// The function that finds the `@counter-style` rule of a page for a name.
-pub type Find<'a> = &'a dyn Fn(&str) -> Option<Rc<CounterStyleRule>>;
+pub type Find<'a> = &'a dyn Fn(&str) -> Option<Kept<CounterStyleRule>>;
 
 /// A function that finds no rule: only the predefined styles are there.
-pub fn no_rules(_name: &str) -> Option<Rc<CounterStyleRule>> {
+pub fn no_rules(_name: &str) -> Option<Kept<CounterStyleRule>> {
     None
 }
 

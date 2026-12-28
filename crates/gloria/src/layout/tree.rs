@@ -1,5 +1,6 @@
 //! The box tree: the boxes that the elements and the text nodes of the DOM tree make.
 
+use crate::count::Kept;
 use super::fragment::{FragKind, Fragment};
 use crate::geom::Edges;
 use crate::dom::{Dom, DomTree, ElementState, NodeId, NodeKind, Pseudo, QuirksMode};
@@ -455,7 +456,7 @@ pub trait Resources {
 
     /// The `@counter-style` rule of the style sheets for a name in a style of the element `node`. `None`: the
     /// name is the name of a predefined style, or it has no rule.
-    fn counter_style(&self, _dom: &Dom, _node: NodeId, _name: &str) -> Option<Rc<CounterStyleRule>> {
+    fn counter_style(&self, _dom: &Dom, _node: NodeId, _name: &str) -> Option<Kept<CounterStyleRule>> {
         None
     }
 }

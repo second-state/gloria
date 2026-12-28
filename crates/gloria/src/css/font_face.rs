@@ -1,9 +1,10 @@
 //! The `@font-face` rule (CSS Fonts Level 4, section 4): the descriptors of one font face of a page.
 
+use crate::count::{Deep, Kept};
 use super::sheet::MediaList;
 use crate::host::FontFormats;
 use cssparser::{Parser, ParserInput, Token, UnicodeRange};
-use std::rc::Rc;
+
 
 /// The value of the `font-display` descriptor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -82,13 +83,25 @@ pub struct FontFaceRule {
     pub ranges: Vec<(u32, u32)>,
     pub display: FontDisplay,
     /// The media lists of the `@media` rules around this rule. All of them must match.
-    pub media: Vec<Rc<MediaList>>,
+    pub media: Vec<Kept<MediaList>>,
+}
+
+impl Deep for FontFaceRule {
+    fn deep(&self) -> usize {
+        self.family.deep() + self.sources.deep() + self.ranges.deep() + self.media.deep()
+    }
+}
+
+impl Deep for FontSource {
+    fn deep(&self) -> usize {
+        self.url.deep() + self.format.deep()
+    }
 }
 
 impl FontFaceRule {
     /// Makes a rule from the descriptors of the block: the name in lower case, and the text of the value.
     /// A rule without `font-family` or without a `url()` in `src` is not valid.
-    pub(crate) fn from_descriptors(descriptors: &[(String, String)], media: Vec<Rc<MediaList>>) -> Option<FontFaceRule> {
+    pub(crate) fn from_descriptors(descriptors: &[(String, String)], media: Vec<Kept<MediaList>>) -> Option<FontFaceRule> {
         let mut rule = FontFaceRule {
             family: String::new(),
             sources: Vec::new(),
@@ -500,7 +513,7 @@ fn parse_src(input: &mut Parser) -> Vec<FontSource> {
 mod tests {
     use super::*;
 
-    fn rule(css: &str) -> Option<Rc<FontFaceRule>> {
+    fn rule(css: &str) -> Option<Kept<FontFaceRule>> {
         crate::css::sheet::parse_stylesheet(css, false).font_faces.first().cloned()
     }
 

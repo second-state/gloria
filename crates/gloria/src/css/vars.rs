@@ -6,12 +6,12 @@
 //! not trusted are in docs/browser-design.md, section 5, "The limits of `var()`".
 
 use super::functions::{self, AttrRef, Condition, Env, Frame};
-use crate::layout::meter;
+use crate::layout::meter::{self, BLOCK};
 use cssparser::{ParseError, Parser, ParserInput, Token};
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use crate::count::{Kept, Text};
+use crate::count::{shared_text, Deep, Kept, List, Text};
 use std::rc::Rc;
 
 /// The custom properties of a style: the names with `--`, and the texts of the computed values.
@@ -137,6 +137,23 @@ enum Op {
     Call(Rc<str>, Rc<[VarText]>),
 }
 
+/// An operation counts the shared values that it was made with: no other value has them.
+impl Deep for Op {
+    fn deep(&self) -> usize {
+        let shared = 2 * std::mem::size_of::<usize>() + BLOCK;
+        match self {
+            Op::Var(name, _) => shared_text(name),
+            Op::Attr(a, _) => shared + std::mem::size_of::<AttrRef>() + AttrRef::deep(a),
+            Op::Test(c, _) => shared + std::mem::size_of::<Condition>() + Condition::deep(c),
+            Op::Call(name, list) => shared_text(name) + shared + std::mem::size_of_val(&**list),
+            Op::Text(..) | Op::Zero | Op::Missing | Op::Empty | Op::Open | Op::Close | Op::Goto(_) => 0,
+        }
+    }
+}
+
+/// The two parts of the text count themselves.
+impl Deep for VarText {}
+
 /// True for the name of a function that the substitution replaces.
 pub(super) fn is_reference(name: &str) -> bool {
     (name.starts_with("--") && name.len() > 2) || ["var", "env", "attr", "if"].iter().any(|n| name.eq_ignore_ascii_case(n))
@@ -155,7 +172,7 @@ fn is_zero_env(name: &str) -> bool {
 pub struct VarText {
     text: Text,
     /// Empty: the text has no reference.
-    ops: Rc<[Op]>,
+    ops: List<Op>,
     /// The kinds of units in the text (`registered::unit_kinds`), when the cascade asked for them.
     pub(super) units: Cell<Option<u8>>,
 }
@@ -176,7 +193,7 @@ impl std::ops::Deref for VarText {
 impl VarText {
     /// A text without references.
     pub(super) fn plain(text: &str) -> Option<VarText> {
-        (text.len() <= MAX_VALUE_BYTES).then(|| VarText { text: text.into(), ops: Rc::from([]), units: Cell::new(None) })
+        (text.len() <= MAX_VALUE_BYTES).then(|| VarText { text: text.into(), ops: List::default(), units: Cell::new(None) })
     }
 
     /// `None`: a reference in the text is not valid, or the text is too long.

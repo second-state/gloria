@@ -4,7 +4,7 @@
 //! The limits for input that is not trusted, and the rule for the data of an attribute in a URL, are in
 //! docs/browser-design.md, section 5, "The limits of `var()`" and "Functions in values".
 
-use crate::count::{Text};
+use crate::count::{shared_text, Deep, Kept, Text};
 use super::container::StyleQuery;
 use super::registered::{self, Registry, Syntax};
 use super::sheet::{Device, MediaList};
@@ -166,6 +166,17 @@ pub(super) struct AttrRef {
     kind: AttrType,
 }
 
+impl Deep for AttrRef {
+    fn deep(&self) -> usize {
+        let kind = match &self.kind {
+            AttrType::Unit(unit) => shared_text(unit),
+            AttrType::Syntax(syntax) => syntax.deep(),
+            AttrType::String(_) | AttrType::Unknown => 0,
+        };
+        shared_text(&self.name) + shared_text(&self.lower) + kind
+    }
+}
+
 impl AttrRef {
     /// Parses the name and the type. `None`: the function is not valid.
     pub(super) fn parse(input: &mut Parser) -> Option<AttrRef> {
@@ -225,6 +236,18 @@ pub(super) enum Condition {
     Not(Box<Condition>),
     All(Vec<Condition>),
     Any(Vec<Condition>),
+}
+
+impl Deep for Condition {
+    fn deep(&self) -> usize {
+        match self {
+            Condition::Style(q) => q.deep(),
+            Condition::Media(list) => list.deep(),
+            Condition::Supports(_) | Condition::Unknown => 0,
+            Condition::Not(c) => c.deep(),
+            Condition::All(list) | Condition::Any(list) => list.deep(),
+        }
+    }
 }
 
 impl Condition {
@@ -474,20 +497,39 @@ pub struct Local {
     name: Rc<str>,
     text: VarText,
     /// The media lists of the `@media` rules around the declaration. All of them must match.
-    media: Vec<Rc<MediaList>>,
+    media: Vec<Kept<MediaList>>,
 }
 
 /// An `@function` rule.
 pub struct FunctionRule {
     pub signature: Signature,
     pub body: Vec<Local>,
-    pub media: Vec<Rc<MediaList>>,
+    pub media: Vec<Kept<MediaList>>,
     pub layer: Option<u32>,
+}
+
+impl Deep for Param {
+    fn deep(&self) -> usize {
+        shared_text(&self.name) + self.ty.deep() + self.syntax.deep()
+    }
+}
+
+impl Deep for Local {
+    fn deep(&self) -> usize {
+        shared_text(&self.name) + self.media.deep()
+    }
+}
+
+impl Deep for FunctionRule {
+    fn deep(&self) -> usize {
+        let s = &self.signature;
+        shared_text(&s.name) + s.params.deep() + s.returns.deep() + s.syntax.deep() + self.body.deep() + self.media.deep()
+    }
 }
 
 impl FunctionRule {
     /// True if each media query in the body has the same answer for the two devices.
-    pub(super) fn same_media(&self, same: &dyn Fn(&[Rc<MediaList>]) -> bool) -> bool {
+    pub(super) fn same_media(&self, same: &dyn Fn(&[Kept<MediaList>]) -> bool) -> bool {
         same(&self.media) && self.body.iter().all(|l| same(&l.media))
     }
 }
@@ -513,7 +555,7 @@ fn local(name: &str, value: &str) -> Option<(Rc<str>, VarText)> {
 }
 
 /// Adds a declaration to the body of a function.
-pub(super) fn add_local(body: &mut Vec<Local>, name: &str, value: &str, media: &[Rc<MediaList>]) {
+pub(super) fn add_local(body: &mut Vec<Local>, name: &str, value: &str, media: &[Kept<MediaList>]) {
     if let Some((name, text)) = local(name, value) {
         body.push(Local { name, text, media: media.to_vec() });
     }
@@ -606,7 +648,7 @@ impl Frame<'_> {
 // ---- The evaluation ----
 
 /// The functions of a tree by name, with the order of their cascade layer.
-pub(super) type Functions = HashMap<Rc<str>, (u32, Rc<FunctionRule>)>;
+pub(super) type Functions = HashMap<Rc<str>, (u32, Kept<FunctionRule>)>;
 
 /// What the functions read from an element. The cascade makes it one time for an element, and only if a text of the thread
 /// has such a function.
