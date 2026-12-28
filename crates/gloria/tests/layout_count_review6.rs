@@ -262,8 +262,7 @@ const WAYS: &[(&str, &str, &[&str], &str)] = &[
         "document.querySelector('.a7')",
     ),
     (
-        // The page keeps the parsed form of the file of a link beside the form with the rules of a script, so the
-        // first change is in the count before the limit.
+        // `layout_link_edits.rs` tests the first change.
         "a deleted rule of a link, after the first change",
         "document.body.innerHTML = body; var l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/big2.css'; document.head.appendChild(l); l.onload = () => l.sheet.deleteRule(0)",
         &["l.sheet.deleteRule(0)", "l.sheet.deleteRule(0)"],

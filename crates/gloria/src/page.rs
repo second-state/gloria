@@ -338,6 +338,10 @@ pub(crate) struct SheetSlot {
     closed: bool,
     /// The parser of the document made the sheet (`LoadOptions::blocking`).
     blocking: bool,
+    /// Another slot has the rules of the document for this file: a script changed the sheet of the `link` element
+    /// (`DocSheet::file`). The slot is the slot of the file or of a sheet that the file imports. It keeps its text, and it
+    /// has no parsed form (`Core::rest_file`).
+    resting: bool,
 }
 
 /// The arguments of `Core::install_sheet` without the text. The text of a sheet stays in one place: the content of
@@ -434,7 +438,7 @@ pub(crate) struct DocSheet {
     key: SheetKey,
     slot: usize,
     /// The slot of the file of a `link` element. It is `slot`, until a script changes the rules: then `slot` has
-    /// the rules of `edited`.
+    /// the rules of `edited`, and the slot of the file has no parsed form (`Core::rest_file`).
     file: Option<usize>,
     edited: Option<EditedText>,
     /// The shadow root of the shadow tree that has the element. `None` for an element of the document tree.
@@ -2499,10 +2503,15 @@ impl Core {
 
     /// Gives a slot the text of a style sheet, parses it, and starts the loads of its imports. `layers` are the cascade
     /// layers that the `@import` rule of the sheet gives to it. A sheet of a document that the page refused waits: the
-    /// next pass of that document parses it (`restore_sheets`).
+    /// next pass of that document parses it (`restore_sheets`). A sheet that no rule set reads waits too (`rest_file`).
     fn install_sheet(&mut self, slot: usize, css: &str, base: &str, media: Vec<Rc<str>>, depth: u32, layers: &ImportLayers) {
+        let source = Some(SheetSource { base: base.to_string(), media, depth, layers: layers.clone(), imported: false });
+        if self.slots[slot].resting {
+            self.slots[slot].source = source;
+            return;
+        }
         self.make_room(slot);
-        self.slots[slot].source = Some(SheetSource { base: base.to_string(), media, depth, layers: layers.clone(), imported: false });
+        self.slots[slot].source = source;
         self.style_dirty = true;
         if !self.sheets_out {
             self.parse_sheet(slot, css);
@@ -2620,14 +2629,8 @@ impl Core {
         let mut seen = vec![false; self.slots.len()];
         let waits = |slot: usize| self.slots[slot].sheet.is_none() && self.slots[slot].source.is_some();
         for s in &self.doc_sheets {
-            // A `link` element whose rules a script changed keeps the sheet of its file, with the imports of the file.
+            // The file of a `link` element whose rules a script changed rests: no code reads its rules (`rest_file`).
             let mut todo: Vec<usize> = Vec::new();
-            if let Some(file) = s.file.filter(|f| *f != s.slot && !std::mem::replace(&mut seen[*f], true)) {
-                if waits(file) {
-                    out.push((file, None));
-                }
-                todo.push(file);
-            }
             if !std::mem::replace(&mut seen[s.slot], true) {
                 if waits(s.slot) {
                     out.push(match (&s.edited, s.file) {
@@ -2659,19 +2662,7 @@ impl Core {
         self.sheets_out = false;
         self.sheets_cut = false;
         for (slot, text) in self.waiting_sheets() {
-            let fits = match text {
-                Some(text) => self.parse_sheet(slot, &text),
-                None => {
-                    // The parser reads the text of the file in its place. No code reads the file of the slot in the parse.
-                    let Some(text) = self.slots[slot].file.as_mut().map(|f| std::mem::take(&mut f.text)) else { continue };
-                    let fits = self.parse_sheet(slot, &text);
-                    if let Some(file) = &mut self.slots[slot].file {
-                        file.text = text;
-                    }
-                    fits
-                }
-            };
-            if !fits {
+            if !self.parse_again(slot, text) {
                 self.sheets_cut = false;
                 return false;
             }
@@ -2679,6 +2670,64 @@ impl Core {
         // The import of a sheet that waited can have a `data:` URL: its sheet is there now, or it did not fit.
         self.sheets_cut = false;
         !self.sheets_out
+    }
+
+    /// Parses the sheet of a slot again. `text`: the rules of a script or the text of an element, or `None` for the text
+    /// of the file of the slot. Returns the result of `parse_sheet`.
+    fn parse_again(&mut self, slot: usize, text: Option<Rc<str>>) -> bool {
+        if let Some(text) = text {
+            return self.parse_sheet(slot, &text);
+        }
+        // The parser reads the text of the file in its place. No code reads the file of the slot in the parse.
+        let Some(text) = self.slots[slot].file.as_mut().map(|f| std::mem::take(&mut f.text)) else { return true };
+        let fits = self.parse_sheet(slot, &text);
+        if let Some(file) = &mut self.slots[slot].file {
+            file.text = text;
+        }
+        fits
+    }
+
+    /// The slot of a file and the slots of the sheets that it imports.
+    fn with_imports(&self, file: usize) -> Vec<usize> {
+        let mut out = vec![file];
+        let mut next = 0;
+        while let Some(slot) = out.get(next) {
+            out.extend(&self.slots[*slot].imports);
+            next += 1;
+        }
+        out
+    }
+
+    /// The document gets the rules of a `link` element from another slot than the slot of its file: a script changed
+    /// them. No code reads the parsed form of the file and of its imports then, so these forms go away before the
+    /// parser makes the new form (`make_room`). The files stay (docs/browser-design.md, section 9, "The layout limit").
+    fn rest_file(&mut self, file: usize) {
+        for slot in self.with_imports(file) {
+            self.slots[slot].resting = true;
+        }
+        self.stale.push(file);
+    }
+
+    /// The document uses the rules of the file of a `link` element again: a script took its change back
+    /// (`sheet.disabled = false`). The page parses the file and its imports, in the place of the form of the change.
+    fn wake_file(&mut self, file: usize) {
+        let slots = self.with_imports(file);
+        for slot in &slots {
+            self.slots[*slot].resting = false;
+        }
+        self.make_room(file);
+        self.style_dirty = true;
+        for slot in slots {
+            if self.sheets_out {
+                // The sheets wait for the next attempt of the refused document.
+                return;
+            }
+            // The first parse of a sheet makes the slots of its imports, and `install_sheet` parses these.
+            if self.slots[slot].sheet.is_none() && self.slots[slot].source.is_some() {
+                let text = self.slots[slot].edited.as_ref().map(|(rules, _)| rules.text());
+                self.parse_again(slot, text);
+            }
+        }
     }
 
     /// `initiator`: the type of the element, for the performance timeline.
@@ -3160,20 +3209,31 @@ impl Core {
     /// queries that a script gave to the sheet.
     fn edited_slot(&mut self, dom: &Dom, n: NodeId, file: usize, media: &str, old: &[DocSheet]) -> (usize, Option<EditedText>) {
         let Some(source) = self.slots[file].file.as_ref() else { return (file, None) };
-        let Some(edit) = crate::dom::sheet_edit(dom, n, &source.id.to_string()).filter(|e| e.rules.is_some() || e.media.is_some()) else { return (file, None) };
-        let rules = match (&edit.rules, source.open_text()) {
-            (Some(rules), _) => rules.text(),
-            (None, Some(text)) => Rc::from(text),
+        // The slot with the rules of an older change.
+        let older = old.iter().filter(|s| s.node == n && s.file == Some(file) && s.slot != file).map(|s| s.slot);
+        let edit = crate::dom::sheet_edit(dom, n, &source.id.to_string());
+        let rules = match edit.map(|e| (&e.rules, &e.media)) {
+            Some((Some(rules), _)) => Some(rules.text()),
             // The document has no text of a file that it must not read: its media queries do not change.
-            (None, None) => return (file, None),
+            Some((None, Some(_))) => source.open_text().map(Rc::from),
+            _ => None,
+        };
+        let Some((edit, rules)) = edit.zip(rules) else {
+            // The document uses the rules of the file.
+            if self.slots[file].resting {
+                self.stale.extend(older);
+                self.wake_file(file);
+            }
+            return (file, None);
         };
         let edited = (rules, edit.media.clone().unwrap_or_else(|| media.to_string()));
         let base = source.base.clone();
         let slot = match old.iter().find(|s| s.node == n && s.file == Some(file) && s.edited.as_ref() == Some(&edited)) {
             Some(s) => s.slot,
             None => {
-                // The sheet with the rules of an older change goes away.
-                self.stale.extend(old.iter().filter(|s| s.node == n && s.file == Some(file) && s.slot != file).map(|s| s.slot));
+                // The sheet with the rules of an older change goes away, and the parsed form of the file too.
+                self.stale.extend(older);
+                self.rest_file(file);
                 let slot = self.new_slot(None);
                 self.install_sheet(slot, &edited.0, &base, media_texts(&edited.1), 0, &ImportLayers::default());
                 slot
