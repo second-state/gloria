@@ -6714,9 +6714,14 @@ are `crates/gloria/tests/layout_memory.rs`.
       point calls `Core::update_layout` first, and that pass makes the rule set and the layout again. A reader of
       `Core::rules` or of the fragment tree that does not call it gets no value until the pass, in the place of a
       value of the old sheet (`the_reads_after_a_read_of_a_sheet_object_get_the_new_sheet`).
-    - *The form of the file of a `link` stays.* A `link` whose rules a script changed has two parsed forms: the
-      form of its file, and the form with the rules of the script. The first one has no reader while the second
-      one is there. This is an open defect of the count: such a sheet counts two times.
+    - *The form of the file of a `link` goes away.* A `link` whose rules a script changed has two slots: the slot of
+      its file, and the slot with the rules of the script. No code reads the rules of the first one while the second
+      one is there. So the page frees the parsed forms of the file and of the sheets that the file imports before it
+      parses the first form with the rules of the script (`Core::rest_file`). The slot keeps the text of the file.
+      A file of an import that arrives later is not parsed. A script can take its change back
+      (`sheet.disabled = true`, and then `false`): the page parses the file and its imports again, without a request
+      (`Core::wake_file`). Before this rule such a sheet was in the memory and in the count two times, and the first
+      change of a `link` near the limit refused the document. The tests are in `crates/gloria/tests/layout_link_edits.rs`.
   - *A sheet that does not fit is a refusal.* If the parser stops, the page refuses the document, and the host
     gets the event. An older form of the page started such a document from nothing without a report. That start
     dropped the styles before the change: a change of a style in the same task started no transition, a
