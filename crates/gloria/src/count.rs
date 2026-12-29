@@ -78,7 +78,9 @@ impl Counter {
     fn add(&self, bytes: usize) {
         self.bytes.set(self.bytes.get().saturating_add(bytes));
         self.budget.grow(bytes, self.foreign.get());
-        meter::style_made(bytes, self.budget.is_over(self.foreign.get()));
+        // The old results that go away here can have styles of this counter: the numbers above are complete.
+        meter::make_room(bytes, self.is_over());
+        meter::style_made(bytes, self.is_over());
     }
 
     fn sub(&self, bytes: usize) {

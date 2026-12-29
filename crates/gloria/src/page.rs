@@ -4065,6 +4065,7 @@ impl Core {
             let size = Size::new(self.viewport.width, self.viewport.height);
             let mut boxes = self.kept_boxes.take();
             let start = crate::layout::meter::held();
+            let updated = boxes.is_some();
             if let Some(b) = boxes.as_mut() {
                 if tree::update(b, dom, &resources, changed.as_deref().unwrap_or_default()) {
                     self.boxes_bytes = (self.boxes_bytes + crate::layout::meter::held()).saturating_sub(start);
@@ -4105,6 +4106,14 @@ impl Core {
                 drop((fragment, boxes));
                 self.derived = Vec::new();
                 self.boxes_bytes = 0;
+                if updated {
+                    // The new boxes did not fit beside the old ones. The pass runs one time more and builds the tree from
+                    // nothing: the old boxes are gone now. That pass updates no tree, so it does not come here.
+                    self.clear_kept();
+                    self.layout_dirty = true;
+                    passes -= 1;
+                    continue;
+                }
                 self.refuse_layout(dom);
                 break;
             }
@@ -4213,8 +4222,25 @@ impl Core {
     fn restyle_roots(&mut self, dom: &mut Dom, rules: &RuleSet, roots: &[(NodeId, bool)], foreign: bool, styled: &mut Vec<NodeId>) -> bool {
         self.style_version += 1;
         self.hidden_styles = Default::default();
-        crate::layout::meter::begin(self.style_room(dom, foreign));
-        let changed = rules.restyle(dom, &self.scope_rules, Some(&self.hosts.text), roots, Some(&mut self.animator), &mut self.containers);
+        let room = self.style_room(dom, foreign);
+        crate::layout::meter::begin(room);
+        // The results of the last layout go away in the pass if the new styles do not fit beside them, as they do before a
+        // pass for all elements. Then layout runs after the pass.
+        let bytes = [&self.layout_charge, &self.boxes_charge].into_iter().flatten().map(crate::budget::Charge::bytes).sum::<usize>();
+        // The results are not in the heap: they give no room in the part of the heap that the foreign documents have.
+        let bytes = if foreign { bytes.min(dom.guest_heap_room().saturating_sub(room)) } else { bytes };
+        let old = (self.fragment.take(), self.kept_boxes.take(), std::mem::take(&mut self.derived), self.layout_charge.take(), self.boxes_charge.take());
+        let (changed, old) = crate::layout::meter::with_spare(old, bytes, || {
+            rules.restyle(dom, &self.scope_rules, Some(&self.hosts.text), roots, Some(&mut self.animator), &mut self.containers)
+        });
+        match old {
+            Some(old) => (self.fragment, self.kept_boxes, self.derived, self.layout_charge, self.boxes_charge) = old,
+            None => {
+                self.drop_layout();
+                self.drop_boxes();
+                self.layout_dirty = true;
+            }
+        }
         crate::policy::report_styles(dom, self);
         if self.styles_refused(dom, foreign) {
             return false;
@@ -8157,13 +8183,13 @@ impl Page {
         }
         // The update from nothing computes each intrinsic width again. Each width that the page kept must be the same.
         let kept: Vec<_> = self.c.widths.entries().collect();
+        // The copy of the styles of the first update counts until the end of this function. It is not memory of the page.
+        let limit = self.c.layout_held.suspend();
         // The update from nothing builds the box tree again. The kept box tree must be the same.
         let kept_boxes = self.c.current_boxes(&mut self.dom);
         self.c.clear_kept();
         self.c.style_dirty = true;
         self.c.containers = Default::default();
-        // The copy of the styles of the first update counts until the end of this function. It is not memory of the page.
-        let limit = self.c.layout_held.suspend();
         self.update();
         self.c.layout_held.restore(limit);
         self.c.dirty = dirty;
