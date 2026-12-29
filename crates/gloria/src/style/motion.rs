@@ -2,7 +2,8 @@
 //! `offset-position`. Each route other than `path()` reads the boxes of the containing block. The overflow pass of the layout
 //! gives them to the fragment of the box (`BoxFrag::around`).
 
-use crate::count::{Kept, Text};
+use crate::count::{Deep, Kept, Text};
+use crate::layout::meter::BLOCK;
 use super::{ComputedStyle, FromSv};
 use crate::css::properties::Sv;
 use crate::css::values::{limit_px, Ctx, LP};
@@ -13,6 +14,9 @@ use std::cell::{OnceCell, RefCell};
 
 /// The largest number of points of a path.
 const MAX_POINTS: usize = 1 << 16;
+
+/// The largest number of parts of one curve.
+const MAX_PARTS: usize = 32;
 
 /// The properties of the motion path. `RarerStyle` shares the group.
 #[derive(Clone, Debug, PartialEq)]
@@ -152,6 +156,9 @@ impl Line {
             }
         }
         crate::css::select::use_steps(8 * line.parts.len() as u64);
+        // The count of the path has no room of the lists.
+        line.curves.shrink_to_fit();
+        line.parts.shrink_to_fit();
         line
     }
 
@@ -164,7 +171,7 @@ impl Line {
         if polygon <= 0.0 || !polygon.is_finite() {
             return;
         }
-        let count = if straight { 1 } else { (polygon.sqrt().ceil() as usize).clamp(8, 32).min(most) };
+        let count = if straight { 1 } else { (polygon.sqrt().ceil() as usize).clamp(8, MAX_PARTS).min(most) };
         let (mut t0, mut a) = (0.0, curve[0]);
         for i in 1..=count {
             let t1 = i as f32 / count as f32;
@@ -183,7 +190,29 @@ impl Line {
     }
 
     fn bytes(&self) -> usize {
-        std::mem::size_of_val(self.curves.as_slice()) + std::mem::size_of_val(self.parts.as_slice())
+        std::mem::size_of_val(self.curves.as_slice()) + std::mem::size_of_val(self.parts.as_slice()) + 2 * BLOCK
+    }
+
+    /// The largest number of bytes of the lines of a shape, in each box.
+    fn most_bytes(form: &Form<LP>) -> usize {
+        use crate::shape::PathCommand as C;
+        // An arc has at most four curves.
+        let (lines, curves) = match form {
+            Form::Polygon(points, _) => (points.len(), 0),
+            Form::Path(path) => path.commands.iter().fold((0, 0), |(lines, curves), command| match command {
+                C::Move(..) => (lines, curves),
+                C::Line(..) | C::Horizontal(..) | C::Vertical(..) | C::Close => (lines + 1, curves),
+                C::Cubic(..) | C::SmoothCubic(..) | C::Quadratic(..) | C::SmoothQuadratic(..) => (lines, curves + 1),
+                C::Arc { .. } => (lines, curves + 4),
+            }),
+            Form::Circle(..) | Form::Ellipse(..) => (0, 4),
+            // Four sides, four corners, and the line to the start.
+            Form::Inset(..) | Form::Box | Form::Url(_) | Form::Image(_) => (5, 4),
+        };
+        // An arc can be one line, so the number of the segments can be smaller than this sum, and a curve can have more
+        // parts than this. All curves together have at most `MAX_POINTS` parts, or one part for each segment.
+        let parts = lines + (curves * MAX_PARTS).min(MAX_POINTS.max(curves));
+        (lines + curves) * std::mem::size_of::<Curve>() + parts * std::mem::size_of::<Part>() + 2 * BLOCK
     }
 
     /// The point at a distance, and the direction of the path there in degrees. `distance` gets the length of the path.
@@ -229,13 +258,14 @@ impl MotionPath {
 }
 
 /// The lines have many more bytes than the text, and the paint makes them after the count of the path: this function
-/// makes the lines of a text now. The layout gives the box of a shape later: its lines count with their usual size.
-impl crate::count::Deep for MotionPath {
+/// makes the lines of a text now. The layout gives the box of a shape later: its lines count with their largest size. The
+/// lines of a polygon have that size. A curve has 8 to 32 parts, and it counts with 32.
+impl Deep for MotionPath {
     fn deep(&self) -> usize {
         match &self.route {
             Route::Path(text) => self.path_line(text).bytes(),
             Route::Ray(_) => 0,
-            Route::Shape(form) => 9 * crate::shape::form_bytes(form),
+            Route::Shape(form) => form.deep() + Line::most_bytes(form),
         }
     }
 }
@@ -450,5 +480,56 @@ fn shape_segments(form: &Form<LP>, (rect, corners, center): Placed) -> Vec<Seg> 
             let points: Vec<f32> = points.iter().flat_map(|p| [p.x, p.y]).collect();
             path::polyline(&points, true)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::css::properties::{Decl, PValue};
+
+    fn motion_path(value: &str) -> Kept<MotionPath> {
+        let declarations = crate::css::sheet::parse_declaration("offset-path", value, false).unwrap_or_else(|| panic!("{value} is not valid"));
+        let Decl::Longhand(_, PValue::Value(sv)) = &declarations[0].decl else { panic!("{value}: a value") };
+        OffsetPath::from_sv(sv, &Ctx::new(16.0, 16.0, 0.0, 0.0)).and_then(|p| p.0).unwrap_or_else(|| panic!("{value} has no path"))
+    }
+
+    /// The count of a shape is not below the bytes of the shape and of its lines in a large box, and for lines it is not far
+    /// above them.
+    #[test]
+    fn the_count_of_a_motion_path_is_the_memory_of_its_lines() {
+        let list = |n: usize, one: &dyn Fn(usize) -> String| (0..n).map(one).collect::<Vec<_>>().join(",");
+        let polygon = |n: usize| format!("polygon({})", list(n, &|i| format!("{}px {}%", i * 7 % 1000, i * 13 % 100)));
+        let shape = |n: usize, one: &dyn Fn(usize) -> String| format!("shape(from 0 0,{})", list(n, one));
+        // The largest count for each byte of the memory.
+        let cases = [
+            ("a polygon", polygon(2000), 1.05),
+            ("a long polygon", polygon(100_000), 1.05),
+            ("lines", shape(2000, &|i| format!("line to {}px {}px", i * 7 % 1000, i * 13 % 1000)), 1.05),
+            ("large curves", shape(1500, &|i| format!("curve to {}px {}px with {}px 0px / 9px 5000px", i * 7 % 1000, i * 13 % 1000, 3000 + i)), 1.05),
+            ("small curves", shape(1500, &|i| format!("curve by 1px 1px with {}px 0px", 1 + i % 2)), 2.7),
+            ("many curves", shape(50_000, &|i| format!("curve by 1px 1px with {}px 0px", 1 + i % 2)), 1.3),
+            ("arcs", shape(500, &|i| format!("arc by {}px 1px of 2000px large", 1 + i % 2)), 1.05),
+            ("arcs and lines", shape(30_000, &|i| if i % 9 == 0 { "arc by 1px 1px of 2000px large".into() } else { "arc by 1px 1px of 0px".into() }), 4.0),
+            ("a circle", "circle(4000px at 0 0)".into(), 1.1),
+            ("a small circle", "circle(4px at 0 0)".into(), 4.0),
+            ("an ellipse", "ellipse(4000px 3000px at 0 0)".into(), 1.1),
+            ("an inset", "inset(1px round 1000px)".into(), 1.1),
+            ("a box", "content-box".into(), 1.1),
+        ];
+        let rect = Rect::new(0.0, 0.0, 5000.0, 5000.0);
+        let mut wrong = Vec::new();
+        for (name, value, most) in cases {
+            let path = motion_path(&value);
+            let Route::Shape(form) = &path.route else { panic!("{name}: a shape") };
+            let line = Line::new(&shape_segments(form, (rect, Radii([(1500.0, 1500.0); 4]), None)), true);
+            assert_eq!((line.curves.capacity(), line.parts.capacity()), (line.curves.len(), line.parts.len()), "{name}");
+            let (memory, count) = (form.deep() + line.bytes(), MotionPath::deep(&path));
+            eprintln!("{name}: {memory} bytes, counts {count}");
+            if count < memory || count as f64 > memory as f64 * most {
+                wrong.push(format!("{name}: {memory} bytes, counts {count}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }
