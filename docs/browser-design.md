@@ -3369,7 +3369,7 @@ id (`Pictures::new_id`), and the pixels of the frame before it go away. Thus an 
 brings them back. It does not keep the other frames: it decodes each frame when its time comes. The next frame uses the
 buffer of the frame that shows; a copy is necessary only while a canvas reads the frame. Before the decode of a frame, the
 page takes its work (`animated::Frame::work`) from the budget of the images, as for a first decode (`Pictures::reserve`). A
-frame without room stops the animation, and the host gets `PageEvent::OutOfMemory`. A frame that does not show can lose its
+frame without room stops the animation, and the host gets `PageEvent::ImageOutOfMemory`. A frame that does not show can lose its
 pixels as other images do; the animation then starts again when the image shows again. The reader of the frames keeps no
 list: it reads one frame from its place in the file, so a file with 10000 frames needs no memory for them.
 
@@ -3425,8 +3425,9 @@ use all pixels:
 No decoder makes the small form directly: `zune-jpeg` has no scaled decoding. So the decoder needs the memory of the full picture
 while it works, and the gain is the time after it.
 
-*Above the limit.* There are three cases. In each of them the host gets one `PageEvent::OutOfMemory` for each document, and
-the log gets one `Error` line.
+*Above the limit.* There are three cases. In each of them the host gets one `PageEvent::ImageOutOfMemory` for each document, and
+the log gets one `Error` line. The page works as before without the image, so the event is not `OutOfMemory`: a host that
+leaves the page at that event keeps this page.
 
 - The file has no room, or the decoder of the image needs more than the limit even for the smallest form: the image failed. It
   gets an `error` event and the box of a file that the page cannot decode. The files hold at most three quarters of the limit,
@@ -5965,6 +5966,7 @@ pub enum PageEvent {
     UnsupportedEncoding { url: String, encoding: String },       // the page read the bytes as windows-1252
     ScriptError { message: String, url: String, line: Option<u32>, column: Option<u32>, stack: Option<String> },
     OutOfMemory { url: String },                                 // a task ended at the heap limit, or a document is above the layout limit
+    ImageOutOfMemory { url: String },                            // an image does not show, because it is above the image limit
     TextInputChanged,                                            // read `text_input_state` again
     ValidationFailed { node: NodeId, problem: ValidationProblem, message: String },   // the first problem of the control
     PickerRequested { node: NodeId, kind: PickerKind, value: String, rect: Rect },   // Date, Month, Week, Time, DateTimeLocal, Color, Files { multiple, accept }
