@@ -1059,3 +1059,23 @@ Other programs used the machine (a load average of 19 to 29). The table has the 
   about 190 MB/s. A function compiles at its first call, so a large module does not wait for the compiler.
 - The program `gloria-ref` (release) grew from 36 418 680 to 36 862 632 bytes: 444 KB, or 1.2 %.
 - A document that does not use `WebAssembly` has 24 bytes more in its heap: the property of the global object and its name.
+
+## The functions of a page that compile at the first call
+
+2026-12-30. A cloud container with 4 cores (x86-64), rustc stable, release build. The functions of a script compile at their
+first call (`docs/js-engine-design.md`, "Functions that compile at the first call"). Before is commit `6ba3203`: its engine is
+the engine of `25dfa28`. The table has the published minified files of some libraries. One engine runs the files of a row, with
+a small stand-in for the document. The time is the best of 9 runs of parse, compile, and run. The heap is after a collection.
+
+| Files | Time before | Time after | Heap before | Heap after | Code before | Code after |
+|---|---:|---:|---:|---:|---:|---:|
+| jquery 3.7.1 | 17.7 ms | 15.1 ms | 1.65 MB | 1.18 MB | 275 KB | 32 KB |
+| lodash 4.17.21 | 20.4 ms | 21.7 ms | 1.57 MB | 1.39 MB | 300 KB | 89 KB |
+| vue 3.4.21 | 33.1 ms | 25.6 ms | 2.09 MB | 1.16 MB | 592 KB | 27 KB |
+| echarts 5.5.0 | 243.7 ms | 207.6 ms | 11.36 MB | 5.83 MB | 3167 KB | 124 KB |
+| react 18.2.0, react-dom | 28.1 ms | 22.4 ms | 1.94 MB | 1.27 MB | 395 KB | 12 KB |
+| react, react-dom, dayjs, antd 5.15.0 | 295.9 ms | 289.0 ms | 15.82 MB | 7.61 MB | 4853 KB | 521 KB |
+
+The first version parsed the full text of a function again at its first call, with all functions in it: antd needed 490 ms.
+The second parse now reads only the tokens of these functions. The 25 programs of `benches/js` have the same times as
+before.

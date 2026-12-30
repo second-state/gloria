@@ -88,6 +88,10 @@ pub enum PageEvent {
     /// page stopped the task. The script cannot catch this end. The console log has a line. `url` is the URL
     /// of the document of the task. The memory that the documents hold stays: the host can navigate away.
     OutOfMemory { url: String },
+    /// An image of the document `url` had no room in the image limit of the page (`Page::set_image_limit`), and the
+    /// page does not show it. The event comes one time for each document. The page works as before without the image,
+    /// so it is not `OutOfMemory`.
+    ImageOutOfMemory { url: String },
     /// A script called `window.close()`. The host decides whether it closes the view.
     CloseRequest,
     /// A script changed `localStorage` of this origin. The host saves `Page::storage()`.

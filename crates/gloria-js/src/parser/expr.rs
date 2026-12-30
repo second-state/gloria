@@ -1507,6 +1507,7 @@ impl<'a> Parser<'a> {
     #[inline(never)]
     fn parse_regex(&mut self) -> R<Expr> {
         let start = self.tok.start;
+        self.regexps.push(start);
         self.tok = self.lx.rescan_regex(start, self.tok.nl_before)?;
         let t = self.take()?;
         match t.val {

@@ -69,7 +69,9 @@ impl ThreadCode {
         let mut names: Vec<Rc<[u16]>> = Vec::new();
         let o = &root.origin;
         // The copy counts its bytes for no heap.
-        let origin = Rc::new(Origin::new(o.source.clone(), o.referrer.clone(), (o.line, o.column, o.is_eval), CodeCounters::default()));
+        let mut origin = Origin::new(o.source.clone(), o.referrer.clone(), (o.line, o.column, o.is_eval), CodeCounters::default());
+        origin.later = o.later;
+        let origin = Rc::new(origin);
         let root = copy_tree(root, &origin, &mut |a| {
             let i = a.0 as usize;
             if i >= index.len() {
@@ -90,7 +92,7 @@ impl ThreadCode {
         let atoms: Vec<Atom> = self.names.iter().map(|n| heap.atom_u16(n)).collect();
         let o = &self.root.origin;
         let referrer = heap.script_name("");
-        let origin = heap.origin_with(o.source.clone(), referrer, (o.line, o.column, o.is_eval));
+        let origin = heap.origin_with(o.source.clone(), referrer, (o.line, o.column, o.is_eval), o.later, &[]);
         let root = copy_tree(&self.root, &origin, &mut |a| atoms[a.0 as usize]);
         // The compiler charges each function that it makes (`Compiler::finish`).
         let mut work = vec![&root];

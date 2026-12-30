@@ -11,7 +11,7 @@ mod module;
 mod skip;
 mod stmt;
 
-pub use skip::check_skipped_bodies;
+pub use skip::{check_second_parse, check_skipped_bodies};
 use stmt::Ctx;
 
 use crate::ast::{Expr, Function, FunctionKind, Module, Name, Param, Pattern, Program};
@@ -94,10 +94,11 @@ fn parse_script_with(source: &str, outer: &EvalOuter) -> Result<Program, ParseEr
         body,
         strict: p.f.strict,
         is_module: false,
+        regexps: p.regexp_positions(),
     })
 }
 
-/// A function in a source text that the parser accepted before. The text is strict code.
+/// A function in a source text that the parser accepted before.
 pub struct FunctionAt {
     pub name: Option<Name>,
     pub kind: FunctionKind,
@@ -107,16 +108,25 @@ pub struct FunctionAt {
     pub start: u32,
     /// See `Function::params_at`.
     pub params_at: u32,
+    /// The end of the function. The parser does not read the text after it: `x => x` at the head of a `for` can
+    /// have an `in` after it that is not an operator.
+    pub end: u32,
+    /// The function is strict code.
+    pub strict: bool,
+    /// The text is a module.
+    pub is_module: bool,
 }
 
 /// Parse one function of `source` again. The first parse of the full text found the early errors that need the code
 /// around the function. Thus this parse permits each form that only some places permit. With `skip_bodies`, the
-/// parser does not read the bodies of the functions in the function (`EvalOuter::skip_bodies`).
-pub fn parse_function_at(source: &str, at: &FunctionAt, skip_bodies: bool) -> Result<Rc<Function>, ParseError> {
+/// parser does not read the bodies of the functions in the function (`parser/skip.rs`). `regexps` has the positions of the regular expression
+/// literals of the text (`Program::regexps`), or `None` for a text of the host.
+pub fn parse_function_at(source: &str, at: &FunctionAt, skip_bodies: bool, regexps: Option<&[u32]>) -> Result<Rc<Function>, ParseError> {
     let arrow = at.kind == FunctionKind::Arrow;
-    let mut p = Parser::start_at(source, &[], false, if arrow { at.start } else { at.params_at })?;
+    let mut p = Parser::start_at(&source[..at.end as usize], &[], at.is_module, if arrow { at.start } else { at.params_at })?;
     p.skip_bodies = skip_bodies;
-    p.f = FnState { strict: true, super_prop: true, super_call: true, new_target: true, in_function: true, ..FnState::default() };
+    p.known_regexps = regexps;
+    p.f = FnState { strict: at.strict, super_prop: true, super_call: true, new_target: true, in_function: true, ..FnState::default() };
     p.scopes.push(Scope::new(true));
     // The private names go into this class. Nothing reads them: the first parse checked them.
     p.classes.push(ClassScope::default());
@@ -297,6 +307,11 @@ struct Parser<'a> {
     module: Option<Box<module::ModuleState>>,
     /// See `EvalOuter::skip_bodies`.
     skip_bodies: bool,
+    /// The positions of the regular expression literals of the text, from the first parse (`Program::regexps`). A text
+    /// of the host has `None`.
+    known_regexps: Option<&'a [u32]>,
+    /// The positions of the regular expression literals that this parser read.
+    regexps: Vec<u32>,
     /// The number of functions around the current token. A class field initializer and a static block do not count.
     fn_depth: u32,
 }
@@ -334,8 +349,18 @@ impl<'a> Parser<'a> {
             octal_pos: None,
             module: is_module.then(Default::default),
             skip_bodies: false,
+            known_regexps: None,
+            regexps: Vec::new(),
             fn_depth: 0,
         })
+    }
+
+    /// The value of `Program::regexps`. The parser can read a literal two times.
+    fn regexp_positions(&mut self) -> Box<[u32]> {
+        let mut list = std::mem::take(&mut self.regexps);
+        list.sort_unstable();
+        list.dedup();
+        list.into()
     }
 
     // ---- Tokens ----

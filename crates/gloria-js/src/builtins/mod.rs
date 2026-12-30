@@ -391,6 +391,7 @@ impl Vm {
     }
 
     fn compile_source_at(&mut self, src: crate::bytecode::SourceText, lone_surrogates: Vec<(u32, u16)>, is_eval: bool, at: Option<(Rc<str>, u32, u32)>) -> JsResult<Rc<crate::bytecode::FunctionProto>> {
+        use crate::bytecode::{Later, SourceText};
         use crate::parser::{parse_eval, EvalOuter, ParseError};
         // Text that a script gives while it runs is the text of an `eval`. Text of the host is a script.
         let site = match at {
@@ -399,7 +400,13 @@ impl Vm {
             None => None,
         };
         // The trusted texts of the host are fixed, and a test of the host parses each one in full.
-        let skip_bodies = self.next_trusted && matches!(src, crate::bytecode::SourceText::Static(_));
+        let skip_bodies = self.next_trusted && matches!(src, SourceText::Static(_));
+        // The second parse of a function does not have the lone surrogates of the text.
+        let later = match (&src, self.next_trusted) {
+            (SourceText::Static(_), true) => Later::Host,
+            (SourceText::Heap(_), false) if lone_surrogates.is_empty() => Later::Script,
+            _ => Later::Never,
+        };
         let program = match parse_eval(&src, &EvalOuter { lone_surrogates, skip_bodies, ..EvalOuter::default() }) {
             Ok(p) => p,
             Err(ParseError::Syntax { message, pos, .. }) => return Err(self.syntax_error_at(&message, &src, pos, site.clone())),
@@ -415,7 +422,7 @@ impl Vm {
             None => self.heap.origin = (0, 0, true),
         }
         self.heap.compile_trusted = std::mem::take(&mut self.next_trusted);
-        let proto = crate::compiler::compile_program(&mut self.heap, &program, src, is_eval);
+        let proto = crate::compiler::compile_program(&mut self.heap, &program, src, is_eval, later);
         self.heap.compile_trusted = false;
         self.heap.referrer = old;
         self.heap.origin = old_origin;

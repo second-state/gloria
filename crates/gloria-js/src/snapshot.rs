@@ -481,7 +481,9 @@ fn get_code(data: &[u8], source: &'static str) -> Option<ThreadCode> {
     // In the table of the thread, the `Atom` of a name is its index.
     let atoms: Vec<Atom> = (0..n as u32).map(Atom).collect();
     let mut r = Reader { data, at: r.at, atoms: &atoms };
-    let origin = Rc::new(Origin::new(SourceText::Static(source), Rc::from(""), (0, 0, false), CodeCounters::default()));
+    let mut origin = Origin::new(SourceText::Static(source), Rc::from(""), (0, 0, false), CodeCounters::default());
+    origin.later = crate::bytecode::Later::Host;
+    let origin = Rc::new(origin);
     let total = r.count(32)?;
     let mut made: Vec<Option<FunctionProto>> = Vec::with_capacity(total);
     let mut counts: Vec<usize> = Vec::with_capacity(total);

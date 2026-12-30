@@ -574,7 +574,7 @@ fn the_frames_of_a_large_animation_stay_in_the_budget() {
     after(&mut h, 100.0);
     let (_, peak) = h.page.image_memory();
     assert!(peak <= limit, "{peak}");
-    assert!(h.page.take_events().iter().any(|e| matches!(e, PageEvent::OutOfMemory { .. })));
+    assert!(h.page.take_events().iter().any(|e| matches!(e, PageEvent::ImageOutOfMemory { .. })));
 }
 
 #[test]

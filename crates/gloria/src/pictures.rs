@@ -126,7 +126,7 @@ pub(crate) struct Pictures {
     /// The ids of the files of the animated images that the last display list shows.
     playing: Vec<u32>,
     clock: u64,
-    /// The URLs of the documents that need a `PageEvent::OutOfMemory`.
+    /// The URLs of the documents that need a `PageEvent::ImageOutOfMemory`.
     pub ends: Vec<String>,
     /// A file had no room.
     full: bool,

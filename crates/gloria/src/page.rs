@@ -7153,7 +7153,7 @@ impl Page {
         }
         for url in std::mem::take(&mut self.c.pictures.ends) {
             self.c.log(LogLevel::Error, format!("The images of the document {url} needed more memory than the image limit of the page. The page does not show each image."));
-            self.events.push(PageEvent::OutOfMemory { url });
+            self.events.push(PageEvent::ImageOutOfMemory { url });
         }
         let wants_paint = self.metrics_after(needs_paint);
         let text_input_changed = self.update_text_input();
@@ -8017,7 +8017,7 @@ impl Page {
     /// Sets the largest number of bytes that the images of the page hold (`image_memory`). The default is
     /// `crate::budget::DEFAULT_IMAGE_BYTES`. Above one half of the number, the page frees the pixels of the images that
     /// do not show, and it decodes them again when they show. An image that has no room does not show, and the host gets
-    /// `PageEvent::OutOfMemory` one time for each document. Memory that the images hold already stays. The documents
+    /// `PageEvent::ImageOutOfMemory` one time for each document. Memory that the images hold already stays. The documents
     /// whose origin is not the origin of the document of the page hold at most one half of the number
     /// (`crate::budget::Budget`).
     pub fn set_image_limit(&mut self, bytes: usize) {

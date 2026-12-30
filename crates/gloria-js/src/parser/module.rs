@@ -103,8 +103,9 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        let regexps = self.regexp_positions();
         Ok(Module {
-            program: Program { body, strict: true, is_module: true },
+            program: Program { body, strict: true, is_module: true, regexps },
             requests: state.requests,
             imports: state.imports,
             exports,

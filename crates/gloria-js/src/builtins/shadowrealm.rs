@@ -116,7 +116,7 @@ fn shadow_realm_evaluate(vm: &mut Vm, this: Value, args: &[Value]) -> JsResult<V
     let referrer = realm_referrer(vm, eval_realm);
     let old_referrer = std::mem::replace(&mut vm.heap.referrer, referrer);
     let old_origin = std::mem::replace(&mut vm.heap.origin, (0, 0, true));
-    let proto = crate::compiler::compile_program(&mut vm.heap, &program, src.as_str().into(), true);
+    let proto = crate::compiler::compile_program(&mut vm.heap, &program, src.as_str().into(), true, crate::bytecode::Later::Script);
     vm.heap.origin = old_origin;
     vm.heap.referrer = old_referrer;
     let proto = match proto {

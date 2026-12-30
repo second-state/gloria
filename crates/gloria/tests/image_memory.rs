@@ -104,9 +104,9 @@ fn colors(h: &Harness) -> Vec<[u8; 3]> {
         .collect()
 }
 
-/// The URLs of the events `OutOfMemory` since the last call.
+/// The URLs of the events `ImageOutOfMemory` since the last call.
 fn ends(h: &mut Harness) -> Vec<String> {
-    h.page.take_events().into_iter().filter_map(|e| if let PageEvent::OutOfMemory { url } = e { Some(url) } else { None }).collect()
+    h.page.take_events().into_iter().filter_map(|e| if let PageEvent::ImageOutOfMemory { url } = e { Some(url) } else { None }).collect()
 }
 
 fn below(h: &Harness, limit: usize) {

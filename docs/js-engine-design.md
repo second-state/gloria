@@ -561,7 +561,32 @@ its place in the text. `Vm::push_frame`, the one place that starts a function, c
 - A script can measure if a function of the bindings ran before in the heap, because its first call takes about
   10 microseconds more (the mean of all functions). This also tells a frame of another origin which bindings the
   page used. The clock of a script has steps of 0.1 ms (docs/browser-design.md, section 9, "The precision of time").
-- Scripts of a page compile at once. Their text is in the heap, and their functions are visible.
+
+*The scripts of a page.* A page calls a small part of the functions of its scripts too, and their code was the
+largest part of the heap of some login pages. Thus the functions of a script and of a module compile at their first
+call (`bytecode::Later`), with these differences from a shared text:
+
+- The first parse reads the full text, so each syntax error shows before the script runs. The compiler then makes a
+  `LaterCode` for each function also directly in the program, strict or not. The tree goes away.
+- These functions compile at once: a function with a direct `eval` in it or around it, a function in a `with`, a function in a
+  default value of a parameter, a function with less than 40 bytes of text, and the code of a direct `eval`. A text from
+  `eval` or `Function` with a lone surrogate also does, because the second parse does not have the surrogates.
+- A function expression that a call runs where it is (`(function () { ... })()`) compiles at once, and also a function
+  that such a call gets as an argument (`(function (f) { f(); })(function () { ... })`). A later compile parses them
+  again for nothing.
+- The first call parses the function again, and it skips the bodies of the functions in it ("The bodies of inner
+  functions" below). `Program::regexps` has the positions of the regular expression literals from the first parse, so the skip is
+  exact for each text. `Origin` keeps them: 4 bytes for each literal, and the count of the heap has them.
+- If a skipped function must compile at once (a direct `eval`, a default value of a parameter), the parser reads it in full with all
+  functions in it. With a skip at each level, one call read the text one time for each level: 75 levels around 1 MB took
+  4.7 s, and now 0.2 s.
+- The parser stops at the end of the function. In `for (f = a => a in b;;)` the first parse did not permit `in` in the
+  arrow function, and without this end the second parse would read more.
+- The code counts for the account of the text. The call adds one step for each byte of the text of the function: each
+  level of functions in functions reads the text of the inner levels again, and the step limit must see this work.
+- An error of the compiler (more than 65000 registers in a function) shows at the first call, and it ends the task.
+- `check_second_parse` compares the second parse of each function of a text with the first parse: the same functions, and
+  no missing name. `tests/later_page.rs` calls it for the difficult texts.
 
 **The bodies of inner functions.** For a shared text, the parser does not read the body of a function in a
 function (`parser::EvalOuter::skip_bodies`, `parser/skip.rs`). It reads the tokens of the body to its `}`, and it
@@ -575,9 +600,11 @@ variables of the outer functions go into boxes (`scope::captured_names`) and whi
   later compile takes the name as a global name.
 - The rule for `/` looks at the token before it: after a name, a literal, `)`, `]`, `}`, `++`, or `--`, it is a
   division; else it starts a regular expression literal. This rule is wrong for some texts (`if (a) /b/.test(c)`).
-  Thus the engine skips bodies only in texts of the host, which are fixed: `parser::check_skipped_bodies` compares
+  Thus the engine uses it only in texts of the host, which are fixed: `parser::check_skipped_bodies` compares
   the parse with a full parse (the same functions, and each name of a full body is in the set of its skipped body),
-  and a host calls it in a test for each text.
+  and a host calls it in a test for each text. For a script, only the second parse skips bodies, and it knows the
+  positions of the regular expression literals. It parses a body that starts with a string (the function can become
+  strict) and a body that probably runs at once (`runs_now`), and each mention of `eval` counts as a direct `eval`.
 - The parser reads the full body of a function directly in the program, of a function that is not strict, of an
   arrow function without braces, and of a function with less than 40 bytes of text (it reads the tokens, then
   goes back). If the compiler cannot make a `LaterCode` for a skipped function (a direct `eval`, a function in a

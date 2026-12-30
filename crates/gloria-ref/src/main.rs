@@ -320,6 +320,7 @@ impl Record {
                 PageEvent::OpenUrlRequest { url } => self.line(&["open-url", &url]),
                 PageEvent::FrameBlocked { url, reason } => self.line(&["frame-blocked", &url, &reason]),
                 PageEvent::OutOfMemory { url } => self.line(&["out-of-memory", &url]),
+                PageEvent::ImageOutOfMemory { url } => self.line(&["image-out-of-memory", &url]),
                 PageEvent::FromCache { url, validated } => self.line(&["from-cache", &url, if validated { "validated" } else { "stored" }]),
                 _ => {}
             }
