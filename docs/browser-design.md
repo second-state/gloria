@@ -6789,14 +6789,33 @@ are `crates/gloria/tests/layout_memory.rs`.
   pass, the styles kept the texts of a sheet after a new text took its place, and the new sheet had an equal
   text for each of them: 359 290 bytes two times in the page of `layout_count_review5.rs`, until the page made
   the styles from nothing.
-- **The room of a pass.** A new style of an element exists while the slot has the old style, and a layout pass
-  that updates the kept box tree makes the new boxes of the changed elements while their old boxes live
-  (`tree::update`). So a pass needs room for the styles and the boxes of the changed elements a second time.
-  Measured as the limit that a run needs, in percent of its largest count after a frame: the runs of
-  `layout_count_review.rs` (animations, changes of classes, new elements) have no refusal with 110 %, and the
-  busy runs of `layout_count_review2.rs` have none with 135 %. The run that changes a custom property of the
-  root has refusals with 125 %: each element gets a new style while the boxes hold the old ones. The tests use
-  5/4 and 3/2. A page whose count is nearer to the limit than that can lose its layout.
+- **The room of a pass.** A new style of an element exists while the slot has the old style, because the transitions
+  start from the old style. So a pass needs room for the styles of the changed elements a second time. It does not
+  need the old results of the layout: they go away when the room is needed.
+  - *A pass for all elements* drops the fragment tree and the box tree before its cascade. Layout runs after it.
+  - *A pass for a part of the document* (`Core::restyle_roots`) keeps the two trees, because layout often does not run
+    after it. The pass gives them to the meter (`meter::with_spare`). When a new style does not fit, the meter frees
+    them one time, and layout runs after the pass, as for a pass for all elements. If each style fits, the pass takes
+    the trees back.
+  - *A layout pass that updates the kept box tree* makes the new boxes of the changed elements while their old boxes
+    live (`tree::update`). If the pass does not fit, it drops the tree and the kept widths, and it runs one time more
+    with a new tree. The page refuses the document only if that pass does not fit.
+
+  A pass with room does the same work as before, and a script sees no difference. A document near the limit does more
+  work for a change: a layout after the cascade, and at most one layout more.
+  Measured as the limit that a run needs, in percent of the largest count of the document after a frame, with 50 and
+  400 items of 6 elements:
+
+  | Change | Before | Now |
+  |---|---|---|
+  | A custom property of the root element | 129 % | 102 % |
+  | The font size of the root element | 124 % | 102 % |
+  | A class of the body that changes each item | 132 % | 111 % |
+  | One element of four is new | 108 % | 102 % |
+  | All elements are new | 147 % | 102 % |
+
+  The step of the measurement is 2 %. The tests are in `crates/gloria/tests/layout_update_room.rs`. A frame of an
+  animation (`Core::frame_room`) does not free the trees.
 - **A collection before a refusal.** An animation that a script canceled, or that ended, lives while its object
   lives, and the engine frees an object without a reference only in a collection. Its keyframes and values are
   in the count. When a pass does not fit and the animator has such an animation (`Animator::has_garbage`), the

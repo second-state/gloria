@@ -340,8 +340,7 @@ fn busy_run(name: &str, script: &str, limit: Option<usize>, frames: usize) -> (V
 
 /// An ordinary page with registered custom properties, effects on them, class toggles, and new elements runs 300
 /// frames: the count does not grow, and a limit of 3/2 of the largest count after a frame does not end the document.
-/// A change of a custom property of the root element gives each element a new style while the boxes have the old
-/// styles: that run fits in 135 % of its count and not in 125 %. The other runs fit in 125 %.
+/// The tests of `layout_update_room.rs` have limits nearer to the count.
 #[test]
 fn a_long_run_of_a_page_with_custom_properties_fits_in_a_limit_a_little_above_its_count() {
     // With the estimate that the count at the allocation replaced: with class toggles, a limit of 5/4 of the largest count (996 075 for 796 860) gives 33 refusals in 300 frames; 3/2 gives none.

@@ -13,7 +13,8 @@
 //! or a fragment are many, and a pass has no value that all of them get. One thread runs one pass at a time.
 //! Outside of a pass the functions do nothing.
 
-use std::cell::Cell;
+use std::any::Any;
+use std::cell::{Cell, RefCell};
 
 /// The estimate for one block of the system allocator.
 pub(crate) const BLOCK: usize = 16;
@@ -41,6 +42,36 @@ thread_local! {
     static STATE: Cell<State> = const { Cell::new(State { active: false, held: 0, limit: 0, over: false, text: 0 }) };
 }
 
+/// Values that the pass can free, and the room that the pass gets then (`with_spare`).
+type Spare = (Box<dyn Any>, usize);
+
+thread_local! {
+    static SPARE: RefCell<Option<Spare>> = const { RefCell::new(None) };
+}
+
+/// Runs a part of a pass that can free `old`, the results of an earlier pass, if its styles do not fit beside them.
+/// `bytes` is the room that the pass gets if `old` goes away. The styles in `old` count themselves. Returns the result and `old`, or
+/// `None` if the part freed it.
+pub(crate) fn with_spare<S: 'static, T>(old: S, bytes: usize, f: impl FnOnce() -> T) -> (T, Option<S>) {
+    SPARE.set(Some((Box::new(old), bytes)));
+    let out = f();
+    let old = SPARE.take().and_then(|(old, _)| old.downcast::<S>().ok());
+    (out, old.map(|old| *old))
+}
+
+/// A style with `bytes` bytes comes. `full` is true if the budget is above its limit with it. If the pass has no room for
+/// it, the old results go away (`with_spare`). Returns true if they went away.
+pub(crate) fn make_room(bytes: usize, full: bool) -> bool {
+    let state = STATE.with(Cell::get);
+    if !state.active || !(full || state.held.saturating_add(bytes) > state.limit) {
+        return false;
+    }
+    let Some((old, room)) = SPARE.take() else { return false };
+    drop(old);
+    style_freed(room);
+    true
+}
+
 /// Starts the count of a pass that can hold `limit` bytes.
 pub(crate) fn begin(limit: usize) {
     STATE.with(|s| s.set(State { active: true, held: 0, limit, over: false, text: 0 }));
@@ -60,10 +91,13 @@ pub(crate) fn end() -> (usize, bool) {
 /// goes on after it. Returns the result, the bytes that the result holds, and true if it held more than `limit`.
 pub(crate) fn within<T>(limit: usize, f: impl FnOnce() -> T) -> (T, usize, bool) {
     let around = STATE.with(Cell::get);
+    // The old results are for the pass around this one: their bytes are room of that pass.
+    let spare = SPARE.take();
     begin(limit);
     let out = f();
     let (bytes, over) = end();
     STATE.with(|s| s.set(around));
+    SPARE.set(spare);
     (out, bytes, over)
 }
 
@@ -153,6 +187,28 @@ pub(crate) fn text_room() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pass_frees_the_old_results_only_if_a_style_does_not_fit() {
+        begin(1000);
+        let (_, old) = with_spare("old", 500, || {
+            assert!(!make_room(1000, false));
+            style_made(1000, false);
+        });
+        assert_eq!(old, Some("old"));
+        let (_, old) = with_spare("old", 500, || {
+            // A pass in the pass does not free them.
+            within(10, || assert!(!make_room(11, false)));
+            assert!(make_room(400, false));
+            style_made(400, false);
+            // They go away one time.
+            assert!(!make_room(200, false));
+        });
+        assert_eq!(old, None);
+        assert!(!over());
+        style_made(101, false);
+        assert_eq!(end(), (0, true));
+    }
 
     #[test]
     fn a_pass_counts_what_exists_and_keeps_the_fact_that_it_was_over() {
