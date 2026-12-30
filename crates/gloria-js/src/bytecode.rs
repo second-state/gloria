@@ -486,6 +486,20 @@ pub struct CodeCounters {
     pub(crate) guest: Option<Rc<std::cell::Cell<usize>>>,
 }
 
+/// Which functions of a source text compile at their first call, and how the parser reads such a function again
+/// (docs/js-engine-design.md, section 5, "Functions that compile at the first call").
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Later {
+    /// None: all functions compile at once.
+    Never,
+    /// The functions in a function of a shared text of the host. The parser does not read their bodies before that.
+    Host,
+    /// The functions of a script. The parser read them in full.
+    Script,
+    /// The functions of a module. The parser read them in full.
+    Module,
+}
+
 /// The source text of one compilation, and where it is in its file.
 #[derive(Debug)]
 pub struct Origin {
@@ -501,6 +515,10 @@ pub struct Origin {
     pub column: u32,
     /// The source text is the argument of `eval` or of the Function constructor.
     pub is_eval: bool,
+    /// Which functions of the text compile at their first call.
+    pub(crate) later: Later,
+    /// See `ast::Program::regexps`.
+    pub(crate) regexps: Box<[u32]>,
     /// The offset of the start of each line. The first report that needs a line number makes the list.
     line_starts: std::cell::OnceCell<Box<[u32]>>,
     /// The number of UTF-16 code units before each block of `UNITS_BLOCK` bytes of the source text. A column
@@ -514,7 +532,7 @@ pub struct Origin {
 
 impl Drop for Origin {
     fn drop(&mut self) {
-        self.uncount(self.source.heap_bytes());
+        self.uncount(self.source.heap_bytes() + std::mem::size_of_val(&self.regexps[..]));
     }
 }
 
@@ -530,9 +548,14 @@ fn utf16_units(bytes: &[u8]) -> u32 {
 impl Origin {
     /// `at`: the lines and the UTF-16 code units before the text, and whether it is the text of an `eval`.
     pub fn new(source: SourceText, referrer: Rc<str>, at: (u32, u32, bool), counters: CodeCounters) -> Origin {
-        let o = Origin { source, referrer, line: at.0, column: at.1, is_eval: at.2, line_starts: Default::default(), units: Default::default(), counters };
+        let o = Origin { source, referrer, line: at.0, column: at.1, is_eval: at.2, later: Later::Never, regexps: Default::default(), line_starts: Default::default(), units: Default::default(), counters };
         o.count(o.source.heap_bytes());
         o
+    }
+
+    /// The code of the text counts for the guest account.
+    pub(crate) fn of_guest(&self) -> bool {
+        self.counters.guest.is_some()
     }
 
     /// Adds the bytes of code to the count of the heap.

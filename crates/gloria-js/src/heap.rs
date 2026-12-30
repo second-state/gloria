@@ -1598,14 +1598,22 @@ impl Heap {
     }
     /// The origin of the source text that the compiler compiles now (see `referrer` and `origin`). The text and
     /// the functions count for the account that is current.
-    pub fn new_origin(&self, source: crate::bytecode::SourceText) -> Rc<crate::bytecode::Origin> {
-        self.origin_with(source, self.referrer.clone(), self.origin)
+    pub(crate) fn new_origin(&self, source: crate::bytecode::SourceText, later: crate::bytecode::Later, regexps: &[u32]) -> Rc<crate::bytecode::Origin> {
+        self.origin_with(source, self.referrer.clone(), self.origin, later, regexps)
     }
     /// `new_origin` with the name of the script and the place of the text in its file.
-    pub(crate) fn origin_with(&self, source: crate::bytecode::SourceText, referrer: Rc<str>, at: (u32, u32, bool)) -> Rc<crate::bytecode::Origin> {
+    pub(crate) fn origin_with(&self, source: crate::bytecode::SourceText, referrer: Rc<str>, at: (u32, u32, bool), later: crate::bytecode::Later, regexps: &[u32]) -> Rc<crate::bytecode::Origin> {
         self.charge(source.heap_bytes());
         let counters = crate::bytecode::CodeCounters { all: self.code_bytes.clone(), guest: self.guest.current.then(|| self.guest.code.clone()) };
-        Rc::new(crate::bytecode::Origin::new(source, referrer, at, counters))
+        let mut origin = crate::bytecode::Origin::new(source, referrer, at, counters);
+        origin.later = later;
+        if matches!(later, crate::bytecode::Later::Script | crate::bytecode::Later::Module) {
+            let bytes = std::mem::size_of_val(regexps);
+            origin.regexps = regexps.into();
+            origin.count(bytes);
+            self.charge(bytes);
+        }
+        Rc::new(origin)
     }
     pub fn atom(&mut self, s: &str) -> Atom {
         let mut buf = [0u16; ASCII_BUF];

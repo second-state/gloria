@@ -1016,8 +1016,11 @@ impl Vm {
     #[cold]
     #[inline(never)]
     fn code_of(&mut self, func: ObjId, proto: &FunctionProto) -> JsResult<Rc<FunctionProto>> {
-        // All realms share the code, so it is not memory of a guest (docs/js-engine-design.md, section 2b).
-        let guest = self.heap.enter_account(false);
+        // The code counts for the account of its text. All realms share the code of the host, so that code is not
+        // memory of a guest (docs/js-engine-design.md, section 2b).
+        let guest = self.heap.enter_account(proto.origin.of_guest());
+        // The parse and the compile are work: a script cannot hide them from the step limit.
+        self.steps += crate::compiler::later_steps(proto);
         let r = crate::compiler::compile_later(&mut self.heap, proto);
         self.heap.enter_account(guest);
         let code = match r {

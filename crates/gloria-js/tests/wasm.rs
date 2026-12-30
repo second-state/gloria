@@ -231,13 +231,16 @@ fn the_collector_sees_each_reference() {
 #[test]
 fn the_memory_goes_back() {
     let mut e = engine();
-    run(&mut e, "WebAssembly.Module; 0");
-    e.gc();
-    let before = e.heap_bytes();
-    run(&mut e, r#"var x = instance(`(module (memory 64) (table 100000 funcref) (func (export "f") (nop)))`); x.f()"#);
-    assert!(e.heap_bytes() > before + (64 << 16) + 800_000);
-    run(&mut e, "x = null");
-    e.gc();
+    let mut before = 0;
+    // The first round compiles the functions that it calls, and this code stays.
+    for _ in 0..2 {
+        e.gc();
+        before = e.heap_bytes();
+        run(&mut e, r#"var x = instance(`(module (memory 64) (table 100000 funcref) (func (export "f") (nop)))`); x.f()"#);
+        assert!(e.heap_bytes() > before + (64 << 16) + 800_000);
+        run(&mut e, "x = null");
+        e.gc();
+    }
     assert!(e.heap_bytes() < before + 20_000, "{before} {}", e.heap_bytes());
 }
 

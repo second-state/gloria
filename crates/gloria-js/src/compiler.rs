@@ -281,15 +281,23 @@ pub(crate) fn compile_later(heap: &mut Heap, f: &FunctionProto) -> R<Rc<Function
         is_generator: f.is_generator,
         start: later.start,
         params_at: later.params_at,
+        end: match later.kind {
+            // `FunctionProto::span` of a class constructor is the class.
+            FunctionKind::ClassConstructor | FunctionKind::DerivedConstructor => f.origin.source.len() as u32,
+            _ => f.span.1,
+        },
+        strict: f.strict,
+        is_module: f.origin.later == Later::Module,
     };
-    let tree = parse_again(&f.origin.source, &at)?;
+    let tree = parse_again(&f.origin, &at, true)?;
     let names = later.outer.iter().map(|(n, k)| (heap.atom_to_rust(*n).into(), *k)).collect();
     let trusted = std::mem::replace(&mut heap.compile_trusted, f.trusted);
-    let mut c = Compiler { heap, funcs: Vec::new(), eval_site: None, dyn_depth: 0, origin: f.origin.clone(), argc_read: false, outer: None };
+    let mut c = Compiler { heap, funcs: Vec::new(), eval_site: None, dyn_depth: 0, origin: f.origin.clone(), argc_read: false, outer: None, called: std::ptr::null() };
     // The level around the function. Each name that is not in `outer` is a global name.
     let around = c.new_fs(HashSet::new(), true);
     c.funcs.push(around);
     c.outer = Some(OuterVars { names, boxes: f.upvals.to_vec() });
+    c.called = Rc::as_ptr(&tree);
     let r = complete(c.function(&tree, None, later.is_decl));
     let around = c.funcs.swap_remove(0);
     heap.compile_trusted = trusted;
@@ -304,17 +312,27 @@ pub(crate) fn compile_later(heap: &mut Heap, f: &FunctionProto) -> R<Rc<Function
     Ok(later.code.get_or_init(|| p).clone())
 }
 
-/// Parse a function of a trusted text of the host again (`parser::parse_function_at`). The first parse of the text
-/// skipped the bodies of the inner functions, so it did not find a syntax error in them: the test of the host that
-/// calls `parser::check_skipped_bodies` finds it. Thus an error is a limit of the nesting (the stack is low), or an
-/// error of the host.
-fn parse_again(source: &str, at: &crate::parser::FunctionAt) -> R<Rc<Function>> {
-    match crate::parser::parse_function_at(source, at, true) {
+/// The steps that the first call of `f` adds to the count of the steps, for its parse and its compile: one for each
+/// byte of its text. A script with functions in functions can make this work much larger than its own text.
+pub(crate) fn later_steps(f: &FunctionProto) -> u64 {
+    match f.origin.later {
+        Later::Script | Later::Module => (f.span.1 - f.span.0) as u64,
+        _ => 0,
+    }
+}
+
+/// Parse a function again (`parser::parse_function_at`). The first parse of a text of the host skipped the bodies of
+/// the inner functions, so it did not find a syntax error in them: the test of the host that calls
+/// `parser::check_skipped_bodies` finds it. The first parse of a text of a script read all of it. Thus an error is a
+/// limit of the nesting (the stack is low), or an error of the host.
+fn parse_again(origin: &crate::bytecode::Origin, at: &crate::parser::FunctionAt, skip_bodies: bool) -> R<Rc<Function>> {
+    let regexps = (origin.later != Later::Host).then_some(&origin.regexps[..]);
+    match crate::parser::parse_function_at(&origin.source, at, skip_bodies, regexps) {
         Ok(tree) => Ok(tree),
         // The parser gives these two messages for its limits of the stack (`Parser::enter`, `Parser::check_chain`).
         // The text parsed on a stack with room, so one of them here says that the stack is low.
         Err(crate::parser::ParseError::Syntax { message, pos, .. }) if message != TOO_DEEP && message != crate::parser::TOO_LONG => {
-            Err(format!("internal error: a syntax error in the trusted text at {pos}: {message}"))
+            Err(format!("internal error: a syntax error in the second parse at {pos}: {message}"))
         }
         Err(_) => Err(TOO_DEEP.into()),
     }
@@ -334,6 +352,9 @@ pub struct Compiler<'h> {
     /// The variables of the functions around the function that `compile_later` compiles. The state of the function
     /// takes them.
     outer: Option<OuterVars>,
+    /// A function that compiles at once: the function that `compile_later` compiles, or the function expression that
+    /// the code calls where it is (`(function () { ... })()`), because a later compile parses it again.
+    called: *const Function,
 }
 
 /// The variables of the functions around a function: the names and the kinds, and where the closure gets each box.
@@ -344,9 +365,9 @@ struct OuterVars {
 }
 
 /// Compile a program into one function. With `is_eval`, the top-level `let` and `const` are local.
-pub fn compile_program(heap: &mut Heap, program: &Program, source: SourceText, is_eval: bool) -> R<Rc<FunctionProto>> {
-    let origin = heap.new_origin(source);
-    let mut c = Compiler { heap, funcs: Vec::new(), eval_site: None, dyn_depth: 0, origin, argc_read: false, outer: None };
+pub fn compile_program(heap: &mut Heap, program: &Program, source: SourceText, is_eval: bool, later: Later) -> R<Rc<FunctionProto>> {
+    let origin = heap.new_origin(source, later, &program.regexps);
+    let mut c = Compiler { heap, funcs: Vec::new(), eval_site: None, dyn_depth: 0, origin, argc_read: false, outer: None, called: std::ptr::null() };
     complete(c.program(program, is_eval))
 }
 
@@ -375,16 +396,17 @@ pub struct CompiledModule {
 
 /// Compile a module. `heap.referrer` must hold the name of the module.
 pub fn compile_module(heap: &mut Heap, module: &Module, source: SourceText) -> R<CompiledModule> {
-    let origin = heap.new_origin(source);
-    let mut c = Compiler { heap, funcs: Vec::new(), eval_site: None, dyn_depth: 0, origin, argc_read: false, outer: None };
+    let origin = heap.new_origin(source, Later::Module, &module.program.regexps);
+    let mut c = Compiler { heap, funcs: Vec::new(), eval_site: None, dyn_depth: 0, origin, argc_read: false, outer: None, called: std::ptr::null() };
     complete(c.module(module))
 }
 
 /// Compile the code of a direct `eval` against the scope chain of its call site.
 pub fn compile_eval(heap: &mut Heap, program: &Program, source: SourceText, site: &Rc<EvalSite>) -> R<Rc<FunctionProto>> {
     let dyn_depth = site.chain.iter().filter(|i| matches!(i, ChainItem::Dyn(..))).count() as u32;
-    let origin = heap.new_origin(source);
-    let mut c = Compiler { heap, funcs: Vec::new(), eval_site: Some(site.clone()), dyn_depth, origin, argc_read: false, outer: None };
+    // The variables around the code can be in objects of the call site.
+    let origin = heap.new_origin(source, Later::Never, &[]);
+    let mut c = Compiler { heap, funcs: Vec::new(), eval_site: Some(site.clone()), dyn_depth, origin, argc_read: false, outer: None, called: std::ptr::null() };
     complete(c.program(program, true))
 }
 
@@ -1543,13 +1565,17 @@ impl<'h> Compiler<'h> {
 
     /// The function `f` compiles at its first call, if it can. Return its index in `protos` of the outer function.
     ///
-    /// Only static text of the host does this. A program and the functions directly in it compile at once: a file
-    /// of the bindings is one function, and the host calls it at once.
+    /// The program compiles at once. In a text of the host, the functions directly in it also do: a file of the
+    /// bindings is one function, and the host calls it at once.
     #[inline(never)]
     fn function_later(&mut self, f: &Function, hint: Option<&str>, is_decl: bool) -> R<Option<u32>> {
-        let fixed = self.funcs.len() >= 2 && self.heap.compile_trusted && matches!(self.origin.source, SourceText::Static(_));
+        let waits = match self.origin.later {
+            Later::Never => false,
+            Later::Host => self.funcs.len() >= 2 && f.strict,
+            Later::Script | Later::Module => !std::ptr::eq(f, self.called),
+        };
         let has_text = f.params_at != NO_PARENS || f.kind == FunctionKind::Arrow;
-        if !fixed || !has_text || !f.strict || f.span.1 - f.span.0 < LATER_TEXT || self.dyn_depth != 0 {
+        if !waits || !has_text || f.span.1 - f.span.0 < LATER_TEXT || self.dyn_depth != 0 {
             return Ok(None);
         }
         // A function in a default value of a parameter: the names around it are not complete.
@@ -1574,7 +1600,7 @@ impl<'h> Compiler<'h> {
         let name = f.name.as_deref().map(|n| self.atom(n));
         let params_before_default = f.params.iter().take_while(|p| p.default.is_none()).count() as u16;
         let plain = !f.is_async && !f.is_generator;
-        let mut fs = self.new_fs(HashSet::new(), true);
+        let mut fs = self.new_fs(HashSet::new(), f.strict);
         fs.is_arrow = f.kind == FunctionKind::Arrow;
         fs.is_generator = f.is_generator;
         fs.is_async = f.is_async;
@@ -1628,8 +1654,14 @@ impl<'h> Compiler<'h> {
             is_generator: f.is_generator,
             start: f.span.0,
             params_at: f.params_at,
+            end: f.span.1,
+            strict: f.strict,
+            is_module: self.origin.later == Later::Module,
         };
-        let tree = parse_again(&self.origin.source, &at)?;
+        // The functions in `f` probably must compile now too. In a text of a script, a full parse reads them one time:
+        // without it, a script with many functions in functions makes this call read its text again for each level.
+        let tree = parse_again(&self.origin, &at, self.origin.later == Later::Host)?;
+        self.called = Rc::as_ptr(&tree);
         self.function(&tree, hint, is_decl)
     }
 
@@ -3633,6 +3665,9 @@ impl<'h> Compiler<'h> {
                 Some(_) => slot,
             };
             let at_first = i + 1 == links.len();
+            if let (true, Link::Method(Expr::Call { callee: e, .. }) | Link::Call(Expr::Call { callee: e, .. })) = (at_first, link) {
+                self.note_called(e);
+            }
             match *link {
                 Link::Member(m) => {
                     let Expr::Member { prop, optional, pos, .. } = m else { unreachable!() };
@@ -3675,6 +3710,19 @@ impl<'h> Compiler<'h> {
             self.release(top);
         }
         Ok(())
+    }
+
+    /// `callee` is the callee of a call: a function expression in it, or `f` of `f.call`, runs now.
+    fn note_called(&mut self, callee: &Expr) {
+        match callee {
+            Expr::Function(f) => self.called = Rc::as_ptr(f),
+            Expr::Member { object, .. } => {
+                if let Expr::Function(f) = &**object {
+                    self.called = Rc::as_ptr(f);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Read the property `prop` of the object in `obj` into `dst`. If `local` is true, `obj` is the register of a
@@ -3740,6 +3788,7 @@ impl<'h> Compiler<'h> {
         let Expr::New { callee, args, pos } = e else { unreachable!() };
         let base = self.alloc()?;
         self.alloc()?;
+        self.note_called(callee);
         self.expr(callee, base)?;
         if args.iter().any(|a| matches!(a, Arg::Spread(_))) {
             let arr = self.args_array(args)?;
@@ -4497,6 +4546,10 @@ impl<'h> Compiler<'h> {
             for a in args {
                 let Arg::Expr(a) = a else { unreachable!() };
                 let r = self.alloc()?;
+                // `(function (f) { f(); })(function () { ... })`: many libraries have this form.
+                if let (Expr::Function(_), Expr::Function(f)) = (callee, a) {
+                    self.called = Rc::as_ptr(f);
+                }
                 self.expr(a, r)?;
             }
             self.at(pos);

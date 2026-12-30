@@ -16,6 +16,9 @@ pub struct Program {
     /// The source starts with `"use strict"`, or it is a module.
     pub strict: bool,
     pub is_module: bool,
+    /// The position of each regular expression literal in the source, in increasing order. A second parse of a
+    /// function needs them (`parser/skip.rs`).
+    pub regexps: Box<[u32]>,
 }
 
 #[derive(Debug, Clone)]
