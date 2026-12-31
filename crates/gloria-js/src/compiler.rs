@@ -132,8 +132,10 @@ struct Scope {
     locals: Vec<Local>,
     mark: Reg,
     in_switch: bool,
-    /// This scope is the body of a `with` statement. The hidden variable with this name holds the object.
-    with_var: Option<Name>,
+    /// The hidden variable with this name holds a scope object that is directly around the names of this scope. True:
+    /// the scope is the body of a `with` statement. False: it is the body of a function whose parameters have a scope
+    /// of their own, and the object has the variables that sloppy eval code in the body adds.
+    dyn_var: Option<(Name, bool)>,
 }
 
 enum Ctl {
@@ -162,6 +164,8 @@ enum Bind {
     Assign,
     /// `let`, `const`, class, and `catch` parameter: initialization.
     Lex,
+    /// A pattern in the parameters: each name can be read after it has its value.
+    Param,
 }
 
 enum Ref {
@@ -212,6 +216,9 @@ struct Fs {
     box_all: bool,
     /// The hidden variable that holds the scope object for the variables that sloppy eval code adds to this function.
     evalvars: Option<Name>,
+    /// The index in `scopes` of the scope with the `var` declarations of the body. It is 1 if the parameters have a
+    /// scope of their own and the function has a sloppy direct `eval`. If not, it is 0.
+    body_scope: usize,
     /// The `EVAL_*` flags for a direct `eval` in this function.
     eflags: u8,
     eval_mode: EvalMode,
@@ -647,7 +654,7 @@ impl<'h> Compiler<'h> {
             protos: Vec::new(),
             upvals: Vec::new(),
             upval_names: Vec::new(),
-            scopes: vec![Scope { locals: Vec::new(), mark: 0, in_switch: false, with_var: None }],
+            scopes: vec![Scope { locals: Vec::new(), mark: 0, in_switch: false, dyn_var: None }],
             next_reg: 0,
             max_reg: 0,
             captured,
@@ -667,6 +674,7 @@ impl<'h> Compiler<'h> {
             ntemplates: 0,
             box_all: false,
             evalvars: None,
+            body_scope: 0,
             eflags: 0,
             eval_mode: EvalMode::None,
             fn_top: false,
@@ -769,7 +777,7 @@ impl<'h> Compiler<'h> {
 
     fn push_scope(&mut self) {
         let mark = self.mark();
-        self.fs().scopes.push(Scope { locals: Vec::new(), mark, in_switch: false, with_var: None });
+        self.fs().scopes.push(Scope { locals: Vec::new(), mark, in_switch: false, dyn_var: None });
     }
     fn pop_scope(&mut self) {
         let s = self.fs().scopes.pop().unwrap();
@@ -825,9 +833,7 @@ impl<'h> Compiler<'h> {
                     }
                     return out;
                 }
-                if let Some(w) = &s.with_var {
-                    out.push((w.clone(), true));
-                }
+                out.extend(s.dyn_var.clone());
             }
             if let Some(v) = &fs.evalvars {
                 out.push((v.clone(), false));
@@ -912,8 +918,11 @@ impl<'h> Compiler<'h> {
                         chain.push(ChainItem::Name(l.name.clone(), l.kind));
                     }
                 }
-                if let Some(w) = &s.with_var {
-                    chain.push(ChainItem::Dyn(w.clone(), true));
+                if let Some((v, with)) = &s.dyn_var {
+                    chain.push(ChainItem::Dyn(v.clone(), *with));
+                    if !with {
+                        chain.push(ChainItem::FnTop);
+                    }
                 }
             }
             if let Some(v) = &fs.evalvars {
@@ -1301,6 +1310,10 @@ impl<'h> Compiler<'h> {
         match mode {
             Bind::Assign => self.store_var(name, src),
             Bind::Lex => self.init_lexical(name, src),
+            Bind::Param => {
+                self.fs().param_tdz.retain(|n| &**n != name);
+                self.store_var(name, src)
+            }
         }
     }
 
@@ -1892,10 +1905,7 @@ impl<'h> Compiler<'h> {
                         self.expr(d, reg)?;
                         self.patch_here(j);
                     }
-                    let mut names = Vec::new();
-                    pattern_names(pat, &mut names);
-                    self.fs().param_tdz.retain(|x| !names.contains(x));
-                    self.bind_pattern(pat, reg, Bind::Assign)?;
+                    self.bind_pattern(pat, reg, Bind::Param)?;
                 }
             }
         }
@@ -1916,7 +1926,6 @@ impl<'h> Compiler<'h> {
         }
         if let Some(rest) = &f.rest {
             self.fs().needs_args = true;
-            self.fs().param_tdz.clear();
             let top = self.funcs.len() - 1;
             let direct = match rest {
                 Pattern::Ident(n) => self.find_in_scope(top, 0, n).filter(|l| !l.boxed).map(|l| l.reg),
@@ -1930,10 +1939,11 @@ impl<'h> Compiler<'h> {
                     let m = self.mark();
                     let t = self.alloc()?;
                     self.emit(Instr::CreateRest { dst: t, start: nparams });
-                    self.bind_pattern(rest, t, Bind::Assign)?;
+                    self.bind_pattern(rest, t, Bind::Param)?;
                     self.release(m);
                 }
             }
+            self.fs().param_tdz.clear();
         }
 
         self.fs().param_scope = None;
@@ -1968,15 +1978,17 @@ impl<'h> Compiler<'h> {
                 _ => {}
             }
         }
+        self.body_scope(f, &vars)?;
+        let body_scope = self.fs().body_scope;
         // A `var` with the name of the function expression is a new variable. It hides the name.
         for v in &vars {
-            if self.find_in_scope(top, 0, v).is_none_or(|l| l.kind == LKind::FuncName) {
+            if self.find_in_scope(top, body_scope, v).is_none_or(|l| l.kind == LKind::FuncName) {
                 self.declare_init(v, LKind::Var, false)?;
             }
         }
         if !f.strict {
             for v in &block_funcs {
-                if self.find_in_scope(top, 0, v).is_none_or(|l| l.kind == LKind::FuncName) && !lexical.contains(v) {
+                if self.find_in_scope(top, body_scope, v).is_none_or(|l| l.kind == LKind::FuncName) && !lexical.contains(v) {
                     self.declare_init(v, LKind::Var, false)?;
                 }
             }
@@ -1985,6 +1997,57 @@ impl<'h> Compiler<'h> {
             self.emit(Instr::GenStart);
         }
         self.declare_block(&f.body, true)?;
+        Ok(())
+    }
+
+    /// The variables of the body that have the name of a parameter (or `arguments`), and that are not the variable of
+    /// the parameter: a function in a default value keeps the variable of the parameter. The variable of the body
+    /// starts with the value of the parameter. Without such a function no code can see the difference, and the two
+    /// are one variable (`function_decls` finds it).
+    #[inline(never)]
+    fn body_scope(&mut self, f: &Function, vars: &[Name]) -> R<()> {
+        let seen = scope::captured_names_in_params(f);
+        if seen.is_empty() {
+            return Ok(());
+        }
+        let top = self.funcs.len() - 1;
+        let funcs: Vec<Name> = f.body.iter().filter_map(as_function_decl).filter_map(|f| f.name.clone()).collect();
+        let names: Vec<(&Name, Option<(Reg, bool)>)> = vars
+            .iter()
+            .chain(funcs.iter().filter(|n| !vars.contains(n)))
+            .filter_map(|n| {
+                let l = self.find_in_scope(top, 0, n).filter(|l| l.kind != LKind::FuncName)?;
+                // A function declaration gives the variable its value.
+                Some((n, (!funcs.contains(n)).then_some((l.reg, l.boxed))))
+            })
+            .collect();
+        let has_eval = self.fs().evalvars.is_some();
+        if has_eval {
+            self.push_scope();
+            self.fs().body_scope = 1;
+        }
+        for (i, (n, from)) in names.iter().enumerate() {
+            let shared = !has_eval && !seen.contains(scope::EVAL_ANY) && !seen.contains(*n);
+            if shared || names[..i].iter().any(|(m, _)| m == n) {
+                continue;
+            }
+            let (reg, boxed) = self.declare(n, LKind::Var)?;
+            self.emit(match *from {
+                Some((from, true)) => Instr::GetBox { dst: reg, boxr: from },
+                Some((from, false)) => Instr::Move { dst: reg, src: from },
+                None => Instr::LoadUndef { dst: reg },
+            });
+            if boxed {
+                self.emit(Instr::MakeBox { reg });
+            }
+        }
+        if has_eval {
+            let reg = self.alloc()?;
+            self.emit(Instr::NewScopeObject { dst: reg });
+            let var = self.declare_hidden("%v", reg);
+            self.fs().scopes[1].dyn_var = Some((var, false));
+            self.dyn_depth += 1;
+        }
         Ok(())
     }
 
@@ -2012,7 +2075,7 @@ impl<'h> Compiler<'h> {
         self.release(m);
 
         if self.fs().evalvars.is_some() {
-            self.dyn_depth -= 1;
+            self.dyn_depth -= 1 + self.fs().body_scope as u32;
         }
         let fs = self.funcs.pop().unwrap();
         let name = f.name.as_deref().or(hint);
@@ -2093,7 +2156,8 @@ impl<'h> Compiler<'h> {
                 continue;
             }
             let scope = self.funcs[top].scopes.len() - 1;
-            if self.find_in_scope(top, scope, n).is_none() {
+            // As for a `var`: the name of the function expression is another variable.
+            if self.find_in_scope(top, scope, n).is_none_or(|l| l.kind == LKind::FuncName) {
                 self.declare_init(n, if fn_top { LKind::Var } else { LKind::Func }, false)?;
             }
         }
@@ -2294,7 +2358,7 @@ impl<'h> Compiler<'h> {
                     let saved = self.fs().ctl.split_off(i);
                     // The finalizer does not see the scopes that are inside the `try` statement.
                     let inner = self.fs().scopes.split_off(depth);
-                    let withs = inner.iter().filter(|s| s.with_var.is_some()).count() as u32;
+                    let withs = inner.iter().filter(|s| s.dyn_var.is_some()).count() as u32;
                     self.dyn_depth -= withs;
                     let r = self.finalizer(&body);
                     self.dyn_depth += withs;
@@ -2439,7 +2503,8 @@ impl<'h> Compiler<'h> {
             let n = f.name.as_ref().unwrap();
             let top = self.funcs.len() - 1;
             let nscopes = self.funcs[top].scopes.len();
-            let inner = (1..nscopes).rev().find_map(|s| self.find_in_scope(top, s, n).map(|l| (l.reg, l.boxed, l.kind)));
+            let body_scope = self.fs().body_scope;
+            let inner = (body_scope + 1..nscopes).rev().find_map(|s| self.find_in_scope(top, s, n).map(|l| (l.reg, l.boxed, l.kind)));
             let skip = self.fs().blocked.contains(&Rc::as_ptr(f)) || self.fs().no_hoist.contains(n);
             if let (Some((reg, boxed, LKind::Func)), false) = (inner, skip) {
                 let t = self.alloc()?;
@@ -2448,7 +2513,7 @@ impl<'h> Compiler<'h> {
                 } else {
                     self.emit(Instr::Move { dst: t, src: reg });
                 }
-                if let Some(outer) = self.find_in_scope(top, 0, n).map(|l| (l.reg, l.boxed, l.kind)) {
+                if let Some(outer) = self.find_in_scope(top, body_scope, n).map(|l| (l.reg, l.boxed, l.kind)) {
                     if outer.2 == LKind::Var {
                         if outer.1 {
                             self.emit(Instr::SetBox { boxr: outer.0, src: t });
@@ -2667,7 +2732,7 @@ impl<'h> Compiler<'h> {
         let reg = self.alloc()?;
         self.emit(Instr::Move { dst: reg, src: t });
         let var = self.declare_hidden("%w", reg);
-        self.fs().scopes.last_mut().unwrap().with_var = Some(var);
+        self.fs().scopes.last_mut().unwrap().dyn_var = Some((var, true));
         self.dyn_depth += 1;
         let r = self.stmt(body);
         self.dyn_depth -= 1;

@@ -913,6 +913,11 @@ active calls.
     A hidden variable in a box holds each object. Thus closures and eval code get it as an upvalue.
   - A name that the compiler does not find before the lookup crosses a dynamic scope uses a slow path: `WithHas` or `DynHas` for each object, in order, then `DynGet` or `DynSet`, or the static location.
   - A sloppy function with simple parameters has a mapped arguments object. Its parameters are in boxes. The object refers to the boxes.
+  - The parameters with default values have a scope of their own. A `var` or a function declaration of the body with the name of
+    a parameter is a second variable, and it starts with the value of the parameter. The compiler makes the second variable only if
+    a function in the parameters mentions the name, because no other code can see the difference (`Compiler::body_scope`). If
+    the function has a sloppy direct `eval` too, the body has a scope of its own with a second scope object for the
+    variables of the eval code. Tests: `tests/param_scope.rs`, with the results of Node.
   - A sloppy function has the own property `caller` (old scripts read `arguments.callee.caller`). The value is the
     function that called the newest active call. It is `null` if the function is not active, if the caller is strict,
     or if the caller is a function of another realm. The property is not in the shape. A definition that succeeds
@@ -1505,7 +1510,8 @@ Not now. This section says what the design keeps ready for it.
   `Atomics.wait` puts the thread to sleep. `Engine::run_jobs` settles the promises of `Atomics.waitAsync`, and
   `Engine::wait_for_event` sleeps until there is one to settle. Only the test host can start an agent (`builtins/agent.rs`).
 - `Function.prototype.toString` shows `U+FFFD` for a lone surrogate in the source text of `eval` code.
-- Direct `eval`: the parameters with default values do not have a scope of their own. Only the SyntaxError for a `var` with the name of a parameter is implemented.
+- A function in a default value that runs before a later parameter has its value reads `undefined` (`(a = (() => b)(), b) => a`).
+  The standard throws a ReferenceError. The compiler finds only the reads that are directly in the default value.
 
 ### Differences from this design on 2026-12-10
 
