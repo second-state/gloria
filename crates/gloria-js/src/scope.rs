@@ -599,6 +599,25 @@ pub fn captured_names(f: &Function) -> HashSet<Name> {
     set
 }
 
+/// The names that the functions in the parameters of `f` mention. A direct `eval` in a default value can make a function
+/// that mentions each name: it adds `EVAL_ANY`. Over-approximate, as `captured_names`.
+pub fn captured_names_in_params(f: &Function) -> HashSet<Name> {
+    let mut set = HashSet::new();
+    if !f.simple_params {
+        let mut v = Captured(&mut set);
+        for p in &f.params {
+            walk_pattern(&mut v, &p.target, false);
+            if let Some(d) = &p.default {
+                walk_expr(&mut v, d);
+            }
+        }
+        if let Some(r) = &f.rest {
+            walk_pattern(&mut v, r, false);
+        }
+    }
+    set
+}
+
 /// The names that a strict function can read from the functions around it, in a fixed order, or `None` if the
 /// function has a direct `eval`. Over-approximate: a name that only a block of the function declares is in the list.
 pub fn outer_names(f: &Function, is_decl: bool) -> Option<Vec<Name>> {
