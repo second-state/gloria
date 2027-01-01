@@ -8509,7 +8509,7 @@ unit tests of the module. The rules are those of the Fetch Standard, section 4.9
   uses it, and `crates/gloria-ref/pages/media.html` makes files of this format.
 - `gloria_ref::load_page` loads a document and pumps the page until no request is open. `gloria_ref::render_page` draws the viewport.
 - The development command: `cargo run -p gloria-ref -- page.html --width 480 --height 800 --scale 2 --out page.png`.
-  `--dump` prints the layout tree. `--full` makes the picture as high as the page.
+  `--dump` prints the layout tree. `--shown` prints the result of `Page::shown_html`. `--full` makes the picture as high as the page.
 - `--do STEPS` runs input steps before the picture: `click X,Y`, `dblclick`, `down`, `up`, `move`, `drag X,Y X,Y`, `type TEXT`,
   `rightclick X,Y`, `tap X,Y`, `doubletap X,Y`, `longpress X,Y`, `swipe X,Y X,Y`, `pinch X,Y FACTOR`, `touch ID start|move|end|cancel X,Y`, `compose TEXT`, `key NAME`, `pick VALUE`, `files PATH...`, `dropfile X,Y PATH...`, `droptext X,Y TEXT`, `wheel X,Y DY`, `wait MS`, `back`, `forward`, `reload`, `shot FILE.png`. A `;` is between two steps.
   Example: `--do "click 240,238; type li@example.com; key Tab; type secret12; shot before.png; key Enter; shot after.png"`.
@@ -9466,6 +9466,33 @@ sign: the search changes no selection, no focus, and no style. `Page::end_find(t
 as Chrome does when the user closes its find bar. The numbers go only to the host, because they tell about frames of other origins.
 
 `window.find` is not defined: no standard has it.
+
+### The shown HTML
+
+`Page::shown_html` gives a host the content of the page for a program that reads, for example an agent or a converter
+(`crates/gloria/src/shown.rs`; tests: `crates/gloria/tests/shown.rs`). The result is HTML with a small set of elements.
+
+**The walk** follows the flat tree with the styles of the last layout, and it keeps its own stack. The result has the content
+that scripts made, and the content of each shadow tree, also of a closed one.
+
+- It does not have content with `display: none`, text with `visibility: hidden`, content that `content-visibility: hidden` skips,
+  and the content of a closed `details` element. The marks of `-webkit-text-security` stay marks.
+- It has text that is there but is hard to see: `opacity: 0`, a place outside of the viewport, the color of the background. Many
+  pages show such text after a scroll. A host must not take the result for what a user saw.
+- It does not have generated content, the text of an SVG drawing, and the content of frames. The program that reads does not see
+  from which origin a text comes, so a frame must not be in the text of the page.
+- `text-transform` does not apply: a reader wants the text of the author.
+
+**The elements.** The elements with a meaning for a reader keep their names (`KEPT`). Another element is a `div` if its box is a
+block, and only its content is in the result if not. `role=heading` is a heading, and `role=button` is a button. A line break that
+the page keeps is a `br` outside of a `pre`.
+
+**The attributes.** `href` of a link is the absolute URL. A `javascript:` URL is not there: that link is text. `alt` of an image,
+`role`, and the `aria-label` of a link and of a button stay. A control has its type and its name in `aria-label`: from
+`aria-label`, its label, `title`, `placeholder`, or `name`. It never has its value.
+
+**The limit.** The caller gives a number of bytes. The walk starts no node above it, and each element gets its end tag. One text
+node or one attribute can go above the limit. A document that the page refused at the layout limit gives nothing.
 
 ### Interaction, forms, and navigation
 

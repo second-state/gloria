@@ -33,7 +33,7 @@ use std::time::Instant;
 use std::path::Path;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: gloria-ref (PAGE.html | --replay DIR) [--settle MS] [--time-limit S] [--heap-limit MIB] [--layout-limit MIB] [--image-limit MIB] [--downloads DIR] [--cache] [--touch] [--wide] [--dark] [--events] [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--full] [--log] [--do STEPS] [--eval SCRIPT] [--font FILE]...";
+const USAGE: &str = "usage: gloria-ref (PAGE.html | --replay DIR) [--settle MS] [--time-limit S] [--heap-limit MIB] [--layout-limit MIB] [--image-limit MIB] [--downloads DIR] [--cache] [--touch] [--wide] [--dark] [--events] [--width N] [--height N] [--scale N] [--out FILE.png] [--dump] [--shown] [--full] [--log] [--do STEPS] [--eval SCRIPT] [--font FILE]...";
 
 fn main() -> ExitCode {
     let mut input = None;
@@ -42,7 +42,7 @@ fn main() -> ExitCode {
     let mut eval = None;
     let (mut width, mut height, mut scale) = (480.0f32, 800.0f32, 1.0f32);
     // `--log` prints the console log of the page after the steps.
-    let (mut dump, mut full, mut log) = (false, false, false);
+    let (mut dump, mut shown, mut full, mut log) = (false, false, false, false);
     let mut fonts: Vec<String> = Vec::new();
     let mut replay = None;
     let mut cache = false;
@@ -109,6 +109,7 @@ fn main() -> ExitCode {
             // With `--font`, the command loads only these font files and not the fonts of the system.
             "--font" => fonts.extend(args.next()),
             "--dump" => dump = true,
+            "--shown" => shown = true,
             "--full" => full = true,
             _ if arg.starts_with("--") => {
                 eprintln!("{USAGE}");
@@ -214,6 +215,9 @@ fn main() -> ExitCode {
     }
     if dump {
         print!("{}", page.dump_layout());
+    }
+    if shown {
+        println!("{}", page.shown_html(1 << 20).html);
     }
     if let Some(out) = out {
         let pixmap = render_page(&page, &text);

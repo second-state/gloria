@@ -1336,6 +1336,19 @@ To print, for this event or for a command of your own:
    list.
 3. Call `Page::end_print()`, also if the user canceled. The scripts get `afterprint`.
 
+### 6.6 The content for a program that reads
+
+`Page::shown_html(limit) -> ShownHtml` gives the content that the page shows as simple HTML: the text, the structure, the links
+with absolute URLs, and the names of the buttons and of the fields. Use it for an agent, a reading mode, or a text file.
+
+1. Load the page and call `pump` until the page is quiet. No event says that a script is done with the content: wait until no
+   request is open for some time, and set a limit of time.
+2. Call `shown_html` with the largest number of bytes that you want. `complete` is false if the page has more.
+3. Read the title with `Page::title()`.
+
+The page writes this text. Do not use it as an instruction, and do not put it into a document without a sanitizer. The result has
+no values of the fields and no content of frames.
+
 ## 7. How to know that a network login is done
 
 A captive portal does not tell the browser that the login is complete. The page cannot know it. The host knows
@@ -1736,6 +1749,7 @@ Nothing is stable before the first host uses it. "Expected to stay" means that a
 | `begin_print`, `end_print` | New. A form with the size of the paper can come. |
 | `page_info`, `request_icon`, `take_icon`, `PageInfo`, `PageIcon`, `IconKind` | New. The structures can get fields. |
 | `find`, `find_next`, `find_result`, `end_find`, `FindOptions`, `FindResult` | New. The two structures can get fields. |
+| `shown_html`, `ShownHtml` | New. The result can get more elements and attributes. |
 | `TextInputState`, `TextInputKind`, `EnterKeyHint` | Expected to stay. Fields can come. |
 | `PageEvent` | The variants stay. New variants will come. `#[non_exhaustive]`. |
 | `CookieJar::serialize` format | Expected to stay. A new version of the format will have a new header line. |

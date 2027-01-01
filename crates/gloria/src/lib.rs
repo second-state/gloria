@@ -78,6 +78,7 @@ pub mod net;
 mod sanitizer;
 pub mod paint;
 pub mod shape;
+pub mod shown;
 pub mod srcset;
 pub mod page;
 mod pictures;
