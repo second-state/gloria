@@ -875,6 +875,9 @@ The number of tests that change from pass to fail must be zero. If it is not zer
   text search"; tests: `crates/gloria/tests/find.rs`). A new element that is one piece, or a new control that shows text, must
   be in `FrameFind::node`. A change of a text that a control shows without a layout must count in `DocumentData::shown_values`.
   `Page::reveal` shows the content of `hidden=until-found` and of a closed `details` element.
+- The content of a page for a program that reads is done (`Page::shown_html`; `crates/gloria/src/shown.rs`;
+  `docs/browser-design.md`, section 12, "The shown HTML"; tests: `crates/gloria/tests/shown.rs`). A new element that holds no
+  text of the page must be in `SKIPPED`. The result never has the value of a control.
 - `tests/host_review.rs` has the attack tests of an independent review of the search, the icons, the downloads, the full
   screen, and the print. Its random test mixes them with the touch input and the zoom: add a new function of the host to
   `take_step`, and a new feature of a page to the scripts of `step`.

@@ -639,7 +639,11 @@ fn take_step(h: &mut Harness, s: &Step) {
             1 => h.page.set_wide_fallback(x > 200.0),
             _ => h.page.set_fullscreen_supported(x > 50.0),
         },
-        25 => if id == 0 { h.page.begin_print() } else { h.page.end_print() },
+        25 => match id {
+            0 => h.page.begin_print(),
+            1 => h.page.end_print(),
+            _ => drop(h.page.shown_html([0, 100, 1 << 20][n % 3])),
+        },
         26 => {
             for icon in h.page.page_info().icons {
                 h.page.request_icon(&icon.url, 1 << (n % 12));

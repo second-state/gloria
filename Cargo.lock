@@ -1021,15 +1021,3 @@ dependencies = [
  "zune-core",
  "zune-inflate",
 ]
-
-[[patch.unused]]
-name = "qapp"
-version = "0.3.0"
-
-[[patch.unused]]
-name = "qfull"
-version = "0.3.0"
-
-[[patch.unused]]
-name = "qtypes"
-version = "0.3.0"
